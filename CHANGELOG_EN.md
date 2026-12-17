@@ -53,7 +53,7 @@ Target: Football Manager 2006 `6.0.2f72973`. Addresses are virtual addresses in 
 - New game starts in **2024**; World Cup and Euro cycles align automatically (2026/2030, 2024/2028).
 - Modern substitution rules: **5 substitutions** and an expanded bench; the Competition Rules screen shows the new values.
 - Serbia keeps its full rule group with code `SRB`; new rule-group slots for **Montenegro** (`MNE`) and **Kosovo** (`KOS`).
-- **Away-goals rule removed** in UEFA Champions League qualifying/knock-out rounds, UEFA Cup and Intertoto Cup (extra time + penalties).
+- **Away-goals rule removed** in UEFA Champions qualifying/knock-out rounds, Europe League and Conference League (extra time + penalties).
 - Imports `fm2006_speedup.dll`, which installs the runtime modules (UEFA qualifying/U21 fixes, continental seeding, relegation balancing, new-game setup, Modules 17 and 18).
 
 ### Interface and skin (`fm2006_modern_wide`)
