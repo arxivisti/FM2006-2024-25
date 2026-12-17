@@ -17,23 +17,30 @@ SHA-256 `3c20470ae0c730d03eb548bc9a80b56e06ab653bbca89c95f1bd38481fae5b90`). Oth
 | | |
 |---|---|
 | **Core** (database, exe, DLL, skin, ~540 MB unpacked) | `FM2006_2024_Beta0.1_Core.zip` in the [v0.1-beta release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1-beta) |
-| **Graphics pack** (~17.9 GB, torrent) | `FM2006_2024_Graphics_Pack_Beta0.1.torrent` in the same [release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1-beta) — see [GRAPHICS_INSTALL_EN.md](GRAPHICS_INSTALL_EN.md) |
+| **Graphics pack** (~17.9 GB, torrent) | `FM2006_2024_Graphics_Pack_Beta0.1.torrent` — will be added to the same [release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1-beta) shortly; see [GRAPHICS_INSTALL_EN.md](GRAPHICS_INSTALL_EN.md) |
 
 Installation: [INSTALL_EN.md](INSTALL_EN.md). Check your download against [MANIFEST_SHA256.txt](MANIFEST_SHA256.txt).
 
 ## Screenshots
 
-<!-- SCREENSHOT: manager home / inbox in the fm2006_modern_wide skin (1920x1080) -->
+<p align="center">
+  <img src="screenshots/01_manager_home.png" alt="Manager home in the fm2006_modern_wide skin" width="100%">
+</p>
 
-<!-- SCREENSHOT: new game – league/nation selection, start date in 2024 -->
+<p align="center">
+<img src="screenshots/03_club_info_liverpool.png" alt="Club information with trophies, stadium, city and kits" width="49%">
+<img src="screenshots/04_player_profile_haaland.png" alt="Player profile with face" width="49%">
+</p>
+<p align="center">
+<img src="screenshots/11_champions_league_qualifying.png" alt="Champions League qualifying with Montenegro, Kosovo and Gibraltar" width="49%">
+<img src="screenshots/09_match_2d_ucl_final.png" alt="2D match engine" width="49%">
+</p>
+<p align="center">
+<img src="screenshots/02_new_game_nations.png" alt="New game: nation list, start date June 2024" width="49%">
+<img src="screenshots/13_montenegro_league.png" alt="Montenegrin First League" width="49%">
+</p>
 
-<!-- SCREENSHOT: club squad screen with 2024/25 players (graphics pack installed) -->
-
-<!-- SCREENSHOT: 2D match with 5 substitutions available -->
-
-<!-- SCREENSHOT: continental competition stage (e.g. Champions League / Copa Libertadores) -->
-
-<!-- SCREENSHOT: dynamic_league_rep.log or nation screen showing league reputation change after a few seasons -->
+More in the [`screenshots`](screenshots) folder (squads, tactics, league tables, World Cup qualifying, Tonga, version info). Screenshots are taken with the graphics pack installed.
 
 ## What is in this package
 
