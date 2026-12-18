@@ -12,8 +12,7 @@ The core release contains no heavy graphics. The separate graphics pack (**≈17
 
 ## Download
 
-- **Torrent (magnet link):** see the [GitHub Release v0.1.27-beta](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.27-beta). Copy the magnet link into your torrent client; the file list is downloaded from the peers first (it is large, so give it a minute), then the download starts. DHT and PEX are on.
-- **Mirror:** [Mirror (FEX.NET) — COMING SOON]
+- **FEX.NET:** <https://fex.net/uk/s/dde1cs5> — a public folder `graphics` with the pack split into **zip parts** (`FM2006_2024_Graphics_Beta0.1.27_part01.zip` … `part06.zip`, up to ~3.5 GB each). Download **all** parts. Sizes and SHA-256 checksums are in `PARTS_SHA256.txt` in the same folder.
 
 > ## ⚠️ Tested with this pack only
 > The mod was tested **exclusively with this graphics pack**. Other graphics packs (face packs, logo packs, kit packs for FM 2006 or for newer FM versions) have **not** been tested: you may get UID mismatches, missing badges/flags, or need to edit `config.xml` files by hand.
@@ -21,9 +20,9 @@ The core release contains no heavy graphics. The separate graphics pack (**≈17
 ## Installation
 
 1. Install the core release first (see [INSTALL_EN.md](INSTALL_EN.md)) and close the game.
-2. Make sure you have ≈18 GB free on the drive with the game (≈36 GB if you unpack from an archive on the same drive).
-3. Add the magnet link in your client and set the **save / download location to the game's `data` folder** (e.g. `…\Football Manager 2006\data`). The torrent's root folder is `graphics`, so the files land exactly in `data\graphics\flags\` and `data\graphics\pictures\`. Allow existing files to be replaced if the client asks.
-4. Do **not** overwrite `data\graphics\flags\config.xml` with an older file if the pack asks — the core release's version is synced with the 2024/25 nation IDs. Keep the newer one unless the pack's readme says otherwise.
+2. Make sure you have ≈18 GB free on the drive with the game, plus room for the part you are unpacking (you can delete each zip after unpacking it).
+3. Unpack **every** part into the game's `data` folder (e.g. `…\Football Manager 2006\data`). The paths inside the zips start with `graphics\`, so the files land exactly in `data\graphics\flags\` and `data\graphics\pictures\`. Order does not matter. Allow existing files to be replaced.
+4. Do **not** overwrite `data\graphics\flags\config.xml` with an older file — the core release's version is synced with the 2024/25 nation IDs.
 
 ## Reset the skin cache
 

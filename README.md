@@ -17,7 +17,7 @@ SHA-256 `3c20470ae0c730d03eb548bc9a80b56e06ab653bbca89c95f1bd38481fae5b90`). Oth
 | | |
 |---|---|
 | **Core** (database, exe, DLL, skin, ~540 MB unpacked) | `FM2006_2024_Beta0.1.27_Core.zip` in the [v0.1.27-beta release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.27-beta) |
-| **Graphics pack** (~17.9 GB) | torrent (magnet link) or FEX.NET mirror (6 zip parts), both in the same [release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.27-beta); see [GRAPHICS_INSTALL_EN.md](GRAPHICS_INSTALL_EN.md) |
+| **Graphics pack** (~17.9 GB, zip parts) | [FEX.NET folder](https://fex.net/uk/s/dde1cs5); see [GRAPHICS_INSTALL_EN.md](GRAPHICS_INSTALL_EN.md) |
 
 Installation: [INSTALL_EN.md](INSTALL_EN.md). Check your download against [MANIFEST_SHA256.txt](MANIFEST_SHA256.txt).
 
