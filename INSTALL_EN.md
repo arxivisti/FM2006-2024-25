@@ -1,6 +1,6 @@
-# Installation — FM 2006 (2024/25) Beta 0.1 (Core)
+# Installation — FM 2006 (2024/25) Beta 0.1.27 (Core)
 
-Back to [README_EN.md](README_EN.md) · Russian: [INSTALL_RU.md](INSTALL_RU.md)
+Back to [README.md](README.md)
 
 ## 1. Back up your game folder
 
@@ -59,9 +59,9 @@ All other hook balance switches are in `[BalanceHooks]` (`enabled=0` turns them 
 
 **Manual rollback** (if you have no full backup but have the original files):
 
-1. Delete the files the mod **adds**: `fm2006_2024.exe`, `fm2006_speedup.dll`, `fm2006_speedup.ini`, the folder `data\skins\fm2006_modern_wide\`, `data\db\lnc\all\fm2024_modern_names.lnc`, the `.md` files and `MANIFEST_SHA256.txt`.
+1. Delete the files the mod **adds**: `fm2006_2024.exe`, `fm2006_speedup.dll`, `fm2006_speedup.ini`, the folder `data\skins\fm2006_modern_wide\`, `data\db\lnc\all\fm2024_modern_names.lnc`, `data\db\lnc\all\fm2024_v16_balkan_gibraltar_names.lnc`, the `.md` files and `MANIFEST_SHA256.txt`.
 2. Restore the originals of the files the mod **replaces**: everything in `data\db\` (`*.dat`, `lnc\all\*.lnc`), `data\match events\events.cfg`, `data\match events\matchevents-ENGLISH.dat`, `data\graphics\flags\config.xml`, and the files under `data\graphics\pitch\` (`balls\`, `textures\`, `icons\kit\`). The exact list is in `MANIFEST_SHA256.txt`.
-3. Delete the files the mod creates while running: `crash_minidump.dmp`, `crash_newgame.log`, `dynamic_league_rep.log`, `dynamic_league_rep_state.dat`, `season_audit.log`, `fm2006_gfx_debug.log`, and empty `data\cache\`.
+3. Delete the files the mod creates while running: `crash_minidump.dmp`, `hang_minidump_*.dmp`, `crash_newgame.log`, `dynamic_league_rep.log`, `dynamic_league_rep_state.dat`, `season_audit.log`, `fm2006_gfx_debug.log`, and empty `data\cache\`.
 4. Start the game with `fm.exe` and switch the skin back to a stock one.
 
 Saves made with the mod will **not** load correctly in the vanilla game.
@@ -71,6 +71,7 @@ Saves made with the mod will **not** load correctly in the vanilla game.
 Please attach from the game folder:
 
 - `crash_minidump.dmp` — written automatically on a crash;
+- `hang_minidump_*.dmp` — written automatically if the game hangs (date not moving for minutes);
 - `crash_newgame.log` — start-up / new-game trace;
 - `dynamic_league_rep.log` — if present;
 - optionally `season_audit.log`.

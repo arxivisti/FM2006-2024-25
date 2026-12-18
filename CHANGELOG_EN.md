@@ -1,10 +1,10 @@
-# Changelog — FM 2006 (2024/25) Beta 0.1 (Core)
+# Changelog — FM 2006 (2024/25) Beta 0.1.27 (Core)
 
-Back to [README_EN.md](README_EN.md) · Russian: [CHANGELOG_RU.md](CHANGELOG_RU.md)
+Back to [README.md](README.md)
 
 Target: Football Manager 2006 `6.0.2f72973`. Addresses are virtual addresses in that build (`ImageBase 0x00400000`).
 
-## Beta 0.1 (Core) — first public beta
+## Beta 0.1.27 (Core) — first public beta
 
 ### 2024/25 database
 - Rebuilt world database for the 2024/25 season (`client_db.dat`, `server_db.dat`, `people_db.dat`, `lang_db.dat`, `pl_hist_*.dat`, `lnc\all\*.lnc` incl. `fm2024_modern_names.lnc`).
@@ -22,6 +22,30 @@ Target: Football Manager 2006 `6.0.2f72973`. Addresses are virtual addresses in 
   - French overseas territories kept: patch of `DATABASE::post_load_fixups` at `0x009F78AD` preserves the 7 French overseas D1/D2 divisions.
 - Flag mapping `data\graphics\flags\config.xml` synced to the new nation IDs.
 - Executable patches (see below): Montenegro and Kosovo rule-group slots, start year 2024, UEFA away-goals rule removed.
+
+### Germany: full pyramid down to the Regionalliga
+- New levels: **3. Liga** (20 clubs) and **five Regionalliga groups** — Nord, Nordost, West, Südwest, Bayern (18 clubs each), with clubs placed into their 2024/25 leagues. The original game only had the Bundesliga, the 2. Bundesliga and two Regionalliga groups.
+- Promotion and relegation: Bundesliga 3 down ↔ 2. Bundesliga 3 up; 2. Bundesliga 3 down ↔ 3. Liga 3 up; 3. Liga 4 down ↔ 4 champions up from the Regionalliga. West and Südwest champions always go up; the third and fourth places rotate between Nord, Nordost and Bayern every season (the engine cannot play the real promotion play-off).
+- **Reserve (II) teams:** never promoted to the 2. Bundesliga; can be promoted from the Regionalliga to the 3. Liga unless the 3. Liga already has 4 reserve teams; never in the same league as their first team.
+- **DFB-Pokal** draws the 3. Liga clubs too.
+- **Squad rules** per level (non-EU players and home-grown U24 players in the match squad).
+- New competitions use IDs `1970000031–1970000034` (the database tables stay sorted); their logos are mapped in the graphics pack.
+- Fixed the season-end move: the engine cancels every promotion/relegation between two leagues unless the numbers going up and down match. The counts for the 2. Bundesliga, the 3. Liga and the Regionalliga groups now match.
+- Not yet: Oberliga and lower levels (planned), the real promotion play-off.
+
+### Serbia: own league system without Montenegro
+- **SuperLiga** (16), **Prva liga** (16) and **Srpska liga** in four groups (16 each) as a playable third level; the Montenegrin groups of the old Serbia & Montenegro structure are detached.
+- Promotion and relegation: SuperLiga 2 down ↔ Prva liga 2 up; Prva liga 4 down ↔ the four Srpska liga champions up. The season-end counts match (same fix as Germany).
+- All 436 Serbian clubs carry correct regional league lists; old duplicate competitions moved to the lowest level.
+- Kup Srbije: both qualifying paths fill, no club enters both.
+- Real league names for Serbia, Montenegro, Kosovo and Gibraltar (`data\db\lnc\all\fm2024_v16_balkan_gibraltar_names.lnc`).
+
+### Stability (new game and first season)
+- Brazilian state championships: the engine expects a fixed number of places, some clubs are missing in 2024/25 → empty or garbage table rows. Guards on table building, sorting, fixture creation, group draws, tie rules, venues and nation checks (fixes crashes at `0x00C55D9B`, `0x00B07E55`, `0x00AFFAC6`, `0x00B4C3C6`, `0x00A18CD0`, `0x00A18CE9`, `0x00B0EA5E`, `0x00B0BD06`).
+- Oceania: division-by-zero on an empty division (`0x00BC933C`).
+- Club / nation null guards (`0x00A29E90`, `0x00A7B300`, `TEAM::get_nation 0x00A18CE0`); staff of removed clubs are released.
+- **Hang on 13 September** (endless kit-clash retry): after 300 failed attempts the last kit option is used (`KIT_LOOP_CAP` in the log).
+- Automatic hang watchdog: if the game date does not move for 75 s / 300 s / 900 s while the game is busy, it writes `hang_minidump_N.dmp` and a note in the log.
 
 ### Economy and regens (Module 17, `17A–17D` + year patch)
 - Economy scaled to **0.25×** (database values).
@@ -42,6 +66,7 @@ Target: Football Manager 2006 `6.0.2f72973`. Addresses are virtual addresses in 
 
 ### Stability
 - Fix for the crash at `0x007C664C` (67,219 staff records with `ctype=0`).
+- Fix for the crash at the start of season 3 (access violation at `0x00C2B196`, NULL dereference in the U21 European Championship group setup `0x00C2B150` when the senior qualifying competition has no stage 0 / hosts): the setup is guarded, stage 0 is recovered where possible, otherwise the step is skipped safely. Verified on a save played through to 2028/29.
 - Protection of `TM::expire_loan_contract` at `0x007C5F10`; additional safety hooks for `ASI_SEEDING::load` (`0x00C1B940`) and `GROUP_STAGE::draw_4000` (`0x00B5A4D0`); null-team guards in the continental seeders.
 - `VEH` (vectored exception handler) that writes `crash_minidump.dmp` automatically and guards risky post-load passes.
 - Suppressed the `EUR_SEEDING::set_continental_cup()` warning on the **Small** database (hook at `0x00B5EC00`, empty-slot guard).

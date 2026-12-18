@@ -1,6 +1,6 @@
-# Graphics pack — FM 2006 (2024/25) Beta 0.1
+# Graphics pack — FM 2006 (2024/25) Beta 0.1.27
 
-Back to [README_EN.md](README_EN.md) · Russian: [GRAPHICS_INSTALL_RU.md](GRAPHICS_INSTALL_RU.md)
+Back to [README.md](README.md)
 
 The core release contains no heavy graphics. The separate graphics pack (**≈17.9 GB**) adds:
 
@@ -12,7 +12,7 @@ The core release contains no heavy graphics. The separate graphics pack (**≈17
 
 ## Download
 
-- **Torrent:** [`FM2006_2024_Graphics_Pack_Beta0.1.torrent`](https://github.com/arxivisti/FM2006-2024-25/releases/download/v0.1-beta/FM2006_2024_Graphics_Pack_Beta0.1.torrent) — also attached to the [GitHub Release v0.1-beta](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1-beta). DHT and PEX are on, so magnet/DHT clients work too.
+- **Torrent (magnet link):** see the [GitHub Release v0.1.27-beta](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.27-beta). Copy the magnet link into your torrent client; the file list is downloaded from the peers first (it is large, so give it a minute), then the download starts. DHT and PEX are on.
 - **Mirror:** [Mirror (FEX.NET) — COMING SOON]
 
 > ## ⚠️ Tested with this pack only
@@ -22,7 +22,7 @@ The core release contains no heavy graphics. The separate graphics pack (**≈17
 
 1. Install the core release first (see [INSTALL_EN.md](INSTALL_EN.md)) and close the game.
 2. Make sure you have ≈18 GB free on the drive with the game (≈36 GB if you unpack from an archive on the same drive).
-3. Open the `.torrent` in your client and set the **save / download location to the game's `data` folder** (e.g. `…\Football Manager 2006\data`). The torrent's root folder is `graphics`, so the files land exactly in `data\graphics\flags\` and `data\graphics\pictures\`. Allow existing files to be replaced if the client asks.
+3. Add the magnet link in your client and set the **save / download location to the game's `data` folder** (e.g. `…\Football Manager 2006\data`). The torrent's root folder is `graphics`, so the files land exactly in `data\graphics\flags\` and `data\graphics\pictures\`. Allow existing files to be replaced if the client asks.
 4. Do **not** overwrite `data\graphics\flags\config.xml` with an older file if the pack asks — the core release's version is synced with the 2024/25 nation IDs. Keep the newer one unless the pack's readme says otherwise.
 
 ## Reset the skin cache
@@ -38,4 +38,9 @@ The core release contains no heavy graphics. The separate graphics pack (**≈17
 - **Slow screens after install:** the first visit to each screen builds the cache; it gets faster afterwards.
 - **Out-of-memory crashes:** close other programs; the patched exe can use up to 4 GB on 64-bit Windows, but very large face packs still need memory.
 
-The graphics are distributed under the terms set by their respective authors — see [LICENSE.md](LICENSE.md).
+## Credits and terms
+
+- **Club and competition logos:** TCM24 megapack by **[TCMLogos.com](https://www.tcmlogos.com/)** and its contributors, included in this pack **with the authors' permission**. Please support them and get updates from their site.
+- Other graphics belong to their respective authors. Club logos and names are trademarks and/or copyright of the respective clubs.
+- The pack is shared free of charge, for personal use within the game, in good faith and with no commercial purpose. If you are a rights holder and want something removed or credited differently, open an issue on GitHub and it will be done.
+- See also [LICENSE.md](LICENSE.md).
