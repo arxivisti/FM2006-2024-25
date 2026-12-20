@@ -4,7 +4,7 @@ Back to [README.md](README.md)
 
 Target: Football Manager 2006 `6.0.2f72973`. Addresses are virtual addresses in that build (`ImageBase 0x00400000`).
 
-## Beta 0.1.31 (DLL v43) — current
+## Beta 0.1.31 (DLL v44) — current
 
 Summary of all builds since Beta 0.1.27. Saves from 0.1.27 are not supported: the database changed a lot, start a new game.
 
@@ -44,6 +44,7 @@ Summary of all builds since Beta 0.1.27. Saves from 0.1.27 are not supported: th
 ### Crash fixes
 - **New-game crash at `0x00A53816`** (use-after-free when the game prunes unused clubs): cleaned in `DATABASE::prune_unused_clubs` (`0x009FC9E8`) before the clubs are freed (v34).
 - **Crash at `0x01113588`** when managers are appointed: dangling pointers in the manager-appointed news items cleared (v35).
+- **Crash at `0x00637E8E` during the pre-season of a new game** (`MATCH_TEAM::setup`): 21 clubs that were dissolved after 2005 (e.g. Dublin City F.C.) were still kept alive by the stock minimum-division rules of Ireland, Wales, China and Spain and then played a match without a nation. These clubs are now removed with the other unused clubs, and a match team without a nation takes the competition's nation instead of crashing (v44; emergency switch: environment variable `FM2006_NO_EXTINCT_MATCH_GUARD=1`).
 
 ### Youth and Olympic competitions, names (v42, Module 21 `[CompAudit]`)
 - Senior national teams no longer leak into the Euro U-19 and the Olympic Games, and host nations are no longer duplicated; youth teams are created in advance for UEFA and CONMEBOL.
