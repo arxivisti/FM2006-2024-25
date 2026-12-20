@@ -1,8 +1,87 @@
-# Changelog — FM 2006 (2024/25) Beta 0.1.27 (Core)
+# Changelog — FM 2006 (2024/25)
 
 Back to [README.md](README.md)
 
 Target: Football Manager 2006 `6.0.2f72973`. Addresses are virtual addresses in that build (`ImageBase 0x00400000`).
+
+## Beta 0.1.31 (DLL v43) — current
+
+Summary of all builds since Beta 0.1.27. Saves from 0.1.27 are not supported: the database changed a lot, start a new game.
+
+### Database (Beta 0.1.28 / DLL v30)
+- New diagnostic tool `tools/fm2006_diag.py`: 25-table binary integrity check, UID/RID drift, economy, tactics, EU and staff audits. All database work keeps **0 UID drift**.
+- EU/EEA membership updated to 2024 (47 → 43): Bulgaria, Romania and Croatia added; England, Scotland, Wales and Northern Ireland removed (Brexit).
+- Duplicate/excess General Managers removed (14,512 → 0).
+- Manager tactics diversified: 89% of managers now use a formation other than 4-4-2 (was 0.14%); all 11,628 active managers have non-zero tactical tendencies.
+- 184,912 legacy veterans and ghosts retired (staff aged 70+, ghost players born 1988 or earlier); legendary managers born 1951 or earlier retire at runtime.
+- No more zero attributes: 313,611 → 0 across all active players.
+- +5,821 career-history rows; 2005/06 ghosts removed (e.g. Dynamo Kyiv players born ≤1988: 39 → 0).
+- First calibration of micro-nations (e.g. San Marino 2050 → 900, Norway 5400 → 6350).
+
+### UEFA 2024/25 and international qualifying (0.1.28 / v30)
+- Official UEFA coefficients 2018–2024 (55 nations in the database, 104 clubs in the DLL) and the real 2024/25 European entrants (74 UCL / 117 UEL / 61 UECL).
+- Euro 2028 qualifying fix (also AFCON 2026 and Asian Cup 2027): ghost teams are pruned in three layers; works for new games and existing saves.
+
+### Russia (0.1.28 / v30)
+- Premier League, FNL (22 → 18 clubs), Second League (5 zones), Super Cup and reserve/U19 competitions moved to an autumn–spring calendar (July → May with a winter break).
+
+### Germany: Oberliga (D5) and Verbandsliga/Landesliga (D6) (0.1.29–0.1.31 / v31–v43)
+- **D5 Oberliga playable:** 14 real groups, 245 clubs, competitions `1970000035–1970000039` (incl. the D6 pool), no new clubs. Promotion/relegation D4 ↔ D5 matches exactly (14 = 14).
+- **D6 Verbandsliga/Landesliga playable:** 35 real groups, 594 clubs, competitions `1970000040–1970000075` (incl. a D7 pool). D5 ↔ D6 parity 35 = 35, three-level regional routing of clubs.
+- Squads filled: every non-B club in D5 and D6 has at least 16 players (free agents and German amateur youth players).
+- **Native two-legged relegation play-offs:** Bundesliga 16th vs 2. Bundesliga 3rd and 2. Bundesliga 16th vs 3. Liga 3rd (uses the game's own Allsvenskan play-off code; can be switched off with the environment variable `FM2006_NO_GER_PLAYOFFS`).
+- Missing stage-0 tables and fixtures in all 14 Oberliga and 35 Verbandsliga/Landesliga groups fixed (v38).
+- **Reserve (II) teams:** FM 2006 assumed a three-level pyramid and wrongly blocked promotion of II teams three or more levels below their first team; fixed while keeping the real DFB rules (no II team in the 2. Bundesliga, no promotion into the first team's level). Promoted/relegated II teams now go to their own region's group instead of all landing in the RL Südwest (v43).
+- Competition logos for all German leagues D1–D6 (66/66, normal and small), included in the Core and Update zips.
+
+### Economy (0.1.29 / v31)
+- 22 broken amateur club balances (£298M–£497M) fixed.
+- Recalibrated: club balances ×0.75, transfer budgets 40% (max £100M), wages ×0.35 (max £700k/week). There is still a 6× margin below the 32-bit overflow and the big-5 clubs stay solvent for 5+ years.
+
+### National teams (0.1.31 / v33)
+- All 220 active nations (210 FIFA + 10 non-FIFA) calibrated to their 2024/25 strength; no ghost free agents in the 99 smallest nations.
+
+### Crash fixes
+- **New-game crash at `0x00A53816`** (use-after-free when the game prunes unused clubs): cleaned in `DATABASE::prune_unused_clubs` (`0x009FC9E8`) before the clubs are freed (v34).
+- **Crash at `0x01113588`** when managers are appointed: dangling pointers in the manager-appointed news items cleared (v35).
+
+### Youth and Olympic competitions, names (v42, Module 21 `[CompAudit]`)
+- Senior national teams no longer leak into the Euro U-19 and the Olympic Games, and host nations are no longer duplicated; youth teams are created in advance for UEFA and CONMEBOL.
+- Outdated "Holders" lines are hidden for competitions that no longer exist (e.g. DFB-Ligapokal 2007, Coupe de la Ligue 2020, Confederations Cup 2017); past winners stay.
+- 49 competition names corrected (`data\db\lnc\all\fm2024_v42_comp_real_names.lnc`); Russian nation names updated (Нидерланды, Эсватини).
+
+### HD 2D++ match view (v39–v41, section `[HD2D]`)
+- New hardware-accelerated 2D match view (Direct2D / DirectWrite) at 60/120/144 FPS with smooth movement, mowed pitch, ball height and shadow, ball trail.
+- Referees, linesmen, physios and benches drawn separately; optional surnames for all 22 players.
+- Weather and temperature taken from the real fixture (no more summer snow), subtle grass tint, small crowd indicator.
+- **F9** during a match switches between HD 2D++ and the original 2D view.
+
+### Speed (v32–v43, section `[Speedup]`)
+- mimalloc memory allocator by default, plus a fast path for `new`/`free`.
+- Faster database look-ups by ID, RTTI cast cache, faster file reading at start-up (memory-mapped database files), faster player attributes, contract look-ups and string handling.
+- Faster saving: compressed `.fm` saves use zlib-ng level 1.
+- Start-up/new-game profiler and a weekly CPU hot-spot profiler (`perf_profile.log`).
+- Every speed-up can be switched off on its own in `fm2006_speedup.ini`.
+
+### Interface
+- Fixed the narrow black window on start-up (broken window size in the registry is repaired automatically).
+- New main-menu branding for `fm2006_modern_wide`.
+
+### Logs
+- `season_audit.log` is no longer cut at 1,024 bytes; the yearly audit also runs on uncompressed saves.
+- Dynamic league reputation: wrong 19-year gaps on non-international competitions fixed; UEFA ranks 53–55 no longer give undeserved promotions to Andorra or San Marino.
+
+### Settings reference (`fm2006_speedup.ini`)
+All new sections can be switched off without rebuilding anything; restart the game after editing.
+
+| Section | Key | Default | Meaning |
+|---|---|---|---|
+| `[Memory]` | `allocator` | `mimalloc` | `windows` = the game's own memory allocator |
+| `[Speedup]` | any key | `1` | `0` switches that speed-up off |
+| `[HD2D]` | `hd2d_enabled` | `1` | `0` = original 2D view only (F9 switches during a match) |
+| `[HD2D]` | `hd2d_fps` | `60` | `60`, `120`, `144` or `0` (VSync) |
+| `[HD2D]` | `hd2d_all_names` | `1` | `0` = only the player on the ball has a name |
+| `[CompAudit]` | `enabled` | `1` | `0` switches Module 21 off |
 
 ## Beta 0.1.27 (Core) — first public beta
 
