@@ -1,8 +1,8 @@
-# Graphics pack — FM 2006 (2024/25) Beta 0.1.27
+# Graphics pack — FM 2006 (2024/25) Beta 0.1.31
 
-Back to [README.md](README.md)
+Back to [README.md](README.md) · Русский: [GRAPHICS_INSTALL_RU.md](GRAPHICS_INSTALL_RU.md)
 
-The core release contains no heavy graphics. The separate graphics pack (**≈17.9 GB**) adds:
+The core release contains no heavy graphics (only German D1–D6 league logos and the lightweight `assets/player_appearance.bin` 3D appearance cache). The separate graphics pack (**≈17.9 GB**) adds:
 
 - national flags (incl. the new and restored nations),
 - player and staff faces,
@@ -12,17 +12,18 @@ The core release contains no heavy graphics. The separate graphics pack (**≈17
 
 ## Download
 
-- **FEX.NET:** <https://fex.net/uk/s/dde1cs5> — a public folder `graphics` with the pack split into **zip parts** (`FM2006_2024_Graphics_Beta0.1.27_part01.zip` … `part06.zip`, up to ~3.5 GB each). Download **all** parts. Sizes and SHA-256 checksums are in `PARTS_SHA256.txt` in the same folder.
+- **FEX.NET (multi-part zip):** [FEX.NET folder](https://fex.net/uk/s/dde1cs5)
+- **Torrent (magnet link):** available in [GitHub Release v0.1.27-beta](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.27-beta) (compatible with Beta 0.1.31 because all database UIDs have **0 UID drift**).
 
 > ## ⚠️ Tested with this pack only
 > The mod was tested **exclusively with this graphics pack**. Other graphics packs (face packs, logo packs, kit packs for FM 2006 or for newer FM versions) have **not** been tested: you may get UID mismatches, missing badges/flags, or need to edit `config.xml` files by hand.
 
 ## Installation
 
-1. Install the core release first (see [INSTALL_EN.md](INSTALL_EN.md)) and close the game.
-2. Make sure you have ≈18 GB free on the drive with the game, plus room for the part you are unpacking (you can delete each zip after unpacking it).
-3. Unpack **every** part into the game's `data` folder (e.g. `…\Football Manager 2006\data`). The paths inside the zips start with `graphics\`, so the files land exactly in `data\graphics\flags\` and `data\graphics\pictures\`. Order does not matter. Allow existing files to be replaced.
-4. Do **not** overwrite `data\graphics\flags\config.xml` with an older file — the core release's version is synced with the 2024/25 nation IDs.
+1. Install the Beta 0.1.31 core release first (see [INSTALL_EN.md](INSTALL_EN.md)) and close the game.
+2. Make sure you have ≈18 GB free on the drive with the game (≈36 GB if you unpack from an archive on the same drive).
+3. Extract/download the `graphics` folder into your game's **`data`** folder (e.g. `…\Football Manager 2006\data`), so files land cleanly inside `data\graphics\flags\` and `data\graphics\pictures\`.
+4. Do **not** overwrite `data\graphics\flags\config.xml` or the German D1–D6 competition logos from Beta 0.1.31 with older files if asked.
 
 ## Reset the skin cache
 

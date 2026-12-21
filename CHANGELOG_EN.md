@@ -1,12 +1,12 @@
 # Changelog — FM 2006 (2024/25)
 
-Back to [README.md](README.md)
+Back to [README.md](README.md) · Русский: [CHANGELOG_RU.md](CHANGELOG_RU.md)
 
 Target: Football Manager 2006 `6.0.2f72973`. Addresses are virtual addresses in that build (`ImageBase 0x00400000`).
 
-## Beta 0.1.31 (DLL v49 + 64-bit 3D Match Viewer v49) — current
+## Beta 0.1.31 (DLL v50 + 64-bit 3D Match Viewer v49) — current
 
-Summary of all builds since Beta 0.1.27. **Upgrading from Beta 0.1.27 requires starting a new game** (the database changed substantially). Upgrading from earlier Beta 0.1.31 builds (v44–v48) to v49 is save-compatible.
+Summary of all builds since Beta 0.1.27. **Upgrading from Beta 0.1.27 requires starting a new game** (the database changed substantially). Upgrading from earlier Beta 0.1.31 builds (v44–v49) to v50 is 100% save-compatible.
 
 ### Standalone 64-bit DirectX 11 PBR 3D Match Viewer (v47–v49, Module 22 `[Match3D]`)
 - **Full process isolation (`fm2006_3d_viewer.exe`):** all 3D rendering, shaders, animations and post-processing run in a separate 64-bit process synced pixel-for-pixel over FM 2006's match pitch via lock-free 32↔64-bit shared memory (`Local\FM2006_Match3D_Telemetry_v1`). Strictly lazy when toggled off (`F10` OFF = zero memory reads, zero overhead).
@@ -76,9 +76,15 @@ Summary of all builds since Beta 0.1.27. **Upgrading from Beta 0.1.27 requires s
 - **v49 upgrade:** full native 1:1 cached turf resolution (up to `2560×1600`) with 2-octave micro-grain grass blades, goalmouth & centre-spot wear, darkened stadium apron, technical dugouts, athletic shoulder silhouettes, directional facing markers and crisp halo outlines behind shirt numbers.
 - **`F9`** during a match switches between HD 2D++ and the original 2D view.
 
-### Speed (v32–v43, section `[Speedup]`)
+### Speed (v32–v50, section `[Speedup]`)
+- **DLL v50 Large-DB Second-Pass Speedup Suite (from live Large-DB `perf_profile.log` hotspots):**
+  - **Fixed `mmap_fast_open` (`vopen`) 2-byte `wchar_t` alignment bug + O(1) pointer-tuple cache (`FILE_STREAM::open @ 0x00C5FFA0`):** FM 2006's internal string pool allocates `wchar_t*` buffers at 2-byte alignment, which previously caused 4-byte pointer validation to reject `pl_hist*.dat` opens (`vopen=0` across `94,188+` weekly opens). Fixed with 2-byte `perf_is_plausible_wptr` + an O(1) `(dir, name, ext, name_sd, ext_node)` CoW-guarded cache — **`187.28 ms → 0.75 ms` (`249.4×` faster** on 2,000 real `pl_hist_dt.dat` opens, eliminating `CreateFileW` / `_alloc_osfhnd` / `CloseHandle` / 4 KB buffer churn).
+  - **Devirtualized `PERSON::get_club_contract` / `get_club` / `get_club_team` / `get_contract_for_team` / `get_league_contract` (`0x00A537E0/9A0/9D0/920/A10`, `[Speedup] fast_person_club=1`):** replaces 3–4 indirect virtual calls per contract across all 5 verified `CONTRACT` classes and `CLUB`/`NATION` with 1-cycle vtable compares (with exact virtual fallback for unknown subclasses) and directly indexes `club->teams.data[0]` (eliminating `TINY_ARRAY::get_at @ 0x0049A540`) — **`11.12 ms → 5.45 ms` (`2.04×` faster** on 500k calls).
+  - **Full-coverage `PLAYER::get_attribute` (`0x00A3CB50`) for weighted attributes `0x19..0x30`, `0x4D`, `0x4E` (`[Speedup] fast_player_attr_weighted=1`):** precomputed bit-exact 192-byte LUTs matching `0x00A3D720` (`(2*raw + weight) * 0.1 + 0.5`) for both `ACTUAL_PLAYER` and `ACTUAL_PLAYER_AND_NON_PLAYER` without virtual-base calls or x87 `fnstsw`/`_ftol2` — **`1.72 ms → 0.63 ms` (`2.73×` vs SSE2 double / `>10×` vs x87)** across `1.42B+` New-Game calls.
+  - **Frameless `TEAM::get_nation (0x00A18CE0)` hot path** (cold fallback/logging split into `noinline` helper) + non-volatile single-threaded telemetry counters across `3.5B+` hot calls.
+  - Verified with **`23/23` x86 unit tests PASS**, **`13/13` x64 viewer tests PASS**, **`25/25` DB integrity checks PASS (0 UID drift)**.
 - `mimalloc` memory allocator by default, plus a direct fast path for `new`/`free`.
-- Faster database look-ups by ID, lock-free RTTI cast cache, faster file reading at start-up (persistent memory-mapped database files & zero-syscall `mmap_fast_open`), faster player attributes (`PLAYER::get_attribute` 256-entry LUT), contract look-ups and string interning.
+- Faster database look-ups by ID, lock-free RTTI cast cache, faster file reading at start-up (persistent memory-mapped database files & zero-syscall `mmap_fast_open`), faster player attributes (`PLAYER::get_attribute` 256-entry + 192-entry LUTs), contract look-ups and string interning.
 - Faster saving: compressed `.fm` saves use `zlib-ng` level 1.
 - Start-up/new-game profiler and a weekly CPU hot-spot profiler (`perf_profile.log`).
 - Every speed-up can be switched off individually in `fm2006_speedup.ini`.
@@ -97,7 +103,7 @@ All new sections can be switched off without rebuilding anything; restart the ga
 | Section | Key | Default | Meaning |
 |---|---|---|---|
 | `[Memory]` | `allocator` | `mimalloc` | `windows` = the game's own memory allocator |
-| `[Speedup]` | any key | `1` | `0` switches that speed-up off |
+| `[Speedup]` | any key | `1` | `0` switches that speed-up off (incl. v50 `fast_player_attr_weighted`, `fast_person_club`, `mmap_fast_open`) |
 | `[HD2D]` | `hd2d_enabled` | `1` | `0` = original 2D view only (`F9` switches during a match) |
 | `[HD2D]` | `hd2d_fps` | `60` | `60`, `120`, `144` or `0` (VSync) |
 | `[HD2D]` | `hd2d_all_names` | `1` | `0` = only the player on the ball has a name |
