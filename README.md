@@ -1,25 +1,45 @@
-# FM 2006 (2024/25) — Beta 0.1.27 (Core)
+# FM 2006 (2024/25) — Beta 0.1.31 (Core + 3D Match Viewer & HD 2D++)
 
-A total-conversion mod that moves **Football Manager 2006** into the **2024/25** season: a rebuilt world database, a patched game executable, a runtime hook library (`fm2006_speedup.dll`) and a modern widescreen skin (`fm2006_modern_wide`).
+A total-conversion mod that brings **Football Manager 2006** into the **2024/25** season: a rebuilt modern world database, a patched executable, a runtime hook & engine-speedup library (`fm2006_speedup.dll` v49), a standalone **64-bit DirectX 11 PBR 3D Match Viewer** (`fm2006_3d_viewer.exe` v49), a hardware-accelerated **HD 2D++** match renderer, and a modern widescreen skin (`fm2006_modern_wide`).
 
-New in this build: **Germany down to the Regionalliga** (3. Liga + 5 Regionalliga groups, reserve-team rules, DFB-Pokal) and **Serbia with its own three-level system** (SuperLiga, Prva liga, Srpska liga), plus many crash and hang fixes — see [CHANGELOG_EN.md](CHANGELOG_EN.md).
+**New in Beta 0.1.31 (v49):**
+- **Standalone 64-bit DirectX 11 PBR 3D Match Viewer (`F10` / `Ctrl+F9`):** toggle live 3D match rendering on or off during any match with full process isolation (zero CPU/RAM overhead on FM 2006 when disabled). Features 32-bone GPU-skinned footballers, real height & BMI anthropometry, a 285,117-player facepack appearance cache + multicultural regen generator, 4 stadium architectures with organic trees and pitched-roof cottages, `2048×2048` GPU-mipmapped PBR turf, Verlet 3D goal nets, dynamic weather/twilight/floodlights, and 4 broadcast cameras.
+- **HD 2D++ Match Renderer (`F9`):** hardware-accelerated Direct2D / DirectWrite 2D pitch at 60/120/144 FPS with full 1:1 native-resolution turf, dugouts, ball height/shadow/trail, real fixture weather, and optional surnames for all 22 players.
+- **Germany Playable Down to Tier 6:** full pyramid from Bundesliga down to **Oberliga (D5, 14 groups)** and **Verbandsliga/Landesliga (D6, 35 groups)** with filled squads, native two-legged relegation play-offs, fixed reserve (`II`) team promotion rules, and D1–D6 competition logos included.
+- **Modern World Database & Stability:** 2024/25 UEFA coefficients and European entrants, Russia autumn–spring calendar, 2024 EU/Brexit rules, calibrated economy, major engine speedups (`mimalloc`, `zlib-ng` fast saves, memory-mapped DB), youth/Olympic competition integrity (`[CompAudit]`), and critical crash fixes (`v34–v46`) — see [CHANGELOG_EN.md](CHANGELOG_EN.md).
 
 **Target game version:** Football Manager 2006 **`6.0.2f72973`** (32-bit Windows build, `fm.exe` = 15,904,768 bytes,
 SHA-256 `3c20470ae0c730d03eb548bc9a80b56e06ab653bbca89c95f1bd38481fae5b90`). Other builds are not supported.
 
-> ## ⚠️ Beta status — please read
-> This is an **early Beta 0.1.27** release. Expect bugs, balance errors, database and regen inaccuracies, and occasional crashes — especially in **long saves** and **international/continental tournaments**.
-> **Keep backup copies of your save games** (the `games` folder) and save under a new name every few in-game months.
-> Crash reports help a lot — see *How to report a bug* in [INSTALL_EN.md](INSTALL_EN.md#how-to-report-a-bug).
+> ## ⚠️ Beta 0.1.31 status — please read
+> This is an **active Beta 0.1.31** release. Expect occasional bugs, database/regen edge cases, or crashes in long saves and continental tournaments.
+> - **Upgrading from Beta 0.1.27 requires starting a New Game** (the database changed substantially).
+> - **Upgrading from Beta 0.1.31 (v44–v48)** with the lightweight v49 Update zip is **save-compatible**.
+> - **Keep backup copies of your save games** (the `games` folder) and save under a new name every few in-game months.
+> - Crash reports help a lot — see *How to report a bug* in [INSTALL_EN.md](INSTALL_EN.md#how-to-report-a-bug).
 
 ## Download
 
-| | |
-|---|---|
-| **Core** (database, exe, DLL, skin, ~540 MB unpacked) | `FM2006_2024_Beta0.1.27_Core.zip` in the [v0.1.27-beta release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.27-beta) |
-| **Graphics pack** (~17.9 GB, zip parts) | [FEX.NET folder](https://fex.net/uk/s/dde1cs5); see [GRAPHICS_INSTALL_EN.md](GRAPHICS_INSTALL_EN.md) |
+| Package | Contents | Download |
+|---|---|---|
+| **Core (Full Beta 0.1.31)** | Complete database, patched exe, DLL v49, 64-bit 3D Viewer v49, facepack appearance cache (`285k` players), skin & German D1–D6 logos (`139.55 MB` zip / ~540 MB unpacked) | `FM2006_2024_Beta0.1.31_Core.zip` in the [v0.1.31-beta release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.31-beta) |
+| **Quick Update (v49)** | Drop-in engine + 3D Viewer v49 + HD 2D++ v49 + appearance cache + `.lnc` names for users **already on Beta 0.1.31** (`1.82 MB` zip) | `FM2006_2024_Beta0.1.31_v49_3D_HD2D_Update.zip` in the [v0.1.31-beta release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.31-beta) |
+| **Graphics Pack (optional)** | Faces, club/competition logos, kits, stadiums, city & trophy pictures (~17.9 GB, multi-part zip) | [FEX.NET folder](https://fex.net/uk/s/dde1cs5); see [GRAPHICS_INSTALL_EN.md](GRAPHICS_INSTALL_EN.md) |
 
-Installation: [INSTALL_EN.md](INSTALL_EN.md). Check your download against [MANIFEST_SHA256.txt](MANIFEST_SHA256.txt).
+Installation guide: [INSTALL_EN.md](INSTALL_EN.md). File checksums are included in `MANIFEST_SHA256.txt` inside the release archive.
+
+## Match Controls & Hotkeys
+
+All modern match renderers can be toggled instantly during any live match without restarting FM 2006:
+
+| Key | Action |
+|---|---|
+| **`F9`** | Toggle **HD 2D++** (Direct2D 60–144 FPS) ↔ native FM 2006 2D pitch |
+| **`F10`** or **`Ctrl+F9`** | Toggle **64-bit 3D Match Viewer** (DirectX 11 PBR) ↔ 2D pitch |
+| **`C`** or **`F11`** | Cycle 3D camera angles (*TV Broadcast*, *Tactical High*, *Behind Goal*, *Pitchside Dynamic*) |
+| **`F12`** | Cycle 3D lighting mode (*Auto Real Time*, *Daylight*, *Golden Dusk*, *Night Floodlights*) |
+
+Every module (`[Match3D]`, `[HD2D]`, `[Speedup]`, `[CompAudit]`, `[DynamicLeagueRep]`, `[BalanceHooks]`) can also be configured or individually disabled in `fm2006_speedup.ini`.
 
 ## Screenshots
 
@@ -71,37 +91,41 @@ Taken with the graphics pack installed, 1920×1080, skin `fm2006_modern_wide`.
 
 | Part | Files |
 |---|---|
-| Patched executable | `fm2006_2024.exe` (start the game with this file) |
-| Hook library + settings | `fm2006_speedup.dll`, `fm2006_speedup.ini` |
-| 2024/25 database | `data/db/*.dat`, `data/db/lnc/all/*.lnc` |
+| Patched executable | `fm2006_2024.exe` (launch the game with this file) |
+| Runtime hook, speedup & HD 2D++ library | `fm2006_speedup.dll` (v49), `fm2006_speedup.ini` |
+| Standalone 64-bit 3D Match Viewer | `fm2006_3d_viewer.exe` (v49, DirectX 11 PBR) |
+| Offline player appearance cache | `assets/player_appearance.bin` (285,117 facepack skin/hair profiles, 2.18 MB) |
+| 2024/25 database (Beta 0.1.31) | `data/db/*.dat`, `data/db/lnc/all/*.lnc` (incl. `fm2024_modern_names.lnc`, `fm2024_v16_balkan_gibraltar_names.lnc`, `fm2024_v42_comp_real_names.lnc`) |
 | Match-text data | `data/match events/events.cfg`, `data/match events/matchevents-ENGLISH.dat` |
-| Flag mapping (synced to the new nation IDs) | `data/graphics/flags/config.xml` |
+| Flag & German D1–D6 logo mappings | `data/graphics/flags/config.xml`, `data/graphics/pictures/logos/Europe/Germany/Competitions/…` |
 | Match-pitch visuals | `data/graphics/pitch/…` (balls, grass textures, 2D kit icons) |
-| Skin | `data/skins/fm2006_modern_wide/…` (XML panels, fonts, UI graphics) |
-| Integrity list | `MANIFEST_SHA256.txt` (path, size in bytes, SHA-256 of every file) |
+| Widescreen skin | `data/skins/fm2006_modern_wide/…` (XML panels, fonts, UI graphics) |
+| Integrity manifest | `MANIFEST_SHA256.txt` (path, byte size, SHA-256 of every file) |
 
-The heavy graphics (≈17.9 GB: flags, faces, logos, kits, stadiums, city and trophy pictures) are **not** included; they come as a separate pack — see [GRAPHICS_INSTALL_EN.md](GRAPHICS_INSTALL_EN.md).
+The heavy graphics pack (≈17.9 GB: faces, club logos, kits, stadiums, city and trophy pictures) is **not** included in the Core zip and is available separately — see [GRAPHICS_INSTALL_EN.md](GRAPHICS_INSTALL_EN.md).
 
 ## Documentation
 
-- [INSTALL_EN.md](INSTALL_EN.md) — installation, first run, disabling DynamicLeagueRep, uninstalling, bug reports
+- [INSTALL_EN.md](INSTALL_EN.md) — installation, first run, disabling modules, uninstalling, bug reports
 - [GRAPHICS_INSTALL_EN.md](GRAPHICS_INSTALL_EN.md) — installing the separate graphics pack
-- [CHANGELOG_EN.md](CHANGELOG_EN.md) — full list of changes, incl. the `[DynamicLeagueRep]` settings reference
+- [CHANGELOG_EN.md](CHANGELOG_EN.md) — full version history and `fm2006_speedup.ini` reference
 - [LICENSE.md](LICENSE.md) — licence and rights
 
 ## Requirements
 
-- A clean install of Football Manager 2006 `6.0.2f72973`.
-- Windows 10 or 11 (32/64-bit). On Windows 7/8.1 the Universal C Runtime must be present (it ships with the Microsoft Visual C++ 2015–2022 Redistributable, x86) because `fm2006_speedup.dll` uses it.
+- A clean install of Football Manager 2006 **`6.0.2f72973`**.
+- **Windows 10 or 11 (64-bit recommended).**
+  - The core game (`fm2006_2024.exe` + `fm2006_speedup.dll` + HD 2D++) runs on both 32-bit and 64-bit Windows (Universal C Runtime / VC++ 2015–2022 Redistributable x86 required on Windows 7/8.1).
+  - The optional **3D Match Viewer** (`fm2006_3d_viewer.exe`) requires **64-bit Windows** and a **DirectX 11**-capable GPU.
 - About 600 MB of free disk space for the core files (plus ≈17.9 GB if you install the graphics pack).
-- The patched executable is Large-Address-Aware (can use up to 4 GB of RAM on 64-bit Windows).
+- The patched executable is Large-Address-Aware (up to 4 GB RAM on 64-bit Windows).
 
-## Known limitations of Beta 0.1.27
+## Known limitations of Beta 0.1.31
 
-- **Graphics are a separate pack.** Without it, faces, club logos, kits, stadium/city/trophy pictures and most flags for the new nations are blank; the skin's picture panels stay empty.
-- **Skin rough edges.** `fm2006_modern_wide` is tuned for 16:9 (1080p/1440p). Some less-visited screens may still show clipped text, overlapping elements or misaligned icons.
-- **Dynamic league reputation and regens are still being calibrated** using feedback from long saves; reputation of small nations may rise or fall faster or slower than expected.
-- **Long saves / continental cups** are the most likely place for crashes. The DLL catches many faults and writes `crash_minidump.dmp` / `crash_newgame.log` so they can be fixed.
-- **Germany below the Regionalliga** (Oberliga and lower) is not playable yet; the Regionalliga promotion play-off is replaced by a fixed rotation.
-- Database contents (players, staff, contracts, PA/CA) are an approximation of 2024/25 and will contain mistakes.
-- Only the `6.0.2f72973` executable is supported; `fm.exe` (vanilla) must not be used with this database.
+- **Heavy graphics are a separate pack.** Without it, faces, club logos (outside the bundled German D1–D6 league logos), kits, stadium/city/trophy pictures and most flags for new nations remain blank; the 3D Viewer still generates realistic skin/hair appearances automatically using the bundled `assets/player_appearance.bin` cache.
+- **3D Match Viewer is an active feature in development.** It runs as an isolated click-through overlay synced to FM 2006's live pitch; pressing `F10` (or `Ctrl+F9`) returns to 2D at any moment with zero impact on match simulation.
+- **Skin rough edges.** `fm2006_modern_wide` is tuned for 16:9 (1080p/1440p). Some rarely visited screens may still show clipped labels or slight alignment quirks.
+- **Dynamic league reputation and regens continue to be tuned** based on multi-season test saves.
+- **Long saves / continental cups** remain the highest-risk areas for rare engine bugs. The DLL automatically writes `crash_minidump.dmp` / `crash_newgame.log` on any fault so issues can be diagnosed and fixed quickly.
+- Database contents (players, staff, contracts, PA/CA) are a 2024/25 conversion and may contain occasional inaccuracies.
+- Only the **`6.0.2f72973`** executable is supported; vanilla `fm.exe` must not be used with this database.
