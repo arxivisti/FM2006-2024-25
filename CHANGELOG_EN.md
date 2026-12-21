@@ -4,9 +4,26 @@ Back to [README.md](README.md)
 
 Target: Football Manager 2006 `6.0.2f72973`. Addresses are virtual addresses in that build (`ImageBase 0x00400000`).
 
-## Beta 0.1.31 (DLL v44) — current
+## Beta 0.1.31 (DLL v49 + 64-bit 3D Match Viewer v49) — current
 
-Summary of all builds since Beta 0.1.27. Saves from 0.1.27 are not supported: the database changed a lot, start a new game.
+Summary of all builds since Beta 0.1.27. **Upgrading from Beta 0.1.27 requires starting a new game** (the database changed substantially). Upgrading from earlier Beta 0.1.31 builds (v44–v48) to v49 is save-compatible.
+
+### Standalone 64-bit DirectX 11 PBR 3D Match Viewer (v47–v49, Module 22 `[Match3D]`)
+- **Full process isolation (`fm2006_3d_viewer.exe`):** all 3D rendering, shaders, animations and post-processing run in a separate 64-bit process synced pixel-for-pixel over FM 2006's match pitch via lock-free 32↔64-bit shared memory (`Local\FM2006_Match3D_Telemetry_v1`). Strictly lazy when toggled off (`F10` OFF = zero memory reads, zero overhead).
+- **Live match hotkeys:** **`F10`** or **`Ctrl+F9`** toggles 3D ↔ 2D instantly (intercepts `WM_SYSKEYDOWN` so Windows never steals focus and FM 2006 stays on the match screen); **`C` / `F11`** cycles 4 cameras (*TV Broadcast*, *Tactical High*, *Behind Goal*, *Pitchside Dynamic*); **`F12`** cycles lighting (*Auto Real Time*, *Daylight*, *Golden Dusk*, *Night Floodlights*).
+- **Real player anthropometry & appearance (v48):**
+  - Reads binary-verified `MATCH_PLAYER → PERSON → ACTUAL_PLAYER` height (`160–205 cm`), weight (BMI girth scaling), real database UID and primary/second nationality (full 32-bit UIDs supporting Montenegro `68002127`, Kosovo `68002128`, Gibraltar `68002129`).
+  - Ships with an offline facepack-scanned binary cache (`assets/player_appearance.bin`, **285,117 players**, loads in ~1.3 ms at startup with zero runtime image I/O) plus a deterministic multicultural demographic generator for regens.
+- **32-bone GPU-skinned players & expressive biomechanics (v48–v49):**
+  - 6 3D hairstyles (bald/buzz, short, medium, long/ponytail with dynamic movement sway, afro/curls, headband), goalkeeper gloves, winter long sleeves (`≤ 5 °C`) and high-contrast 00–99 varsity shirt/shorts numbers.
+  - 14 animations (`IDLE`, `WALK`, `JOG`, `SPRINT`, `KICK`, `PASS`, `HEADER`, `CONTROL`, `THROW_IN`, `JOCKEY`, `TACKLE`, `GK_DIVE`, `PROTEST`, and 3 goal celebrations), organic turn banking, acceleration lean and live ball head-tracking.
+  - **v49 gliding-legs fix:** smooth EMA velocity hold across duplicate 60 Hz GDI repaints in the DLL + viewer-side displacement fallback, shared gait clock across `WALK ↔ JOG ↔ SPRINT`, distance-driven stride cadence (eliminating foot-sliding) and amplified broadcast-legible leg/arm stride cycles.
+- **Pause & highlight persistence (v49):** separated persistent user 3D preference (`g_match3d_user_pref`) from transient pitch visibility (`g_match3d_pitch_vis`), so pausing, opening tactics or transitioning between highlights suspends the overlay cleanly and auto-resumes 3D seamlessly when play returns.
+- **PBR lighting, `2048×2048` mipmapped turf & organic stadium scenery (v47.1–v49):**
+  - Linearized sRGB-to-Linear Cook-Torrance GGX PBR with 3-cascade shadow maps (`1536²` + 5-tap PCF), soft boot/ball contact AO, 4× MSAA HDR, depth SSAO, bloom, ACES filmic tonemapping and FXAA.
+  - **v49 evening & wet-turf overhaul:** realistic golden-to-indigo **19:30 twilight**, uniform stadium floodlight rig (4 soft-falloff corner towers + 2 overhead stadium light banks + subtle player rim-light + backlit club adboards), `2048×2048` PBR pitch textures with hardware **GPU mipmaps**, dry `+32 °C` `0x0040` false-waterlogged fix, wet turf minimum roughness raised (`0.06 → 0.28`) and GGX specular clamp eliminating white glare blobs.
+  - **4 stadium architectures** (*Classic British*, *Continental Olympic* with running track, *Modern Bowl Arena*, *Provincial Ground*) with real-attendance hardware-instanced animated crowds, live Verlet spring-mass 3D goal nets, wind-driven corner flags, safe club-branded adboards (`MATCHDAY`, `FAIR PLAY`, `RESPECT`, `FOOTBALL 2006`), and **organic surroundings** (multi-lobe broadleaf trees, 3-tier conifers and pitched-gable European cottages with glowing evening windows — zero cube trees/houses).
+  - **1080p performance:** zero per-frame heap allocations in `render_frame()`, exterior scenery split out of CSM shadows, verified at **`2.79 ms/frame` (`359.1 FPS`)** @ `1920×1080` in Tier-3 night rain (`--demo-smoke`).
 
 ### Database (Beta 0.1.28 / DLL v30)
 - New diagnostic tool `tools/fm2006_diag.py`: 25-table binary integrity check, UID/RID drift, economy, tactics, EU and staff audits. All database work keeps **0 UID drift**.
@@ -32,7 +49,7 @@ Summary of all builds since Beta 0.1.27. Saves from 0.1.27 are not supported: th
 - **Native two-legged relegation play-offs:** Bundesliga 16th vs 2. Bundesliga 3rd and 2. Bundesliga 16th vs 3. Liga 3rd (uses the game's own Allsvenskan play-off code; can be switched off with the environment variable `FM2006_NO_GER_PLAYOFFS`).
 - Missing stage-0 tables and fixtures in all 14 Oberliga and 35 Verbandsliga/Landesliga groups fixed (v38).
 - **Reserve (II) teams:** FM 2006 assumed a three-level pyramid and wrongly blocked promotion of II teams three or more levels below their first team; fixed while keeping the real DFB rules (no II team in the 2. Bundesliga, no promotion into the first team's level). Promoted/relegated II teams now go to their own region's group instead of all landing in the RL Südwest (v43).
-- Competition logos for all German leagues D1–D6 (66/66, normal and small), included in the Core and Update zips.
+- Competition logos for all German leagues D1–D6 (66/66, normal and small), included in the Core zip.
 
 ### Economy (0.1.29 / v31)
 - 22 broken amateur club balances (£298M–£497M) fixed.
@@ -41,28 +58,30 @@ Summary of all builds since Beta 0.1.27. Saves from 0.1.27 are not supported: th
 ### National teams (0.1.31 / v33)
 - All 220 active nations (210 FIFA + 10 non-FIFA) calibrated to their 2024/25 strength; no ghost free agents in the 99 smallest nations.
 
-### Crash fixes
+### Crash & stability fixes (v34–v46)
 - **New-game crash at `0x00A53816`** (use-after-free when the game prunes unused clubs): cleaned in `DATABASE::prune_unused_clubs` (`0x009FC9E8`) before the clubs are freed (v34).
 - **Crash at `0x01113588`** when managers are appointed: dangling pointers in the manager-appointed news items cleared (v35).
-- **Crash at `0x00637E8E` during the pre-season of a new game** (`MATCH_TEAM::setup`): 21 clubs that were dissolved after 2005 (e.g. Dublin City F.C.) were still kept alive by the stock minimum-division rules of Ireland, Wales, China and Spain and then played a match without a nation. These clubs are now removed with the other unused clubs, and a match team without a nation takes the competition's nation instead of crashing (v44; emergency switch: environment variable `FM2006_NO_EXTINCT_MATCH_GUARD=1`).
+- **Pre-season extinct-club crashes at `0x00637E8E` (`MATCH_TEAM::setup`) and `0x00635553` (`MATCH_PLAYER::setup_person`) (v44–v45):** 21 clubs dissolved after 2005 (e.g. Dublin City F.C., Kildare County, Merthyr Tydfil) were kept alive by stock minimum-division and cup rules (Ireland League Cup, Welsh Cup, Santa Catarina state championship) and entered matches with a `NULL` nation. Fixed across 7 points: dissolved clubs are filtered before retention/cup draws so live 2024 clubs fill the slots, and all 3 unchecked `TEAM::get_nation()` call sites in the Match Engine (`0x00637E89`, `0x0063538A`, `0x00635546`) safely fall back to the competition's nation (kill-switch: `FM2006_NO_EXTINCT_MATCH_GUARD=1`).
+- **Crash at `RtlEnterCriticalSection(0x20)` via `FILE_STREAM::raw_fwrite @ 0x00C5F180` (v46):** hardened temporary `DATA_FILE` (`.cmt`) handling across 4 layers — automatic missing parent-directory creation, read-only clearing and transient Defender/NTFS sharing-lock retries in `_wfopen`; recovery of 0-byte/corrupt `.cmt` files and cleanup of leaked unopened `FILE_STREAM*` slots across all 16 `DATA_FILE<T>` call sites; and `NULL`/virtual-sentinel guards in `raw_fwrite`/`raw_fread` (kill-switch: `[Speedup] filestream_guard=0` or `FM2006_NO_FILESTREAM_GUARD=1`).
 
 ### Youth and Olympic competitions, names (v42, Module 21 `[CompAudit]`)
 - Senior national teams no longer leak into the Euro U-19 and the Olympic Games, and host nations are no longer duplicated; youth teams are created in advance for UEFA and CONMEBOL.
 - Outdated "Holders" lines are hidden for competitions that no longer exist (e.g. DFB-Ligapokal 2007, Coupe de la Ligue 2020, Confederations Cup 2017); past winners stay.
 - 49 competition names corrected (`data\db\lnc\all\fm2024_v42_comp_real_names.lnc`); Russian nation names updated (Нидерланды, Эсватини).
 
-### HD 2D++ match view (v39–v41, section `[HD2D]`)
-- New hardware-accelerated 2D match view (Direct2D / DirectWrite) at 60/120/144 FPS with smooth movement, mowed pitch, ball height and shadow, ball trail.
+### HD 2D++ match view (v39–v49, section `[HD2D]`)
+- Hardware-accelerated 2D match view (Direct2D / DirectWrite) at 60/120/144 FPS with smooth movement, mowed pitch, ball height and shadow, and ball trail.
 - Referees, linesmen, physios and benches drawn separately; optional surnames for all 22 players.
-- Weather and temperature taken from the real fixture (no more summer snow), subtle grass tint, small crowd indicator.
-- **F9** during a match switches between HD 2D++ and the original 2D view.
+- Weather and temperature taken from the real fixture (no more summer snow), subtle grass tint, compact stadium occupancy & arena-scale indicator.
+- **v49 upgrade:** full native 1:1 cached turf resolution (up to `2560×1600`) with 2-octave micro-grain grass blades, goalmouth & centre-spot wear, darkened stadium apron, technical dugouts, athletic shoulder silhouettes, directional facing markers and crisp halo outlines behind shirt numbers.
+- **`F9`** during a match switches between HD 2D++ and the original 2D view.
 
 ### Speed (v32–v43, section `[Speedup]`)
-- mimalloc memory allocator by default, plus a fast path for `new`/`free`.
-- Faster database look-ups by ID, RTTI cast cache, faster file reading at start-up (memory-mapped database files), faster player attributes, contract look-ups and string handling.
-- Faster saving: compressed `.fm` saves use zlib-ng level 1.
+- `mimalloc` memory allocator by default, plus a direct fast path for `new`/`free`.
+- Faster database look-ups by ID, lock-free RTTI cast cache, faster file reading at start-up (persistent memory-mapped database files & zero-syscall `mmap_fast_open`), faster player attributes (`PLAYER::get_attribute` 256-entry LUT), contract look-ups and string interning.
+- Faster saving: compressed `.fm` saves use `zlib-ng` level 1.
 - Start-up/new-game profiler and a weekly CPU hot-spot profiler (`perf_profile.log`).
-- Every speed-up can be switched off on its own in `fm2006_speedup.ini`.
+- Every speed-up can be switched off individually in `fm2006_speedup.ini`.
 
 ### Interface
 - Fixed the narrow black window on start-up (broken window size in the registry is repaired automatically).
@@ -79,10 +98,13 @@ All new sections can be switched off without rebuilding anything; restart the ga
 |---|---|---|---|
 | `[Memory]` | `allocator` | `mimalloc` | `windows` = the game's own memory allocator |
 | `[Speedup]` | any key | `1` | `0` switches that speed-up off |
-| `[HD2D]` | `hd2d_enabled` | `1` | `0` = original 2D view only (F9 switches during a match) |
+| `[HD2D]` | `hd2d_enabled` | `1` | `0` = original 2D view only (`F9` switches during a match) |
 | `[HD2D]` | `hd2d_fps` | `60` | `60`, `120`, `144` or `0` (VSync) |
 | `[HD2D]` | `hd2d_all_names` | `1` | `0` = only the player on the ball has a name |
 | `[CompAudit]` | `enabled` | `1` | `0` switches Module 21 off |
+| `[Match3D]` | `enabled` | `1` | `0` disables the 3D Match Viewer telemetry bridge completely (env: `FM2006_NO_3D_VIEWER=1`) |
+| `[Match3D]` | `auto_launch` | `1` | `1` launches `fm2006_3d_viewer.exe` automatically when `F10` / `Ctrl+F9` is pressed |
+| `[Match3D]` | `viewer_exe` | `fm2006_3d_viewer.exe` | Filename of the 64-bit 3D viewer binary located next to `fm2006_speedup.dll` |
 
 ## Beta 0.1.27 (Core) — first public beta
 
