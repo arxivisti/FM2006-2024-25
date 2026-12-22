@@ -1,0 +1,37 @@
+# Runtime logs, crash/hang dumps & temporary state
+*.log
+*.dmp
+*.bak
+*.tmp
+dynamic_league_rep_state.dat
+
+# Save games & local game cache
+*.fm
+data/cache/
+
+# Local backups, staging folders & release archives
+backup_*/
+release_*/
+_gh_repo/
+_gh_stage_*/
+*.zip
+*.7z
+*.rar
+
+# Local build artifacts & compiler caches
+*.o
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+speedup_src/build/
+__pycache__/
+*.py[cod]
+
+# Local/private configs & editor files
+*_local.*
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

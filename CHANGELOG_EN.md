@@ -4,7 +4,59 @@ Back to [README.md](README.md) · Русский: [CHANGELOG_RU.md](CHANGELOG_RU
 
 Target: Football Manager 2006 `6.0.2f72973`. Addresses are virtual addresses in that build (`ImageBase 0x00400000`).
 
-## Beta 0.1.31 (DLL v50 + 64-bit 3D Match Viewer v49) — current
+## Beta 0.1.33 (DLL v62 — Russia June 2024 & Eurocups, UEFA 323 Clubs, Economy/FinanceSync, Universal ×2.80 Currency Scaling & HD 2D++ 50 Stadiums) — current
+
+Summary of all stable builds since Beta 0.1.31 (DLL v50 → v62). **Upgrading from Beta 0.1.31 requires starting a New Game** to receive all database updates (UEFA 323-club coefficients, recalibrated wages/budgets, Russia `n184` cleanup, 18,441 repaired player positions, Ukraine Druha Liha & FC Druzhba Myrivka).
+
+### Russia Start Date, Eurocups & Season 2+ Rollover (DLL v60–v61)
+- **Fixed Russia New Game start date & missing UCL/UEL/Intertoto (`russia_pyramid.h`, patches `#19–#21`, 21 total):**
+  - Patched `RUS_TR_setup_windows (0x00BAB0F0)` close-season (`Dec 17 → Mar 17` ⇒ **`Jun 20 → Jul 7`**, matching Ukraine's autumn–spring structure) and modern transfer windows (`Jan 25 → Feb 22`, `Jun 25 → Sep 12`).
+  - **Before:** New Game offered legacy `Russia (February 2024)` / `February 2025`, halting 4 months before `Jun 15, 2024` (`EUR_SEEDING::init`) and causing `UEFA=0` (no UCL/UEL/Intertoto/Super Cup) and `RPL/FNL rds=0 fix=0`.
+  - **After:** New Game offers **`Russia (June 2024)`** (starts `Jun 27, 2024 >= Jun 15`), cleanly creating UCL, UEL, Intertoto, Super Cup, RPL (16), and FNL (18) from Season 1; starting in February via another spring–autumn nation also keeps Russia synchronized in `2024/25`.
+- **Season 2+ Rollover & Save Load Parity (v60):** fixed `May 24 Sat → May 31 Sun` season-end conflict in RPL/FNL, disabled legacy June 5 `RUS_CUP` reset (`0x00BAABEB`), replaced empty zone `130493` with active `8055759` (Ural/Volga), added `rus_refresh_flags()` on Save Load (`RGM_load`), and fixed `world_leagues_data.h` (`d2_cnt: 22 → 18`).
+- **Global DB Cleanup (v60):** removed **11,336 → 0** foreign `Regional Divisions` (`n184`) leaked from the cloned template and cleared leaked nicknames on 12,253 clubs; assigned accurate Russian Second Division zones to **139** clubs; restored natural positions (`20`) for **18,441 → 0** players globally with `max(pos15) < 10` (strictly in-place, `0 UID drift`).
+
+### UEFA 5-Year Club Coefficients — Variant A (DLL v61)
+- Cleared all **380** obsolete 2000–2005 `+0x190` club coefficient records in `server_db.dat` (`211` removed, `169` overwritten).
+- Wrote official **2019/20–2023/24** 5-year UEFA club coefficients for **323 European clubs across all 55/55 UEFA nations** directly into `server_db.dat` (`CLUB + 0x190`, preserving FM 2006's `0.33 × nation_a3` floor and `0 UID/RID drift`): Man City `148.000`, Bayern `144.000`, Real Madrid `136.000`, PSG `116.000`, Liverpool `114.000`, Chelsea `101.734`, AS Roma `101.000`, Inter `101.000`, Dortmund `97.000`, RB Leipzig `97.000`, Shakhtar `63.000`, Aston Villa `45.686`, Zenit `30.666`, Dynamo Kyiv `26.500`.
+- Synchronized `uefa_club_coeffs_2024.h` (`323` entries) as a safe `was_null == true` fallback on `0x00A28B90` so New Game, Load Game, and Season 2+ native recalculation (`0x00B63AA0` / `0x00A96270` / `0x00A96390`) work natively without overwriting progress.
+
+### Economy Calibration, `FinanceSync` & Universal `×2.80` Currency Scaling (DLL v61–v62)
+- **Universal Currency Inflation Scaling (`currency_scale_mod.h`, Module 23 `[CurrencyScale]`):**
+  - Scales all **53** UI currencies uniformly — including base **GBP**, **EUR**, **USD**, **RUB**, **PLN**, **JPY** — by **`×2.80`** (`GBP 1.00 → 2.80`, `EUR 1.45 → 4.06`, `USD 1.93 → 5.404`) via VEH-guarded hooks on `CASH::set_currency (0x00C6BA10)` and `CURRENCY_RECORD::sync_to_cash (0x00AAEAB0)` without mutating `g_currencies[53]` (zero double-scaling risk) and keeping `unit_step` clean for `+/-` arrows.
+  - Hook on `CASH::set_from_display_amount (0x00C6C750)` upgrades reverse input (transfer offers, contract wages, budget sliders) to nearest-integer rounding (`llround`) with `INT32_MIN..INT32_MAX` saturation.
+  - Preserves exact `M / M = 1.000` invariance across all 229 internal `CASH::convert_between_currencies (0x00C6CA00)` calls (UEFA CHF prize money, MLS USD cap).
+  - Top valuations on screen: **Haaland `~€42M → ~€118M` (`~£81M` / `~$157M`)**.
+- **Targeted Club Finance Repair & Recalibration (strictly in-place `0 B` delta, `0 UID drift`):**
+  - Fixed **1,868** anomalous clubs (`bal == 1`: `1,490 → 0` incl. Aston Villa, Nottingham Forest, Bournemouth, Burnley, Luton; `bal == 0` waged: `48 → 0`; `ann_wage / bal > 2×`: `326 → 0`; extreme overdrafts `< -£15M`: `2 → 0`).
+  - Recalibrated **53,405** player + **14,760** staff contracts (`0.56×` internal + smooth outlier compression above `£95k/wk` internal) and **12,714** club balances/budgets (`0.50×` balance capped `£120M` int, `0.48×` TB with realistic tier ceilings):
+    - Displayed superstar wages: **`€270k–€320k/wk`** (Haaland `€271k`, Real Madrid `€318k`, Bayern `€288k`), single peaks capped **`< €600k/wk`** (Mbappé `€508k`, Saudi top-3 `€565k`), mid-table top-league medians **`€40k–€80k/wk`** (Villa `€80k`, Palace `€48k`, Brighton `€44k`, Forest `€40k`).
+    - Displayed transfer budgets: giants **`€52M–€170M`** (Man City `€152M`, Liverpool `€127M`, Real Madrid `€120M`, Arsenal `€104M`, PSG `€80M`, Bayern `€70M`, Chelsea `€57M`, Man Utd `€52M`), mid-table **`€10M–€40M`** (Aston Villa `€40M`, Forest `€29M`, Shakhtar `€23.4M`, Schalke `-€3.1M` / `€0` TB).
+- **Division-Aware `[FinanceSync]` (Module 22, `finance_sync_mod.h`):** hooks `CLUB_FINANCE::process_monthly_update (0x00A84C00)` and `calc_wage_budget (0x00A7C3D0)` using live senior division `COMP*`, crediting via native `add_merchandising_income (0x00A7CA20)` with wealth-saturation ceiling (`£75M → £175M` internal = `€305M → €710M` displayed). 4-season worst-case stress simulation (zero UCL/player sales): **`0 / 24` insolvencies**.
+
+### HD 2D++ Broadcast Renderer Overhaul & 50 Regional Stadiums (DLL v59–v60)
+- Broadcast-grade Direct2D overhaul (`hd2d_overlay_mod.h`): soft mowed turf stripes, 5 mow patterns, 4 pitch quality grades, trapezoidal perspective goals with diamond mesh & ball-impact net wave, dark perimeter surround, aligned dugouts/benches/medics, clustered home & away fan blocks, and club banners.
+- Expanded from 20 archetypes to **50 deterministic stadium variations (`0..49`) across 12 geographic/architectural regions** (GPS-driven via `STADIUM → CITY`, including dedicated Galicia/Carpathians, British Isles, DACH/Alpine, Mediterranean, Balkans, Eastern Europe, Nordic, Western Europe, South America, East Asia, MENA/Arid, Americas) and **4** club reputation tiers — **50/50** reachable across all 31,500 DB stadiums, 100% baked into `static_bg_bmp` (**`~1.34 ms/frame`**, `0` steady rebuilds, `0` COM leaks).
+- Updated vanilla 2D broadcast goal net assets (`data/graphics/pitch/nets/`).
+
+### Ukraine Druha Liha, Feedback Fixes & Engine Speedups (DLL v51–v58)
+- **Ukraine Druha Liha (`ukraine_pyramid.h`, v55–v58):** restored active Group A & Group B (`2 × 10` teams, 18 rounds / 90 matches per group) with balanced multi-tier amateur promotion lottery (`190`-club pool) and **FC Druzhba Myrivka (`UID 1900020514`)** founding year (`1961`) + authentic crests.
+- **Community Beta Feedback Fixes (Stage 2):** restored real 15 positions + 54 attributes for 3,408 players and filled 9,113 synthetic D5/D6/UKR D3 profiles; relinked 281 clubs to real stadiums (`0` foreign ALPI Arena); fixed 29,022 PPMs (`0` invalid/mutex); updated 2024 competition winners history (65 rows) and 141 2024/25 division placements across 13 nations.
+- **L3 AI & I/O Speedups (v51–v58):** 15-byte in-place position getters, devirtualized `plays_position`/`can_sign_nation_rules`, O(1) string-pool & symbol-map shadow indexes, SSE2 2D blit kernels, `.cmt` read/write RAM-disk (`550×–15,800×` faster), and flat L3 AI transfer & staff bucket indexes (`3.7×–8.5×` faster, `87–92%` L3 skip rate).
+- **Verification:** **`39/39` x86 unit tests PASS**, **`30/30` DB diagnostics PASS**, **`0 UID drift`**, **`0` `%P` asm modifiers**.
+
+### New Settings Reference (`fm2006_speedup.ini`, Beta 0.1.33)
+
+| Section | Key | Default | Meaning |
+|---|---|---|---|
+| `[CurrencyScale]` | `enabled` | `1` | `0` disables Module 23 universal currency scaling (env: `FM2006_NO_CURRENCY_SCALE=1`) |
+| `[CurrencyScale]` | `multiplier` | `2.80` | Display scale applied uniformly to all 53 currencies (incl. GBP, EUR, USD) |
+| `[CurrencyScale]` | `round_input` | `1` | Nearest-integer rounding + `int32` saturation on reverse input (`0x00C6C750`) |
+| `[FinanceSync]` | `enabled` | `1` | `0` disables Module 22 recurring broadcast/commercial & wage-budget sync (env: `FM2006_NO_FINANCE_SYNC=1`) |
+| `[FinanceSync]` | `wealth_taper_start_m` | `75` | Internal GBP (£M) balance where monthly sync starts tapering (`€305M` displayed) |
+| `[FinanceSync]` | `wealth_ceiling_m` | `175` | Internal GBP (£M) hard saturation ceiling (`€710M` displayed, `£0` credit above) |
+
+## Beta 0.1.31 (DLL v50 + 64-bit 3D Match Viewer v49)
 
 Summary of all builds since Beta 0.1.27. **Upgrading from Beta 0.1.27 requires starting a new game** (the database changed substantially). Upgrading from earlier Beta 0.1.31 builds (v44–v49) to v50 is 100% save-compatible.
 

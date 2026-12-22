@@ -1,35 +1,37 @@
-# FM 2006 (2024/25) — Beta 0.1.31 (Core + 3D Match Viewer & HD 2D++)
+# FM 2006 (2024/25) — Beta 0.1.33 (DLL v62 + HD 2D++ 50 Stadiums & Modern Economy)
 
 > English · Русский: [README_RU.md](README_RU.md)
 
-A total-conversion mod that brings **Football Manager 2006** into the **2024/25** season: a rebuilt modern world database, a patched executable, a runtime hook & engine-speedup library (`fm2006_speedup.dll` **v50**), a standalone **64-bit DirectX 11 PBR 3D Match Viewer** (`fm2006_3d_viewer.exe`), a hardware-accelerated **HD 2D++** match renderer, and a modern widescreen skin (`fm2006_modern_wide`).
+A total-conversion mod that brings **Football Manager 2006** into the **2024/25** season: a rebuilt modern world database, a patched executable (`fm2006_2024.exe`), a runtime hook & engine-speedup library (`fm2006_speedup.dll` **v62**), a standalone **64-bit DirectX 11 PBR 3D Match Viewer** (`fm2006_3d_viewer.exe`), a hardware-accelerated **HD 2D++** match renderer with **50 regional stadium variations**, and a modern widescreen skin (`fm2006_modern_wide`).
 
-**New in Beta 0.1.31 (DLL v50 + 3D Viewer v49):**
-- **Standalone 64-bit DirectX 11 PBR 3D Match Viewer (`F10` / `Ctrl+F9`):** toggle live 3D match rendering on or off during any match with full process isolation (zero CPU/RAM overhead on FM 2006 when disabled). Features 32-bone GPU-skinned footballers, real height & BMI anthropometry, a 285,117-player facepack appearance cache + multicultural regen generator, 4 stadium architectures with organic trees and pitched-roof cottages, `2048×2048` GPU-mipmapped PBR turf, Verlet 3D goal nets, dynamic weather/twilight/floodlights, and 4 broadcast cameras.
-- **HD 2D++ Match Renderer (`F9`):** hardware-accelerated Direct2D / DirectWrite 2D pitch at 60/120/144 FPS with full 1:1 native-resolution turf, dugouts, ball height/shadow/trail, real fixture weather, stadium occupancy indicator, and optional surnames for all 22 players.
-- **DLL v50 Large-DB Engine Speedup Suite:** fixes a subtle 2-byte `wchar_t` alignment bug in persistent mmap fast-open (`pl_hist*.dat`: **249.4×** faster, eliminating `94,000+` weekly `CreateFileW`/`CloseHandle` syscalls), devirtualizes `PERSON::get_club_contract` / `get_club` / `get_club_team` (`2.04×` faster, eliminating `TINY_ARRAY::get_at` on `711M+` calls), extends `PLAYER::get_attribute` LUT coverage to weighted technical/mental attributes `0x19..0x30` (`2.73×` vs SSE2 double / `>10×` vs x87), and optimizes `TEAM::get_nation` into a frameless leaf path.
-- **Germany Playable Down to Tier 6:** full pyramid from Bundesliga down to **Oberliga (D5, 14 groups)** and **Verbandsliga/Landesliga (D6, 35 groups)** with filled squads, native two-legged relegation play-offs, fixed reserve (`II`) team promotion rules, and D1–D6 competition logos included.
-- **Modern World Database & Stability:** 2024/25 UEFA coefficients and European entrants, Russia autumn–spring calendar, 2024 EU/Brexit rules, calibrated economy, `mimalloc` + `zlib-ng` fast saves, youth/Olympic competition integrity (`[CompAudit]`), and critical crash fixes (`v34–v46`) — see [CHANGELOG_EN.md](CHANGELOG_EN.md).
+**New in Beta 0.1.33 (DLL v60 → v62):**
+- **Russia Autumn–Spring Start, Eurocups & Season 2+ Rollover (DLL v60–v61):** patched `RUS_TR_setup_windows (0x00BAB0F0)` (`21` binary patches in `russia_pyramid.h`) so New Game offers **`Russia (June 2024)`** instead of broken legacy February 2024/2025 starts — UCL, UEL, Intertoto, Super Cup, RPL (16), and FNL (18) launch cleanly from Season 1 and roll over smoothly into Season 2+ (including Save Load via `rus_refresh_flags()`). Eliminated **11,336 → 0** leaked foreign `Regional Divisions` (`n184`) and repaired **18,441 → 0** players missing natural positions (`max(pos15) < 10`, strictly in-place, `0 UID drift`).
+- **UEFA 5-Year Club Coefficients — Variant A (DLL v61):** cleared all **380** obsolete 2000–2005 `+0x190` club coefficient blocks and embedded official **2019/20–2023/24** 5-year coefficients for **323 European clubs across all 55/55 UEFA nations** directly into `server_db.dat` (synced with `uefa_club_coeffs_2024.h` safe `was_null` fallback for New Game, Load Game, and Season 2+ native recalculation).
+- **Modern Economy, `FinanceSync` & Universal `×2.80` Currency Scaling (DLL v62):**
+  - **Universal Currency Scaling (`[CurrencyScale]`, Module 23):** scales all **53** UI currencies identically — including base **GBP**, **EUR**, **USD**, **RUB**, **PLN**, **JPY** — by **`×2.80`** (`GBP 1.00 → 2.80`, `EUR 1.45 → 4.06`, `USD 1.93 → 5.404`) with nearest-integer rounded reverse input (`0x00C6C750`) and exact `M / M = 1.000` cross-currency invariance (`0x00C6CA00`). Top player valuations display at modern 2024/25 levels (**Haaland `~€42M → ~€118M` / `~£81M`**) without disturbing the internal AI engine.
+  - **Targeted DB Finance & Wage Calibration:** repaired **1,868** anomalous clubs (`bal == 1`: `1,490 → 0`, `ann_wage / bal > 2×`: `326 → 0`), recalibrated **53,405** player + **14,760** staff contracts and **12,714** club balances/budgets so displayed wages (superstars `€270k–€320k/wk`, peaks `< €600k/wk`, mid-table `€40k–€80k/wk`) and transfer budgets (giants `€52M–€170M`, mid-table `€10M–€40M`) match 2024/25 reality.
+  - **Division-Aware `[FinanceSync]` (Module 22):** monthly broadcast & commercial bridge with wealth-saturation ceiling (`£75M → £175M` internal = `€305M → €710M` displayed), reducing 4-season worst-case insolvencies across 24 benchmark clubs to **`0 / 24`**.
+- **HD 2D++ Broadcast Renderer — 50 Stadium Variations across 12 Regions (DLL v59–v60):** GPS-driven stadium styling across **12** real architectural regions (including Galicia/Carpathians, British Isles, DACH/Alpine, Mediterranean, Balkans, Eastern Europe, etc.) and **4** club reputation tiers, 100% baked into `static_bg_bmp` (**`~1.34 ms/frame`**, `0` steady rebuilds, `0` COM leaks, `F9` live toggle).
+- **Ukraine Druha Liha A/B (`10 + 10`) & FC Druzhba Myrivka (`UID 1900020514`):** balanced multi-tier amateur promotion lottery, restored Druzhba founding year (`1961`) and authentic `normal`/`small` crests.
+- **L3 AI Engine Speedups (DLL v51–v58):** flat L3 AI transfer & staff bucket indexes, `.cmt` in-memory RAM-disk, O(1) string-pool/symbol-map shadow indexes, and SSE2 2D blitting — verified with **`39/39` x86 unit tests PASS** and **`30/30` DB diagnostics PASS (`0 UID drift`)**.
 
 **Target game version:** Football Manager 2006 **`6.0.2f72973`** (32-bit Windows build, `fm.exe` = 15,904,768 bytes,
 SHA-256 `3c20470ae0c730d03eb548bc9a80b56e06ab653bbca89c95f1bd38481fae5b90`). Other builds are not supported.
 
-> ## ⚠️ Beta 0.1.31 status — please read
-> This is an **active Beta 0.1.31** release. Expect occasional bugs, database/regen edge cases, or crashes in long saves and continental tournaments.
-> - **Upgrading from Beta 0.1.27 requires starting a New Game** (the database changed substantially).
-> - **Upgrading from earlier Beta 0.1.31 builds (v44–v49)** with the lightweight **v50 Update zip** is **100% save-compatible**.
-> - **Keep backup copies of your save games** (the `games` folder) and save under a new name every few in-game months.
-> - Crash reports help a lot — see *How to report a bug* in [INSTALL_EN.md](INSTALL_EN.md#how-to-report-a-bug).
+> ## ⚠️ Beta 0.1.33 status — please read
+> - **Upgrading to Beta 0.1.33 requires starting a New Game** to receive all database fixes (323 UEFA club coefficients, recalibrated wages/budgets, Russia `n184` & 18,441 player positions, FC Druzhba Myrivka).
+> - **First-time installers:** install **`FM2006_2024_Beta0.1.31_Core.zip`** (from [v0.1.31-beta](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.31-beta)) first to get `fm2006_2024.exe`, the widescreen skin, `assets/player_appearance.bin`, and German D1–D6 logos, then extract **`FM2006_2024_25_Beta_0.1.33.zip`** over it (allowing overwrites).
+> - **Keep backup copies of your save games** (`games` folder). Crash diagnostics (`crash_minidump.dmp`, `crash_newgame.log`, `season_audit.log`) are written automatically — see [INSTALL_EN.md](INSTALL_EN.md#how-to-report-a-bug).
 
 ## Download
 
 | Package | Contents | Download |
 |---|---|---|
-| **Core (Full Beta 0.1.31)** | Complete database, patched exe, DLL, 64-bit 3D Viewer, facepack appearance cache (`285k` players), skin & German D1–D6 logos (`139.55 MB` zip / ~540 MB unpacked) | `FM2006_2024_Beta0.1.31_Core.zip` in the [v0.1.31-beta release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.31-beta) |
-| **Quick Update (v50)** | Drop-in **DLL v50** (Large-DB engine speedup pass) + 3D Viewer + HD 2D++ + appearance cache + updated `fm2006_speedup.ini` for users **already on Beta 0.1.31** (~`1.9 MB` zip) | `FM2006_2024_Beta0.1.31_v50_Update.zip` in the [v0.1.31-beta release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.31-beta) |
+| **Beta 0.1.33 Update / DB + DLL v62 (Latest)** | Complete Beta 0.1.33 database (`data/db/*.dat` + `lnc/all/*.lnc`), **`fm2006_speedup.dll` v62**, `fm2006_speedup.ini`, 64-bit `fm2006_3d_viewer.exe`, 2D broadcast nets, FC Druzhba Myrivka crests & `MANIFEST_SHA256.txt` (`127.09 MB` zip, SHA-256 `9401B7BA06095100…`) | `FM2006_2024_25_Beta_0.1.33.zip` in the [v0.1.33 release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.33) |
+| **Base Core (First-Time Install Base)** | Patched `fm2006_2024.exe`, widescreen skin `fm2006_modern_wide`, 285k facepack appearance cache (`assets/player_appearance.bin`), match events & German D1–D6 logos (`139.55 MB` zip) — install first, then overlay Beta 0.1.33 | `FM2006_2024_Beta0.1.31_Core.zip` in the [v0.1.31-beta release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.31-beta) |
 | **Graphics Pack (optional)** | Faces, club/competition logos, kits, stadiums, city & trophy pictures (~17.9 GB, multi-part zip) | [FEX.NET folder](https://fex.net/uk/s/dde1cs5); see [GRAPHICS_INSTALL_EN.md](GRAPHICS_INSTALL_EN.md) |
 
-Installation guide: [INSTALL_EN.md](INSTALL_EN.md). File checksums are listed in [MANIFEST_SHA256.txt](MANIFEST_SHA256.txt).
+Installation guide: [INSTALL_EN.md](INSTALL_EN.md). Detailed engineering audit: [DEV_REPORT.md](DEV_REPORT.md). Checksums: [MANIFEST_SHA256.txt](MANIFEST_SHA256.txt).
 
 ## Match Controls & Hotkeys
 
@@ -37,16 +39,33 @@ All modern match renderers can be toggled instantly during any live match withou
 
 | Key | Action |
 |---|---|
-| **`F9`** | Toggle **HD 2D++** (Direct2D 60–144 FPS) ↔ native FM 2006 2D pitch |
+| **`F9`** | Toggle **HD 2D++** (Direct2D 60–144 FPS, 50 regional stadium variations) ↔ native FM 2006 2D pitch |
 | **`F10`** or **`Ctrl+F9`** | Toggle **64-bit 3D Match Viewer** (DirectX 11 PBR) ↔ 2D pitch |
 | **`C`** or **`F11`** | Cycle 3D camera angles (*TV Broadcast*, *Tactical High*, *Behind Goal*, *Pitchside Dynamic*) |
 | **`F12`** | Cycle 3D lighting mode (*Auto Real Time*, *Daylight*, *Golden Dusk*, *Night Floodlights*) |
 
-You can also test the 3D engine standalone at any time by running `fm2006_3d_viewer.exe --demo`. Every module (`[Match3D]`, `[HD2D]`, `[Speedup]`, `[CompAudit]`, `[DynamicLeagueRep]`, `[BalanceHooks]`) can be tuned or individually disabled in `fm2006_speedup.ini`.
+Every runtime module (`[CurrencyScale]`, `[FinanceSync]`, `[Match3D]`, `[HD2D]`, `[Speedup]`, `[CompAudit]`, `[DynamicLeagueRep]`, `[BalanceHooks]`) can be tuned or individually disabled in [fm2006_speedup.ini](fm2006_speedup.ini).
 
 ## Screenshots
 
-### 64-bit DirectX 11 PBR 3D Match Viewer & HD 2D++
+### HD 2D++ Visual Upgrade — 50 Stadium Variations across 12 Regions (DLL v60–v62)
+
+Real offscreen Direct2D GPU captures directly from `fm2006_speedup.dll` (`~1.34 ms/frame`, `0` steady-state rebuilds, `0` COM leaks, `50/50` variants reachable across all `31,500` DB stadiums):
+
+<p align="center">
+<img src="docs/screenshots/hd2d_v60/v60_0_galicia_village.png" alt="Variant #0 — Galicia / Carpathian Village Meadow (1,800 cap, Austro-Galician brick stand, Carpathian spruce treeline)" width="49%">
+<img src="docs/screenshots/hd2d_v60/v60_1_galicia_lviv.png" alt="Variant #28 — Galicia / Lviv Modern Pro Arena (34,915 cap, Arena Lviv chamfered bowl, roof trusses)" width="49%">
+</p>
+<p align="center">
+<img src="docs/screenshots/hd2d_v60/v60_2_british_cathedral.png" alt="Variant #42 — British Cathedral 4-Wall Super-Arena (61,276 cap, tight 2-tier red-brick fortress)" width="49%">
+<img src="docs/screenshots/hd2d_v60/v60_3_mediterranean.png" alt="Variant #21 — Mediterranean Sunlit Limestone Horseshoe (14,800 cap, warm travertine concrete, sunlit diagonal turf, cypress row)" width="49%">
+</p>
+<p align="center">
+<img src="docs/screenshots/hd2d_v60/v60_4_dach_oberliga.png" alt="Variant #6 — DACH Alpine Oberliga Pine Ground (2,300 cap, rural gravel apron, covered twin stands, Alpine pine treeline)" width="49%">
+<img src="docs/screenshots/hd2d_v60/v60_5_balkan_cauldron.png" alt="Variant #37 — Balkan Steep Derby Cauldron (32,710 cap, perimeter moat barrier, sandstone terraces, wall-to-wall ultras banners)" width="49%">
+</p>
+
+### 64-bit DirectX 11 PBR 3D Match Viewer
 
 <p align="center">
 <img src="screenshots/16_match_3d_daylight_modern.png" alt="3D Match Viewer: Daylight Modern Bowl Arena, 2048x2048 PBR turf, 32-bone players" width="49%">
@@ -54,7 +73,7 @@ You can also test the 3D engine standalone at any time by running `fm2006_3d_vie
 </p>
 <p align="center">
 <img src="screenshots/18_match_3d_night_rain_behind_goal.png" alt="3D Match Viewer: Night floodlights, heavy rain, wet turf reflections and Behind-Goal camera" width="49%">
-<img src="screenshots/19_match_hd2d_v49.png" alt="HD 2D++ Direct2D/DirectWrite match pitch with 1:1 mowed turf, player names, ball trail and stadium occupancy" width="49%">
+<img src="screenshots/19_match_hd2d_v49.png" alt="HD 2D++ broadcast pitch overview" width="49%">
 </p>
 
 ### Interface, Database & Competitions
@@ -84,13 +103,11 @@ Taken with the graphics pack installed, 1920×1080, skin `fm2006_modern_wide`.
 <img src="screenshots/15_game_info_version.png" alt="Game info and version" width="49%">
 </p>
 
-**Match day (in-game FM 2006)**
+**Match day & competitions**
 <p align="center">
 <img src="screenshots/09_match_2d_ucl_final.png" alt="2D match engine" width="49%">
 <img src="screenshots/10_match_result_ucl_final.png" alt="Match result" width="49%">
 </p>
-
-**New game, competitions and new nations**
 <p align="center">
 <img src="screenshots/02_new_game_nations.png" alt="New game: nation list, start date June 2024" width="49%">
 <img src="screenshots/11_champions_league_qualifying.png" alt="Champions League qualifying with Montenegro, Kosovo and Gibraltar" width="49%">
@@ -103,43 +120,18 @@ Taken with the graphics pack installed, 1920×1080, skin `fm2006_modern_wide`.
 <img src="screenshots/14_tonga_league.png" alt="Tonga league" width="49%">
 </p>
 
-## What is in this package
+## Repository Structure & Documentation
 
-| Part | Files |
-|---|---|
-| Patched executable | `fm2006_2024.exe` (launch the game with this file) |
-| Runtime hook, engine speedup & HD 2D++ library | `fm2006_speedup.dll` (v50), `fm2006_speedup.ini` |
-| Standalone 64-bit 3D Match Viewer | `fm2006_3d_viewer.exe` (DirectX 11 PBR) |
-| Offline player appearance cache | `assets/player_appearance.bin` (285,117 facepack skin/hair profiles, 2.18 MB) |
-| 2024/25 database (Beta 0.1.31) | `data/db/*.dat`, `data/db/lnc/all/*.lnc` (incl. `fm2024_modern_names.lnc`, `fm2024_v16_balkan_gibraltar_names.lnc`, `fm2024_v42_comp_real_names.lnc`) |
-| Match-text data | `data/match events/events.cfg`, `data/match events/matchevents-ENGLISH.dat` |
-| Flag & German D1–D6 logo mappings | `data/graphics/flags/config.xml`, `data/graphics/pictures/logos/Europe/Germany/Competitions/…` |
-| Match-pitch visuals | `data/graphics/pitch/…` (balls, grass textures, 2D kit icons) |
-| Widescreen skin | `data/skins/fm2006_modern_wide/…` (XML panels, fonts, UI graphics) |
-| Integrity manifest | `MANIFEST_SHA256.txt` (path, byte size, SHA-256 of every file) |
-
-The heavy graphics pack (≈17.9 GB: faces, club logos, kits, stadiums, city and trophy pictures) is **not** included in the Core zip and is available separately — see [GRAPHICS_INSTALL_EN.md](GRAPHICS_INSTALL_EN.md).
-
-## Documentation
-
-- **English:** [INSTALL_EN.md](INSTALL_EN.md) · [GRAPHICS_INSTALL_EN.md](GRAPHICS_INSTALL_EN.md) · [CHANGELOG_EN.md](CHANGELOG_EN.md) · [MANIFEST_SHA256.txt](MANIFEST_SHA256.txt) · [LICENSE.md](LICENSE.md)
-- **Русский:** [README_RU.md](README_RU.md) · [INSTALL_RU.md](INSTALL_RU.md) · [GRAPHICS_INSTALL_RU.md](GRAPHICS_INSTALL_RU.md) · [CHANGELOG_RU.md](CHANGELOG_RU.md)
+- **English:** [INSTALL_EN.md](INSTALL_EN.md) · [CHANGELOG_EN.md](CHANGELOG_EN.md) · [DEV_REPORT.md](DEV_REPORT.md) · [GRAPHICS_INSTALL_EN.md](GRAPHICS_INSTALL_EN.md) · [MANIFEST_SHA256.txt](MANIFEST_SHA256.txt) · [LICENSE.md](LICENSE.md)
+- **Русский:** [README_RU.md](README_RU.md) · [INSTALL_RU.md](INSTALL_RU.md) · [CHANGELOG_RU.md](CHANGELOG_RU.md) · [GRAPHICS_INSTALL_RU.md](GRAPHICS_INSTALL_RU.md)
+- **Key v60–v62 C++ hook modules:** `src/speedup/` (`currency_scale_mod.h`, `finance_sync_mod.h`, `russia_pyramid.h`, `uefa_club_coeffs_2024.h`) + reference config [fm2006_speedup.ini](fm2006_speedup.ini)
+- **HD 2D++ v60 stadium renders:** `docs/screenshots/hd2d_v60/`
 
 ## Requirements
 
 - A clean install of Football Manager 2006 **`6.0.2f72973`**.
 - **Windows 10 or 11 (64-bit recommended).**
-  - The core game (`fm2006_2024.exe` + `fm2006_speedup.dll` + HD 2D++) runs on both 32-bit and 64-bit Windows (Universal C Runtime / VC++ 2015–2022 Redistributable x86 required on Windows 7/8.1).
+  - The core game (`fm2006_2024.exe` + `fm2006_speedup.dll` v62 + HD 2D++) runs on both 32-bit and 64-bit Windows.
   - The optional **3D Match Viewer** (`fm2006_3d_viewer.exe`) requires **64-bit Windows** and a **DirectX 11**-capable GPU.
-- About 600 MB of free disk space for the core files (plus ≈17.9 GB if you install the graphics pack).
+- About 600 MB of free disk space for the core files (plus ≈17.9 GB if you install the optional graphics pack).
 - The patched executable is Large-Address-Aware (up to 4 GB RAM on 64-bit Windows).
-
-## Known limitations of Beta 0.1.31
-
-- **Heavy graphics are a separate pack.** Without it, faces, club logos (outside the bundled German D1–D6 league logos), kits, stadium/city/trophy pictures and most flags for new nations remain blank; the 3D Viewer still generates realistic skin/hair appearances automatically using the bundled `assets/player_appearance.bin` cache.
-- **3D Match Viewer is an active feature in development.** It runs as an isolated click-through overlay synced to FM 2006's live pitch; pressing `F10` (or `Ctrl+F9`) returns to 2D at any moment with zero impact on match simulation.
-- **Skin rough edges.** `fm2006_modern_wide` is tuned for 16:9 (1080p/1440p). Some rarely visited screens may still show clipped labels or slight alignment quirks.
-- **Dynamic league reputation and regens continue to be tuned** based on multi-season test saves.
-- **Long saves / continental cups** remain the highest-risk areas for rare engine bugs. The DLL automatically writes `crash_minidump.dmp` / `crash_newgame.log` on any fault so issues can be diagnosed and fixed quickly.
-- Database contents (players, staff, contracts, PA/CA) are a 2024/25 conversion and may contain occasional inaccuracies.
-- Only the **`6.0.2f72973`** executable is supported; vanilla `fm.exe` must not be used with this database.
