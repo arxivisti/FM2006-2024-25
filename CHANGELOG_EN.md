@@ -4,6 +4,21 @@ Back to [README.md](README.md) · Русский: [CHANGELOG_RU.md](CHANGELOG_RU
 
 Target: Football Manager 2006 `6.0.2f72973`. Addresses are virtual addresses in that build (`ImageBase 0x00400000`).
 
+## v0.2.0-beta.2 (Hotfix — Active Playable League Clubs in UCL/UEL/UECL-36 & VAR/BTeams/DynRep Active-Comp Fix) — pre-release
+
+> **Drop-in Hotfix over `v0.2.0-beta.1`:** extract `FM2006_2024_25_v0.2.0-beta.2_Hotfix.zip` (~700 KB) over your `FM2006sg` folder (replaces `fm2006_speedup.dll` only; `0` `.dat`/`.exe`/`.ini` changes). Recommended to start a **New Game** if your save has already passed the August 2024 European draws.
+
+- **Fixed active playable league clubs vanishing from UCL-36, UEL-36, and UECL-36 (`modern_uefa36_mod.h`):**
+  - **Root cause (binary-verified on FM 2006 `6.0.2f72973`):** inactive leagues (base `COMP`, `sizeof 0x80`, `vtable[+0xF4] = 0x005598D0`) store their 0-based division level at `[comp + 0x74]`. Active playable leagues selected on New Game (`COMP_ACTIVE`, `vtable[+0xF4] = 0x00ACEBD0`) initialize `[comp + 0x74] = 0xFF` in `COMP::init (0x00A8B27A)`, never overwrite `+0x74` in `COMP::copy_from (0x00A8C360)`, and store the real division level (`0 = D1, 1 = D2, ...`) at **`[comp + 0xB8]`** (`0x00ACF531`).
+  - Reading raw `cur_div[0x74]` inside `uefa_extract_live_eligibility()` caused every club from every selected playable nation (e.g. England Premier League, Spain, Italy, Germany, France, Ukraine, etc.) to evaluate as `div_level = 0xFF` and get dropped from `UCL36_ALLOC_MODERN` (`direct=27` instead of `29`), `UEFA36_SELECT`, `UEL36_SLOT115`, and `UECL36_STAGE0`.
+  - **Fix:** added universal OOB-safe `fm_read_comp_div_level_0based()` dispatching on `vtable[+0xF4]` (`0x00ACEBD0 → [+0xB8]`, `0x005598D0 → [+0x74]`, zero OOB reads on `0x80`-byte inactive comps) and `uefa_resolve_team_div_level_live()` checking `[TEAM + 0x54]` (current div) → `[TEAM + 0x58]` (rollover next div) → `[TEAM + 0x5C]` (last div).
+- **Fixed 4 sibling active-league division-level readers across the DLL:**
+  - `var_mod.h`: `var_read_comp_from_mi_inner` now resolves active playable `srv_comp` via `fm_read_comp_div_level_0based` so VAR tier gating reads true `D1/D2` level on active leagues instead of `0xFF`.
+  - `bteams_global_mod.h`: `bteams_read_comp_level_0based` now uses `fm_read_comp_div_level_0based` (100% OOB-safe on inactive cups).
+  - `dynamic_league_rep.h`: `dynrep_find_top_domestic_comp` now detects active stock D1 leagues.
+  - `world_leagues_mod.h`: `stale_club_audit` / `balanced_releg` division buckets now read true active league level.
+- **Verification:** added Regression **Test #56** (`fm2006_test_v78_active_league_euro_clubs`, including `PAGE_NOACCESS` guard-page OOB test + full UCL/UEL/UECL-36 active-England allocation test: `UCL_dir=29`, active ENG `UCL=4 UEL=2 UECL=1`, `0` Reserves/D2 leaks) — **`56/56` x86 unit tests PASS**, `0` non-comment `%P`, `0` `.dat`/`.exe` changes (`0 UID drift`).
+
 ## v0.2.0-beta.1 (Experimental / Pre-release — Modern Formats: UCL/UEL/UECL-36, WC-48, Euro-24, Multi-Host, VAR v2 & Stability Fixes) — pre-release
 
 > **Experimental Pre-release:** Stable `Beta 0.1.33` remains available for classic FM 2006 tournament formats. Starting a **New Game** is required for all new tournament formats. Bundles the stable DX11 3D Match Viewer (`F10`); the experimental Godot 3D Viewer is developed separately and will release later.

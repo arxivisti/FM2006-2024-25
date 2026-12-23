@@ -1,21 +1,21 @@
-# FM 2006 (2024/25) — Modern Conversion Mod (`v0.2.0-beta.1` Modern Formats & `Beta 0.1.33` Stable)
+# FM 2006 (2024/25) — Modern Conversion Mod (`v0.2.0-beta.2` Modern Formats & `Beta 0.1.33` Stable)
 
 > English · Русский: [README_RU.md](README_RU.md) · Install: [INSTALL_EN.md](INSTALL_EN.md) · Changelog: [CHANGELOG_EN.md](CHANGELOG_EN.md)
 
-A total-conversion mod that brings **Football Manager 2006** into the **2024/25** era and beyond: a rebuilt modern world database, a patched Large-Address-Aware executable (`fm2006_2024.exe`), a high-performance C++ runtime hook & speedup library (`fm2006_speedup.dll`), **full modern 2024/25+ tournament formats** (`v0.2.0-beta.1`), **VAR v2** broadcast checks, a hardware-accelerated **HD 2D++** renderer with **30 iconic real stadiums + 50 regional stadium variations**, a standalone **64-bit DirectX 11 PBR 3D Match Viewer** (`fm2006_3d_viewer.exe`), and a modern widescreen skin (`fm2006_modern_wide`).
+A total-conversion mod that brings **Football Manager 2006** into the **2024/25** era and beyond: a rebuilt modern world database, a patched Large-Address-Aware executable (`fm2006_2024.exe`), a high-performance C++ runtime hook & speedup library (`fm2006_speedup.dll`), **full modern 2024/25+ tournament formats** (`v0.2.0-beta.2`), **VAR v2** broadcast checks, a hardware-accelerated **HD 2D++** renderer with **30 iconic real stadiums + 50 regional stadium variations**, a standalone **64-bit DirectX 11 PBR 3D Match Viewer** (`fm2006_3d_viewer.exe`), and a modern widescreen skin (`fm2006_modern_wide`).
 
 ---
 
-## Choose Your Track: `v0.2.0-beta.1` (Experimental) vs `Beta 0.1.33` (Stable)
+## Choose Your Track: `v0.2.0-beta.2` (Experimental) vs `Beta 0.1.33` (Stable)
 
 | Release Track | Status | Format | Best For |
 |---|---|---|---|
-| **[`v0.2.0-beta.1`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.2.0-beta.1)** *(All-in-One Plug-and-Play, `140.33 MB`)* | **Pre-release (Experimental)** | **Modern 2024/25+ Formats:** UCL-36, UEL-36, UECL-36, WC-48, Euro-24, Multi-Host (2–3+), VAR v2, Global B-Teams, 2024/25 FIFA Rankings | Players who want full modern European League Phases, 48-team World Cup, 24-team Euro, and VAR v2 out of the box (holiday-tested to 2030, `55/55` x86 tests PASS) |
+| **[`v0.2.0-beta.2`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.2.0-beta.2)** *(Hotfix over [`v0.2.0-beta.1`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.2.0-beta.1) — `700 KB` patch)* | **Pre-release (Experimental)** | **Modern 2024/25+ Formats:** UCL-36, UEL-36, UECL-36, WC-48, Euro-24, Multi-Host (2–3+), VAR v2, Global B-Teams, 2024/25 FIFA Rankings | Players who want full modern European League Phases, 48-team World Cup, 24-team Euro, and VAR v2 out of the box (holiday-tested to 2030, active-league Eurocups fixed, **`56/56`** x86 tests PASS) |
 | **[`Beta 0.1.33`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.33)** *(Update + Core Base)* | **Stable (`Latest`)** | **Classic FM 2006 Formats:** traditional UCL/UEL group stages, 32-team WC, 16-team Euro | Players who prefer classic 2006 tournament structures with the 2024/25 database, modern economy, HD 2D++ & speedups |
 
 ---
 
-## What's New in `v0.2.0-beta.1` (Experimental / Pre-release)
+## What's New in `v0.2.0-beta.2` (Experimental / Pre-release)
 
 All modern tournament formats run directly on FM 2006 `6.0.2f72973`'s native stage/competition engine — **zero new C++ engine classes and zero `.exe`/`.dat` format breaks**:
 
@@ -31,12 +31,13 @@ All modern tournament formats run directly on FM 2006 `6.0.2f72973`'s native sta
 - **Stability & Verification:**
   - **Holiday-tested up to 2030** across multiple full UCL/UEL/UECL-36, UEFA Euro U-21 (16 teams + QF/SF/Final), Euro-24, and WC-48 cycles (`0` `VEH_GUARDED` faults, steady ~580–615 MB RAM).
   - Fixed **Euro U-21 (`150783`)** qualification/fill & knockout stages, **`.cmt` RAM-disk** calendar-rollover ABA aliasing (`fixtures_2025 → fixtures_2026`), and a **vanilla Sports Interactive 2006 crash** (`CLUB_FINANCE_BASE::calc_wage_budget` at `0x008ABFA2`, NULL-division dereference on July 1 transfers for clubs without a domestic league) via a clean 34-byte RAM guard.
-  - Verified **`55/55` automated x86 tests PASS** & **`30/30` DB integrity diagnostics PASS (`0 UID drift`)**.
+  - **`v0.2.0-beta.2` Hotfix:** fixed active playable league clubs (England, Spain, Italy, Germany, France, Ukraine, etc.) vanishing from UCL-36 / UEL-36 / UECL-36 (`COMP_ACTIVE` stores 0-based level at `[+0xB8]` via `vtable[+0xF4]`, while `[+0x74]` stays `0xFF`) + fixed 4 sibling active-league readers (VAR v2, BTeams, DynamicLeagueRep, league audit).
+  - Verified **`56/56` automated x86 tests PASS** & **`30/30` DB integrity diagnostics PASS (`0 UID drift`)**.
   - **3D Viewer note:** bundles the current **stable 64-bit DX11 3D Match Viewer (`F10`)**. A next-gen experimental Godot 3D Viewer is in separate development and will release later.
 
 ---
 
-## Core Foundation (Included in Both `Beta 0.1.33` & `v0.2.0-beta.1`)
+## Core Foundation (Included in Both `Beta 0.1.33` & `v0.2.0-beta.2`)
 
 - **Modern 2024/25 World Database:** Germany down to **D6 Verbandsliga** (`D1..D4` + `D5` Oberliga ×14 + `D6` Verbandsliga ×35 + native 2-leg playoffs), **Ukraine Druha Liha A/B** (`10 + 10` + amateur promotion lottery + FC Druzhba Myrivka), **Russia June 2024** autumn–spring start + Eurocups + Season 2+ rollover (`21` binary patches), Serbia rebuilt, 205 playable nations, **323** European clubs with official 2019/20–2023/24 UEFA 5-year coefficients across 55/55 nations, bidirectional **Dynamic League Reputation** (`[DynamicLeagueRep]`).
 - **Modern Economy, `FinanceSync` & Universal `×2.80` Currency Scaling (`[CurrencyScale]`):** scales all **53** selectable UI currencies identically (GBP, EUR, USD, RUB, PLN, JPY, etc.) with exact rounded reverse input (`0x00C6C750`) and native internal cross-currency invariance (`Haaland ~€118M / ~£81M`, top wages `€270k–€320k/wk`, `0/24` 4-season insolvencies).
@@ -54,7 +55,8 @@ All modern tournament formats run directly on FM 2006 `6.0.2f72973`'s native sta
 
 | Package | Contents | Download |
 |---|---|---|
-| **`v0.2.0-beta.1` (Experimental — Plug-and-Play All-in-One)** | **Everything in 1 archive:** `fm2006_2024.exe`, **`fm2006_speedup.dll`** (modern formats UCL/UEL/UECL-36, WC-48, Euro-24, Multi-Host, VAR v2, 55/55 PASS), pre-configured `fm2006_speedup.ini`, stable DX11 `fm2006_3d_viewer.exe`, full DB `.dat`/`.lnc`, HD 2D++ assets, `fm2006_modern_wide` skin (`140.33 MB` zip, SHA-256 `D21433FE0CA5D9D4…`) | [`FM2006_2024_25_v0.2.0-beta.1.zip`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.2.0-beta.1) in [v0.2.0-beta.1 pre-release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.2.0-beta.1) |
+| **`v0.2.0-beta.2` Hotfix** *(Required small patch over `v0.2.0-beta.1`)* | **Drop-in DLL hotfix (`715 KB` zip):** updated `fm2006_speedup.dll` fixing clubs from active playable leagues disappearing from UCL/UEL/UECL-36 + VAR/BTeams active-comp fix (`56/56` PASS, SHA-256 `1C0CC07F3B717F55…`) | [`FM2006_2024_25_v0.2.0-beta.2_Hotfix.zip`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.2.0-beta.2) in [v0.2.0-beta.2 pre-release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.2.0-beta.2) |
+| **`v0.2.0-beta.1` (Experimental — Plug-and-Play All-in-One Base)** | **Everything in 1 archive:** `fm2006_2024.exe`, `fm2006_speedup.dll`, pre-configured `fm2006_speedup.ini`, stable DX11 `fm2006_3d_viewer.exe`, full DB `.dat`/`.lnc`, HD 2D++ assets, `fm2006_modern_wide` skin (`140.33 MB` zip) — *then apply `v0.2.0-beta.2` Hotfix above!* | [`FM2006_2024_25_v0.2.0-beta.1.zip`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.2.0-beta.1) in [v0.2.0-beta.1 pre-release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.2.0-beta.1) |
 | **`Beta 0.1.33` (Stable `Latest`, Classic Formats)** | Complete Beta 0.1.33 database (`data/db/*.dat` + `lnc/all/*.lnc`), `fm2006_speedup.dll` v62, `fm2006_speedup.ini`, DX11 `fm2006_3d_viewer.exe`, 2D broadcast nets & Druzhba crests (`127.09 MB` zip) — install over Base Core | [`FM2006_2024_25_Beta_0.1.33.zip`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.33) in [v0.1.33 release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.33) |
 | **Base Core** *(only needed for first-time `Beta 0.1.33` install)* | Patched `fm2006_2024.exe`, `fm2006_modern_wide` skin, `assets/player_appearance.bin`, match events & German D1–D6 logos (`139.55 MB` zip) — *already bundled inside `v0.2.0-beta.1`!* | [`FM2006_2024_Beta0.1.31_Core.zip`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.31-beta) in [v0.1.31-beta release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.31-beta) |
 | **Graphics Pack (optional)** | Faces, club/competition logos, kits, stadiums, city & trophy pictures (~17.9 GB, multi-part zip) | [FEX.NET folder](https://fex.net/uk/s/dde1cs5); see [GRAPHICS_INSTALL_EN.md](GRAPHICS_INSTALL_EN.md) |
