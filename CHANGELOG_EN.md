@@ -4,6 +4,29 @@ Back to [README.md](README.md) · Русский: [CHANGELOG_RU.md](CHANGELOG_RU
 
 Target: Football Manager 2006 `6.0.2f72973`. Addresses are virtual addresses in that build (`ImageBase 0x00400000`).
 
+## v0.2.0-beta.1 (Experimental / Pre-release — Modern Formats: UCL/UEL/UECL-36, WC-48, Euro-24, Multi-Host, VAR v2 & Stability Fixes) — pre-release
+
+> **Experimental Pre-release:** Stable `Beta 0.1.33` remains available for classic FM 2006 tournament formats. Starting a **New Game** is required for all new tournament formats. Bundles the stable DX11 3D Match Viewer (`F10`); the experimental Godot 3D Viewer is developed separately and will release later.
+
+### Modern Tournament Formats (Out of the Box, 0 New C++ Classes, 0 `.exe`/`.dat` Format Breaks)
+- **UEFA Champions League (36 teams, 8-match Swiss League Phase):** 6-pot Eulerian-oriented Swiss schedule (`0` same-nation clashes, `<=2` foreign opponents per nation, exact `4H + 4A`), Top 8 direct to R16, places 9–24 two-legged knockout play-offs → R16.
+- **UEFA Europa League (36 teams, 8-match Swiss League Phase):** full qualifying rounds + 36-team 8-MD League Phase + Top 8 direct / 9–24 play-offs → R16.
+- **UEFA Conference League (`UEFA Conference League`, 36 teams, 6-match Swiss League Phase):** full 3rd-tier European competition on `EUR_INTERTOTO_CUP (1301398)` with original English competition name preserved, qualifying rounds + 36-team 6-MD League Phase (`3H + 3A`) + Top 8 direct / 9–24 play-offs → R16.
+- **Modern 3-Tier European Linkage & Access List:** qualification-only drop-downs (`UCL → UEL → UECL`), **zero** League Phase drop-downs, 55-association UEFA coefficient quotas & seeding, 2 European Performance Spots (EPS), strict Liechtenstein rule (`0 UCL / 0 UEL / 1 UECL`), calibrated `[EuroPrizes]` & TV pool (`UCL > UEL > UECL`), and persistent competition history (`MF_COMP_HISTORY`).
+- **FIFA World Cup (48 teams):** 12 groups of 4 + 8 best 3rd-placed teams + Round of 32 knockout bracket (`495/495` rematch-free R32 combinations verified).
+- **UEFA Euro (24 teams):** 6 groups of 4 + 4 best 3rd-placed teams + Round of 16 knockout bracket (`15/15` official UEFA R16 combinations verified).
+- **Multi-Host Support (2–3+ host nations):** automatic host qualification for co-hosts (e.g. WC 2026, Euro 2028, WC 2030), venue/match distribution across host stadiums, and clean rollover into future cycles.
+- **VAR v2 (`[VAR]`, Module 24):** broadcast-style VAR checks & verdicts in live matches (including IFAB 2nd-yellow protocol from `2026-07-01`) with 0% impact on match determinism; skip via `Enter` or LMB on banner.
+- **Global B-Teams (`[BTeams]`, Module 29), 30 Iconic HD 2D++ Stadiums (`F9`), and 2024/25 FIFA World Rankings (`[FifaRanking]`, Module 31).**
+
+### Stability, Holiday Testing & Key Fixes
+- **Holiday-tested up to 2030** across multiple complete seasons of UCL-36, UEL-36, UECL-36, UEFA Euro U-21, Euro-24, and WC-48 with **0 `VEH_GUARDED` faults** and steady memory (`~580–615 MB`).
+- **Fixed UEFA Euro U-21 (`150783`) qualification & knockout stages:** prevented vanilla `COMP_YOUTH_FILL` from truncating 16-team U-21 fields down to 8, and deferred 8-team QF → SF → Final bracket attachment cleanly to `slot[72]`.
+- **Fixed `.cmt` RAM-disk & persistent-mmap ABA aliasing (`perf_speedup_mod.h`):** added ~3 ns backward-comparing `FM_STRING` content verification (`perf_fm_wstr_equals_lower`) to Fast-Path A so in-place/recycled `StringData*` buffers (`fixtures_2025` → `fixtures_2026`, `transfers_2027` → `transfers_2028`) can never alias across year rollovers.
+- **Fixed vanilla Sports Interactive 2006 crash (`Guard F`, `CLUB_FINANCE_BASE::calc_wage_budget` at `0x008ABFA2`):** vanilla FM 2006 dereferenced a `NULL` domestic division pointer (`[esp+0x10]+0x70`) during July 1 transfers for clubs with a continental competition but no domestic league (e.g. Liechtenstein / relegated clubs); fixed cleanly via a 34-byte RAM PIC stub in `g_tramp_page` (0 `.exe`/`.dat` edits).
+- **Fixed `UECL::setup_stages` (`0x00B66260`) hook & `CLUB`/`NATION` name offsets:** migrated `UECL::setup_stages` from inline hook to clean vtable `slot[69]` (`0x01122E60`) and fixed all `CLUB`/`NATION` string reads to verified `+0x20/+0x30`.
+- **Verification:** **`55/55` automated x86 tests PASS** (`run_x86_tests.exe`), **`30/30` database integrity checks PASS** (`fm2006_diag.py`, `0 UID drift`).
+
 ## Beta 0.1.33 (DLL v62 — Russia June 2024 & Eurocups, UEFA 323 Clubs, Economy/FinanceSync, Universal ×2.80 Currency Scaling & HD 2D++ 50 Stadiums) — current
 
 Summary of all stable builds since Beta 0.1.31 (DLL v50 → v62). **Upgrading from Beta 0.1.31 requires starting a New Game** to receive all database updates (UEFA 323-club coefficients, recalibrated wages/budgets, Russia `n184` cleanup, 18,441 repaired player positions, Ukraine Druha Liha & FC Druzhba Myrivka).
