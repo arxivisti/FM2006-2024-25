@@ -1,66 +1,47 @@
-# Installation — FM 2006 (2024/25) Beta 0.1.33 (DLL v62)
+# Installation — FM 2006 (2024/25)
 
 Back to [README.md](README.md) · Русский: [INSTALL_RU.md](INSTALL_RU.md)
 
-## 1. Back up your game folder
+## 1. Back up your game folder & saves
 
 1. Close Football Manager 2006 completely.
-2. Copy your entire game folder (where `fm.exe` is located) to a safe backup directory.
-3. Back up your `games` folder separately if you want to keep previous saves.
+2. Back up your FM 2006 `6.0.2f72973` game folder (where `fm.exe` is located).
+3. Back up your saves folder (`Documents\Sports Interactive\Football Manager 2006\games`).
 
-## 2. Install Beta 0.1.33 (DLL v62)
+---
 
-> **Note:** Upgrading from Beta 0.1.27 or Beta 0.1.31 requires starting a **New Game** to receive all Beta 0.1.33 database updates (323 UEFA club coefficients, recalibrated wages/budgets, Russia `n184` & 18,441 player positions, FC Druzhba Myrivka).
+## 2A. Option A — Install `v0.2.0-beta.1` (Experimental Modern Formats — All-in-One Plug-and-Play)
 
-1. **First-time install only:** download and extract **`FM2006_2024_Beta0.1.31_Core.zip`** from the [v0.1.31-beta release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.31-beta) into your clean FM 2006 `6.0.2f72973` game folder (provides `fm2006_2024.exe`, skin `fm2006_modern_wide`, `assets/player_appearance.bin`, and German D1–D6 logos).
-2. Download **`FM2006_2024_25_Beta_0.1.33.zip`** (`127.09 MB`) from the [v0.1.33 release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.33).
-3. Extract **everything** into your game folder (where `fm2006_2024.exe` is located), choosing **Replace existing files**.
-4. Verify integrity against [MANIFEST_SHA256.txt](MANIFEST_SHA256.txt) in PowerShell:
-   ```powershell
-   Get-FileHash -Algorithm SHA256 ".\fm2006_speedup.dll", ".\fm2006_speedup.ini", ".\data\db\server_db.dat", ".\data\db\people_db.dat"
-   ```
-   Expected Beta 0.1.33 hashes:
-   - `fm2006_speedup.dll`: `DF94C5D4B82A925D2187EC273030BC8426157327CEC7AD3A2586E230136E9559`
-   - `fm2006_speedup.ini`: `F808B6004135FD03E6D66CEBD58B06C3373022D34DDEC24A347D25B405FCB81D`
-   - `data/db/server_db.dat`: `DB44087A973B94F0DF381CB1C0ACBDF5D7ED733FFA45FCC655E95451A3C2579A`
-   - `data/db/people_db.dat`: `F5633C3B6E40CF99DCCDD4676660A96AE827427FE801004B39FA2EE9976DBF0E`
+> **Best for:** UEFA Champions League / Europa League / Conference League 36-team League Phases, 48-team World Cup, 24-team Euro, Multi-Host (2–3+ hosts), VAR v2, Global B-Teams, and 2024/25 FIFA World Rankings. **No Base Core required and no manual `.ini` edits needed!**
 
-## 3. First launch & skin setup
+1. Download **`FM2006_2024_25_v0.2.0-beta.1.zip`** (`140.33 MB`) from the [v0.2.0-beta.1 pre-release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.2.0-beta.1).
+2. Extract **everything** directly into your Football Manager 2006 `6.0.2f72973` game folder (next to `fm.exe`), choosing **Replace existing files**.
+3. Launch **`fm2006_2024.exe`** and start a **New Game** *(required for all modern tournament formats)*.
 
-1. Always launch via **`fm2006_2024.exe`** (never vanilla `fm.exe`).
-2. In **Preferences → Display & Sound**: select **“FM 2006 Modern Wide”**, untick *Use Skin Cache*, tick *Always Reload Skin On Confirm*, confirm, and restart once.
-3. Start a **New Game** — verify start dates are **June/July 2024** (including **`Russia (June 2024)`**).
+**`v0.2.0-beta.1` SHA-256 checksums:**
+- `FM2006_2024_25_v0.2.0-beta.1.zip`: `D21433FE0CA5D9D48259B83205CAF4A45656D20832D4315557EFEE35FC2E8363`
+- `fm2006_speedup.dll` (`1,473,536` B): `E55315229208543CC59672E3B9C8AD64716E38705F09ADEEED165BAE610293C7`
+- `fm2006_speedup.ini` (`8,319` B): `DDC1FFEDE13DB934F937925DC4ED739B7ACC9934C72ACFFE3306347E639C8124`
+- `fm2006_3d_viewer.exe` (DX11, `1,179,136` B): `46E7ED765591B946EB609A815541C1E20E2E57C7E1EB10AF85586326C9E9D9CD`
+- `fm2006_2024.exe` (`15,904,768` B): `B0D1597EC0D77726EBDFC3F6621C8FA16578955490F73EF65682BC2C5D67E5A9`
 
-## 4. Match renderers & hotkeys
+---
 
-- **`F9`** — toggle **HD 2D++** (Direct2D 60–144 FPS, 50 regional stadium variations) ↔ classic 2D pitch.
-- **`F10`** / **`Ctrl+F9`** — toggle **64-bit DirectX 11 PBR 3D Match Viewer** (`fm2006_3d_viewer.exe`).
-- **`C`** / **`F11`** — cycle 3D cameras; **`F12`** — cycle 3D lighting.
+## 2B. Option B — Install `Beta 0.1.33` (Stable `Latest` — Classic FM 2006 Formats)
 
-## 5. Configuration & kill-switches (`fm2006_speedup.ini`)
+1. **First-time install only:** download and extract **`FM2006_2024_Beta0.1.31_Core.zip`** from the [v0.1.31-beta release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.31-beta) into your clean FM 2006 `6.0.2f72973` folder.
+2. Download and extract **`FM2006_2024_25_Beta_0.1.33.zip`** (`127.09 MB`) from the [v0.1.33 release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.33) over it, choosing **Replace existing files**.
+3. Launch **`fm2006_2024.exe`** and start a **New Game**.
 
-Every runtime module can be tuned or cleanly disabled without rebuilding (save and restart the game):
+---
 
-- **Universal Currency Scaling (Module 23):**
-  ```ini
-  [CurrencyScale]
-  enabled=1
-  multiplier=2.80
-  round_input=1
-  ```
-  *(Kill-switch env var: `FM2006_NO_CURRENCY_SCALE=1`.)*
-- **Recurring Broadcast/Commercial & Wage-Budget Sync (Module 22):**
-  ```ini
-  [FinanceSync]
-  enabled=1
-  monthly_rev_sync=1
-  wage_budget_sync=1
-  wealth_taper_start_m=75
-  wealth_ceiling_m=175
-  ```
-  *(Kill-switch env var: `FM2006_NO_FINANCE_SYNC=1`.)*
-- **3D Viewer / HD 2D++ / Dynamic League Rep / Balance Hooks / Speedups:** set `enabled=0` (or individual flags to `0`) under `[Match3D]`, `[HD2D]`, `[DynamicLeagueRep]`, `[BalanceHooks]`, `[CompAudit]`, or `[Speedup]`.
+## 3. Live Match Controls & Configuration
+
+- **`F9`** — Toggle **HD 2D++** hardware renderer live.
+- **`F10`** *(or `Ctrl+F9`)* — Toggle the stable **64-bit DX11 3D Match Viewer** (`fm2006_3d_viewer.exe`). *(The experimental Godot 3D Viewer is in separate development and will ship later.)*
+- **`C` / `F11` / `F12`** — Cycle 3D camera angles / lighting override.
+- **`Enter` or Left-Click on VAR banner** — Skip an active VAR check (`v0.2.0-beta.1`).
 
 ## How to report a bug
 
-Attach `crash_minidump.dmp`, `crash_newgame.log`, `season_audit.log`, and `perf_profile.log` from the game folder along with your selected leagues, database size, and exact in-game date.
+Open an issue at [GitHub Issues](https://github.com/arxivisti/FM2006-2024-25/issues) and attach `crash_newgame.log` plus any `.dmp` crash dump files from your game folder.
