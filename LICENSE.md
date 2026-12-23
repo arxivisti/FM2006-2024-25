@@ -4,7 +4,7 @@
 
 ### Mod content — CC0 1.0 Universal (Public Domain Dedication)
 
-To the extent possible under law, the authors of **FM 2006 (2024/25) — Beta 0.1.27 (Core)** have waived all copyright and related or neighbouring rights to the **original** work of this mod: its code, hooks (`fm2006_speedup.dll` and its sources), scripts, binary patch definitions, configuration files (`fm2006_speedup.ini`, skin XML) and documentation.
+To the extent possible under law, the authors of **FM 2006 (2024/25)** have waived all copyright and related or neighbouring rights to the **original** work of this mod: its code, hooks (`fm2006_speedup.dll` and its sources), scripts, binary patch definitions, configuration files (`fm2006_speedup.ini`, skin XML) and documentation.
 
 You may copy, modify, distribute and use this original work, even for commercial purposes, without asking permission.
 Full legal text: <https://creativecommons.org/publicdomain/zero/1.0/legalcode>
