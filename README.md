@@ -2,6 +2,8 @@
 
 > English · Русский: [README_RU.md](README_RU.md)
 
+> **NEW Experimental Pre-release — [`v0.2.0-beta.1`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.2.0-beta.1) (Modern Tournament Formats):** Plug-and-play archive with **UCL-36 / UEL-36 / UECL-36 League Phases**, **48-team World Cup**, **24-team Euro**, **Multi-Host support (2–3+ hosts)**, **VAR v2**, **Global B-Teams**, **2024/25 FIFA Rankings**, **55/55 x86 tests PASS**, holiday-tested to 2030 (including vanilla `0x008ABFA2` crash fix, Euro U-21 & `.cmt` RAM-disk fixes, stable DX11 3D Viewer). Stable **`Beta 0.1.33`** remains `Latest` for classic formats.
+
 A total-conversion mod that brings **Football Manager 2006** into the **2024/25** season: a rebuilt modern world database, a patched executable (`fm2006_2024.exe`), a runtime hook & engine-speedup library (`fm2006_speedup.dll` **v62**), a standalone **64-bit DirectX 11 PBR 3D Match Viewer** (`fm2006_3d_viewer.exe`), a hardware-accelerated **HD 2D++** match renderer with **50 regional stadium variations**, and a modern widescreen skin (`fm2006_modern_wide`).
 
 **New in Beta 0.1.33 (DLL v60 → v62):**
