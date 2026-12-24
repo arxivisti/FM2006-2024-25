@@ -4,6 +4,80 @@ Back to [README.md](README.md) · Русский: [CHANGELOG_RU.md](CHANGELOG_RU
 
 Target: Football Manager 2006 `6.0.2f72973`. Addresses are virtual addresses in that build (`ImageBase 0x00400000`).
 
+## v0.2.0-beta.3 (Experimental / Pre-release — 4-Round Eurocups Qualifying & 55/55 Nations, WC-48 Live Qualifiers & Confederation Draw, Euro-24 Qualifying Play-off & Calendar Fix, Clickable National Team Staff) — pre-release
+
+> **Experimental Pre-release (Plug-and-Play All-in-One + lightweight Update):** Start a **New Game** for all fixes (especially clickable national team staff from DB load and Season 1 Eurocups qualifying/draws). Bundles the stable 64-bit **DX11 3D Match Viewer (`F10`)**; the experimental Godot 3D Viewer is in separate development and is **not** included in this release. Stable `Beta 0.1.33` remains `Latest` for classic formats.
+
+- **1. European Competitions Qualifying (`UCL 1301394`, `UEL 1301396`, `UECL 1301398` — `modern_uefa36_mod.h`, `modern_uecl36_mod.h`, `modern_formats_common.h`):**
+  - **4 qualifying rounds (`Q1 → Q2 → Q3 → PO`) across all 3 tournaments:** upgraded UEL (`52` entrants → `12` PO winners) and UECL (`112` entrants → `20` PO winners) from 3 rounds to full 4-round ladders (`0x95/0x96/0x97/0x15`), matching UCL (`58` entrants → `7` PO winners) with calibrated 4-round prize tables (`euro_prize_uel_qual_gbp`, `euro_prize_uecl_qual_gbp`).
+  - **Fixed broken seeding & entry rounds:** Top-15 associations never drop into `Q1`; Top-5 nations are strictly capped at `1` UECL PO entrant; live UEFA 5-year coefficient round seeding (`0x00B66AB0`) and same-nation draw avoidance (`draw_flags = 0x400A`) enforced across all 3 tournaments (`UEL::vt[69] = 0x011233D0`, `UEL::slot115`, `UECL::slot115`).
+  - **All 55/55 UEFA associations represented:** fixed `EUR_SEEDING` rank reader (`es+0x48` / `es+0x50`) + full 55-nation table; strict Liechtenstein (`778`) enforcement (`0 UCL / 0 UEL / 1 UECL Q2`); cross-competition `UefaQualSeasonRegistry` guarantees `0` duplicate club overlaps across UCL / UEL / UECL.
+  - **Exact non-snapped qualifying & league-phase dates (`arg5 = 0`, `arg6 = 0`):** eliminates weekday-snap bunching (`UCL Q1 Jul 9 → PO Aug 27`, `UEL MD1 Sep 26`, etc.).
+- **2. FIFA World Cup 48 (`1301385` — `modern_wc48_mod.h`):**
+  - **Real World Cup Qualifiers + fixed FIFA ranking fallback:** corrected WCQ competition UIDs (`100100..100105`: `OFC=100100, NAM=100101, ASI=100102, SAM=100103, AFR=100104, EUR=100105`), added live WCQ standings scanner (`wc48_collect_live_wcq_standings`) BEFORE FIFA ranking fallback, and fixed FIFA score offsets (`NATION+0x11E` FIFA pts, `TEAM+0x6C`, `NATION+0xFC` — removing garbage `+0x54`).
+  - **True 4-Pot Confederation-Balanced 12×4 Draw (`wc48_draw_groups_12x4_pure`):** enforces `UEFA <= 2` and all other confederations `<= 1` per group (`0` violations), flattened row-major (`pots = nullptr`, `gss[0x0A] = 0x0200u`) matching vanilla `WC_WORLD_CUP::pick_teams`.
+  - **Fixed Tournament Calendar Chronology (`arg5 = 0`, `arg6 = 0`):** exact spacing (`GS Jun 11–27`, `R32 Jun 28`, `R16 Jul 4`, `QF Jul 9`, `SF Jul 14`, `3rd Place Jul 18`, `Final Jul 19`, minimum 4-day gap, `SF < 3rd < Final` strictly preserved).
+- **3. UEFA Euro 24 (`1301388` & Qualifying `100109` — `modern_euro24_mod.h`, `modern_youth_mod.h`):**
+  - **Fixed inverted Play-off (`Pl`) badge in Euro Qualifying:** cleared stale `lss[0x12]` slot, enabled best-placed qualification routing (`gss[0x0A] |= 0x0200u`, `VA_MF_GS_ADD_BEST_PLACED`), and explicitly synced `row[+0x46]` fate bytes (`euro24_sync_qual_fate_byte_pure`) so ONLY genuine play-off entrants display `Pl`.
+  - **Fixed Euro-24 Finals & Euro U-21 KO Calendar (`arg5 = 0`, `arg6 = 0`):** eliminates weekday-snap compression (`R16 Jun 29 → QF Jul 5 → SF Jul 9 → Final Jul 14`, `9` days `QF → Final`, `4–5` days rest between group matches).
+- **4. Clickable National Team Staff (`comp_integrity_mod.h`, `[CompAudit] keep_nt_staff=1`):**
+  - **Root cause (binary-verified):** `DATABASE::prune_unused_people` (`0x00A0541D`) pruned active national team staff (coaches, scouts, physios, youth managers such as Dino Ziska / Nikola Jerkan across ~230 nations) whenever `DATABASE::must_keep_person (0x009E5A90)` returned `0`, leaving grey/unclickable placeholder rows on national team staff screens.
+  - **Fix:** added VEH-guarded hook on `DATABASE::must_keep_person (0x009E5A90)` checking verified `PERSON` vtable `[+0xE0]` (`0x00A46F00` `get_nt_team`) and `[+0xE4]` (`0x00A46F10` `get_nt_job`) to preserve every active national team staff member (`nt_team != nullptr && nt_job > 0`). Toggleable via `[CompAudit] keep_nt_staff=0` or env `FM2006_NO_KEEP_NT_STAFF=1`.
+- **Diagnostics & Verification:**
+  - Added compact `[V02_BETA3_FORMATS_AUDIT]` and `[NT_STAFF_AUDIT]` diagnostic blocks to `season_audit.log`.
+  - Added Regression **Test #57** (`fm2006_test_v79_v020_beta3_fixes`) — **`57/57` automated x86 tests PASS**, **`30/30` DB diagnostics PASS (`0 UID drift`)**, **`14/14` live binary hook signatures PASS**, **`0` non-comment `%P`**, **`0` `.dat`/`.exe` edits**.
+
+## v0.3.0-beta.3 (Experimental / Pre-release — Living World, 2024/25 UEFA Qualifying & Zero-Deadlock Swiss Solver, WC-48/Euro-24 & Clickable NT Staff, HD 2D++ Yard×10 Geometry & DB Polish — HD 2D++ Only) — pre-release
+
+> **Plug-and-Play All-in-One Package (`FM2006_2024_25_v0.3.0-beta.3.zip`):** Cumulative major update over `v0.2.0-beta.2`. **3D Match Viewer is intentionally compiled out (`FM2006_NO_3D_BUILD=1`) and removed from this release** for maximum stability, zero overhead, and focus on the **HD 2D++ (`F9`)** broadcast renderer. Start a **New Game** for all database, qualifying, Living World, and clickable national team staff fixes. Stable `Beta 0.1.33` remains `Latest` for classic 2006 formats.
+
+### 1. Living World — Unplayable Leagues, Cups & Club Honours (`[InactiveLeagueSim]`, Module 32)
+- **Realistic Simulation of Inactive Domestic Competitions (`inactive_league_sim_mod.h`):**
+  - Runs at June 15 season rollover strictly BEFORE `EUR_SEEDING::alloc_ucl` / `UCL-36 / UEL-36 / UECL-36` draws (`< 10 ms/season`, benchmarked at **`17.96 ms` for 100 full seasons**).
+  - Honestly simulates unplayable **Domestic Top Divisions** (double round-robin with matchday form momentum), **Main National Cups**, **Active League Cups**, and **Active Domestic Super Cups** (Golden Double no-self-match rule → League Runner-Up).
+  - **Strict Safety Guards:** NEVER touches active playable leagues (`vt[+0xF4] == 0x005598D0`), NEVER duplicates `COMP_HISTORY` for `current_year`, and NEVER resurrects abolished/historical/lower/reserve cups (`DFB-Ligapokal 109135`, `Coupe de la Ligue 1301408`, Austrian/Danish/Hungarian/Greek/Irish/Slovak/Korean Super Cups & League Cups, USSR `583`, etc.).
+- **Native Competition Past Winners & Club Honours (Trophies) Persistence:**
+  - Writes winners via native `COMP_HISTORY_MGR::record_history (0x00AF9D90)` — updating BOTH Competition Past Winners AND Club Honours with 100% native `.fm` save/load persistence.
+- **Eurocup Sync, Calibrated Upsets, Spring–Autumn & Multi-Season Evolution:**
+  - Writes exact finishing positions (`1..N`) to `TEAM+0x60` (`last_pos`) and prioritizes simulated inactive Main Cup winners in Eurocup allocation.
+  - Honest `TeamPower` (70% squad [50% Top-11 + best GK + 20% bench 12..18, smooth grey-squad fallback] + 15% rep/facilities + 15% manager/U23 PA/finances).
+  - Calibrated upset rates: **`4%`** non-Top-4 league champions (20-team reference; `22.9%` live Main Cup across 750 cup-seasons, `29%` League Cup), **Spring–Autumn** calendar year handling (`record_yr = june_year - 1` for all **12/12 UEFA Spring–Autumn leagues**: SWE, NOR, FIN, IRL, ISL, LVA, LTU, EST, KAZ, FRO, BLR, GEO), European Hangover, Consolidation (`+1` max 1/3yr, cap `18`), and 30-season anti-inflation within `±2%`.
+
+### 2. 2024/25 UEFA Qualifying Ladders, Drop-Down Cascade, UCL LP / UEL Thursday Fixes & Zero-Deadlock Swiss Solver
+- **Authentic 4/4/4 UEFA Qualifying (`Q1 → Q2 → Q3 → PO`) & Exact Weekdays:**
+  - `UCL (1301394)`: `29` direct + `52` qual → `7` PO winners, `dow=3` Tue/Wed (`0` Mondays), guaranteed 36-club **League Phase** creation (`UCL::vt[69]` exact 52-slot hook, `0` trailing `0xFF` entries).
+  - `UEL (1301396)`: `13` direct + `52` qual → `12` PO winners + `11` UCL drop-downs, `dow=5` strictly Thursday (`0` September qual rounds; all `MD1–MD8` strictly Thursdays with `>=7`-day spacing via fixed `LS_BUILDER::add_match_date 0x00B0F650`).
+  - `UECL (1301398)`: `150` qual → `24` PO winners + **strictly ONLY `12` UEL PO losers** (`dow=5` strictly Thursday across Q1–PO and `MD1–MD6`, `0` Sundays, `5` Top-5 ×1 strictly in PO, `<=2`/small nation in Q1).
+- **Live Drop-Down Cascade, Path-Separated Seeded Draw & Geopolitical Separation:**
+  - Live drop-downs across all 4 rounds (`UCL Q1l→UECL Q2/Q3 CP`, `UCL Q2l→UEL Q3`, `UCL Q3 CPl→UEL PO`, `UCL Q3 LPl + UCL POl→UEL LP`, `UEL Q1l/Q2l/Q3l→UECL Q2/Q3/PO`, `UEL POl→UECL LP`), Champions Path vs League/Main Path separation, live 5-year coefficient seeding (`0x00B66AB0`), `0` same-nation ties, `0` cross-tier overlaps, and all **6 UEFA geopolitical exclusions** (`UKR↔RUS`, `UKR↔BLR`, `ARM↔AZE`, `ESP↔GIB`, `SRB↔KOS`, `BIH↔KOS`) enforced in Q1–PO and Swiss League Phase (`4×9` pots for UCL/UEL, `6×6` pots for UECL).
+- **Russian UEFA Suspension Toggle:** `[ModernFormats] SuspendRussianClubsUEFA=1` (default `1`, 54 active UEFA associations with shifted Access List; set `0` to include Russia by coefficient). Strict Liechtenstein rule (`0 UCL / 0 UEL / 1 UECL`).
+- **P0 Zero-Deadlock Swiss Solver Upgrade (`modern_uefa36_mod.h`):**
+  - Eliminated a rare ~2–3% `swiss_color_matchdays` Kempe-loop failure caught during 15-season multi-seed testing (`seed=777777`, `2027/28`, UEL).
+  - Upgraded with intra-pot-first edge coloring, 32-step fan-eviction repair, conflict-targeted 2-opt swaps, multi-graph coloring + 2-opt graph repair, and a mathematically guaranteed $K_{36}$ 1-factorization + Hierholzer Eulerian orientation fallback (`4H+4A` / `3H+3A`).
+  - **Stress-tested across `5,000` dense worst-case draws (`3,000 × 4×9` + `2,000 × 6×6`):** **`0 / 5,000` failures**, worst-case latency `38.28 ms` (`4×9`) / `24.33 ms` (`6×6`).
+
+### 3. FIFA World Cup 48, UEFA Euro 24 & Clickable National Team Staff
+- **FIFA World Cup 48 (`1301385`, `modern_wc48_mod.h`):** fixed live WCQ competition UIDs (`100100..100105`), live WCQ standings scanner BEFORE FIFA ranking fallback, fixed FIFA score offsets, 4-pot confederation-balanced `12×4` group draw (`UEFA<=2`, others `<=1`, `0` violations), and exact non-snapped tournament chronology (`GS Jun 11–27 → R32 Jun 28 → R16 Jul 4 → QF Jul 9 → SF Jul 14 → 3rd Jul 18 → Final Jul 19`, `>=4d` rest).
+- **UEFA Euro 24 (`1301388` & Qualifying `100109`, `modern_euro24_mod.h`):** fixed inverted Play-off (`Pl`) badge in Euro Qualifying and exact non-snapped calendars for Euro-24 Finals (`QF Jul 5 → SF Jul 9 → Final Jul 14`) & Euro U-21 KO.
+- **Clickable National Team Staff (`comp_integrity_mod.h`, `[CompAudit] keep_nt_staff=1`):** VEH-guarded hook on `DATABASE::must_keep_person (0x009E5A90)` preserves active national team coaches, scouts, physios, and youth managers across all ~230 nations so staff rows are no longer pruned into grey unclickable entries.
+
+### 4. HD 2D++ (`F9`) Geometry Fixes & NO-3D Clean Build (0% Match Engine Changes)
+- **3D Match Viewer Compiled Out (`FM2006_NO_3D_BUILD=1`):** zero 3D binaries (`fm2006_3d_viewer*.exe`, `fm3d_godot/`, `player_appearance.bin`), zero `F10`/WndProc 3D hooks, zero Shared Memory overhead — clean, fast **HD 2D++ (`F9`)** with **30 iconic real stadiums + 50 regional stadium variations across 12 geographic regions**.
+- **Exact FM 2006 Native Yard×10 Penalty Box (`hd2d_overlay_mod.h`):** replaced legacy meter×10 constants (`165/201.6/55/91.6/110/91.5/36.6`) with binary-verified Imperial Yard×10 constants (`180/220/60/100/120/100/40`) across all stadium sizes (`0.0000 px` projection error) — eliminates the 1.5-yard box mismatch where goalkeepers appeared to handle outside the box.
+- **Corner Taker Visibility & Goal Net Containment:** restricted dugout detection strictly to midfield `wy ∈ [0.18..0.82]` with `±80` run-off margin so corner takers never vanish on any of the 4 corners; synced goal net cavity and visually clamps low goal-scored balls inside the net mesh (Z-under) while leaving wide and over-crossbar shots completely unclamped (Z-over).
+
+### 5. Database & League Pyramid Polish (`0 UID drift`, `25/25` `fm2006_diag.py` PASS)
+- **Fixed `"Double Marseille"` & `0` Duplicate Club Names:** corrected `fm2024_modern_names.lnc` (`865 → Olympique Lyonnais`, `866 → Olympique de Marseille`) and eliminated all remaining same-nation non-extinct duplicate club names worldwide.
+- **Season 1 Actual 2023/24 Standings:** updated `last_pos` & `cc_rid` across **359 clubs in Top-23 European D1 leagues** (incl. Hungary `Ferencváros=1, Paks=2, Debreceni=5`), cleared stale `last_pos` on all 14 relegated D2 clubs, and enforced strict D1 / verified domestic cup-winner eligibility in UEL/UECL.
+- **Authentic Netherlands D2 (`uid=30`, 20 teams):** restored **`Jong Ajax`, `Jong PSV`, `Jong AZ`, `Jong FC Utrecht`** (linked in `[BTeams]`, 19–20 real U22 players incl. 2 GKs each, `0 B` `people_db.dat` delta) and marked defunct **`AGOVV Apeldoorn (100936)`** extinct.
+- **Serbia D2 Fix (`world_leagues_data.h`):** replaced inactive `0`-team `5745020` with active 16-team **`5776050` (`Prva liga Srbija`)** (`zero_team_wl_leagues = 0`).
+
+### 6. Verification
+- **`64/64` automated x86 DLL tests PASS** (`run_x86_tests.exe`, explicitly verifying 3D is compiled out & HD 2D++ renders cleanly)
+- **`5,000 / 5,000` dense Swiss stress cases PASS** (`0` failures across `4×9` and `6×6`)
+- **`15` seasons multi-seed Reference CMD Harness (`3 seeds × 5 seasons`, `7/7` negative detectors, byte-identical determinism):** **`0` CRITICAL bugs**, `1,397/1,397` DB competition coverage
+- **`25/25` `fm2006_diag.py` DB integrity tables PASS (`0 UID drift`)**
+
 ## v0.2.0-beta.2 (Hotfix — Active Playable League Clubs in UCL/UEL/UECL-36 & VAR/BTeams/DynRep Active-Comp Fix) — pre-release
 
 > **Drop-in Hotfix over `v0.2.0-beta.1`:** extract `FM2006_2024_25_v0.2.0-beta.2_Hotfix.zip` (~700 KB) over your `FM2006sg` folder (replaces `fm2006_speedup.dll` only; `0` `.dat`/`.exe`/`.ini` changes). Recommended to start a **New Game** if your save has already passed the August 2024 European draws.
