@@ -1,6 +1,5 @@
-# fm2006_speedup.dll — Beta 0.1.33 (DLL v60–v62) Modules
+# fm2006_speedup.dll — Full Clean-Room CC0 1.0 Source (`v0.4.1.4`)
 
-- `russia_pyramid.h` — Russia D1/D2 calendar & February 2024/2025 Europe seeding sync
-- `uefa_club_coeffs_2024.h` — 323 UEFA club 5-year coefficients (2024/25)
-- `finance_sync_mod.h` — Modern FM 2024 club finances & safe int32 clamping
-- `currency_scale_mod.h` — Global currency inflation scaling (all 98 currencies)
+All C++20 headers, build scripts, and test harnesses for `fm2006_speedup.dll` (HD 2D++ Only, `3D_symbols=0`, `110/110` x86 tests PASS, `8/8` L6 live auto-soak PASS).
+
+See [`BUILD_FROM_SOURCE.md`](BUILD_FROM_SOURCE.md), [`LICENSE_CC0.txt`](LICENSE_CC0.txt), and [`SOURCE_MANIFEST_SHA256.txt`](SOURCE_MANIFEST_SHA256.txt) for exact build steps and SHA-256 verification.
