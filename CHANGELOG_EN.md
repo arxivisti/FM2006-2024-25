@@ -4,6 +4,54 @@ Back to [README.md](README.md) · Русский: [CHANGELOG_RU.md](CHANGELOG_RU
 
 Target: Football Manager 2006 `6.0.2f72973`. Addresses are virtual addresses in that build (`ImageBase 0x00400000`).
 
+## v0.4.1.3 (Experimental / Pre-release — MatchAnalytics, Live UEFA Homegrown, Turbo Instant Result + Auto-Subs, Preferred Moves, HiDPI & Save Fortress, Skin v3.2 & Full CC0 Source) — pre-release
+
+> **Plug-and-Play All-in-One Package (`FM2006_2024-25_v0.4.1.3_HD2D.zip` — HD 2D++ Only, `3D_symbols=0`):** Major cumulative upgrade over `v0.3.0-beta.3`. **Start a New Game** to activate all 29,022 FM 2006 Preferred Moves (PPM) in `people_db.dat` along with all modern tournament formats. Stable `Beta 0.1.33` remains available for classic 2006 tournament structures.
+
+### 1. Direct2D MatchAnalytics (`[MatchAnalytics]`, Module 35)
+- **Live xG & Shot Map:** 6-feature logistic xG model calibrated to **`±2.72%`** error across 500 matches (`sum_xG = 1159.6` vs `1192` actual goals), with live sidebar xG counter and Shot Map overlay (`F6` — circle size = xG, green = goal, yellow = save, grey = miss).
+- **GPU Heatmaps & Pass Network (`F6` / `Shift+F6` / `Alt+LMB`):** smooth Direct2D 24×16 team/attack/defense/half heatmaps, `Alt+LMB` click on any player for personal heatmap, and 11-node labeled Pass Network synced automatically to user team side & half-time pitch flip.
+- **Auto VAR v2 Offside Lines, Calibrated PPDA & Tactical Overlays:** automatic VAR offside reference lines, calibrated PPDA (median **`10.51`**; High Press `8.19`, Mid Block `10.51`, Low Block `15.12`), Attack Momentum / Field Tilt, Tactical Shape & Compactness lines (`F7`), and Live "As It Stands" Table (`F8`).
+- **Broadcast Post-Match Report Export (`Ctrl+Shift+S` / `[SAVE PNG]`):** exports a crisp **`1600×960` Dark Broadcast PNG + JSON** summary card to `screenshots\match_reports\` (`0.273 ms` avg D2D frame budget at 1080p, `0` GDI/User/Handle leaks).
+
+### 2. Native Turbo Instant Result & Smart Auto-Subs (`[InstantResult]`, Module 39)
+- **Pre-Match & In-Match Instant Result:** `[Instant Result]` button directly on the pre-match Team Selection screen (`Ctrl+Shift+I`) plus in-match `[Skip to FT]`, with 3 tactical plans (**`Play for Win`**, **`Defend`**, **`Rotate`**) and instant **`ESC`** abort with 100% state rollback.
+- **Real Engine Playback Acceleration (No Fake Scores / No Holiday Hacks):** drives FM 2006's native `MATCH_CONTROLLER::master_playback_step` (`0x006452A0`) in batched ticks with automatic Half-Time / Team Talk advancement and 2D render skipping during turbo mode.
+- **Native Smart Auto-Substitutions:** executes substitutions strictly through FM 2006's native pipeline (`can_make_more_subs 0x00623480`, `make_sub 0x006264D0`, `receive_human_tactics 0x00648150` + native `msg_type=3` packet) using native slot-state getters (`0x006230E0` / `0x00624A40` / `0x00624A90`), live condition (`[tb+0x6BC+slot*0x50]`), ironclad Double-Lock GK isolation (`ACTUAL_PLAYER::get_pos_gk 0x00A46A60` + `PLAYER_DATA+0x1C`), compatible line matching, and full adherence to both **5-subs-in-3-windows** and **Friendly** limits.
+
+### 3. Modern Match Rules & Live UEFA Homegrown Evaluator (`[MatchRules]`, Module 35B)
+- **Live 5-Subs-in-3-Windows Enforcement:** supports native 23-man (`11+12`) matchday squads, enforces 5 substitutions across at most 3 stoppage windows (plus free Half-Time window and +1 sub/+1 window in Extra Time) in official matches, while preserving native Friendly substitution rules.
+- **Live UEFA Homegrown Hook (`0x00A51080`):** evaluates rules `0x26` (club-trained) and `0x27` (nation-trained) directly on the live UEFA Champions League / Europa League / Conference League squad registration screen, with automatic B/C-team lineage resolution via `CLUB->teams[]` (e.g. Real Madrid Castilla / C, Barcelona Atlètic, Bayern II), UEFA Art. 45.03 birth-date rules, and season-keyed cache hygiene (`Real Madrid: HGC=10, HGN=12` verified on live DB).
+
+### 4. Preferred Moves (PPM) in `people_db.dat` *(New Game Required)*
+- **29,022 Players Mapped to Native 48-Bit FM 2006 PPMs:** mapped cleanly to FM 2006's native 48-bit Preferred Moves bitfield inside `people_db.dat` (`0 B` size delta, `0 UID drift`, `0` runtime hooks required, `0` invalid bits across `676,529` person records).
+
+### 5. HiDPI UI Scaling & Save Fortress (`[Display]`, `[SaveGuard]`)
+- **Per-Monitor DPI v2 Scaling up to 4K/8K (`[Display]`):** removes FM 2006's `1600×1200` window cap, supports borderless/resizable windowed mode, sharp HiDPI scaling (`Ctrl+Alt+=` / `Ctrl+Alt+-` / `Ctrl+Alt+0`), startup small-screen fix, and intro-slide skip (`tip`: set `sharp_filter=0` for maximum scroll speed at 1440p/4K).
+- **Save Fortress (`[SaveGuard]`):** 64-bit `>2 GB` save file offsets, checked `WriteFile`/`Z_FINISH`, antivirus file-lock sharing retry, and atomic `(Backup).fm` swap (never overwrites backup until the new `.fm` is flushed and verified).
+
+### 6. Skin `fm2006_modern_wide v3.2` + Automatic WCAG Header Contrast (`[Skin]`, `[MatchUI]`)
+- **Skin v3.2 Polish:** fixed layout clipping across 6 screens, added 40 crisp setup menu buttons + translucent glass `background.png`, and bundled **3 selectable themes** (`midnight`, `emerald`, `obsidian_crimson`) switchable via `[Skin] theme=...` in `fm2006_speedup.ini`.
+- **Automatic WCAG 2.1 Header Contrast (`[MatchUI] HeaderContrastFix=1`):** guarantees `>= 4.5:1` contrast (verified `minCR=5.62:1` across 8 test clubs, `4.53:1` full sweep) on white/light clubs (Real Madrid, Tottenham, Valencia, Leeds, etc.) without touching dark clubs.
+
+### 7. Optional `[MatchEngine]` Presets (`Enabled=0` by Default)
+- **Opt-In Physics / Calibration Presets:** defaults to `Enabled=0` / `Preset=vanilla` (**100% bit-identical vanilla FM 2006 Match Engine**). Optional presets: `modern_balanced` (`2.50 goals/match`) and `fm08` (real constants extracted from `fm.exe 8.0.2`, `2.82 goals/match`, `70.8%` GK save rate, `0` NaNs).
+
+### 8. Full CC0 1.0 Open-Source Release & Verification
+- **Full Clean-Room Source Published (`src/speedup/`):** all **52** clean-room C++/Python/docs files of `fm2006_speedup.dll` released under **CC0 1.0 Public Domain** (`local_path_leaks=0`, `third_party_hits=0`, `3D_symbols=0`).
+- **Verification Suite:**
+  - **`89/89`** automated x86 DLL tests PASS (`run_x86_tests.exe`)
+  - **`19/19`** negative detectors CAUGHT (`15/15` Neg15 suite + `4/4` UEFA HG negative guards)
+  - **`5,000/5,000`** dense Swiss stress draws PASS (`0` failures), **`10,000/10,000`** MatchRules fuzz iterations PASS (`0` errors)
+  - **5-season Reference CMD Harness** parity & **`0`** GDI / User / Kernel Handle leaks across 10 full lifecycle cycles
+- **Key Artifact SHA-256:**
+  - `fm2006_speedup.dll`: `8FEDBC6991E019812178CB72A0730EB898D2ABA6F864CDA2169D2978318125A9`
+  - `fm2006_2024.exe`: `B0D1597EC0D77726EBDFC3F6621C8FA16578955490F73EF65682BC2C5D67E5A9`
+  - `data/db/people_db.dat`: `E4B22D98BE39BF50DD1CA56F186883B51C266000E5784181A68BE8FAD675286E`
+  - `data/db/server_db.dat`: `AE4350CA5B5F6845A01D2321B4668A6F34204D0867EB90E0EB1CA230D603D39E`
+  - `data/db/client_db.dat`: `0B5368A1D43CB591ABF2922141FCAC10F516B31D6B17278FFEA5F33022DE2DF9`
+  - `data/db/lang_db.dat`: `52B055A0A8D984678ECBCF99CE7C016999E9EEF00847F64EF2990AC21A99CAEC`
+
 ## v0.2.0-beta.3 (Experimental / Pre-release — 4-Round Eurocups Qualifying & 55/55 Nations, WC-48 Live Qualifiers & Confederation Draw, Euro-24 Qualifying Play-off & Calendar Fix, Clickable National Team Staff) — pre-release
 
 > **Experimental Pre-release (Plug-and-Play All-in-One + lightweight Update):** Start a **New Game** for all fixes (especially clickable national team staff from DB load and Season 1 Eurocups qualifying/draws). Bundles the stable 64-bit **DX11 3D Match Viewer (`F10`)**; the experimental Godot 3D Viewer is in separate development and is **not** included in this release. Stable `Beta 0.1.33` remains `Latest` for classic formats.
