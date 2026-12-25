@@ -1,0 +1,1300 @@
+{
+  "schema_version": 1,
+  "license": "CC0-1.0",
+  "global_cooldown_days": 24,
+  "events": [
+    {
+      "id": "coach_xg_crisis",
+      "category": "coach_staff",
+      "title": "Results Crisis Despite Strong Underlying xG",
+      "body": "The team is winless in recent matches and the board is uneasy, yet MatchAnalytics shows your squad is creating far higher xG than it is scoring.",
+      "trigger": "xg_underperf",
+      "cooldown_days": 365,
+      "options": [
+        {
+          "label": "Publicly back Head Coach (stake your own reputation)",
+          "summary": "Coach +14, Dressing Room +6, Board -8, Board Conf -5",
+          "board_delta": -8,
+          "coach_delta": 14,
+          "dressing_room_delta": 6,
+          "player_morale_delta": 1,
+          "board_conf_delta": -5,
+          "fan_conf_delta": 2,
+          "label_ru": "Публично поддержать главного тренера (под свою репутацию)",
+          "outcome_ru": "Тренер +14, Раздевалка +6, Совет -8, Доверие правления -5"
+        },
+        {
+          "label": "Demand sharper finishing & directness in training",
+          "summary": "Coach Directness +2, Attacking +1, Coach -5, Board +4",
+          "board_delta": 4,
+          "coach_delta": -5,
+          "dressing_room_delta": 2,
+          "coach_directness_delta": 2,
+          "coach_attacking_delta": 1,
+          "label_ru": "Потребовать усилить работу над реализацией и вертикальностью",
+          "outcome_ru": "Вертикальность +2, Атака +1, Тренер -5, Совет +4"
+        },
+        {
+          "label": "Issue a formal 3-match results ultimatum",
+          "summary": "Board +10, Coach -14, Dressing Room -5, Pressure +1",
+          "board_delta": 10,
+          "coach_delta": -14,
+          "dressing_room_delta": -5,
+          "player_pressure_delta": 1,
+          "board_conf_delta": 5,
+          "label_ru": "Выставить официальный ультиматум на 3 ближайших матча",
+          "outcome_ru": "Совет +10, Тренер -14, Раздевалка -5, Стрессоустойчивость +1"
+        }
+      ],
+      "title_ru": "Кризис результатов при сильном xG",
+      "text_ru": "Команда не побеждает уже несколько туров, и совет директоров нервничает, но MatchAnalytics показывает, что вы создаёте куда больше моментов (xG), чем забиваете."
+    },
+    {
+      "id": "coach_project_snub",
+      "category": "coach_staff",
+      "title": "Project Player Frozen Out of Matchday Squad",
+      "body": "Your designated U23 Project Player has been fit and sharp yet ignored by the Head Coach for 5+ straight matches, stalling development and asset value.",
+      "trigger": "project_snub_5",
+      "cooldown_days": 365,
+      "options": [
+        {
+          "label": "Enforce sporting directive for first-team minutes",
+          "summary": "Coach -10, Player Morale +2, Loyalty +1, Board +5",
+          "board_delta": 5,
+          "coach_delta": -10,
+          "dressing_room_delta": 2,
+          "player_morale_delta": 2,
+          "player_loyalty_delta": 1,
+          "label_ru": "Применить спортивную директиву на игровое время в основе",
+          "outcome_ru": "Тренер -10, Мораль игрока +2, Лояльность +1, Совет +5"
+        },
+        {
+          "label": "Respect Head Coach selection authority",
+          "summary": "Coach +9, Player Morale -2, Loyalty -1, Dressing Room +2",
+          "board_delta": -3,
+          "coach_delta": 9,
+          "dressing_room_delta": 2,
+          "player_morale_delta": -2,
+          "player_loyalty_delta": -1,
+          "label_ru": "Уважаем автономию главного тренера при выборе состава",
+          "outcome_ru": "Тренер +9, Мораль игрока -2, Лояльность -1, Раздевалка +2"
+        },
+        {
+          "label": "Arrange a short-term loan guarantee instead",
+          "summary": "Coach +3, Board +3, Player Professionalism +1",
+          "board_delta": 3,
+          "coach_delta": 3,
+          "dressing_room_delta": 0,
+          "player_prof_delta": 1,
+          "label_ru": "Согласовать краткосрочную аренду с гарантией практики",
+          "outcome_ru": "Тренер +3, Совет +3, Профессионализм +1"
+        }
+      ],
+      "title_ru": "Проектный игрок U23 выпадает из заявки",
+      "text_ru": "Ваш приоритетный проспект U23 полностью здоров и готов играть, но главный тренер игнорирует его уже 5+ матчей подряд, тормозя рост его рыночной цены."
+    },
+    {
+      "id": "coach_big_club_poach",
+      "category": "coach_staff",
+      "title": "European Giant Approaches Your Head Coach",
+      "body": "After an impressive run of form, a wealthier club has made an official approach to lure your Head Coach away mid-project.",
+      "trigger": "coach_hot_form",
+      "cooldown_days": 540,
+      "options": [
+        {
+          "label": "Approve improved deal & expanded remit to keep him",
+          "summary": "Wage Budget -4%, Coach +15, Dressing Room +6, Board -5",
+          "board_delta": -5,
+          "coach_delta": 15,
+          "dressing_room_delta": 6,
+          "wage_budget_pct": -4,
+          "fan_conf_delta": 6,
+          "label_ru": "Одобрить улучшенный контракт и расширить полномочия",
+          "outcome_ru": "Фонд зарплат -4%, Тренер +15, Раздевалка +6, Совет -5"
+        },
+        {
+          "label": "Refuse permission and enforce existing contract",
+          "summary": "Board +6, Coach -10, Dressing Room -3",
+          "board_delta": 6,
+          "coach_delta": -10,
+          "dressing_room_delta": -3,
+          "label_ru": "Отказать в переговорах и потребовать соблюдения контракта",
+          "outcome_ru": "Совет +6, Тренер -10, Раздевалка -3"
+        },
+        {
+          "label": "Negotiate maximum compensation buyout",
+          "summary": "Transfer Budget +10%, Board +10, Coach -15, Fan Conf -5",
+          "board_delta": 10,
+          "coach_delta": -15,
+          "dressing_room_delta": -6,
+          "transfer_budget_pct": 10,
+          "fan_conf_delta": -5,
+          "label_ru": "Выбить максимальную компенсацию за досрочный уход",
+          "outcome_ru": "Трансферный бюджет +10%, Совет +10, Тренер -15, Фанаты -5"
+        }
+      ],
+      "title_ru": "Топ-клуб пытается переманить главного тренера",
+      "text_ru": "После яркой серии побед более богатый клуб направил официальный запрос на переговоры с вашим главным тренером прямо по ходу проекта."
+    },
+    {
+      "id": "coach_style_clash",
+      "category": "coach_staff",
+      "title": "Football Philosophy Clash With Supporters",
+      "body": "Supporters and board members feel recent tactical setups have become overly cautious compared to the club's proactive footballing identity.",
+      "trigger": "low_attack_output",
+      "cooldown_days": 400,
+      "options": [
+        {
+          "label": "Mandate higher pressing and attacking intent",
+          "summary": "Coach Attacking +2, Pressing +2, Coach -8, Fan Conf +6",
+          "board_delta": 5,
+          "coach_delta": -8,
+          "dressing_room_delta": 2,
+          "coach_attacking_delta": 2,
+          "coach_pressing_delta": 2,
+          "fan_conf_delta": 6,
+          "label_ru": "Закрепить курс на высокий прессинг и атакующий футбол",
+          "outcome_ru": "Атака +2, Прессинг +2, Тренер -8, Фанаты +6"
+        },
+        {
+          "label": "Back pragmatic structure to protect points",
+          "summary": "Coach +10, Board +2, Fan Conf -6, Dressing Room +3",
+          "board_delta": 2,
+          "coach_delta": 10,
+          "dressing_room_delta": 3,
+          "fan_conf_delta": -6,
+          "label_ru": "Поддержать прагматичный стиль ради стабильного набора очков",
+          "outcome_ru": "Тренер +10, Совет +2, Фанаты -6, Раздевалка +3"
+        },
+        {
+          "label": "Encourage proactive second-half substitutions",
+          "summary": "Coach Use of Subs +2, Coach -3, Dressing Room +5",
+          "board_delta": 2,
+          "coach_delta": -3,
+          "dressing_room_delta": 5,
+          "coach_use_subs_delta": 2,
+          "label_ru": "Попросить тренера смелее и раньше освежать игру заменами",
+          "outcome_ru": "Исп. замен +2, Тренер -3, Раздевалка +5"
+        }
+      ],
+      "title_ru": "Конфликт игрового стиля с болельщиками",
+      "text_ru": "Трибуны и часть правления недовольны: команда играет слишком осторожно и отходит от активной атакующей философии клуба."
+    },
+    {
+      "id": "coach_backroom_upgrade",
+      "category": "coach_staff",
+      "title": "Head Coach Requests Analytics & Set-Piece Specialists",
+      "body": "Your Head Coach argues that hiring two specialized coaches would add 6-8 points over the season, but it eats into transfer funds.",
+      "trigger": "midseason_audit",
+      "cooldown_days": 450,
+      "options": [
+        {
+          "label": "Fund external specialist hires from transfer pool",
+          "summary": "Transfer Budget -5%, Coach +12, Player Morale +1, Board -4",
+          "board_delta": -4,
+          "coach_delta": 12,
+          "dressing_room_delta": 4,
+          "transfer_budget_pct": -5,
+          "player_morale_delta": 1,
+          "label_ru": "Профинансировать приглашение специалистов из трансферного пула",
+          "outcome_ru": "Трансферный бюджет -5%, Тренер +12, Мораль +1, Совет -4"
+        },
+        {
+          "label": "Promote internal academy staff instead",
+          "summary": "Board +6, Coach +2, Professionalism +1",
+          "board_delta": 6,
+          "coach_delta": 2,
+          "dressing_room_delta": 1,
+          "player_prof_delta": 1,
+          "label_ru": "Повысить собственных специалистов из структуры академии",
+          "outcome_ru": "Совет +6, Тренер +2, Профессионализм +1"
+        },
+        {
+          "label": "Reject citing strict staff wage discipline",
+          "summary": "Board +8, Coach -9, Dressing Room -2",
+          "board_delta": 8,
+          "coach_delta": -9,
+          "dressing_room_delta": -2,
+          "label_ru": "Отказать ради строгой дисциплины по зарплатам персонала",
+          "outcome_ru": "Совет +8, Тренер -9, Раздевалка -2"
+        }
+      ],
+      "title_ru": "Тренер просит аналитиков и тренера по стандартам",
+      "text_ru": "Главный тренер уверен, что два узких специалиста принесут 6–8 дополнительных очков за сезон, но расходы придётся взять из трансферного бюджета."
+    },
+    {
+      "id": "coach_training_overload",
+      "category": "coach_staff",
+      "title": "Medical Room Flags High-Pressing Fatigue Spike",
+      "body": "Club physios warn that intense pressing sessions are pushing starter fatigue into the injury red zone during fixture congestion.",
+      "trigger": "fatigue_or_injury",
+      "cooldown_days": 365,
+      "options": [
+        {
+          "label": "Order reduced pressing load and recovery days",
+          "summary": "Coach Pressing -2, Dressing Room +8, Coach -7",
+          "board_delta": 2,
+          "coach_delta": -7,
+          "dressing_room_delta": 8,
+          "coach_pressing_delta": -2,
+          "player_morale_delta": 1,
+          "label_ru": "Распорядиться снизить прессинг-нагрузку и дать дни восстановления",
+          "outcome_ru": "Прессинг -2, Раздевалка +8, Тренер -7"
+        },
+        {
+          "label": "Stand behind coach's high-intensity standards",
+          "summary": "Coach Pressing +1, Coach +9, Professionalism +1, Dressing Room -6",
+          "board_delta": 0,
+          "coach_delta": 9,
+          "dressing_room_delta": -6,
+          "coach_pressing_delta": 1,
+          "player_prof_delta": 1,
+          "label_ru": "Поддержать жёсткие стандарты интенсивности главного тренера",
+          "outcome_ru": "Прессинг +1, Тренер +9, Профессионализм +1, Раздевалка -6"
+        },
+        {
+          "label": "Push heavier bench rotation via Use of Subs",
+          "summary": "Coach Use of Subs +2, Dressing Room +4, Coach -2",
+          "board_delta": 3,
+          "coach_delta": -2,
+          "dressing_room_delta": 4,
+          "coach_use_subs_delta": 2,
+          "label_ru": "Сделать ставку на более активную ротацию скамейки",
+          "outcome_ru": "Исп. замен +2, Раздевалка +4, Тренер -2"
+        }
+      ],
+      "title_ru": "Медштаб бьёт тревогу: перегрузка от прессинга",
+      "text_ru": "Физиотерапевты предупреждают, что чрезмерные нагрузки на тренировках в плотном графике ведут лидеров основы в красную зону риска травм."
+    },
+    {
+      "id": "coach_contract_extension",
+      "category": "coach_staff",
+      "title": "Spring Decision on Head Coach's Future",
+      "body": "With the run-in approaching, your Head Coach wants clarity on long-term backing before planning next season's squad wishlist.",
+      "trigger": "spring_review",
+      "cooldown_days": 365,
+      "options": [
+        {
+          "label": "Commit to multi-year backing right now",
+          "summary": "Coach +14, Dressing Room +5, Board -4, Wage Budget -3%",
+          "board_delta": -4,
+          "coach_delta": 14,
+          "dressing_room_delta": 5,
+          "wage_budget_pct": -3,
+          "label_ru": "Подтвердить долгосрочную поддержку и продлить уже сейчас",
+          "outcome_ru": "Тренер +14, Раздевалка +5, Совет -4, Фонд зарплат -3%"
+        },
+        {
+          "label": "Defer formal talks until May final standings",
+          "summary": "Board +8, Coach -6, Pressure +1",
+          "board_delta": 8,
+          "coach_delta": -6,
+          "dressing_room_delta": -1,
+          "player_pressure_delta": 1,
+          "label_ru": "Отложить переговоры до итоговой таблицы в мае",
+          "outcome_ru": "Совет +8, Тренер -6, Стрессоустойчивость +1"
+        },
+        {
+          "label": "Tie renewal to Youth & Squad KPI targets",
+          "summary": "Board +6, Coach -3, Professionalism +1",
+          "board_delta": 6,
+          "coach_delta": -3,
+          "dressing_room_delta": 1,
+          "player_prof_delta": 1,
+          "label_ru": "Привязать продление к KPI по молодёжи и стоимости состава",
+          "outcome_ru": "Совет +6, Тренер -3, Профессионализм +1"
+        }
+      ],
+      "title_ru": "Весеннее решение по будущему главного тренера",
+      "text_ru": "Перед решающим отрезком сезона главный тренер хочет ясности по продлению контракта, прежде чем формировать летний список желаний."
+    },
+    {
+      "id": "agent_deadline_leak",
+      "category": "squad_agents",
+      "title": "Agent Plants Transfer Rumour Two Weeks Before Deadline",
+      "body": "A prominent agent has leaked rival interest in one of your starters to force a rushed contract hike right before the window closes.",
+      "trigger": "deadline_window",
+      "cooldown_days": 365,
+      "options": [
+        {
+          "label": "Call the agent's bluff and hold firm on wage structure",
+          "summary": "Board +9, Professionalism +1, Loyalty -1, Dressing Room -4",
+          "board_delta": 9,
+          "coach_delta": 2,
+          "dressing_room_delta": -4,
+          "player_prof_delta": 1,
+          "player_loyalty_delta": -1,
+          "label_ru": "Раскусить блеф агента и жёстко удержать потолок зарплат",
+          "outcome_ru": "Совет +9, Профессионализм +1, Лояльность -1, Раздевалка -4"
+        },
+        {
+          "label": "Open accelerated renewal talks to calm the dressing room",
+          "summary": "Wage Budget -5%, Dressing Room +7, Player Morale +2, Loyalty +1",
+          "board_delta": -6,
+          "coach_delta": 4,
+          "dressing_room_delta": 7,
+          "wage_budget_pct": -5,
+          "player_morale_delta": 2,
+          "player_loyalty_delta": 1,
+          "label_ru": "Открыть ускоренные переговоры ради спокойствия в раздевалке",
+          "outcome_ru": "Фонд зарплат -5%, Раздевалка +7, Мораль +2, Лояльность +1"
+        },
+        {
+          "label": "Quietly line up a replacement and invite formal bids",
+          "summary": "Board +5, Coach -5, Dressing Room -5, Transfer Budget +4%",
+          "board_delta": 5,
+          "coach_delta": -5,
+          "dressing_room_delta": -5,
+          "transfer_budget_pct": 4,
+          "label_ru": "Тихо подготовить замену и пригласить официальные офферы",
+          "outcome_ru": "Совет +5, Тренер -5, Раздевалка -5, Трансферный бюджет +4%"
+        }
+      ],
+      "title_ru": "Агент вбросил слух об уходе за 2 недели до дедлайна",
+      "text_ru": "Влиятельный агент слил в прессу интерес конкурента к игроку основы, пытаясь выбить срочное повышение оклада перед закрытием окна."
+    },
+    {
+      "id": "squad_benched_veteran",
+      "category": "squad_agents",
+      "title": "Influential Veteran Unhappy With Reduced Role",
+      "body": "A respected 30+ dressing-room leader feels sidelined by younger teammates and is testing the waters for a winter move.",
+      "trigger": "veteran_friction",
+      "cooldown_days": 400,
+      "options": [
+        {
+          "label": "Map out an honest senior mentor & cup-starter role",
+          "summary": "Dressing Room +6, Professionalism +1, Temperament +1, Coach +2",
+          "board_delta": 2,
+          "coach_delta": 2,
+          "dressing_room_delta": 6,
+          "player_prof_delta": 1,
+          "player_temp_delta": 1,
+          "label_ru": "Предложить честную роль наставника и капитана в кубках",
+          "outcome_ru": "Раздевалка +6, Профессионализм +1, Выдержка +1, Тренер +2"
+        },
+        {
+          "label": "Nudge Head Coach to restore him to the league XI",
+          "summary": "Dressing Room +8, Player Morale +2, Coach -9",
+          "board_delta": -2,
+          "coach_delta": -9,
+          "dressing_room_delta": 8,
+          "player_morale_delta": 2,
+          "label_ru": "Намекнуть главному тренеру вернуть ветерана в старт лиги",
+          "outcome_ru": "Раздевалка +8, Мораль +2, Тренер -9"
+        },
+        {
+          "label": "Sanction a graceful transfer to protect wage bill",
+          "summary": "Wage Budget +4%, Board +8, Dressing Room -7, Fan Conf -4",
+          "board_delta": 8,
+          "coach_delta": 3,
+          "dressing_room_delta": -7,
+          "wage_budget_pct": 4,
+          "fan_conf_delta": -4,
+          "label_ru": "Согласовать достойную продажу ради разгрузки ведомости",
+          "outcome_ru": "Фонд зарплат +4%, Совет +8, Раздевалка -7, Фанаты -4"
+        }
+      ],
+      "title_ru": "Влиятельный ветеран недоволен ролью запасного",
+      "text_ru": "Авторитетный лидер раздевалки (30+) чувствует, что его вытесняет молодёжь, и уже прощупывает варианты зимнего перехода."
+    },
+    {
+      "id": "squad_star_injury_ko",
+      "category": "squad_agents",
+      "title": "Key Starter Injured Ahead of Crucial Run-In",
+      "body": "A first-choice player has picked up a knock right before decisive fixtures. The Head Coach wants emergency cover while the board urges caution.",
+      "trigger": "fatigue_or_injury",
+      "cooldown_days": 420,
+      "options": [
+        {
+          "label": "Authorize emergency short-term signing / loan fee",
+          "summary": "Transfer Budget -8%, Coach +10, Dressing Room +4, Board -6",
+          "board_delta": -6,
+          "coach_delta": 10,
+          "dressing_room_delta": 4,
+          "transfer_budget_pct": -8,
+          "label_ru": "Выделить средства на экстренный трансфер или аренду",
+          "outcome_ru": "Трансферный бюджет -8%, Тренер +10, Раздевалка +4, Совет -6"
+        },
+        {
+          "label": "Promote an academy prospect to fill the breach",
+          "summary": "Board +8, Player Morale +1, Loyalty +1, Coach -5",
+          "board_delta": 8,
+          "coach_delta": -5,
+          "dressing_room_delta": 2,
+          "player_morale_delta": 1,
+          "player_loyalty_delta": 1,
+          "label_ru": "Поднять в основу воспитанника из клубной академии",
+          "outcome_ru": "Совет +8, Мораль +1, Лояльность +1, Тренер -5"
+        },
+        {
+          "label": "Trust current squad versatility without spending",
+          "summary": "Board +6, Dressing Room +3, Pressure +1, Coach -3",
+          "board_delta": 6,
+          "coach_delta": -3,
+          "dressing_room_delta": 3,
+          "player_pressure_delta": 1,
+          "label_ru": "Довериться универсальности текущего состава без трат",
+          "outcome_ru": "Совет +6, Раздевалка +3, Стрессоустойчивость +1, Тренер -3"
+        }
+      ],
+      "title_ru": "Травма лидера перед решающим отрезком",
+      "text_ru": "Игрок стартового состава получил повреждение накануне ключевых матчей. Тренер просит экстренное усиление, а правление призывает к экономии."
+    },
+    {
+      "id": "squad_breakout_wage_2x",
+      "category": "squad_agents",
+      "title": "Breakout Performer Demands 2x Salary Upgrade",
+      "body": "Following a standout spell of form, a rising squad regular's representatives want his wages doubled immediately or he will stall talks.",
+      "trigger": "coach_hot_form",
+      "cooldown_days": 450,
+      "options": [
+        {
+          "label": "Lock him down long-term on top-tier wages",
+          "summary": "Wage Budget -6%, Loyalty +2, Player Morale +2, Board -5",
+          "board_delta": -5,
+          "coach_delta": 6,
+          "dressing_room_delta": 5,
+          "wage_budget_pct": -6,
+          "player_loyalty_delta": 2,
+          "player_morale_delta": 2,
+          "label_ru": "Закрепить лидера долгосрочным контрактом на топ-условиях",
+          "outcome_ru": "Фонд зарплат -6%, Лояльность +2, Мораль +2, Совет -5"
+        },
+        {
+          "label": "Offer moderate raise paired with performance bonuses",
+          "summary": "Wage Budget -2%, Board +5, Professionalism +1",
+          "board_delta": 5,
+          "coach_delta": 2,
+          "dressing_room_delta": 2,
+          "wage_budget_pct": -2,
+          "player_prof_delta": 1,
+          "label_ru": "Предложить умеренный рост оклада с крупными бонусами за игру",
+          "outcome_ru": "Фонд зарплат -2%, Совет +5, Профессионализм +1"
+        },
+        {
+          "label": "Hold contract line until season's end",
+          "summary": "Board +8, Player Morale -2, Pressure +1, Dressing Room -4",
+          "board_delta": 8,
+          "coach_delta": -2,
+          "dressing_room_delta": -4,
+          "player_morale_delta": -2,
+          "player_pressure_delta": 1,
+          "label_ru": "Заморозить пересмотр условий до окончания сезона",
+          "outcome_ru": "Совет +8, Мораль -2, Стрессоустойчивость +1, Раздевалка -4"
+        }
+      ],
+      "title_ru": "Прорывной игрок требует удвоить зарплату",
+      "text_ru": "После мощного отрезка представители прогрессирующего игрока основы требуют удвоить его оклад немедленно, иначе заморозят переговоры."
+    },
+    {
+      "id": "squad_dressing_room_clique",
+      "category": "squad_agents",
+      "title": "Dressing Room Friction Between Core and New Signings",
+      "body": "After heavy squad turnover, senior pros complain that newcomers are getting preferential treatment while results remain uneven.",
+      "trigger": "autumn_audit",
+      "cooldown_days": 500,
+      "options": [
+        {
+          "label": "Back the Head Coach's strict meritocracy",
+          "summary": "Coach +10, Professionalism +2, Dressing Room -5",
+          "board_delta": 3,
+          "coach_delta": 10,
+          "dressing_room_delta": -5,
+          "player_prof_delta": 2,
+          "label_ru": "Поддержать строгую спортивную конкуренцию главного тренера",
+          "outcome_ru": "Тренер +10, Профессионализм +2, Раздевалка -5"
+        },
+        {
+          "label": "Empower senior captains to lead integration",
+          "summary": "Dressing Room +9, Loyalty +1, Temperament +1, Coach -4",
+          "board_delta": 1,
+          "coach_delta": -4,
+          "dressing_room_delta": 9,
+          "player_loyalty_delta": 1,
+          "player_temp_delta": 1,
+          "label_ru": "Подключить капитанов команды к адаптации новичков",
+          "outcome_ru": "Раздевалка +9, Лояльность +1, Выдержка +1, Тренер -4"
+        },
+        {
+          "label": "Organize structured squad alignment meeting",
+          "summary": "Dressing Room +4, Coach +3, Temperament +1",
+          "board_delta": 2,
+          "coach_delta": 3,
+          "dressing_room_delta": 4,
+          "player_temp_delta": 1,
+          "label_ru": "Провести общее командное собрание по единым правилам",
+          "outcome_ru": "Раздевалка +4, Тренер +3, Выдержка +1"
+        }
+      ],
+      "title_ru": "Трения в раздевалке между старожилами и новичками",
+      "text_ru": "После масштабного обновления состава ветераны жалуются на особые привилегии новичков, пока результаты остаются нестабильными."
+    },
+    {
+      "id": "squad_homesick_import",
+      "category": "squad_agents",
+      "title": "Foreign Signing Struggling to Settle Off the Pitch",
+      "body": "One of your marquee overseas acquisitions is finding life away from home difficult, affecting his training consistency.",
+      "trigger": "autumn_audit",
+      "cooldown_days": 540,
+      "options": [
+        {
+          "label": "Grant short compassionate leave to reset mentally",
+          "summary": "Loyalty +2, Player Morale +2, Dressing Room +4, Coach -5",
+          "board_delta": -1,
+          "coach_delta": -5,
+          "dressing_room_delta": 4,
+          "player_loyalty_delta": 2,
+          "player_morale_delta": 2,
+          "label_ru": "Предоставить короткий отпуск для психологической перезагрузки",
+          "outcome_ru": "Лояльность +2, Мораль +2, Раздевалка +4, Тренер -5"
+        },
+        {
+          "label": "Fund dedicated relocation & family support staff",
+          "summary": "Transfer Budget -2%, Professionalism +1, Player Morale +1",
+          "board_delta": 1,
+          "coach_delta": 3,
+          "dressing_room_delta": 3,
+          "transfer_budget_pct": -2,
+          "player_prof_delta": 1,
+          "player_morale_delta": 1,
+          "label_ru": "Оплатить программу переезда и бытовой поддержки семьи",
+          "outcome_ru": "Трансферный бюджет -2%, Профессионализм +1, Мораль +1"
+        },
+        {
+          "label": "Insist on full availability and tough adaptation",
+          "summary": "Coach +5, Pressure +1, Player Morale -2, Loyalty -1",
+          "board_delta": 3,
+          "coach_delta": 5,
+          "dressing_room_delta": -4,
+          "player_pressure_delta": 1,
+          "player_morale_delta": -2,
+          "player_loyalty_delta": -1,
+          "label_ru": "Настоять на полной готовности и жёсткой адаптации через игры",
+          "outcome_ru": "Тренер +5, Стрессоустойчивость +1, Мораль -2, Лояльность -1"
+        }
+      ],
+      "title_ru": "Звёздный легионер с трудом адаптируется вне поля",
+      "text_ru": "Один из главных иностранных новичков тяжело переносит переезд в новую страну, что уже сказывается на его стабильности на тренировках."
+    },
+    {
+      "id": "squad_loanee_recall_plea",
+      "category": "squad_agents",
+      "title": "Loaned Prospect Appeals Over Lack of Playing Time",
+      "body": "Loan Watch confirms one of your loaned-out talents has barely featured in recent weeks and is pleading for an immediate recall.",
+      "trigger": "loanee_low_mins",
+      "cooldown_days": 365,
+      "options": [
+        {
+          "label": "Recall and integrate into first-team training",
+          "summary": "Player Morale +2, Loyalty +1, Board +3, Coach -3",
+          "board_delta": 3,
+          "coach_delta": -3,
+          "dressing_room_delta": 3,
+          "player_morale_delta": 2,
+          "player_loyalty_delta": 1,
+          "label_ru": "Отозвать из аренды и подключить к тренировкам основы",
+          "outcome_ru": "Мораль +2, Лояльность +1, Совет +3, Тренер -3"
+        },
+        {
+          "label": "Keep on loan and challenge him to win his spot",
+          "summary": "Pressure +2, Temperament +1, Player Morale -1",
+          "board_delta": 2,
+          "coach_delta": 3,
+          "dressing_room_delta": 0,
+          "player_pressure_delta": 2,
+          "player_temp_delta": 1,
+          "player_morale_delta": -1,
+          "label_ru": "Оставить в аренде и заставить выиграть конкуренцию",
+          "outcome_ru": "Стрессоустойчивость +2, Выдержка +1, Мораль -1"
+        },
+        {
+          "label": "Line up an immediate switch to a lower-tier starter loan",
+          "summary": "Board +4, Professionalism +1, Player Morale +1",
+          "board_delta": 4,
+          "coach_delta": 1,
+          "dressing_room_delta": 1,
+          "player_prof_delta": 1,
+          "player_morale_delta": 1,
+          "label_ru": "Срочно перевести в клуб ниже классом с гарантией старта",
+          "outcome_ru": "Совет +4, Профессионализм +1, Мораль +1"
+        }
+      ],
+      "title_ru": "Арендованный талант просит досрочного возврата",
+      "text_ru": "Монитор аренд подтверждает: ваш молодой игрок почти не выходит на поле в аренде и просит немедленно вернуть его в клуб."
+    },
+    {
+      "id": "board_deadline_megabid",
+      "category": "board_finance",
+      "title": "Giant Club Tables Huge Bid 48 Hours Before Deadline",
+      "body": "An elite rival has arrived at the eleventh hour with an above-market offer for a regular starter, leaving almost no time to buy a replacement.",
+      "trigger": "deadline_window",
+      "cooldown_days": 450,
+      "options": [
+        {
+          "label": "Accept the windfall and trust squad depth until summer",
+          "summary": "Transfer Budget +18%, Board +14, Coach -12, Dressing Room -8",
+          "board_delta": 14,
+          "coach_delta": -12,
+          "dressing_room_delta": -8,
+          "transfer_budget_pct": 18,
+          "board_conf_delta": 8,
+          "fan_conf_delta": -7,
+          "label_ru": "Принять выгодную продажу и опереться на глубину до лета",
+          "outcome_ru": "Трансферный бюджет +18%, Совет +14, Тренер -12, Раздевалка -8"
+        },
+        {
+          "label": "Reject outright to protect sporting ambitions",
+          "summary": "Coach +12, Dressing Room +8, Fan Conf +6, Board -10",
+          "board_delta": -10,
+          "coach_delta": 12,
+          "dressing_room_delta": 8,
+          "fan_conf_delta": 6,
+          "board_conf_delta": -5,
+          "label_ru": "Отклонить наотрез ради спортивных задач сезона",
+          "outcome_ru": "Тренер +12, Раздевалка +8, Фанаты +6, Совет -10"
+        },
+        {
+          "label": "Demand a massive sell-on & loan-back compromise",
+          "summary": "Transfer Budget +8%, Board +6, Coach +2, Dressing Room -2",
+          "board_delta": 6,
+          "coach_delta": 2,
+          "dressing_room_delta": -2,
+          "transfer_budget_pct": 8,
+          "label_ru": "Выторговать высокий процент перепродажи и обратную аренду",
+          "outcome_ru": "Трансферный бюджет +8%, Совет +6, Тренер +2, Раздевалка -2"
+        }
+      ],
+      "title_ru": "Мегаоффер от гранда за 48 часов до дедлайна",
+      "text_ru": "Топ-клуб в последний момент сделал предложение заметно выше рынка за игрока стартового состава — времени найти замену почти нет."
+    },
+    {
+      "id": "board_surplus_windfall",
+      "category": "board_finance",
+      "title": "Board Asks How to Allocate Unexpected Surplus",
+      "body": "Strong matchday and competition revenues have produced an unplanned cash surplus. The chairman leaves the strategic allocation to you.",
+      "trigger": "transfer_surplus",
+      "cooldown_days": 450,
+      "options": [
+        {
+          "label": "Channel surplus into next window's Transfer Budget",
+          "summary": "Transfer Budget +12%, Coach +9, Fan Conf +4",
+          "board_delta": 0,
+          "coach_delta": 9,
+          "dressing_room_delta": 2,
+          "transfer_budget_pct": 12,
+          "fan_conf_delta": 4,
+          "label_ru": "Направить профицит в трансферный бюджет следующего окна",
+          "outcome_ru": "Трансферный бюджет +12%, Тренер +9, Фанаты +4"
+        },
+        {
+          "label": "Expand Wage Budget to lock down core contracts",
+          "summary": "Wage Budget +8%, Dressing Room +8, Loyalty +1",
+          "board_delta": 3,
+          "coach_delta": 4,
+          "dressing_room_delta": 8,
+          "wage_budget_pct": 8,
+          "player_loyalty_delta": 1,
+          "label_ru": "Расширить зарплатный фонд для продления костяка состава",
+          "outcome_ru": "Фонд зарплат +8%, Раздевалка +8, Лояльность +1"
+        },
+        {
+          "label": "Bank surplus into long-term club reserves",
+          "summary": "Board +14, Board Conf +8, Coach -5",
+          "board_delta": 14,
+          "coach_delta": -5,
+          "dressing_room_delta": -2,
+          "board_conf_delta": 8,
+          "label_ru": "Оставить средства в долгосрочном резерве клуба",
+          "outcome_ru": "Совет +14, Доверие правления +8, Тренер -5"
+        }
+      ],
+      "title_ru": "Правление спрашивает, куда направить профицит",
+      "text_ru": "Высокие сборы и призовые принесли внеплановый финансовый плюс. Председатель передаёт стратегическое решение вам."
+    },
+    {
+      "id": "board_selling_club_audit",
+      "category": "board_finance",
+      "title": "Board Enforces Net-Profit Sustainability Mandate",
+      "body": "Ownership reminds you that the club's financial model requires self-sustaining trading and positive net transfer balance by May.",
+      "trigger": "selling_club_pressure",
+      "cooldown_days": 365,
+      "options": [
+        {
+          "label": "Commit strictly to a net-positive transfer ledger",
+          "summary": "Board +13, Board Conf +6, Coach -8, Dressing Room -3",
+          "board_delta": 13,
+          "coach_delta": -8,
+          "dressing_room_delta": -3,
+          "board_conf_delta": 6,
+          "label_ru": "Жёстко зафиксировать курс на положительный баланс сделок",
+          "outcome_ru": "Совет +13, Доверие правления +6, Тренер -8, Раздевалка -3"
+        },
+        {
+          "label": "Argue for one-window sporting exception to push higher",
+          "summary": "Coach +9, Transfer Budget +6%, Board -10",
+          "board_delta": -10,
+          "coach_delta": 9,
+          "dressing_room_delta": 4,
+          "transfer_budget_pct": 6,
+          "label_ru": "Запросить разовое исключение ради спортивного прорыва",
+          "outcome_ru": "Тренер +9, Трансферный бюджет +6%, Совет -10"
+        },
+        {
+          "label": "Pivot recruitment toward Bosman & U23 resale value",
+          "summary": "Board +7, Coach +1, Professionalism +1",
+          "board_delta": 7,
+          "coach_delta": 1,
+          "dressing_room_delta": 1,
+          "player_prof_delta": 1,
+          "label_ru": "Сместить селекцию на свободных агентов и U23 под перепродажу",
+          "outcome_ru": "Совет +7, Тренер +1, Профессионализм +1"
+        }
+      ],
+      "title_ru": "Совет требует выйти в трансферный плюс к маю",
+      "text_ru": "Владельцы напоминают: бизнес-модель клуба-донора обязывает закончить сезон с положительным сальдо покупок и продаж."
+    },
+    {
+      "id": "board_wage_cap_squeeze",
+      "category": "board_finance",
+      "title": "Wage Bill Approaches Ceiling Ahead of Bosman Window",
+      "body": "Finance reports that salary commitments are near the board's upper limit just as pre-contract opportunities open for January 1.",
+      "trigger": "bosman_window",
+      "cooldown_days": 365,
+      "options": [
+        {
+          "label": "Freeze mid-season renewals to fund free-agent targets",
+          "summary": "Wage Budget +5%, Board +7, Dressing Room -7",
+          "board_delta": 7,
+          "coach_delta": 3,
+          "dressing_room_delta": -7,
+          "wage_budget_pct": 5,
+          "label_ru": "Заморозить зимние продления ради свободных агентов",
+          "outcome_ru": "Фонд зарплат +5%, Совет +7, Раздевалка -7"
+        },
+        {
+          "label": "Shift transfer funds into wage allowance",
+          "summary": "Transfer Budget -8%, Wage Budget +7%, Dressing Room +5",
+          "board_delta": 2,
+          "coach_delta": 2,
+          "dressing_room_delta": 5,
+          "transfer_budget_pct": -8,
+          "wage_budget_pct": 7,
+          "label_ru": "Перевести часть трансферного бюджета в зарплатный фонд",
+          "outcome_ru": "Трансферный бюджет -8%, Фонд зарплат +7%, Раздевалка +5"
+        },
+        {
+          "label": "Request emergency board wage-cap expansion",
+          "summary": "Wage Budget +5%, Board -8, Coach +5",
+          "board_delta": -8,
+          "coach_delta": 5,
+          "dressing_room_delta": 3,
+          "wage_budget_pct": 5,
+          "label_ru": "Запросить у правления экстренное расширение лимита зарплат",
+          "outcome_ru": "Фонд зарплат +5%, Совет -8, Тренер +5"
+        }
+      ],
+      "title_ru": "Зарплатная ведомость у потолка перед окном Босмана",
+      "text_ru": "Финансовый отдел предупреждает: фонд зарплат почти исчерпан именно к 1 января, когда открывается рынок свободных агентов."
+    },
+    {
+      "id": "board_commercial_tour",
+      "category": "board_finance",
+      "title": "Lucrative Commercial Exhibition Invitation",
+      "body": "Commercial partners offer a hefty appearance fee for an overseas exhibition match during an international break, risking player fatigue.",
+      "trigger": "midseason_audit",
+      "cooldown_days": 540,
+      "options": [
+        {
+          "label": "Accept commercial fee to bolster club finances",
+          "summary": "Transfer Budget +6%, Board +10, Coach -7, Player Morale -1",
+          "board_delta": 10,
+          "coach_delta": -7,
+          "dressing_room_delta": -4,
+          "transfer_budget_pct": 6,
+          "player_morale_delta": -1,
+          "label_ru": "Принять коммерческий гонорар ради бюджета клуба",
+          "outcome_ru": "Трансферный бюджет +6%, Совет +10, Тренер -7, Мораль -1"
+        },
+        {
+          "label": "Decline invitation to safeguard training recovery",
+          "summary": "Coach +9, Dressing Room +6, Board -6",
+          "board_delta": -6,
+          "coach_delta": 9,
+          "dressing_room_delta": 6,
+          "player_morale_delta": 1,
+          "label_ru": "Отклонить турне ради полноценного восстановления состава",
+          "outcome_ru": "Тренер +9, Раздевалка +6, Совет -6"
+        }
+      ],
+      "title_ru": "Выгодное приглашение на коммерческий матч",
+      "text_ru": "Спонсоры предлагают крупный гонорар за зарубежный выставочный матч в паузу сборных, но тренер опасается лишней усталости."
+    },
+    {
+      "id": "board_raised_targets",
+      "category": "board_finance",
+      "title": "Board Considers Raising Season Expectations",
+      "body": "Impressed by your start, directors suggest upgrading official expectations in exchange for an extra winter transfer injection.",
+      "trigger": "coach_hot_form",
+      "cooldown_days": 540,
+      "options": [
+        {
+          "label": "Accept ambitious targets and unlock extra funds",
+          "summary": "Transfer Budget +12%, Coach +6, Pressure +2, Board -4 margin",
+          "board_delta": -4,
+          "coach_delta": 6,
+          "dressing_room_delta": 3,
+          "transfer_budget_pct": 12,
+          "player_pressure_delta": 2,
+          "label_ru": "Принять повышенные цели и открыть дополнительный бюджет",
+          "outcome_ru": "Трансферный бюджет +12%, Тренер +6, Стресс +2, Совет -4"
+        },
+        {
+          "label": "Keep realistic baseline to avoid unnecessary pressure",
+          "summary": "Board +4, Coach +5, Dressing Room +5, Temperament +1",
+          "board_delta": 4,
+          "coach_delta": 5,
+          "dressing_room_delta": 5,
+          "player_temp_delta": 1,
+          "label_ru": "Сохранить реалистичную планку без лишнего давления",
+          "outcome_ru": "Совет +4, Тренер +5, Раздевалка +5, Выдержка +1"
+        }
+      ],
+      "title_ru": "Правление предлагает повысить задачи на сезон",
+      "text_ru": "Вдохновившись вашим стартом, совет директоров готов добавить зимний трансферный транш в обмен на более амбициозные цели."
+    },
+    {
+      "id": "press_target_leak",
+      "category": "press_market",
+      "title": "Primary Transfer Target Leaked to National Press",
+      "body": "Details of your top Coach Wishlist target hit the front pages overnight, prompting the selling club to hike its asking price by 25%.",
+      "trigger": "bosman_window",
+      "cooldown_days": 400,
+      "options": [
+        {
+          "label": "Pivot immediately to Plan B on the scouting shortlist",
+          "summary": "Board +9, Transfer Budget +4%, Coach -5",
+          "board_delta": 9,
+          "coach_delta": -5,
+          "dressing_room_delta": 0,
+          "transfer_budget_pct": 4,
+          "label_ru": "Мгновенно переключиться на План Б из скаутского шорт-листа",
+          "outcome_ru": "Совет +9, Трансферный бюджет +4%, Тренер -5"
+        },
+        {
+          "label": "Pay the inflated fee to deliver the coach's #1 choice",
+          "summary": "Transfer Budget -9%, Coach +12, Fan Conf +5, Board -7",
+          "board_delta": -7,
+          "coach_delta": 12,
+          "dressing_room_delta": 3,
+          "transfer_budget_pct": -9,
+          "fan_conf_delta": 5,
+          "label_ru": "Заплатить завышенную цену за выбор №1 главного тренера",
+          "outcome_ru": "Трансферный бюджет -9%, Тренер +12, Фанаты +5, Совет -7"
+        },
+        {
+          "label": "Issue calm briefing to cool the auction",
+          "summary": "Board +3, Temperament +1, Coach +1",
+          "board_delta": 3,
+          "coach_delta": 1,
+          "dressing_room_delta": 1,
+          "player_temp_delta": 1,
+          "label_ru": "Выпустить сдержанный комментарий, чтобы остудить торги",
+          "outcome_ru": "Совет +3, Выдержка +1, Тренер +1"
+        }
+      ],
+      "title_ru": "Главная трансферная цель утекла в прессу",
+      "text_ru": "Подробности переговоров по приоритетной цели тренера попали на первые полосы — клуб-продавец мгновенно поднял цену на 25%."
+    },
+    {
+      "id": "press_rival_mind_games",
+      "category": "press_market",
+      "title": "Rival Sporting Director Mocks Your Recruitment Model",
+      "body": "Ahead of a pivotal stretch, a direct rival tells reporters that your analytics-led recruitment lacks winning mentality.",
+      "trigger": "spring_review",
+      "cooldown_days": 450,
+      "options": [
+        {
+          "label": "Publicly defend your squad and Head Coach",
+          "summary": "Dressing Room +7, Coach +7, Fan Conf +6, Pressure +1",
+          "board_delta": 2,
+          "coach_delta": 7,
+          "dressing_room_delta": 7,
+          "fan_conf_delta": 6,
+          "player_pressure_delta": 1,
+          "label_ru": "Публично защитить состав и работу главного тренера",
+          "outcome_ru": "Раздевалка +7, Тренер +7, Фанаты +6, Стрессоустойчивость +1"
+        },
+        {
+          "label": "Ignore the bait and keep focus internal",
+          "summary": "Professionalism +2, Board +6, Temperament +1",
+          "board_delta": 6,
+          "coach_delta": 2,
+          "dressing_room_delta": 2,
+          "player_prof_delta": 2,
+          "player_temp_delta": 1,
+          "label_ru": "Проигнорировать провокацию и сосредоточиться на работе",
+          "outcome_ru": "Профессионализм +2, Совет +6, Выдержка +1"
+        },
+        {
+          "label": "Point out the rival's bloated wage bill to the press",
+          "summary": "Fan Conf +8, Board -3, Coach +3",
+          "board_delta": -3,
+          "coach_delta": 3,
+          "dressing_room_delta": 3,
+          "fan_conf_delta": 8,
+          "label_ru": "Напомнить прессе о раздутой зарплатной ведомости соперника",
+          "outcome_ru": "Фанаты +8, Совет -3, Тренер +3"
+        }
+      ],
+      "title_ru": "Спортдир конкурента высмеял вашу модель селекции",
+      "text_ru": "Перед важным отрезком коллега из клуба-соперника заявил прессе, что вашей аналитической селекции не хватает характера победителей."
+    },
+    {
+      "id": "press_flop_criticism",
+      "category": "press_market",
+      "title": "Media Puts Expensive Signing Under 'Flop' Scrutiny",
+      "body": "Columnists highlight low ratings and declining value for one of your headline signings, questioning your Deal Grader record.",
+      "trigger": "flop_signing",
+      "cooldown_days": 420,
+      "options": [
+        {
+          "label": "Shield the player publicly and back his adaptation",
+          "summary": "Player Morale +2, Loyalty +2, Dressing Room +5, Board -5",
+          "board_delta": -5,
+          "coach_delta": 2,
+          "dressing_room_delta": 5,
+          "player_morale_delta": 2,
+          "player_loyalty_delta": 2,
+          "label_ru": "Публично прикрыть игрока и поддержать его адаптацию",
+          "outcome_ru": "Мораль +2, Лояльность +2, Раздевалка +5, Совет -5"
+        },
+        {
+          "label": "Give measured response stressing team standards",
+          "summary": "Board +4, Professionalism +1, Pressure +1",
+          "board_delta": 4,
+          "coach_delta": 2,
+          "dressing_room_delta": 0,
+          "player_prof_delta": 1,
+          "player_pressure_delta": 1,
+          "label_ru": "Дать взвешенный ответ с акцентом на стандарты клуба",
+          "outcome_ru": "Совет +4, Профессионализм +1, Стрессоустойчивость +1"
+        },
+        {
+          "label": "Signal ruthless summer re-evaluation if output lags",
+          "summary": "Board +8, Player Morale -2, Dressing Room -5, Fan Conf +2",
+          "board_delta": 8,
+          "coach_delta": -2,
+          "dressing_room_delta": -5,
+          "player_morale_delta": -2,
+          "fan_conf_delta": 2,
+          "label_ru": "Дать понять, что летом последуют жёсткие кадровые выводы",
+          "outcome_ru": "Совет +8, Мораль -2, Раздевалка -5, Фанаты +2"
+        }
+      ],
+      "title_ru": "Пресса критикует дорогой трансфер с оценкой «Провал»",
+      "text_ru": "Обозреватели указывают на низкие оценки и падение цены одного из ваших громких новичков, ставя под сомнение селекцию."
+    },
+    {
+      "id": "press_bosman_war",
+      "category": "press_market",
+      "title": "Rival Clubs Enter Bidding War for Your Bosman Target",
+      "body": "Two competitors have matched your pre-contract approach for a free-agent target identified on Bosman Radar.",
+      "trigger": "bosman_window",
+      "cooldown_days": 400,
+      "options": [
+        {
+          "label": "Sweeten the signing package to win the race",
+          "summary": "Wage Budget -5%, Coach +8, Fan Conf +4, Board -4",
+          "board_delta": -4,
+          "coach_delta": 8,
+          "dressing_room_delta": 2,
+          "wage_budget_pct": -5,
+          "fan_conf_delta": 4,
+          "label_ru": "Улучшить финансовый пакет, чтобы закрыть подписание",
+          "outcome_ru": "Фонд зарплат -5%, Тренер +8, Фанаты +4, Совет -4"
+        },
+        {
+          "label": "Pitch sporting project and clear first-team pathway",
+          "summary": "Loyalty +1, Coach +4, Board +4",
+          "board_delta": 4,
+          "coach_delta": 4,
+          "dressing_room_delta": 1,
+          "player_loyalty_delta": 1,
+          "label_ru": "Сделать ставку на спортивный проект и гарантию роли в основе",
+          "outcome_ru": "Лояльность +1, Тренер +4, Совет +4"
+        },
+        {
+          "label": "Walk away to preserve club wage hierarchy",
+          "summary": "Board +9, Dressing Room +4, Coach -6",
+          "board_delta": 9,
+          "coach_delta": -6,
+          "dressing_room_delta": 4,
+          "label_ru": "Выйти из гонки, чтобы не разрушать иерархию зарплат",
+          "outcome_ru": "Совет +9, Раздевалка +4, Тренер -6"
+        }
+      ],
+      "title_ru": "Конкуренты вступили в гонку за цель с Радара Босмана",
+      "text_ru": "Два соперника повторили ваше предварительное предложение свободному агенту, найденному через Радар Босмана."
+    },
+    {
+      "id": "press_wishlist_hints",
+      "category": "press_market",
+      "title": "Head Coach Hints in Press Conference at Squad Gaps",
+      "body": "After a tight match, your Head Coach remarked to journalists that 'everybody can see where we still need reinforcements.'",
+      "trigger": "wishlist_unfilled",
+      "cooldown_days": 365,
+      "options": [
+        {
+          "label": "Meet privately and prioritize his top Wishlist slot",
+          "summary": "Coach +11, Dressing Room +2, Board -4",
+          "board_delta": -4,
+          "coach_delta": 11,
+          "dressing_room_delta": 2,
+          "label_ru": "Обсудить с глазу на глаз и закрыть приоритет №1 из списка желаний",
+          "outcome_ru": "Тренер +11, Раздевалка +2, Совет -4"
+        },
+        {
+          "label": "Reprimand public lobbying and insist on unified messaging",
+          "summary": "Board +8, Professionalism +1, Coach -9",
+          "board_delta": 8,
+          "coach_delta": -9,
+          "dressing_room_delta": 0,
+          "player_prof_delta": 1,
+          "label_ru": "Пресечь публичное давление и потребовать единой позиции клуба",
+          "outcome_ru": "Совет +8, Профессионализм +1, Тренер -9"
+        },
+        {
+          "label": "Commit to a low-cost loan bridge until summer",
+          "summary": "Transfer Budget -3%, Coach +5, Board +3",
+          "board_delta": 3,
+          "coach_delta": 5,
+          "dressing_room_delta": 1,
+          "transfer_budget_pct": -3,
+          "label_ru": "Согласовать бюджетную аренду до летнего трансферного окна",
+          "outcome_ru": "Трансферный бюджет -3%, Тренер +5, Совет +3"
+        }
+      ],
+      "title_ru": "Главный тренер публично намекнул на нехватку усиления",
+      "text_ru": "После тяжёлого матча главный тренер заявил журналистам, что «всем и так очевидно, какие позиции требуют усиления»."
+    },
+    {
+      "id": "academy_urgent_scout_trip",
+      "category": "academy_scouting",
+      "title": "Urgent Scouting Trip Needed for U19 Wonderkid",
+      "body": "Your chief scout flags an under-the-radar teenager lighting up an overseas tournament and requests immediate travel & trial funding.",
+      "trigger": "youth_or_scouting",
+      "cooldown_days": 400,
+      "options": [
+        {
+          "label": "Approve immediate scouting mission",
+          "summary": "Transfer Budget -3%, Board +5, Coach +4, Fan Conf +3",
+          "board_delta": 5,
+          "coach_delta": 4,
+          "dressing_room_delta": 1,
+          "transfer_budget_pct": -3,
+          "fan_conf_delta": 3,
+          "label_ru": "Одобрить немедленную скаутскую командировку",
+          "outcome_ru": "Трансферный бюджет -3%, Совет +5, Тренер +4, Фанаты +3"
+        },
+        {
+          "label": "Rely on video & statistical filtering first",
+          "summary": "Board +4, Coach -2, Professionalism +1",
+          "board_delta": 4,
+          "coach_delta": -2,
+          "dressing_room_delta": 0,
+          "player_prof_delta": 1,
+          "label_ru": "Сначала ограничиться видеоанализом и статистикой",
+          "outcome_ru": "Совет +4, Тренер -2, Профессионализм +1"
+        },
+        {
+          "label": "Coordinate joint trip with Head Coach's assistant",
+          "summary": "Transfer Budget -4%, Coach +8, Board +2",
+          "board_delta": 2,
+          "coach_delta": 8,
+          "dressing_room_delta": 2,
+          "transfer_budget_pct": -4,
+          "label_ru": "Организовать совместный просмотр с помощником тренера",
+          "outcome_ru": "Трансферный бюджет -4%, Тренер +8, Совет +2"
+        }
+      ],
+      "title_ru": "Срочная командировка скаутов на юниорский турнир U19",
+      "text_ru": "Главный скаут заметил недооценённого вундеркинда на зарубежном турнире и просит срочно одобрить выезд и просмотр."
+    },
+    {
+      "id": "academy_scout_disagreement",
+      "category": "academy_scouting",
+      "title": "Two Scouts Submit Opposite Reports on Key Target",
+      "body": "Scout A rates a potential signing's ceiling as world-class; Scout B warns of poor big-match temperament and inconsistent effort.",
+      "trigger": "midseason_audit",
+      "cooldown_days": 450,
+      "options": [
+        {
+          "label": "Trust raw upside and attacking flair",
+          "summary": "Coach Attacking +1, Fan Conf +4, Temperament -1, Board -2",
+          "board_delta": -2,
+          "coach_delta": 3,
+          "dressing_room_delta": -2,
+          "coach_attacking_delta": 1,
+          "player_temp_delta": -1,
+          "fan_conf_delta": 4,
+          "label_ru": "Довериться высокому потенциалу и атакующему таланту",
+          "outcome_ru": "Атака +1, Фанаты +4, Выдержка -1, Совет -2"
+        },
+        {
+          "label": "Prioritize character, reliability and professionalism",
+          "summary": "Professionalism +2, Dressing Room +5, Coach +4",
+          "board_delta": 4,
+          "coach_delta": 4,
+          "dressing_room_delta": 5,
+          "player_prof_delta": 2,
+          "label_ru": "Сделать ставку на характер, надёжность и профессионализм",
+          "outcome_ru": "Профессионализм +2, Раздевалка +5, Тренер +4"
+        },
+        {
+          "label": "Extend live observation by 3 months before bidding",
+          "summary": "Board +6, Coach -3, Pressure +1",
+          "board_delta": 6,
+          "coach_delta": -3,
+          "dressing_room_delta": 0,
+          "player_pressure_delta": 1,
+          "label_ru": "Продлить живое наблюдение ещё на 3 месяца до оффера",
+          "outcome_ru": "Совет +6, Тренер -3, Стрессоустойчивость +1"
+        }
+      ],
+      "title_ru": "Два скаута прислали противоположные отчёты по цели",
+      "text_ru": "Первый скаут видит мировой потолок таланта, а второй предупреждает о вспыльчивом характере и нестабильности в топ-матчах."
+    },
+    {
+      "id": "academy_prodigy_promotion",
+      "category": "academy_scouting",
+      "title": "Academy Director Urges Fast-Track First-Team Promotion",
+      "body": "A standout 17-year-old has outgrown youth football. Promoting him boosts club identity but adds competition for senior fringe players.",
+      "trigger": "youth_or_scouting",
+      "cooldown_days": 400,
+      "options": [
+        {
+          "label": "Promote to senior squad immediately",
+          "summary": "Board +8, Fan Conf +6, Loyalty +1, Dressing Room -3",
+          "board_delta": 8,
+          "coach_delta": 1,
+          "dressing_room_delta": -3,
+          "fan_conf_delta": 6,
+          "player_loyalty_delta": 1,
+          "label_ru": "Перевести в первую команду немедленно",
+          "outcome_ru": "Совет +8, Фанаты +6, Лояльность +1, Раздевалка -3"
+        },
+        {
+          "label": "Blend U19 fixtures with senior cup appearances",
+          "summary": "Coach +6, Professionalism +1, Board +4",
+          "board_delta": 4,
+          "coach_delta": 6,
+          "dressing_room_delta": 2,
+          "player_prof_delta": 1,
+          "label_ru": "Совмещать матчи за U19 с выходами в кубковых играх",
+          "outcome_ru": "Тренер +6, Профессионализм +1, Совет +4"
+        },
+        {
+          "label": "Arrange a competitive second-tier loan for senior minutes",
+          "summary": "Board +5, Player Morale +1, Pressure +1",
+          "board_delta": 5,
+          "coach_delta": 2,
+          "dressing_room_delta": 1,
+          "player_morale_delta": 1,
+          "player_pressure_delta": 1,
+          "label_ru": "Подобрать боевую аренду во второй дивизион ради практики",
+          "outcome_ru": "Совет +5, Мораль +1, Стрессоустойчивость +1"
+        }
+      ],
+      "title_ru": "Директор академии просит перевести 17-летнего таланта в основу",
+      "text_ru": "Юный воспитанник перерос молодёжный уровень. Перевод в основу укрепит клубную идентичность, но обострит конкуренцию в заявке."
+    },
+    {
+      "id": "academy_poach_alert",
+      "category": "academy_scouting",
+      "title": "Wealthy Rival Moves to Poach Academy Prospect",
+      "body": "Before your top academy prospect can sign full pro terms, a richer club has offered his family a lucrative youth package.",
+      "trigger": "youth_or_scouting",
+      "cooldown_days": 500,
+      "options": [
+        {
+          "label": "Fast-track senior pro terms to keep him home",
+          "summary": "Wage Budget -3%, Loyalty +2, Board +6, Fan Conf +5",
+          "board_delta": 6,
+          "coach_delta": 3,
+          "dressing_room_delta": 2,
+          "wage_budget_pct": -3,
+          "player_loyalty_delta": 2,
+          "fan_conf_delta": 5,
+          "label_ru": "Ускорить подписание взрослого контракта, чтобы удержать дома",
+          "outcome_ru": "Фонд зарплат -3%, Лояльность +2, Совет +6, Фанаты +5"
+        },
+        {
+          "label": "Protect strict youth wage ladder and accept tribunal fee",
+          "summary": "Transfer Budget +4%, Board +5, Fan Conf -6",
+          "board_delta": 5,
+          "coach_delta": -2,
+          "dressing_room_delta": -2,
+          "transfer_budget_pct": 4,
+          "fan_conf_delta": -6,
+          "label_ru": "Сохранить строгую молодёжную сетку зарплат и забрать компенсацию",
+          "outcome_ru": "Трансферный бюджет +4%, Совет +5, Фанаты -6"
+        },
+        {
+          "label": "Offer guaranteed Project Player pathway instead of cash",
+          "summary": "Board +7, Loyalty +1, Coach -4",
+          "board_delta": 7,
+          "coach_delta": -4,
+          "dressing_room_delta": 1,
+          "player_loyalty_delta": 1,
+          "label_ru": "Предложить гарантированный статус Проектного игрока вместо денег",
+          "outcome_ru": "Совет +7, Лояльность +1, Тренер -4"
+        }
+      ],
+      "title_ru": "Богатый конкурент переманивает воспитанника академии",
+      "text_ru": "Пока ваш лучший юниор ещё не подписал взрослый контракт, более состоятельный клуб предложил его семье крупный молодёжный пакет."
+    },
+    {
+      "id": "academy_data_vs_eyetest",
+      "category": "academy_scouting",
+      "title": "MatchAnalytics Flags Undervalued Lower-League Gem",
+      "body": "Your data team's PPDA and progressive-pass metrics point to a bargain D2 midfielder, but traditional scouts remain skeptical.",
+      "trigger": "spring_review",
+      "cooldown_days": 450,
+      "options": [
+        {
+          "label": "Back the data model and sanction the bargain bid",
+          "summary": "Board +7, Transfer Budget -3%, Coach -3, Professionalism +1",
+          "board_delta": 7,
+          "coach_delta": -3,
+          "dressing_room_delta": 1,
+          "transfer_budget_pct": -3,
+          "player_prof_delta": 1,
+          "label_ru": "Поверить данным аналитики и одобрить выгодную покупку",
+          "outcome_ru": "Совет +7, Трансферный бюджет -3%, Тренер -3, Профессионализм +1"
+        },
+        {
+          "label": "Require unanimous live scouting approval before moving",
+          "summary": "Coach +7, Board +2, Dressing Room +2",
+          "board_delta": 2,
+          "coach_delta": 7,
+          "dressing_room_delta": 2,
+          "label_ru": "Потребовать единогласного одобрения скаутов вживую",
+          "outcome_ru": "Тренер +7, Совет +2, Раздевалка +2"
+        },
+        {
+          "label": "Sign cheaply and loan back for one more season",
+          "summary": "Transfer Budget -2%, Board +8, Loyalty +1",
+          "board_delta": 8,
+          "coach_delta": 2,
+          "dressing_room_delta": 0,
+          "transfer_budget_pct": -2,
+          "player_loyalty_delta": 1,
+          "label_ru": "Купить недорого и оставить в прежнем клубе в аренде на сезон",
+          "outcome_ru": "Трансферный бюджет -2%, Совет +8, Лояльность +1"
+        }
+      ],
+      "title_ru": "MatchAnalytics нашёл недооценённого игрока в Д2",
+      "text_ru": "Модель PPDA и прогрессивных передач указывает на выгодного хавбека из второго дивизиона, но классические скауты сомневаются."
+    }
+  ]
+}
