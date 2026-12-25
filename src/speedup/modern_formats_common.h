@@ -1,0 +1,1597 @@
+// =============================================================================
+// Modern Formats Shared Foundation — Experimental v0.2 (Downloads branch ONLY)
+// =============================================================================
+// Shared configuration ([ModernFormats] + FM2006_NO_* kill-switches),
+// universal Multi-Host Manager (2..5+ co-host nations with zero new C++ engine
+// classes & sidecar persistence), and universal Best-3rd-Placed group ranker
+// reused across Phase 1 (Euro-24) and Phase 2 (World Cup 48).
+//
+// Zero edits to .dat files or fm2006_2024.exe (0 UID drift, 100% fm data editor
+// compatible). All engine memory reads/writes run under VEH guard.
+// =============================================================================
+#pragma once
+
+#include <windows.h>
+#include <stdint.h>
+#include <string.h>
+#include <stdio.h>
+#include <atomic>
+
+// Verified FM 2006 v6.0.2f72973 competition UIDs
+static constexpr int32_t MF_UID_WORLD_CUP        = 1301385; // 0x13DB89 WC_WORLD_CUP
+static constexpr int32_t MF_UID_EURO_CHAMP       = 1301388; // 0x13DB8C INTER_EURO_CHAMP
+static constexpr int32_t MF_UID_EURO_QUAL        = 100109;  // 0x01870D INTER_EURO_CHAMP_QUAL
+static constexpr int32_t MF_UID_UCL              = 1301394; // 0x13DB92 EUR_CHAMPIONS_LEAGUE
+static constexpr int32_t MF_UID_UEL              = 1301396; // 0x13DB94 EUR_UEFA_CUP
+static constexpr int32_t MF_UID_SUPER_CUP        = 1301397; // 0x13DB95 EUR_SUPER_CUP
+static constexpr int32_t MF_UID_UECL             = 1301398; // 0x13DB96 EUR_INTERTOTO_CUP -> UECL
+
+// Verified DB Nation UIDs (audited directly from data\db)
+static constexpr int32_t MF_NAT_EGY = 16;
+static constexpr int32_t MF_NAT_MAR = 34;
+static constexpr int32_t MF_NAT_RSA = 45;
+static constexpr int32_t MF_NAT_JPN = 116;
+static constexpr int32_t MF_NAT_KSA = 133;
+static constexpr int32_t MF_NAT_KOR = 135;
+static constexpr int32_t MF_NAT_CAN = 364;
+static constexpr int32_t MF_NAT_MEX = 379;
+static constexpr int32_t MF_NAT_USA = 390;
+static constexpr int32_t MF_NAT_ARM = 754;
+static constexpr int32_t MF_NAT_AUT = 755;
+static constexpr int32_t MF_NAT_AZE = 756;
+static constexpr int32_t MF_NAT_BEL = 757;
+static constexpr int32_t MF_NAT_BLR = 758;
+static constexpr int32_t MF_NAT_BIH = 759;
+static constexpr int32_t MF_NAT_CRO = 761;
+static constexpr int32_t MF_NAT_CZE = 763;
+static constexpr int32_t MF_NAT_DEN = 764;
+static constexpr int32_t MF_NAT_ENG = 765;
+static constexpr int32_t MF_NAT_FIN = 768;
+static constexpr int32_t MF_NAT_FRA = 769;
+static constexpr int32_t MF_NAT_GER = 771;
+static constexpr int32_t MF_NAT_GRE = 772;
+static constexpr int32_t MF_NAT_HUN = 773;
+static constexpr int32_t MF_NAT_ITA = 776;
+static constexpr int32_t MF_NAT_LIE = 778;
+static constexpr int32_t MF_NAT_NED = 784;
+static constexpr int32_t MF_NAT_NIR = 785;
+static constexpr int32_t MF_NAT_NOR = 786;
+static constexpr int32_t MF_NAT_POL = 787;
+static constexpr int32_t MF_NAT_POR = 788;
+static constexpr int32_t MF_NAT_IRL = 789;
+static constexpr int32_t MF_NAT_ROU = 790;
+static constexpr int32_t MF_NAT_RUS = 791;
+static constexpr int32_t MF_NAT_SCO = 793;
+static constexpr int32_t MF_NAT_SVK = 794;
+static constexpr int32_t MF_NAT_ESP = 796;
+static constexpr int32_t MF_NAT_SWE = 797;
+static constexpr int32_t MF_NAT_SUI = 798;
+static constexpr int32_t MF_NAT_TUR = 799;
+static constexpr int32_t MF_NAT_UKR = 800;
+static constexpr int32_t MF_NAT_WAL = 801;
+static constexpr int32_t MF_NAT_SRB = 802;
+static constexpr int32_t MF_NAT_KOS = 68002128;
+static constexpr int32_t MF_NAT_GIB = 68002129;
+static constexpr int32_t MF_NAT_AUS = 1435;
+static constexpr int32_t MF_NAT_NZL = 1438;
+static constexpr int32_t MF_NAT_ARG = 1649;
+static constexpr int32_t MF_NAT_BRA = 1651;
+static constexpr int32_t MF_NAT_COL = 1653;
+static constexpr int32_t MF_NAT_ECU = 1654;
+static constexpr int32_t MF_NAT_PAR = 1655;
+static constexpr int32_t MF_NAT_PER = 1656;
+static constexpr int32_t MF_NAT_URU = 1657;
+
+// Verified FM 2006 Continent UIDs
+static constexpr int32_t MF_CONT_CAF      = 1;
+static constexpr int32_t MF_CONT_AFC      = 2;
+static constexpr int32_t MF_CONT_UEFA     = 3;
+static constexpr int32_t MF_CONT_CONCACAF = 4;
+static constexpr int32_t MF_CONT_OFC      = 5;
+static constexpr int32_t MF_CONT_CONMEBOL = 6;
+
+// Verified FM 2006 engine hook/helper addresses
+static constexpr uintptr_t VA_MF_EURO_WC_SLOT68     = 0x00C294E0u; // EURO_CH & WC :: slot[68] add hosts
+static constexpr uintptr_t VA_MF_HOSTS_CONTAINS     = 0x00C3E570u; // bool __thiscall(comp, TEAM*)
+static constexpr uintptr_t VA_MF_STADIUM_PICK_DB60  = 0x00B4DB60u; // void __thiscall(sched, FIXTURE*, NATION*, u32 rank)
+static constexpr uintptr_t VA_MF_EURO_HOSTS_COUNT   = 0x00C23530u; // u8 __thiscall(euro_ch*)
+static constexpr uintptr_t VA_MF_WC_COUNT_HOSTS_CONT= 0x00C3E440u; // u8 __thiscall(wc*, i32 cont_uid, i32 region_uid) ret 8
+static constexpr uintptr_t VA_MF_CUP_CREATE_FIX     = 0x00B44BF0u; // u8 __thiscall(cs*, rnd*, i32 m_idx) ret 8
+static constexpr uintptr_t VA_MF_FIXTURE_WATCHED    = 0x00B007C0u; // u8 __thiscall(fd*, a1, a2, fx*, a4) ret 0x10
+static constexpr uintptr_t VA_MF_CUP_STAGE_SLOT98   = 0x00B429F0u; // u16 __thiscall(cs*, tie_side*, out_list*, p_obj*, p_flg*) ret 0x10
+static constexpr uintptr_t VA_MF_CUP_SEND_DRAW_NEWS = 0x00B45150u; // void __thiscall(cs*, rnd*, tie*) ret 8
+static constexpr uintptr_t VA_MF_NEWS_SEND_TO_TEAM  = 0x00753C10u; // u8 __thiscall(nm*, item*, team*, u32, u32) ret 0x10
+static constexpr uintptr_t VA_MF_TEAM_GET_HUMAN_MGR = 0x00A1E1D0u; // void* __thiscall(team*, u8) ret 4
+static constexpr uintptr_t VA_MF_DB_WRITE_TEAM      = 0x009E8BF0u; // u8 __thiscall(db*, team*, stream*, u8 flg) ret 0xC
+static constexpr uintptr_t VA_MF_COMP_GET_STAGE_RAW = 0x00AC7280u; // void* __thiscall(comp*, u8 stg, i32 sub, u8 prev_yr) ret 0xC
+static constexpr uintptr_t VA_MF_COMP_REC_HIST      = 0x00AC7590u; // void  __thiscall(comp*) — COMP::record_season_history (6B: 83 EC 14 53 55 56)
+static constexpr uintptr_t VA_MF_COMP_HIST_MGR_PTR  = 0x014EB678u; // COMP_HISTORY_MGR**
+static constexpr uintptr_t VA_MF_COMP_HIST_RECORD   = 0x00AF9D90u; // void __thiscall(mgr*, comp*, u32 yr, w*, ru*, 3rd*, a5, a6, a7) ret 0x20
+static constexpr uintptr_t VA_MF_TEAM_BASE_VT       = 0x010E16DCu; // TEAM_BASE primary vtable
+static constexpr uintptr_t VA_MF_CLUB_VT            = 0x010EFFCCu; // CLUB primary vtable
+static constexpr uintptr_t VA_MF_LEAGUE_BODY_CLUB_VT= 0x0110C764u; // LEAGUE_BODY_CLUB primary vtable
+static constexpr uintptr_t VA_MF_NATION_VT          = 0x010F1934u; // NATION primary vtable
+static constexpr uintptr_t VA_MF_GS_SETTINGS_CTOR   = 0x00B5BF30u; // GROUP_STAGE_SETTINGS::ctor (0x24B)
+static constexpr uintptr_t VA_MF_GS_SET_STAGE_NAME  = 0x00B4BE40u; // STAGE_SETTINGS::set_name(u8 id)
+static constexpr uintptr_t VA_MF_GS_ADD_BEST_PLACED = 0x00B5D4A0u; // (count, -1, 0, -1, 1)
+static constexpr uintptr_t VA_MF_GS_ADD_GROUP       = 0x00B557B0u; // (grp_idx, LSS*)
+static constexpr uintptr_t VA_MF_GS_CTOR            = 0x00B5ADC0u; // GROUP_STAGE::ctor(stg_idx, TeamVec*, u8* pots)
+static constexpr uintptr_t VA_MF_LS_SET_RULE_ARR    = 0x00B08C00u; // LSS::set_disc_rules(a,b,c)
+static constexpr uintptr_t VA_MF_LS_ADD_RULE_COND   = 0x00B0FF00u; // LSS::add_qual_cond(slot, cond*)
+static constexpr uintptr_t VA_MF_LS_SET_QUAL_DEST   = 0x00B100C0u; // LSS::set_qual_dest(rank, comp_uid, stg_idx)
+static constexpr uintptr_t VA_MF_LS_SET_DRAW_RULE   = 0x00B086E0u; // LS_BUILDER::set_default_kickoff(venue, hhmm, dow)
+static constexpr uintptr_t VA_MF_LS_ADD_MATCH_DATE  = 0x00B0F650u; // LS_BUILDER::add_date(day, mon0, yr, hhmm, md, venue)
+static constexpr uintptr_t VA_MF_LS_ADD_FIXTURE     = 0x00B117A0u; // LEAGUE_STAGE::add_fixture(...)
+static constexpr uintptr_t VA_MF_CS_SET_DRAW_DATE   = 0x00B3B6F0u; // CS_BUILDER::set_draw_date(DATE_TIME*)
+static constexpr uintptr_t VA_MF_CS_SET_EXTRA_TIME  = 0x00B3BAD0u; // CS_BUILDER::set_extra_time(leg, type, a3, a4)
+static constexpr uintptr_t VA_MF_CS_SET_ROUND_FLAG  = 0x00B3BAA0u; // CS_BUILDER::set_round_meta(...)
+static constexpr uintptr_t VA_MF_TEAM_VEC_PUSH      = 0x005583D0u; // STEP_ARRAY<TEAM*>::push_back(TEAM*)
+static constexpr uintptr_t VA_MF_TEAM_VEC_DTOR      = 0x00558550u; // STEP_ARRAY<TEAM*>::dtor()
+static constexpr uintptr_t VA_MF_COMP_POST_STAGE1_A = 0x00ACD4B0u;
+static constexpr uintptr_t VA_MF_COMP_POST_STAGE1_B = 0x00ACD7B0u;
+static constexpr uintptr_t VA_MF_COMP_POST_STAGE1_C = 0x00AC7EF0u;
+static constexpr uintptr_t VA_CSS_SET_FLAGS         = 0x00B40280u; // (u8 f1, u8 f2) ret 8
+static constexpr uintptr_t VA_CSS_ADD_OUTCOME       = 0x00B455E0u; // (rid, is_loser, dest_comp, dest_rnd) ret 0x10
+static constexpr uint8_t   MF_STAGE_ID_R16          = 0xA5u; // 165 (legacy UEFA Cup 2nd KO Rnd -> "1/8 финала" / "Round of 16")
+static constexpr uint8_t   MF_STAGE_ID_KO_PLAYOFFS  = 0xA8u; // 168 (unused Fifth Period -> "Стыковой раунд" / "Knockout Play-offs")
+static constexpr uint8_t   MF_STAGE_ID_LEAGUE_PHASE = 0xA9u; // 169 (unused Sixth Period -> "Общий этап" / "League Phase")
+
+// =============================================================================
+// 1. Unified [ModernFormats] Configuration & Per-Phase Kill-Switches
+// =============================================================================
+struct ModernFormatsConfig {
+    bool enabled;             // Master switch ([ModernFormats] enabled=1 / FM2006_NO_MODERN_FORMATS=1)
+    bool euro24;              // Phase 1: Euro-24 (6x4 + 4 best 3rd -> R16) / FM2006_NO_EURO24=1
+    bool multihost;           // Phase 1/2: Universal Multi-Host (2..5+ nations) / FM2006_NO_MULTIHOST=1
+    int  euro2028_auto_hosts; // Euro 2028 (ENG/IRL/SCO/WAL/NIR): auto-qualified hosts (0..5, default 2)
+    bool wc48;                // Phase 2: World Cup 48 (12x4 + 8 best 3rd -> R32) / FM2006_NO_WC48=1
+    bool ucl_uel_36;               // Phase 3: UCL-36 & UEL-36 Swiss League Phase / FM2006_NO_UCL_UEL_36=1
+    bool uecl_36;                  // Phase 4: UECL-36 on 1301398 + 3-tier UEFA / FM2006_NO_UECL_36=1
+    bool suspend_russian_clubs_uefa; // [ModernFormats] SuspendRussianClubsUEFA=1 (default 1: 54 active UEFA assocs)
+    bool log_events;               // Diagnostic logging into crash_newgame.log / season_audit.log
+};
+
+static ModernFormatsConfig g_mf_cfg = { true, true, true, 2, true, true, true, true, true };
+static bool g_mf_cfg_loaded = false;
+
+static inline bool mf_env_disabled(const char* name) {
+    char buf[16];
+    return (GetEnvironmentVariableA(name, buf, sizeof(buf)) > 0 && buf[0] == '1');
+}
+
+static void mf_load_ini_config() {
+    if (g_mf_cfg_loaded) return;
+    g_mf_cfg_loaded = true;
+    g_mf_cfg = { true, true, true, 2, true, true, true, true, true };
+
+    if (mf_env_disabled("FM2006_NO_MODERN_FORMATS")) {
+        g_mf_cfg.enabled    = false;
+        g_mf_cfg.euro24     = false;
+        g_mf_cfg.multihost  = false;
+        g_mf_cfg.wc48       = false;
+        g_mf_cfg.ucl_uel_36 = false;
+        g_mf_cfg.uecl_36    = false;
+        return;
+    }
+
+    char ini_path[MAX_PATH];
+    HMODULE hm = nullptr;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(&mf_load_ini_config), &hm) && hm) {
+        DWORD n = GetModuleFileNameA(hm, ini_path, MAX_PATH);
+        if (n > 0 && n < MAX_PATH - 24) {
+            char* slash = strrchr(ini_path, '\\');
+            if (slash) {
+                strcpy(slash + 1, "fm2006_speedup.ini");
+                g_mf_cfg.enabled                  = (GetPrivateProfileIntA("ModernFormats", "enabled",                 1, ini_path) != 0u);
+                g_mf_cfg.euro24                   = (GetPrivateProfileIntA("ModernFormats", "euro24",                  1, ini_path) != 0u);
+                g_mf_cfg.multihost                = (GetPrivateProfileIntA("ModernFormats", "multihost",               1, ini_path) != 0u);
+                g_mf_cfg.euro2028_auto_hosts      = static_cast<int>(GetPrivateProfileIntA("ModernFormats", "euro2028_auto_hosts", 2, ini_path));
+                g_mf_cfg.wc48                     = (GetPrivateProfileIntA("ModernFormats", "wc48",                    1, ini_path) != 0u);
+                g_mf_cfg.ucl_uel_36               = (GetPrivateProfileIntA("ModernFormats", "ucl_uel_36",              1, ini_path) != 0u);
+                g_mf_cfg.uecl_36                  = (GetPrivateProfileIntA("ModernFormats", "uecl_36",                 1, ini_path) != 0u);
+                g_mf_cfg.suspend_russian_clubs_uefa = (GetPrivateProfileIntA("ModernFormats", "SuspendRussianClubsUEFA", 1, ini_path) != 0u);
+                g_mf_cfg.log_events               = (GetPrivateProfileIntA("ModernFormats", "log_events",              1, ini_path) != 0u);
+            }
+        }
+    }
+
+    if (g_mf_cfg.euro2028_auto_hosts < 0) g_mf_cfg.euro2028_auto_hosts = 0;
+    if (g_mf_cfg.euro2028_auto_hosts > 5) g_mf_cfg.euro2028_auto_hosts = 5;
+
+    if (!g_mf_cfg.enabled) {
+        g_mf_cfg.euro24 = g_mf_cfg.multihost = g_mf_cfg.wc48 = g_mf_cfg.ucl_uel_36 = g_mf_cfg.uecl_36 = false;
+    }
+    if (mf_env_disabled("FM2006_NO_EURO24"))     g_mf_cfg.euro24     = false;
+    if (mf_env_disabled("FM2006_NO_MULTIHOST"))  g_mf_cfg.multihost  = false;
+    if (mf_env_disabled("FM2006_NO_WC48"))       g_mf_cfg.wc48       = false;
+    if (mf_env_disabled("FM2006_NO_UCL_UEL_36")) g_mf_cfg.ucl_uel_36 = false;
+    if (mf_env_disabled("FM2006_NO_UECL_36"))    g_mf_cfg.uecl_36    = false;
+}
+
+static inline bool mf_multihost_active()  { return g_mf_cfg.enabled && g_mf_cfg.multihost; }
+static inline bool mf_euro24_active()     { return g_mf_cfg.enabled && g_mf_cfg.euro24; }
+static inline bool mf_wc48_active()       { return g_mf_cfg.enabled && g_mf_cfg.wc48; }
+static inline bool mf_ucl_uel_36_active() { return g_mf_cfg.enabled && g_mf_cfg.ucl_uel_36; }
+static inline bool mf_uecl_36_active()    { return g_mf_cfg.enabled && g_mf_cfg.uecl_36; }
+
+// Pure UEFA club suspension filter (Russian clubs suspended by default under 2024/25+ UEFA regulation)
+static inline bool mf_is_uefa_nat_suspended(int32_t nat_uid, bool suspend_rus = g_mf_cfg.suspend_russian_clubs_uefa) {
+    return suspend_rus && (nat_uid == MF_NAT_RUS);
+}
+
+// Pure UNCONDITIONAL UEFA geopolitical draw separation (enforced in ALL qualifying Q1..PO & League Phase draws,
+// regardless of SuspendRussianClubsUEFA!):
+//   UKR <-> RUS, UKR <-> BLR, ARM <-> AZE, ESP <-> GIB, SRB <-> KOS, BIH <-> KOS
+static inline bool mf_is_uefa_geopolitical_conflict(int32_t nat_a, int32_t nat_b) {
+    if (nat_a <= 0 || nat_b <= 0 || nat_a == nat_b) return false;
+    auto pair_is = [&](int32_t x, int32_t y) -> bool {
+        return (nat_a == x && nat_b == y) || (nat_a == y && nat_b == x);
+    };
+    return pair_is(MF_NAT_UKR, MF_NAT_RUS) ||
+           pair_is(MF_NAT_UKR, MF_NAT_BLR) ||
+           pair_is(MF_NAT_ARM, MF_NAT_AZE) ||
+           pair_is(MF_NAT_ESP, MF_NAT_GIB) ||
+           pair_is(MF_NAT_SRB, MF_NAT_KOS) ||
+           pair_is(MF_NAT_BIH, MF_NAT_KOS);
+}
+
+// =============================================================================
+// 1b. Configurable 3-Tier UEFA Prize & TV Pool Model ([EuroPrizes] in .ini)
+//     Calibrated directly in internal GBP (harmonized with CurrencyScale x2.80
+//     where 1 GBP int ~= EUR 4.06 display, and FinanceSync wealth ceiling).
+//     Strictly maintains UCL > UEL > UECL hierarchy with zero int32 overflow!
+// =============================================================================
+struct EuroPrizesConfig {
+    bool   enabled;           // [EuroPrizes] enabled=1 / FM2006_NO_EURO_PRIZES=1
+    double ucl_mult;          // [EuroPrizes] ucl_mult=1.00  (clamped 0.0..3.0)
+    double uel_mult;          // [EuroPrizes] uel_mult=1.00  (clamped 0.0..3.0)
+    double uecl_mult;         // [EuroPrizes] uecl_mult=1.00 (clamped 0.0..3.0)
+    bool   league_rank_bonus; // [EuroPrizes] league_rank_bonus=1 (1..36 LP rank payout)
+    bool   tv_pool_enabled;   // [EuroPrizes] tv_pool_enabled=1 (replaces broken 0x00B61090!)
+    double tv_pool_mult;      // [EuroPrizes] tv_pool_mult=1.00 (clamped 0.0..3.0)
+    bool   log_payouts;       // [EuroPrizes] log_payouts=1
+};
+
+static EuroPrizesConfig g_euro_prizes_cfg = { true, 1.00, 1.00, 1.00, true, true, 1.00, true };
+static bool g_euro_prizes_cfg_loaded = false;
+
+static inline double euro_prize_parse_double_ini(const char* section, const char* key,
+                                                 double def_val, const char* ini_path) {
+    char buf[64] = {};
+    DWORD n = GetPrivateProfileStringA(section, key, "", buf, sizeof(buf), ini_path);
+    if (n == 0 || !buf[0]) return def_val;
+    char* endp = nullptr;
+    double v = strtod(buf, &endp);
+    if (endp == buf) return def_val;
+    return v;
+}
+
+static inline double euro_prize_clamp_mult(double m) {
+    if (m < 0.0) return 0.0;
+    if (m > 3.0) return 3.0;
+    return m;
+}
+
+static void euro_prizes_load_ini_config() {
+    if (g_euro_prizes_cfg_loaded) return;
+    g_euro_prizes_cfg_loaded = true;
+    g_euro_prizes_cfg = { true, 1.00, 1.00, 1.00, true, true, 1.00, true };
+
+    if (mf_env_disabled("FM2006_NO_EURO_PRIZES") || mf_env_disabled("FM2006_NO_MODERN_FORMATS")) {
+        g_euro_prizes_cfg.enabled = false;
+        g_euro_prizes_cfg.league_rank_bonus = false;
+        g_euro_prizes_cfg.tv_pool_enabled = false;
+        return;
+    }
+
+    char ini_path[MAX_PATH];
+    HMODULE hm = nullptr;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(&euro_prizes_load_ini_config), &hm) && hm) {
+        DWORD n = GetModuleFileNameA(hm, ini_path, MAX_PATH);
+        if (n > 0 && n < MAX_PATH - 24) {
+            char* slash = strrchr(ini_path, '\\');
+            if (slash) {
+                strcpy(slash + 1, "fm2006_speedup.ini");
+                g_euro_prizes_cfg.enabled           = (GetPrivateProfileIntA("EuroPrizes", "enabled",           1, ini_path) != 0u);
+                g_euro_prizes_cfg.ucl_mult          = euro_prize_clamp_mult(euro_prize_parse_double_ini("EuroPrizes", "ucl_mult",     1.00, ini_path));
+                g_euro_prizes_cfg.uel_mult          = euro_prize_clamp_mult(euro_prize_parse_double_ini("EuroPrizes", "uel_mult",     1.00, ini_path));
+                g_euro_prizes_cfg.uecl_mult         = euro_prize_clamp_mult(euro_prize_parse_double_ini("EuroPrizes", "uecl_mult",    1.00, ini_path));
+                g_euro_prizes_cfg.league_rank_bonus = (GetPrivateProfileIntA("EuroPrizes", "league_rank_bonus", 1, ini_path) != 0u);
+                g_euro_prizes_cfg.tv_pool_enabled   = (GetPrivateProfileIntA("EuroPrizes", "tv_pool_enabled",   1, ini_path) != 0u);
+                g_euro_prizes_cfg.tv_pool_mult      = euro_prize_clamp_mult(euro_prize_parse_double_ini("EuroPrizes", "tv_pool_mult", 1.00, ini_path));
+                g_euro_prizes_cfg.log_payouts       = (GetPrivateProfileIntA("EuroPrizes", "log_payouts",       1, ini_path) != 0u);
+            }
+        }
+    }
+    if (!g_euro_prizes_cfg.enabled) {
+        g_euro_prizes_cfg.league_rank_bonus = false;
+        g_euro_prizes_cfg.tv_pool_enabled   = false;
+    }
+}
+
+static inline uint32_t euro_prize_scale_gbp(uint32_t base_gbp, int tier, const EuroPrizesConfig& cfg) {
+    if (base_gbp == 0u) return 0u;
+    double mult = 1.0;
+    if (!cfg.enabled) {
+        // Conservative legacy/stock-equivalent scale (~0.45x of modern 2024/25) when [EuroPrizes] enabled=0
+        mult = 0.45;
+    } else {
+        mult = (tier == 0) ? cfg.ucl_mult : ((tier == 1) ? cfg.uel_mult : cfg.uecl_mult);
+        mult = euro_prize_clamp_mult(mult);
+    }
+    double val = static_cast<double>(base_gbp) * mult;
+    if (val < 0.0) val = 0.0;
+    if (val > 50000000.0) val = 50000000.0; // hard anti-overflow cap (£50M int ~= €203M disp per single payout)
+    return static_cast<uint32_t>(val + 0.5);
+}
+
+// Pure unit-testable Eurocup payout calculators (internal GBP; at CurrencyScale x2.80: 1 GBP int ~= €4.06 EUR):
+static inline uint32_t euro_prize_stage1_part_gbp(int tier, const EuroPrizesConfig& cfg = g_euro_prizes_cfg) {
+    // UCL: £3.60M (~€14.6M) | UEL: £1.05M (~€4.26M) | UECL: £0.68M (~€2.76M)
+    uint32_t b = (tier == 0) ? 3600000u : ((tier == 1) ? 1050000u : 680000u);
+    return euro_prize_scale_gbp(b, tier, cfg);
+}
+
+static inline uint32_t euro_prize_stage1_win_gbp(int tier, const EuroPrizesConfig& cfg = g_euro_prizes_cfg) {
+    // UCL: £460k (~€1.87M) | UEL: £110k (~€0.45M) | UECL: £95k (~€0.39M)
+    uint32_t b = (tier == 0) ? 460000u : ((tier == 1) ? 110000u : 95000u);
+    return euro_prize_scale_gbp(b, tier, cfg);
+}
+
+static inline uint32_t euro_prize_stage1_draw_gbp(int tier, const EuroPrizesConfig& cfg = g_euro_prizes_cfg) {
+    // UCL: £155k (~€0.63M) | UEL: £37k (~€0.15M) | UECL: £32k (~€0.13M)
+    uint32_t b = (tier == 0) ? 155000u : ((tier == 1) ? 37000u : 32000u);
+    return euro_prize_scale_gbp(b, tier, cfg);
+}
+
+static inline uint32_t euro_prize_stage1_rank_gbp(int tier, int rank_1based, const EuroPrizesConfig& cfg = g_euro_prizes_cfg) {
+    if (!cfg.enabled || !cfg.league_rank_bonus || rank_1based < 1 || rank_1based > 36) return 0u;
+    uint32_t shares = static_cast<uint32_t>(37 - rank_1based); // 36 for 1st .. 1 for 36th
+    uint32_t per_share = (tier == 0) ? 60000u : ((tier == 1) ? 18000u : 8000u);
+    uint32_t top_bonus = 0u;
+    if (rank_1based <= 8) {
+        top_bonus = (tier == 0) ? 350000u : ((tier == 1) ? 120000u : 80000u);
+    } else if (rank_1based <= 16) {
+        top_bonus = (tier == 0) ? 175000u : ((tier == 1) ? 60000u : 40000u);
+    }
+    return euro_prize_scale_gbp(shares * per_share + top_bonus, tier, cfg);
+}
+
+// KO round reach prize (arg3 of VA_CS_SET_PRIZE = play/reach prize for rounds 0..3: PO, R16, QF, SF)
+static inline uint32_t euro_prize_ko_reach_gbp(int tier, int round_idx, const EuroPrizesConfig& cfg = g_euro_prizes_cfg) {
+    static const uint32_t kReach[3][4] = {
+        { 250000u, 2200000u, 2500000u, 3000000u }, // UCL: PO £0.25M, R16 £2.2M, QF £2.5M, SF £3.0M
+        {  75000u,  420000u,  580000u,  950000u }, // UEL: PO £75k,  R16 £0.42M, QF £0.58M, SF £0.95M
+        {  50000u,  190000u,  310000u,  550000u }, // UECL:PO £50k,  R16 £0.19M, QF £0.31M, SF £0.55M
+    };
+    if (tier < 0 || tier > 2 || round_idx < 0 || round_idx > 3) return 0u;
+    return euro_prize_scale_gbp(kReach[tier][round_idx], tier, cfg);
+}
+
+static inline uint32_t euro_prize_final_win_gbp(int tier, const EuroPrizesConfig& cfg = g_euro_prizes_cfg) {
+    // UCL: £5.50M (~€22.3M) | UEL: £1.90M (~€7.7M) | UECL: £1.10M (~€4.5M)
+    uint32_t b = (tier == 0) ? 5500000u : ((tier == 1) ? 1900000u : 1100000u);
+    return euro_prize_scale_gbp(b, tier, cfg);
+}
+
+static inline uint32_t euro_prize_final_lose_gbp(int tier, const EuroPrizesConfig& cfg = g_euro_prizes_cfg) {
+    // UCL: £3.60M (~€14.6M) | UEL: £1.10M (~€4.5M) | UECL: £0.65M (~€2.6M)
+    uint32_t b = (tier == 0) ? 3600000u : ((tier == 1) ? 1100000u : 650000u);
+    return euro_prize_scale_gbp(b, tier, cfg);
+}
+
+static inline uint32_t euro_prize_uel_qual_gbp(int q_round_idx, const EuroPrizesConfig& cfg = g_euro_prizes_cfg) {
+    static const uint32_t kQual[4] = { 55000u, 80000u, 110000u, 145000u }; // Q1, Q2, Q3, PO
+    if (q_round_idx < 0 || q_round_idx > 3) return 0u;
+    return euro_prize_scale_gbp(kQual[q_round_idx], 1, cfg);
+}
+
+static inline uint32_t euro_prize_uecl_qual_gbp(int q_round_idx, const EuroPrizesConfig& cfg = g_euro_prizes_cfg) {
+    static const uint32_t kQual[4] = { 40000u, 60000u, 80000u, 105000u }; // Q1, Q2, Q3, PO
+    if (q_round_idx < 0 || q_round_idx > 3) return 0u;
+    return euro_prize_scale_gbp(kQual[q_round_idx], 2, cfg);
+}
+
+// Controlled UEFA Value-Pillar / TV Pool share per League Phase club (replaces broken 0x00B61090!)
+// nat_rank_1based in [1..55]: Top-5 markets get full share, ranks 6..15 get mid share, 16..55 get base share.
+static inline uint32_t euro_prize_tv_share_gbp(int tier, int nat_rank_1based, const EuroPrizesConfig& cfg = g_euro_prizes_cfg) {
+    if (!cfg.enabled || !cfg.tv_pool_enabled || tier < 0 || tier > 2) return 0u;
+    uint32_t base = 0u;
+    if (tier == 0) {
+        base = (nat_rank_1based <= 5) ? 2800000u : ((nat_rank_1based <= 15) ? 1700000u : 1100000u);
+    } else if (tier == 1) {
+        base = (nat_rank_1based <= 5) ?  850000u : ((nat_rank_1based <= 15) ?  500000u :  300000u);
+    } else {
+        base = (nat_rank_1based <= 5) ?  320000u : ((nat_rank_1based <= 15) ?  200000u :  120000u);
+    }
+    uint32_t scaled = euro_prize_scale_gbp(base, tier, cfg);
+    double tv = static_cast<double>(scaled) * euro_prize_clamp_mult(cfg.tv_pool_mult);
+    if (tv > 25000000.0) tv = 25000000.0;
+    return static_cast<uint32_t>(tv + 0.5);
+}
+
+// =============================================================================
+// 2. Universal Multi-Host Manager (2..5+ Host Nations — Zero New C++ Classes!)
+// =============================================================================
+static constexpr int MF_MAX_HOSTS = 6;
+
+struct MultiHostCycle {
+    uint16_t year;
+    int32_t  comp_uid;
+    uint8_t  total_hosts;               // All stadium co-hosts (1..6)
+    uint8_t  auto_qual_count;           // Hosts that bypass qualification (0..total_hosts)
+    int32_t  host_uids[MF_MAX_HOSTS];   // [0]=primary host, [1..total_hosts-1]=co-hosts
+    int32_t  host_conts[MF_MAX_HOSTS];  // Confederation UID (1..6) of each host
+};
+
+static inline MultiHostCycle mh_make_cycle(uint16_t yr, int32_t comp_uid, uint8_t auto_cnt,
+                                           int n, const int32_t* uids, const int32_t* conts) {
+    MultiHostCycle c{};
+    c.year = yr;
+    c.comp_uid = comp_uid;
+    c.total_hosts = static_cast<uint8_t>((n > MF_MAX_HOSTS) ? MF_MAX_HOSTS : n);
+    c.auto_qual_count = (auto_cnt > c.total_hosts) ? c.total_hosts : auto_cnt;
+    for (int i = 0; i < c.total_hosts; ++i) {
+        c.host_uids[i]  = uids[i];
+        c.host_conts[i] = conts[i];
+    }
+    return c;
+}
+
+// Pure deterministic host-cycle resolver covering real 2024–2034 cycles plus
+// realistic rotating 1..4-nation co-host bids for 2036+ (100% unit-testable!).
+static inline MultiHostCycle mh_resolve_cycle(int32_t comp_uid, uint16_t year, int euro28_auto_cfg = -1) {
+    int e28_auto = (euro28_auto_cfg >= 0) ? euro28_auto_cfg : g_mf_cfg.euro2028_auto_hosts;
+    if (e28_auto < 0) e28_auto = 0;
+    if (e28_auto > 5) e28_auto = 5;
+
+    if (comp_uid == MF_UID_EURO_CHAMP) {
+        if (year <= 2024u) {
+            const int32_t u[] = { MF_NAT_GER };
+            const int32_t k[] = { MF_CONT_UEFA };
+            return mh_make_cycle(year, comp_uid, 1, 1, u, k);
+        }
+        if (year <= 2028u) {
+            // Euro 2028: UK & Ireland (5 co-host nations; default 2 auto-qualified, all 5 host stadiums!)
+            const int32_t u[] = { MF_NAT_ENG, MF_NAT_IRL, MF_NAT_SCO, MF_NAT_WAL, MF_NAT_NIR };
+            const int32_t k[] = { MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA };
+            return mh_make_cycle(2028u, comp_uid, static_cast<uint8_t>(e28_auto), 5, u, k);
+        }
+        if (year <= 2032u) {
+            // Euro 2032: Italy & Türkiye (2 co-hosts, both auto-qualified)
+            const int32_t u[] = { MF_NAT_ITA, MF_NAT_TUR };
+            const int32_t k[] = { MF_CONT_UEFA, MF_CONT_UEFA };
+            return mh_make_cycle(2032u, comp_uid, 2, 2, u, k);
+        }
+        // Future Euro cycles (2036, 2040, ...): deterministic regional multi-host bids
+        struct EuroBid { uint8_t cnt; uint8_t auto_c; int32_t u[4]; };
+        static const EuroBid kEuroBids[8] = {
+            { 2, 2, { MF_NAT_ESP, MF_NAT_POR, 0, 0 } },                         // 2036 Iberia
+            { 4, 2, { MF_NAT_SWE, MF_NAT_NOR, MF_NAT_DEN, MF_NAT_FIN } },       // 2040 Nordic 4
+            { 3, 3, { MF_NAT_FRA, MF_NAT_BEL, MF_NAT_NED, 0 } },                // 2044 Benelux-France
+            { 2, 2, { MF_NAT_POL, MF_NAT_UKR, 0, 0 } },                         // 2048 Poland-Ukraine
+            { 1, 1, { MF_NAT_GER, 0, 0, 0 } },                                  // 2052 Germany
+            { 2, 2, { MF_NAT_AUT, MF_NAT_SUI, 0, 0 } },                         // 2056 Alpine
+            { 3, 3, { MF_NAT_CRO, MF_NAT_SRB, MF_NAT_GRE, 0 } },                // 2060 Balkans
+            { 3, 3, { MF_NAT_CZE, MF_NAT_SVK, MF_NAT_HUN, 0 } },                // 2064 Central Europe
+        };
+        uint32_t slot = ((year - 2036u) / 4u) % 8u;
+        const auto& b = kEuroBids[slot];
+        const int32_t k[4] = { MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA };
+        return mh_make_cycle(year, comp_uid, b.auto_c, b.cnt, b.u, k);
+    }
+
+    if (comp_uid == MF_UID_WORLD_CUP) {
+        if (year <= 2026u) {
+            // World Cup 2026: USA / Mexico / Canada (3 CONCACAF auto-hosts!)
+            const int32_t u[] = { MF_NAT_USA, MF_NAT_MEX, MF_NAT_CAN };
+            const int32_t k[] = { MF_CONT_CONCACAF, MF_CONT_CONCACAF, MF_CONT_CONCACAF };
+            return mh_make_cycle(2026u, comp_uid, 3, 3, u, k);
+        }
+        if (year <= 2030u) {
+            // World Cup 2030: Spain / Portugal / Morocco (2 UEFA + 1 CAF auto-hosts!)
+            const int32_t u[] = { MF_NAT_ESP, MF_NAT_POR, MF_NAT_MAR };
+            const int32_t k[] = { MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_CAF };
+            return mh_make_cycle(2030u, comp_uid, 3, 3, u, k);
+        }
+        if (year <= 2034u) {
+            // World Cup 2034: Saudi Arabia (1 AFC auto-host)
+            const int32_t u[] = { MF_NAT_KSA };
+            const int32_t k[] = { MF_CONT_AFC };
+            return mh_make_cycle(2034u, comp_uid, 1, 1, u, k);
+        }
+        // Future World Cup cycles (2038+): rotating cross-confederation multi-host bids
+        struct WcBid { uint8_t cnt; uint8_t auto_c; int32_t u[3]; int32_t c[3]; };
+        static const WcBid kWcBids[8] = {
+            { 3, 3, { MF_NAT_ARG, MF_NAT_URU, MF_NAT_PAR }, { MF_CONT_CONMEBOL, MF_CONT_CONMEBOL, MF_CONT_CONMEBOL } }, // 2038
+            { 3, 3, { MF_NAT_ENG, MF_NAT_SCO, MF_NAT_WAL }, { MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA } },             // 2042
+            { 2, 2, { MF_NAT_AUS, MF_NAT_NZL, 0          }, { MF_CONT_AFC, MF_CONT_OFC, 0 } },                          // 2046
+            { 2, 2, { MF_NAT_EGY, MF_NAT_RSA, 0          }, { MF_CONT_CAF, MF_CONT_CAF, 0 } },                          // 2050
+            { 3, 3, { MF_NAT_GER, MF_NAT_NED, MF_NAT_BEL }, { MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA } },             // 2054
+            { 2, 2, { MF_NAT_JPN, MF_NAT_KOR, 0          }, { MF_CONT_AFC, MF_CONT_AFC, 0 } },                          // 2058
+            { 3, 3, { MF_NAT_COL, MF_NAT_ECU, MF_NAT_PER }, { MF_CONT_CONMEBOL, MF_CONT_CONMEBOL, MF_CONT_CONMEBOL } }, // 2062
+            { 1, 1, { MF_NAT_BRA, 0,          0          }, { MF_CONT_CONMEBOL, 0, 0 } },                               // 2066
+        };
+        uint32_t slot = ((year - 2038u) / 4u) % 8u;
+        const auto& b = kWcBids[slot];
+        return mh_make_cycle(year, comp_uid, b.auto_c, b.cnt, b.u, b.c);
+    }
+
+    MultiHostCycle empty{};
+    return empty;
+}
+
+static inline bool mh_is_auto_host_uid(const MultiHostCycle& c, int32_t nat_uid) {
+    if (nat_uid <= 0) return false;
+    for (int i = 0; i < c.auto_qual_count; ++i) {
+        if (c.host_uids[i] == nat_uid) return true;
+    }
+    return false;
+}
+
+static inline bool mh_is_any_stadium_host_uid(const MultiHostCycle& c, int32_t nat_uid) {
+    if (nat_uid <= 0) return false;
+    for (int i = 0; i < c.total_hosts; ++i) {
+        if (c.host_uids[i] == nat_uid) return true;
+    }
+    return false;
+}
+
+static inline int mh_count_auto_hosts_in_cont(const MultiHostCycle& c, int32_t cont_uid) {
+    int n = 0;
+    for (int i = 0; i < c.auto_qual_count; ++i) {
+        if (c.host_conts[i] == cont_uid) ++n;
+    }
+    return n;
+}
+
+// Pure stadium host selector for any match in a multi-host finals tournament:
+//   - Final match -> always primary host (host_uids[0])
+//   - Match involving a co-host nation -> played on THAT host nation's soil
+//   - Neutral match -> balanced deterministic distribution across all total_hosts
+static inline int32_t mh_pick_stadium_host_uid(const MultiHostCycle& c,
+                                               int32_t home_nat_uid,
+                                               int32_t away_nat_uid,
+                                               bool is_final,
+                                               uint32_t fixture_hash) {
+    if (c.total_hosts == 0u) return 0;
+    if (is_final || c.total_hosts == 1u) return c.host_uids[0];
+    if (mh_is_any_stadium_host_uid(c, home_nat_uid)) return home_nat_uid;
+    if (mh_is_any_stadium_host_uid(c, away_nat_uid)) return away_nat_uid;
+    return c.host_uids[fixture_hash % c.total_hosts];
+}
+
+// =============================================================================
+// 3. Universal Best-3rd-Placed Group Ranker (Pure, 100% Unit-Testable!)
+// =============================================================================
+struct RankedGroupTeam {
+    void*   team;
+    int32_t team_uid;
+    int     group_idx;      // 0..11 (A..L)
+    int     rank_in_group;  // 0=1st, 1=2nd, 2=3rd, 3=4th
+    int     played;
+    int     won;
+    int     gf;
+    int     ga;
+    int     pts;
+    int     rep;            // FIFA/team reputation tiebreaker
+};
+
+// Standard UEFA / FIFA ranking comparator (descending).
+// When normalize_by_played == true (e.g. Euro Qualifiers mixing 5- and 6-team groups),
+// compares PPG (pts * 1000 / played) -> GD/G -> GF/G -> W/G for 100% mathematical fairness!
+static inline bool mf_ranked_team_better(const RankedGroupTeam& a, const RankedGroupTeam& b,
+                                         bool normalize_by_played = false) {
+    if (normalize_by_played && a.played > 0 && b.played > 0 && a.played != b.played) {
+        int a_ppg = (a.pts * 1000) / a.played;
+        int b_ppg = (b.pts * 1000) / b.played;
+        if (a_ppg != b_ppg) return a_ppg > b_ppg;
+        int a_gdg = ((a.gf - a.ga) * 1000) / a.played;
+        int b_gdg = ((b.gf - b.ga) * 1000) / b.played;
+        if (a_gdg != b_gdg) return a_gdg > b_gdg;
+        int a_gfg = (a.gf * 1000) / a.played;
+        int b_gfg = (b.gf * 1000) / b.played;
+        if (a_gfg != b_gfg) return a_gfg > b_gfg;
+    } else {
+        if (a.pts != b.pts) return a.pts > b.pts;
+        int agd = a.gf - a.ga;
+        int bgd = b.gf - b.ga;
+        if (agd != bgd) return agd > bgd;
+        if (a.gf != b.gf) return a.gf > b.gf;
+    }
+    if (a.won != b.won) return a.won > b.won;
+    if (a.rep != b.rep) return a.rep > b.rep;
+    return a.team_uid < b.team_uid;
+}
+
+static inline void mf_sort_ranked_teams(RankedGroupTeam* arr, int n, bool normalize_by_played = false) {
+    for (int i = 1; i < n; ++i) {
+        RankedGroupTeam key = arr[i];
+        int j = i - 1;
+        while (j >= 0 && mf_ranked_team_better(key, arr[j], normalize_by_played)) {
+            arr[j + 1] = arr[j];
+            --j;
+        }
+        arr[j + 1] = key;
+    }
+}
+
+// =============================================================================
+// 4. Shared Runtime Helpers (VEH-Guarded) & Multi-Host Engine Hooks
+// =============================================================================
+static inline void* mf_find_nation_by_uid(int32_t nat_uid) {
+    if (nat_uid <= 0) return nullptr;
+    DbTable* nat_db = *reinterpret_cast<DbTable**>(VA_NATION_DB_TABLE);
+    if (!is_plausible_ptr(nat_db)) return nullptr;
+    return hook_find_by_uid(nat_db, nullptr, nat_uid);
+}
+
+static inline void* mf_get_senior_team_of_nation(void* nat) {
+    if (!is_plausible_ptr(nat)) return nullptr;
+    uint8_t* nb = reinterpret_cast<uint8_t*>(nat);
+    if (static_cast<int8_t>(nb[0x6C]) <= 0) return nullptr;
+    void* arr = nb + 0x64;
+    void** vt = *reinterpret_cast<void***>(arr);
+    if (!is_plausible_ptr(vt)) return nullptr;
+    using Get0Fn = void* (__thiscall*)(void* arr, int idx);
+    auto fn = reinterpret_cast<Get0Fn>(vt[10]); // +0x28
+    if (!is_plausible_ptr(reinterpret_cast<void*>(fn))) return nullptr;
+    void* tm = fn(arr, 0);
+    return is_plausible_ptr(tm) ? tm : nullptr;
+}
+
+static inline int32_t mf_get_team_nation_uid(void* team) {
+    if (!is_plausible_ptr(team)) return 0;
+    using GetNatFn = void* (__thiscall*)(void* tm);
+    void* nat = reinterpret_cast<GetNatFn>(VA_TEAM_GET_NATION)(team);
+    if (!is_plausible_ptr(nat)) return 0;
+    return safe_get_uid(nat);
+}
+
+static inline bool mf_comp_uses_multihost(int32_t comp_uid) {
+    if (!mf_multihost_active()) return false;
+    if (comp_uid == MF_UID_EURO_CHAMP && mf_euro24_active()) return true;
+    if (comp_uid == MF_UID_WORLD_CUP  && mf_wc48_active())   return true;
+    return false;
+}
+
+static inline uint16_t mf_comp_year(const void* comp) {
+    if (!is_plausible_ptr(comp)) return 0u;
+    return *reinterpret_cast<const uint16_t*>(reinterpret_cast<const uint8_t*>(comp) + 0x9C);
+}
+
+// Binary-verified safe stage lookup for ANY STAGE subtype (CUP_STAGE*, LEAGUE_STAGE*, GROUP_STAGE*)!
+// CRITICAL: 0x00AC5550 performs __RTDynamicCast<GROUP_STAGE*> and ALWAYS returns NULL for LEAGUE_STAGE & CUP_STAGE!
+// Calling 0x00AC7280(comp, stg_idx, -1, 0) after verifying active-comp +0x90/+0x98 returns the raw STAGE* cleanly!
+static inline void* mf_comp_get_stage_safe(void* comp, uint8_t stg_idx) {
+    if (!is_plausible_ptr(comp)) return nullptr;
+    const uintptr_t vt = *reinterpret_cast<const uintptr_t*>(comp);
+    if (vt < 0x00E00000u || vt > 0x01380000u) return nullptr;
+    const uint8_t* cb = reinterpret_cast<const uint8_t*>(comp);
+    const uintptr_t arr_vt = *reinterpret_cast<const uintptr_t*>(cb + 0x90);
+    const int8_t stg_cnt = *reinterpret_cast<const int8_t*>(cb + 0x98);
+    if (arr_vt < 0x00E00000u || arr_vt > 0x01380000u) return nullptr;
+    if (stg_cnt <= 0 || stg_cnt > 32 || static_cast<int8_t>(stg_idx) >= stg_cnt) return nullptr;
+    using GetStageRawFn = void* (__thiscall*)(void*, uint8_t, int32_t, uint8_t);
+    void* stg = reinterpret_cast<GetStageRawFn>(VA_MF_COMP_GET_STAGE_RAW)(comp, stg_idx, -1, 0u);
+    return is_plausible_ptr(stg) ? stg : nullptr;
+}
+
+// Read sorted LEAGUE_STAGE table row [rank] from a GROUP_STAGE's group [g_idx]
+static bool mf_read_group_row(void* grp_stage, int g_idx, int rank, RankedGroupTeam* out) {
+    if (!is_plausible_ptr(grp_stage) || !out || g_idx < 0 || rank < 0) return false;
+    uint8_t* gs = reinterpret_cast<uint8_t*>(grp_stage);
+    int8_t ng = static_cast<int8_t>(gs[0x30]);
+    if (g_idx >= ng) return false;
+    void* grp_vec = gs + 0x28;
+    void** gvt = *reinterpret_cast<void***>(grp_vec);
+    if (!is_plausible_ptr(gvt)) return false;
+    using VecGetFn = void* (__thiscall*)(void* v, int idx);
+    uint8_t* grp = reinterpret_cast<uint8_t*>(reinterpret_cast<VecGetFn>(gvt[10])(grp_vec, g_idx));
+    if (!is_plausible_ptr(grp)) return false;
+    uint8_t* lss = *reinterpret_cast<uint8_t**>(grp + 0x24);
+    if (!is_plausible_ptr(lss)) return false;
+    if (lss[0x0D] & 1u) {
+        reinterpret_cast<void (__thiscall*)(void*)>(VA_LEAGUE_STG_SORT)(grp);
+    }
+    int8_t nt = static_cast<int8_t>(lss[0x0B]);
+    if (rank >= nt) return false;
+    uint8_t* rows = *reinterpret_cast<uint8_t**>(grp + 0x1C);
+    if (!is_plausible_ptr(rows)) return false;
+    uint8_t* row = rows + static_cast<size_t>(rank) * 0x4Cu;
+    void* tm = *reinterpret_cast<void**>(row + 0x00);
+    if (!is_plausible_ptr(tm)) return false;
+
+    out->team          = tm;
+    out->team_uid      = safe_get_uid(tm);
+    out->group_idx     = g_idx;
+    out->rank_in_group = rank;
+    out->played        = static_cast<int>(row[0x14]);
+    out->won           = static_cast<int>(row[0x15]);
+    out->gf            = static_cast<int>(*reinterpret_cast<const int16_t*>(row + 0x1A));
+    out->ga            = static_cast<int>(*reinterpret_cast<const int16_t*>(row + 0x1C));
+    out->pts           = static_cast<int>(*reinterpret_cast<const int16_t*>(row + 0x1E));
+    // Read TEAM reputation safely ([TEAM + 0x6C], binary-verified; +0x54 is COMP* division!)
+    int16_t trep = *reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(tm) + 0x6C);
+    out->rep = (trep >= 0 && trep <= 10000) ? static_cast<int>(trep) : 0;
+    return true;
+}
+
+// --- Multi-Host Engine Detours ---
+using MhSlot68Fn       = void    (__thiscall*)(void* comp);
+using MhHostsHasFn     = uint8_t (__thiscall*)(void* comp, void* team);
+using MhStadiumPickFn  = void    (__thiscall*)(void* sched, void* fixture, void* nation, uint32_t rank);
+using MhEuroHcntFn     = uint8_t (__thiscall*)(void* comp);
+using MhWcCountContFn  = uint8_t (__thiscall*)(void* comp, int32_t cont_uid, int32_t region_uid);
+
+static MhSlot68Fn      g_orig_mh_slot68      = nullptr;
+static MhHostsHasFn    g_orig_mh_hosts_has   = nullptr;
+static MhStadiumPickFn g_orig_mh_stadium     = nullptr;
+static MhEuroHcntFn    g_orig_mh_euro_hcnt   = nullptr;
+static MhWcCountContFn g_orig_mh_wc_cont_cnt = nullptr;
+
+struct MhSlot68Ctx {
+    void* comp;
+    bool  handled;
+};
+
+static void __cdecl mh_slot68_inner(void* raw) {
+    auto* c = reinterpret_cast<MhSlot68Ctx*>(raw);
+    c->handled = false;
+    if (!is_plausible_ptr(c->comp)) return;
+    int32_t uid = safe_get_uid(c->comp);
+    if (!mf_comp_uses_multihost(uid)) return;
+    uint16_t yr = mf_comp_year(c->comp);
+    if (yr < 2024u) return;
+
+    MultiHostCycle cyc = mh_resolve_cycle(uid, yr);
+    if (cyc.total_hosts == 0u) return;
+
+    // Sync native HOST_RECORD (+0x08 primary, +0x0C secondary) so native UI shows hosts cleanly
+    using GetHostsFn = void* (__thiscall*)(void* comp, uint8_t flag);
+    void* hrec = reinterpret_cast<GetHostsFn>(VA_COMP_GET_HOSTS)(c->comp, 0u);
+    if (is_plausible_ptr(hrec)) {
+        void* n0 = mf_find_nation_by_uid(cyc.host_uids[0]);
+        void* n1 = (cyc.total_hosts >= 2u) ? mf_find_nation_by_uid(cyc.host_uids[1]) : nullptr;
+        if (n0) *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(hrec) + 0x08) = n0;
+        *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(hrec) + 0x0C) = n1;
+    }
+
+    // Register ALL auto_qual_count host teams directly via COMP::add_team (0x00AC4D20)
+    using AddTeamFn = void (__thiscall*)(void* comp, void* team, uint8_t seed, uint8_t flag, uint8_t force_dup);
+    auto add_tm = reinterpret_cast<AddTeamFn>(VA_COMP_ADD_QUAL_TEAM);
+    int added = 0;
+    for (int i = 0; i < cyc.auto_qual_count; ++i) {
+        void* nat = mf_find_nation_by_uid(cyc.host_uids[i]);
+        void* tm  = mf_get_senior_team_of_nation(nat);
+        if (tm) {
+            add_tm(c->comp, tm, 0u, 1u, 0u);
+            ++added;
+        }
+    }
+    if (g_mf_cfg.log_events) {
+        log_newgame_diag("MULTIHOST_SLOT68: comp=%d yr=%u total_hosts=%u auto_qual=%u added=%d primary=%d",
+                         uid, static_cast<unsigned>(yr), static_cast<unsigned>(cyc.total_hosts),
+                         static_cast<unsigned>(cyc.auto_qual_count), added, cyc.host_uids[0]);
+    }
+    c->handled = true;
+}
+
+static void __fastcall hook_mh_slot68_add_hosts(void* comp, void* /*edx*/) {
+    if (mf_multihost_active() && is_plausible_ptr(comp)) {
+        MhSlot68Ctx ctx{ comp, false };
+        if (run_guarded_call(&mh_slot68_inner, &ctx) && ctx.handled) {
+            return;
+        }
+    }
+    if (g_orig_mh_slot68) g_orig_mh_slot68(comp);
+}
+
+struct MhHostsHasCtx {
+    void*   comp;
+    void*   team;
+    bool    handled;
+    uint8_t result;
+};
+
+static void __cdecl mh_hosts_contains_inner(void* raw) {
+    auto* c = reinterpret_cast<MhHostsHasCtx*>(raw);
+    c->handled = false;
+    c->result  = 0u;
+    if (!is_plausible_ptr(c->comp) || !is_plausible_ptr(c->team)) return;
+    int32_t uid = safe_get_uid(c->comp);
+    uint16_t yr = mf_comp_year(c->comp);
+    if (uid == MF_UID_EURO_QUAL) {
+        // Guard against any direct Euro-Qual host check reading stale Euro-2008 SUI/AUT HOST_RECORD!
+        void* parent = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(c->comp) + 0xD4);
+        yr = is_plausible_ptr(parent) ? mf_comp_year(parent) : (yr + 2u);
+        uid = MF_UID_EURO_CHAMP;
+    }
+    if (!mf_comp_uses_multihost(uid)) return;
+    if (yr < 2024u) return;
+
+    MultiHostCycle cyc = mh_resolve_cycle(uid, yr);
+    if (cyc.total_hosts == 0u) return;
+    int32_t nat_uid = mf_get_team_nation_uid(c->team);
+    c->handled = true;
+    c->result  = mh_is_auto_host_uid(cyc, nat_uid) ? 1u : 0u;
+}
+
+static uint8_t __fastcall hook_mh_hosts_contains(void* comp, void* /*edx*/, void* team) {
+    if (mf_multihost_active() && is_plausible_ptr(comp) && is_plausible_ptr(team)) {
+        MhHostsHasCtx ctx{ comp, team, false, 0u };
+        if (run_guarded_call(&mh_hosts_contains_inner, &ctx) && ctx.handled) {
+            return ctx.result;
+        }
+    }
+    return g_orig_mh_hosts_has ? g_orig_mh_hosts_has(comp, team) : 0u;
+}
+
+struct MhStadiumCtx {
+    void*    fixture;
+    void*    orig_nation;
+    uint32_t orig_rank;
+    void*    new_nation;
+    uint32_t new_rank;
+};
+
+static void __cdecl mh_stadium_pick_inner(void* raw) {
+    auto* c = reinterpret_cast<MhStadiumCtx*>(raw);
+    c->new_nation = c->orig_nation;
+    c->new_rank   = c->orig_rank;
+    if (!is_plausible_ptr(c->fixture)) return;
+    uint8_t* fx = reinterpret_cast<uint8_t*>(c->fixture);
+    void* comp = *reinterpret_cast<void* const*>(fx + 0x08);
+    if (!is_plausible_ptr(comp)) return;
+    int32_t cuid = safe_get_uid(comp);
+    if (!mf_comp_uses_multihost(cuid)) return;
+    uint16_t yr = mf_comp_year(comp);
+    if (yr < 2024u) return;
+
+    MultiHostCycle cyc = mh_resolve_cycle(cuid, yr);
+    if (cyc.total_hosts < 2u) return;
+
+    void* home_tm = *reinterpret_cast<void* const*>(fx + 0x1C);
+    void* away_tm = *reinterpret_cast<void* const*>(fx + 0x28); // binary-verified via FIXTURE::get_team (0x00AD6240)
+    int32_t h_nat = mf_get_team_nation_uid(home_tm);
+    int32_t a_nat = mf_get_team_nation_uid(away_tm);
+    // Final match check: rank == 0 on July 13..20
+    uint16_t f_doy = *reinterpret_cast<const uint16_t*>(fx + 0x38);
+    bool is_final = (c->orig_rank == 0u && f_doy >= 193u && f_doy <= 205u);
+    uint32_t fhash = static_cast<uint32_t>(h_nat * 2654435761u) ^
+                     static_cast<uint32_t>(a_nat * 2246822519u) ^
+                     static_cast<uint32_t>(f_doy * 40503u) ^
+                     static_cast<uint32_t>(c->orig_rank * 7919u);
+
+    int32_t picked_uid = mh_pick_stadium_host_uid(cyc, h_nat, a_nat, is_final, fhash);
+    void* picked_nat = mf_find_nation_by_uid(picked_uid);
+    if (picked_nat) {
+        c->new_nation = picked_nat;
+        if (is_final) c->new_rank = 0u;
+    }
+}
+
+static void __fastcall hook_mh_stadium_select(void* sched, void* /*edx*/,
+                                              void* fixture, void* nation, uint32_t rank) {
+    void* eff_nat = nation;
+    uint32_t eff_rank = rank;
+    if (mf_multihost_active() && is_plausible_ptr(fixture)) {
+        MhStadiumCtx ctx{ fixture, nation, rank, nation, rank };
+        if (run_guarded_call(&mh_stadium_pick_inner, &ctx)) {
+            eff_nat  = ctx.new_nation;
+            eff_rank = ctx.new_rank;
+        }
+    }
+    if (g_orig_mh_stadium) g_orig_mh_stadium(sched, fixture, eff_nat, eff_rank);
+}
+
+struct MhEuroHcntCtx {
+    void*   comp;
+    bool    handled;
+    uint8_t cnt;
+};
+
+static void __cdecl mh_euro_hcnt_inner(void* raw) {
+    auto* c = reinterpret_cast<MhEuroHcntCtx*>(raw);
+    c->handled = false;
+    c->cnt = 1u;
+    if (!is_plausible_ptr(c->comp) || !mf_euro24_active() || !mf_multihost_active()) return;
+    int32_t uid = safe_get_uid(c->comp);
+    if (uid != MF_UID_EURO_CHAMP) return;
+    uint16_t yr = mf_comp_year(c->comp);
+    if (yr < 2024u) return;
+    MultiHostCycle cyc = mh_resolve_cycle(uid, yr);
+    c->cnt = cyc.auto_qual_count;
+    c->handled = true;
+}
+
+static uint8_t __fastcall hook_mh_euro_hosts_count(void* comp, void* /*edx*/) {
+    if (mf_euro24_active() && mf_multihost_active() && is_plausible_ptr(comp)) {
+        MhEuroHcntCtx ctx{ comp, false, 1u };
+        if (run_guarded_call(&mh_euro_hcnt_inner, &ctx) && ctx.handled) {
+            return ctx.cnt;
+        }
+    }
+    return g_orig_mh_euro_hcnt ? g_orig_mh_euro_hcnt(comp) : 1u;
+}
+
+struct MhWcContCntCtx {
+    void*   comp;
+    int32_t cont_uid;
+    int32_t region_uid;
+    bool    handled;
+    uint8_t cnt;
+};
+
+static void __cdecl mh_wc_cont_cnt_inner(void* raw) {
+    auto* c = reinterpret_cast<MhWcContCntCtx*>(raw);
+    c->handled = false;
+    c->cnt = 0u;
+    if (!is_plausible_ptr(c->comp) || !mf_multihost_active()) return;
+    if (c->region_uid != -1) return; // preserve native sub-region filtering if ever queried
+    int32_t uid = safe_get_uid(c->comp);
+    if (!mf_comp_uses_multihost(uid)) return;
+    uint16_t yr = mf_comp_year(c->comp);
+    if (yr < 2024u) return;
+    MultiHostCycle cyc = mh_resolve_cycle(uid, yr);
+    if (cyc.total_hosts == 0u) return;
+    c->cnt = static_cast<uint8_t>(mh_count_auto_hosts_in_cont(cyc, c->cont_uid));
+    c->handled = true;
+}
+
+static uint8_t __fastcall hook_mh_wc_count_hosts_cont(void* comp, void* /*edx*/,
+                                                      int32_t cont_uid, int32_t region_uid) {
+    if (mf_multihost_active() && region_uid == -1 && is_plausible_ptr(comp)) {
+        MhWcContCntCtx ctx{ comp, cont_uid, region_uid, false, 0u };
+        if (run_guarded_call(&mh_wc_cont_cnt_inner, &ctx) && ctx.handled) {
+            return ctx.cnt;
+        }
+    }
+    return g_orig_mh_wc_cont_cnt ? g_orig_mh_wc_cont_cnt(comp, cont_uid, region_uid) : 0u;
+}
+
+// --- Block 0A + Block 1D Crash Shields:
+//   * CUP_STAGE::create_single_fixture (0x00B44BF0) & FIXTURE_DETAIL::is_watched (0x00B007C0)
+//   * CUP_STAGE::slot[0x98] (0x00B429F0) & DATABASE::write_team_to_msg (0x009E8BF0)
+// Prevents BOTH 0x00B0096A AV AND 0x0050C941 -> EIP=0xE5DAE856 (Jan-Feb 2025 crash when a
+// freed/reused non-TEAM object like PLAYER_BOOKING_COUNT@+0x38=0x0110D2BC leaks into CUP_STAGE/UI)! ---
+using CupCreateFixFn     = uint8_t  (__thiscall*)(void* cs, void* rnd, int32_t m_idx);
+using FixtureWatchFn     = uint8_t  (__thiscall*)(void* fd, void* a1, void* a2, void* fx, void* a4);
+using CupSlot98Fn        = uint16_t (__thiscall*)(void* cs, void* tie_side, void* out_list, void* p_obj, void* p_flg);
+using CupSendDrawNewsFn  = void     (__thiscall*)(void* cs, void* rnd, void* tie);
+using NewsSendToTeamFn   = uint8_t  (__thiscall*)(void* nm, void* item, void* tm, uint32_t a3, uint32_t a4);
+using TeamGetHumanMgrFn  = void*    (__thiscall*)(void* tm, uint8_t flag);
+using DbWriteTeamFn      = uint8_t  (__thiscall*)(void* db, void* tm, void* stream, uint8_t flag);
+
+static CupCreateFixFn    g_orig_cup_create_fix     = nullptr;
+static FixtureWatchFn    g_orig_fixture_watch      = nullptr;
+static CupSlot98Fn       g_orig_cup_slot98         = nullptr;
+static CupSendDrawNewsFn g_orig_cup_send_draw_news = nullptr;
+static NewsSendToTeamFn  g_orig_news_send_to_team  = nullptr;
+static TeamGetHumanMgrFn g_orig_team_get_human_mgr = nullptr;
+static DbWriteTeamFn     g_orig_db_write_team      = nullptr;
+static uint32_t          g_cup_bad_team_cnt        = 0u;
+static uint32_t          g_fx_watch_guard_cnt      = 0u;
+static uint32_t          g_cup_slot98_guard_cnt    = 0u;
+static uint32_t          g_cup_draw_news_guard_cnt = 0u;
+static uint32_t          g_news_send_team_guard_cnt = 0u;
+static uint32_t          g_team_hmgr_guard_cnt     = 0u;
+static uint32_t          g_db_wt_guard_cnt         = 0u;
+
+static inline bool mf_team_ptr_valid_for_fixture(void* tm) {
+    if (!tm) return true; // NULL is handled cleanly by native code
+    if (!is_plausible_ptr(tm)) return false;
+    uintptr_t vt = team_vtable_or_zero(tm);
+    // Strict binary-verified TEAM_BASE hierarchy check (ONLY 3 valid vtables in fm2006_2024.exe!):
+    // Rejects freed/reused mimalloc objects (e.g. PLAYER_BOOKING_COUNT 0x0110D2BC, STEP_ARRAY 0x00EB4ECC)!
+    if (vt != VA_TEAM_VT_EARLY && vt != VA_NATTEAM_VT && vt != VA_MF_TEAM_BASE_VT) return false;
+    const uint8_t* tb = reinterpret_cast<const uint8_t*>(tm);
+    void* owner = *reinterpret_cast<void* const*>(tb + 0x38);
+    if (!is_plausible_ptr(owner)) return false;
+    uintptr_t ovt = team_vtable_or_zero(owner);
+    // Validate owner strictly by primary object vtable vt (NOT tb[0x40], which can be non-zero on
+    // valid club Reserve / Youth teams in FM 2006 — eliminates TEAM_HUMAN_MGR_GUARD false positives!).
+    if (vt == VA_TEAM_VT_EARLY) {
+        if (ovt == VA_MF_CLUB_VT) {
+            void* nat = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(owner) + 0xDC);
+            if (nat != nullptr && (!is_plausible_ptr(nat) || team_vtable_or_zero(nat) != VA_MF_NATION_VT)) return false;
+            return true;
+        }
+        return (ovt == VA_MF_LEAGUE_BODY_CLUB_VT);
+    }
+    if (vt == VA_NATTEAM_VT) {
+        return (ovt == VA_MF_NATION_VT);
+    }
+    // Base TEAM_BASE (0x010E16DC)
+    return (ovt == VA_MF_CLUB_VT || ovt == VA_MF_NATION_VT || ovt == VA_MF_LEAGUE_BODY_CLUB_VT);
+}
+
+// =============================================================================
+// 4b. Reliable CUP_STAGE Champion/Runner-Up Extractor & COMP_HISTORY Recorder
+//     ROOT CAUSE FIX for "Победитель прошлого сезона" staying stuck on Real Madrid
+//     / Olympiacos in Season 2025/26:
+//       Stage 1 LEAGUE_STAGE (36-club Swiss) writes League Phase ranks 0..35 into
+//       comp->+0xA4 (COMP_FATES), then Stage 2 CUP_STAGE Final writes ANOTHER
+//       pos=0 (Final Winner) and pos=1 (Final Runner-Up). Vanilla 0x00AB7E00 aborts
+//       when it sees two entries with pos==0 -> 0x00AC7590 NEVER calls 0x00AF9D90!
+//     This module extracts the true knockout podium directly from the Final CUP_STAGE
+//     and records it once per year into COMP_HISTORY (0x00AF9D90) with 0 duplicates!
+// =============================================================================
+struct MfCupPodium {
+    void* winner;
+    void* runner_up;
+    void* third;
+};
+
+struct MfCupTeamRow {
+    void*   team;
+    uint8_t status; // 0 = Champion, 1 = Final Runner-Up, 2 = 3rd Place (or SF loser if 2 teams)
+};
+
+// Pure unit-testable podium resolver matching FM 2006 CUP_STAGE & 0x00AB7E00 semantics
+static inline MfCupPodium mf_extract_cup_podium_pure(const MfCupTeamRow* rows, int n_rows,
+                                                     void* final_home_fallback = nullptr,
+                                                     void* final_away_fallback = nullptr) {
+    MfCupPodium p{ nullptr, nullptr, nullptr };
+    int third_cnt = 0;
+    for (int i = 0; i < n_rows; ++i) {
+        if (!rows[i].team) continue;
+        if (rows[i].status == 0u && !p.winner) {
+            p.winner = rows[i].team;
+        } else if (rows[i].status == 1u && !p.runner_up) {
+            p.runner_up = rows[i].team;
+        } else if (rows[i].status == 2u) {
+            if (third_cnt == 0) p.third = rows[i].team;
+            else p.third = nullptr; // >1 team with status==2 (SF losers, no 3rd-place playoff) -> clear 3rd!
+            ++third_cnt;
+        }
+    }
+    // Fallback: if winner known & Final match teams provided, derive runner-up directly from Final pair!
+    if (p.winner && !p.runner_up && final_home_fallback && final_away_fallback) {
+        if (final_home_fallback == p.winner && final_away_fallback != p.winner) p.runner_up = final_away_fallback;
+        else if (final_away_fallback == p.winner && final_home_fallback != p.winner) p.runner_up = final_home_fallback;
+    }
+    return p;
+}
+
+static inline bool mf_comp_uses_modern_history(int32_t uid) {
+    if (uid == MF_UID_UCL || uid == MF_UID_UEL) return mf_ucl_uel_36_active();
+    if (uid == MF_UID_UECL)                     return mf_uecl_36_active();
+    if (uid == MF_UID_WORLD_CUP)                return mf_wc48_active();
+    if (uid == MF_UID_EURO_CHAMP)               return mf_euro24_active();
+    return false;
+}
+
+static inline uint8_t mf_comp_final_ko_stage_idx(int32_t uid) {
+    if (uid == MF_UID_UCL || uid == MF_UID_UEL || uid == MF_UID_UECL) return 2u;
+    return 1u; // World Cup 48 & Euro 24: Stage 0 = Groups, Stage 1 = Knockout!
+}
+
+// Checks if COMP_HISTORY ([comp + 0x1C]) already recorded this exact year (prevents duplicates!)
+static inline bool mf_comp_history_has_year(void* comp, uint16_t yr) {
+    if (!is_plausible_ptr(comp) || yr == 0u) return false;
+    void* cur_h = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(comp) + 0x1C);
+    if (!is_plausible_ptr(cur_h)) return false;
+    uint16_t hyr = *reinterpret_cast<const uint16_t*>(reinterpret_cast<const uint8_t*>(cur_h) + 0x20);
+    return (hyr == yr);
+}
+
+// Records (winner, runner_up, third) from a finished Knockout CUP_STAGE directly via native 0x00AF9D90!
+static inline bool mf_record_cup_stage_winner_once(void* comp, void* cup_stage) {
+    if (!is_plausible_ptr(comp) || !is_plausible_ptr(cup_stage)) return false;
+    if (*reinterpret_cast<const uintptr_t*>(cup_stage) != VA_CUP_STAGE_VT) return false;
+
+    uint16_t cur_yr = *reinterpret_cast<const volatile uint16_t*>(VA_GAME_YEAR_U16);
+    if (cur_yr < 2024u) cur_yr = mf_comp_year(comp);
+    if (cur_yr < 2024u) return false;
+    if (mf_comp_history_has_year(comp, cur_yr)) return true; // already recorded for this year!
+
+    void** svt = *reinterpret_cast<void***>(cup_stage);
+    if (!is_plausible_ptr(svt)) return false;
+    using CntFn = int16_t (__thiscall*)(void*);
+    using RowFn = void*   (__thiscall*)(void*, int32_t);
+    int16_t n = reinterpret_cast<CntFn>(svt[0xA0 / 4])(cup_stage);
+    if (n <= 1 || n > 128) return false;
+
+    MfCupTeamRow rows[128]{};
+    int nr = 0;
+    for (int16_t i = 0; i < n && nr < 128; ++i) {
+        uint8_t* rec = reinterpret_cast<uint8_t*>(reinterpret_cast<RowFn>(svt[0xA4 / 4])(cup_stage, i));
+        if (!is_plausible_ptr(rec)) continue;
+        void* tm = *reinterpret_cast<void* const*>(rec + 0);
+        if (!is_plausible_ptr(tm)) continue;
+        rows[nr++] = { tm, rec[6] };
+    }
+
+    // Also inspect the last round's match 0 as fallback for runner-up if needed!
+    void* fin_h = nullptr;
+    void* fin_a = nullptr;
+    const uint8_t* csb = reinterpret_cast<const uint8_t*>(cup_stage);
+    const uint8_t* css = *reinterpret_cast<const uint8_t* const*>(csb + 0x1C);
+    void* const* rnd_arr = *reinterpret_cast<void* const* const*>(csb + 0x28);
+    const uint8_t* entries = *reinterpret_cast<const uint8_t* const*>(csb + 0x20);
+    int16_t num_entries = *reinterpret_cast<const int16_t*>(csb + 0x24);
+    if (is_plausible_ptr(css) && is_plausible_ptr(rnd_arr) && is_plausible_ptr(entries)) {
+        int8_t nrnds = static_cast<int8_t>(css[0x14]);
+        if (nrnds > 0 && nrnds <= 16) {
+            const uint8_t* last_m = reinterpret_cast<const uint8_t*>(rnd_arr[nrnds - 1]);
+            if (is_plausible_ptr(last_m)) {
+                int16_t hi = *reinterpret_cast<const int16_t*>(last_m + 0);
+                int16_t ai = *reinterpret_cast<const int16_t*>(last_m + 8);
+                if (hi >= 0 && hi < num_entries) fin_h = *reinterpret_cast<void* const*>(entries + static_cast<size_t>(hi) * 8u);
+                if (ai >= 0 && ai < num_entries) fin_a = *reinterpret_cast<void* const*>(entries + static_cast<size_t>(ai) * 8u);
+            }
+        }
+    }
+
+    MfCupPodium pod = mf_extract_cup_podium_pure(rows, nr, fin_h, fin_a);
+    if (!is_plausible_ptr(pod.winner) || !is_plausible_ptr(pod.runner_up)) return false;
+
+    void* hist_mgr = *reinterpret_cast<void* const*>(VA_MF_COMP_HIST_MGR_PTR);
+    if (!is_plausible_ptr(hist_mgr)) return false;
+
+    using RecHistFn = void (__thiscall*)(void* mgr, void* comp, uint32_t yr,
+                                         void* winner, void* runner_up, void* third,
+                                         void* host_tm, void* top_scorer, void* extra);
+    reinterpret_cast<RecHistFn>(VA_MF_COMP_HIST_RECORD)(
+        hist_mgr, comp, static_cast<uint32_t>(cur_yr),
+        pod.winner, pod.runner_up, pod.third,
+        nullptr, nullptr, nullptr);
+
+    if (g_mf_cfg.log_events) {
+        log_newgame_diag("MF_COMP_HISTORY: comp=%d yr=%u recorded winner_uid=%d runner_up_uid=%d third_uid=%d -> [comp+0x1C] updated!",
+                         safe_get_uid(comp), static_cast<unsigned>(cur_yr),
+                         safe_get_uid(pod.winner), safe_get_uid(pod.runner_up),
+                         is_plausible_ptr(pod.third) ? safe_get_uid(pod.third) : 0);
+    }
+    return true;
+}
+
+using CompRecSeasonHistFn = void (__thiscall*)(void* comp);
+static CompRecSeasonHistFn g_orig_comp_rec_season_hist = nullptr;
+
+struct CompRecHistCtx { void* comp; bool handled; };
+static void __cdecl mf_comp_rec_hist_inner(void* raw) {
+    auto* c = reinterpret_cast<CompRecHistCtx*>(raw);
+    c->handled = false;
+    if (!is_plausible_ptr(c->comp)) return;
+    int32_t uid = safe_get_uid(c->comp);
+    if (!mf_comp_uses_modern_history(uid)) return;
+
+    uint16_t cur_yr = *reinterpret_cast<const volatile uint16_t*>(VA_GAME_YEAR_U16);
+    if (cur_yr >= 2024u && mf_comp_history_has_year(c->comp, cur_yr)) {
+        // Already recorded cleanly when Final finished — skip native 0x00AC7590 to avoid duplicates!
+        c->handled = true;
+        return;
+    }
+    void* fin_stg = mf_comp_get_stage_safe(c->comp, mf_comp_final_ko_stage_idx(uid));
+    if (is_plausible_ptr(fin_stg) && mf_record_cup_stage_winner_once(c->comp, fin_stg)) {
+        c->handled = true;
+    }
+}
+
+static void __fastcall hook_mf_comp_rec_season_hist(void* comp, void* /*edx*/) {
+    if (g_mf_cfg.enabled && is_plausible_ptr(comp)) {
+        CompRecHistCtx ctx{ comp, false };
+        if (run_guarded_call(&mf_comp_rec_hist_inner, &ctx) && ctx.handled) return;
+    }
+    if (g_orig_comp_rec_season_hist) g_orig_comp_rec_season_hist(comp);
+}
+
+struct CupCreateChkCtx { void* cs; void* rnd; int32_t m_idx; bool bad; };
+static void __cdecl cup_create_fix_chk_inner(void* raw) {
+    auto* c = reinterpret_cast<CupCreateChkCtx*>(raw);
+    c->bad = false;
+    if (!is_plausible_ptr(c->cs) || !is_plausible_ptr(c->rnd) || c->m_idx < 0) return;
+    const uint8_t* csb = reinterpret_cast<const uint8_t*>(c->cs);
+    int8_t r_idx = *reinterpret_cast<const int8_t*>(c->rnd);
+    void* const* rnd_arr = *reinterpret_cast<void* const* const*>(csb + 0x28);
+    uint8_t* team_entries = *reinterpret_cast<uint8_t* const*>(csb + 0x20);
+    if (r_idx < 0 || !is_plausible_ptr(rnd_arr) || !is_plausible_ptr(team_entries)) return;
+    const uint8_t* r_matches = reinterpret_cast<const uint8_t*>(rnd_arr[r_idx]);
+    if (!is_plausible_ptr(r_matches)) return;
+    const uint8_t* mrec = r_matches + static_cast<size_t>(c->m_idx) * 70u;
+    int16_t h_idx = *reinterpret_cast<const int16_t*>(mrec + 0);
+    int16_t a_idx = *reinterpret_cast<const int16_t*>(mrec + 8);
+    if (h_idx >= 0) {
+        void** slot = reinterpret_cast<void**>(team_entries + static_cast<size_t>(h_idx) * 8u);
+        if (*slot != nullptr && !mf_team_ptr_valid_for_fixture(*slot)) {
+            void* badp = *slot;
+            *slot = nullptr;
+            c->bad = true;
+            if (++g_cup_bad_team_cnt <= 30u) {
+                log_newgame_diag("CUP_BAD_TEAM_GUARD #%u (0x00B44BF0): cs=%p r=%d m=%d bad home=%p -> nulled & skipped",
+                                 static_cast<unsigned>(g_cup_bad_team_cnt), c->cs, static_cast<int>(r_idx), c->m_idx, badp);
+            }
+        }
+    }
+    if (a_idx >= 0) {
+        void** slot = reinterpret_cast<void**>(team_entries + static_cast<size_t>(a_idx) * 8u);
+        if (*slot != nullptr && !mf_team_ptr_valid_for_fixture(*slot)) {
+            void* badp = *slot;
+            *slot = nullptr;
+            c->bad = true;
+            if (++g_cup_bad_team_cnt <= 30u) {
+                log_newgame_diag("CUP_BAD_TEAM_GUARD #%u (0x00B44BF0): cs=%p r=%d m=%d bad away=%p -> nulled & skipped",
+                                 static_cast<unsigned>(g_cup_bad_team_cnt), c->cs, static_cast<int>(r_idx), c->m_idx, badp);
+            }
+        }
+    }
+}
+
+static uint8_t __fastcall hook_cup_create_single_fixture(void* cs, void* /*edx*/, void* rnd, int32_t m_idx) {
+    if (is_plausible_ptr(cs) && is_plausible_ptr(rnd)) {
+        CupCreateChkCtx ctx{ cs, rnd, m_idx, false };
+        if (run_guarded_call(&cup_create_fix_chk_inner, &ctx) && ctx.bad) {
+            return 0u;
+        }
+    }
+    return g_orig_cup_create_fix ? g_orig_cup_create_fix(cs, rnd, m_idx) : 0u;
+}
+
+struct FxWatchChkCtx { void* fx; void* a2; bool bad; };
+static void __cdecl fx_watch_chk_inner(void* raw) {
+    auto* c = reinterpret_cast<FxWatchChkCtx*>(raw);
+    c->bad = false;
+    if (c->a2 != nullptr && !mf_team_ptr_valid_for_fixture(c->a2)) {
+        c->bad = true;
+        return;
+    }
+    if (is_plausible_ptr(c->fx)) {
+        const uint8_t* fxb = reinterpret_cast<const uint8_t*>(c->fx);
+        void* h_tm = *reinterpret_cast<void* const*>(fxb + 0x1C);
+        void* a_tm = *reinterpret_cast<void* const*>(fxb + 0x28);
+        if (!mf_team_ptr_valid_for_fixture(h_tm) || !mf_team_ptr_valid_for_fixture(a_tm)) {
+            c->bad = true;
+            if (++g_fx_watch_guard_cnt <= 30u) {
+                log_newgame_diag("FX_WATCH_GUARD #%u (0x00B007C0): fx=%p bad team ptr (h=%p a=%p) -> safe false (prevented 0x00B0096A AV)",
+                                 static_cast<unsigned>(g_fx_watch_guard_cnt), c->fx, h_tm, a_tm);
+            }
+        }
+    }
+}
+
+static uint8_t __fastcall hook_fixture_watched_guard(void* fd, void* /*edx*/,
+                                                     void* a1, void* a2, void* fx, void* a4) {
+    if (fx != nullptr || a2 != nullptr) {
+        FxWatchChkCtx ctx{ fx, a2, false };
+        if (!run_guarded_call(&fx_watch_chk_inner, &ctx) || ctx.bad) {
+            return 0u;
+        }
+    }
+    return g_orig_fixture_watch ? g_orig_fixture_watch(fd, a1, a2, fx, a4) : 0u;
+}
+
+// Block 1D Guard A: CUP_STAGE::slot[0x98] (0x00B429F0) — bounds-check team_idx & sanitize bad TEAM* before UI list push!
+struct CupSlot98ChkCtx { void* cs; void* tie_side; bool abort_oob; };
+static void __cdecl cup_slot98_chk_inner(void* raw) {
+    auto* c = reinterpret_cast<CupSlot98ChkCtx*>(raw);
+    c->abort_oob = false;
+    if (!is_plausible_ptr(c->cs) || !is_plausible_ptr(c->tie_side)) return;
+    int16_t tidx = *reinterpret_cast<const int16_t*>(c->tie_side);
+    if (tidx == -1) return; // chains recursively to previous round; leaf call will check
+    const uint8_t* csb = reinterpret_cast<const uint8_t*>(c->cs);
+    int16_t num_teams  = *reinterpret_cast<const int16_t*>(csb + 0x24);
+    uint8_t* entries   = *reinterpret_cast<uint8_t* const*>(csb + 0x20);
+    if (tidx < 0 || tidx >= num_teams || !is_plausible_ptr(entries)) {
+        c->abort_oob = true;
+        if (++g_cup_slot98_guard_cnt <= 30u) {
+            log_newgame_diag("CUP_SLOT98_GUARD #%u (0x00B429F0): cs=%p tidx=%d OOB (num_teams=%d) -> safe skip",
+                             static_cast<unsigned>(g_cup_slot98_guard_cnt), c->cs, static_cast<int>(tidx), static_cast<int>(num_teams));
+        }
+        return;
+    }
+    void** slot = reinterpret_cast<void**>(entries + static_cast<size_t>(tidx) * 8u);
+    if (*slot != nullptr && !mf_team_ptr_valid_for_fixture(*slot)) {
+        void* badp = *slot;
+        *slot = nullptr;
+        if (++g_cup_slot98_guard_cnt <= 30u) {
+            log_newgame_diag("CUP_SLOT98_GUARD #%u (0x00B429F0): cs=%p tidx=%d bad TEAM*=%p -> nulled (prevented 0x0050C941 crash)",
+                             static_cast<unsigned>(g_cup_slot98_guard_cnt), c->cs, static_cast<int>(tidx), badp);
+        }
+    }
+}
+
+static uint16_t __fastcall hook_cup_stage_slot98(void* cs, void* /*edx*/,
+                                                 void* tie_side, void* out_list, void* p_obj, void* p_flg) {
+    if (is_plausible_ptr(cs) && is_plausible_ptr(tie_side)) {
+        CupSlot98ChkCtx ctx{ cs, tie_side, false };
+        if (!run_guarded_call(&cup_slot98_chk_inner, &ctx) || ctx.abort_oob) {
+            if (is_plausible_ptr(p_obj)) *reinterpret_cast<void**>(p_obj) = nullptr;
+            if (is_plausible_ptr(p_flg)) *reinterpret_cast<uint8_t*>(p_flg) = 0xFFu;
+            return 0u;
+        }
+    }
+    return g_orig_cup_slot98 ? g_orig_cup_slot98(cs, tie_side, out_list, p_obj, p_flg) : 0u;
+}
+
+// Block 1D Guard B: DATABASE::write_team_to_msg (0x009E8BF0) — last-line UI serialization shield!
+// If ANY subsystem passes a dangling/non-TEAM pointer (like 0x43FEE718 -> owner=0x0110D2BC PLAYER_BOOKING_COUNT),
+// substitute nullptr so native 0x009E8BF0 writes -1 cleanly instead of crashing at 0x0050C941 -> EIP=0xE5DAE856!
+struct DbWtChkCtx { void* tm; bool bad; };
+static void __cdecl db_wt_chk_inner(void* raw) {
+    auto* c = reinterpret_cast<DbWtChkCtx*>(raw);
+    c->bad = !mf_team_ptr_valid_for_fixture(c->tm);
+}
+
+static uint8_t __fastcall hook_db_write_team_guard(void* db, void* /*edx*/,
+                                                   void* tm, void* stream, uint8_t flag) {
+    if (tm != nullptr) {
+        DbWtChkCtx ctx{ tm, false };
+        if (!run_guarded_call(&db_wt_chk_inner, &ctx) || ctx.bad) {
+            if (++g_db_wt_guard_cnt <= 30u) {
+                log_newgame_diag("DB_WRITE_TEAM_GUARD #%u (0x009E8BF0): bad TEAM*=%p -> serialized as NULL (-1, prevented EIP=0xE5DAE856 crash)",
+                                 static_cast<unsigned>(g_db_wt_guard_cnt), tm);
+            }
+            tm = nullptr;
+        }
+    }
+    return g_orig_db_write_team ? g_orig_db_write_team(db, tm, stream, flag) : 0u;
+}
+
+// Pure unit-testable bounds & TEAM* validator for CUP_STAGE::send_draw_news_for_tbd_tie (0x00B45150):
+// Prevents OOB reads from empty/uninitialized cs->team_entries (e.g. cs=0x27FDFB30 num_teams=0 -> garbage TEAM*!)
+static inline bool mf_cup_stage_tie_safe_for_news(int16_t num_teams, const void* entries_ptr,
+                                                  int16_t h_idx, int16_t a_idx) {
+    if (num_teams <= 0 || num_teams > 1024 || !is_plausible_ptr(entries_ptr)) return false;
+    const uint8_t* entries = reinterpret_cast<const uint8_t*>(entries_ptr);
+    if (h_idx != -1) {
+        if (h_idx < 0 || h_idx >= num_teams) return false;
+        void* htm = *reinterpret_cast<void* const*>(entries + static_cast<size_t>(h_idx) * 8u);
+        if (htm != nullptr && !mf_team_ptr_valid_for_fixture(htm)) return false;
+    }
+    if (a_idx != -1) {
+        if (a_idx < 0 || a_idx >= num_teams) return false;
+        void* atm = *reinterpret_cast<void* const*>(entries + static_cast<size_t>(a_idx) * 8u);
+        if (atm != nullptr && !mf_team_ptr_valid_for_fixture(atm)) return false;
+    }
+    return true;
+}
+
+// Guard C: CUP_STAGE::send_draw_news_for_tbd_tie (0x00B45150) — blocks OOB team_entries reads when num_teams==0!
+struct CupDrawNewsChkCtx { void* cs; void* tie; bool bad; int16_t num_teams; int16_t h_idx; int16_t a_idx; };
+static void __cdecl cup_draw_news_chk_inner(void* raw) {
+    auto* c = reinterpret_cast<CupDrawNewsChkCtx*>(raw);
+    c->bad = false;
+    if (!is_plausible_ptr(c->cs) || !is_plausible_ptr(c->tie)) { c->bad = true; return; }
+    const uint8_t* csb = reinterpret_cast<const uint8_t*>(c->cs);
+    c->num_teams = *reinterpret_cast<const int16_t*>(csb + 0x24);
+    const void* entries = *reinterpret_cast<void* const*>(csb + 0x20);
+    c->h_idx = *reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(c->tie) + 0);
+    c->a_idx = *reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(c->tie) + 8);
+    if (!mf_cup_stage_tie_safe_for_news(c->num_teams, entries, c->h_idx, c->a_idx)) {
+        c->bad = true;
+    }
+}
+
+static void __fastcall hook_cup_send_draw_news(void* cs, void* /*edx*/, void* rnd, void* tie) {
+    if (is_plausible_ptr(cs) && is_plausible_ptr(tie)) {
+        CupDrawNewsChkCtx ctx{ cs, tie, false, 0, -1, -1 };
+        if (!run_guarded_call(&cup_draw_news_chk_inner, &ctx) || ctx.bad) {
+            if (++g_cup_draw_news_guard_cnt <= 30u) {
+                log_newgame_diag("CUP_DRAW_NEWS_GUARD #%u (0x00B45150): cs=%p num_teams=%d tie=(%d,%d) invalid/OOB -> safe skip",
+                                 static_cast<unsigned>(g_cup_draw_news_guard_cnt), cs,
+                                 static_cast<int>(ctx.num_teams), static_cast<int>(ctx.h_idx), static_cast<int>(ctx.a_idx));
+            }
+            return;
+        }
+    }
+    if (g_orig_cup_send_draw_news) g_orig_cup_send_draw_news(cs, rnd, tie);
+}
+
+// Guard D: NEWS::send_to_team (0x00753C10) — rejects invalid/dangling TEAM* before serialization & get_human_manager!
+static uint8_t __fastcall hook_news_send_to_team(void* nm, void* /*edx*/,
+                                                 void* item, void* tm, uint32_t a3, uint32_t a4) {
+    if (tm != nullptr) {
+        DbWtChkCtx ctx{ tm, false };
+        if (!run_guarded_call(&db_wt_chk_inner, &ctx) || ctx.bad) {
+            if (++g_news_send_team_guard_cnt <= 30u) {
+                log_newgame_diag("NEWS_SEND_TEAM_GUARD #%u (0x00753C10): bad TEAM*=%p -> safe skip (prevented 0x00A1E1F0 crash)",
+                                 static_cast<unsigned>(g_news_send_team_guard_cnt), tm);
+            }
+            return 0u;
+        }
+    }
+    return g_orig_news_send_to_team ? g_orig_news_send_to_team(nm, item, tm, a3, a4) : 0u;
+}
+
+// Guard E: TEAM::get_human_manager (0x00A1E1D0) — direct fast-path & VEH shield against EIP=0x00A1E1F0!
+static void* __fastcall hook_team_get_human_mgr(void* tm, void* /*edx*/, uint8_t flag) {
+    if (!tm) return nullptr;
+    if (!is_plausible_ptr(tm)) {
+        if (++g_team_hmgr_guard_cnt <= 30u) {
+            log_newgame_diag("TEAM_HUMAN_MGR_GUARD #%u (0x00A1E1D0): non-plausible TEAM*=%p -> nullptr",
+                             static_cast<unsigned>(g_team_hmgr_guard_cnt), tm);
+        }
+        return nullptr;
+    }
+    // Fast inline vtable check (4 loads, zero VEH overhead on valid TEAM* objects!)
+    // Matches primary object vtable vt (NOT tb[0x40]!) so Reserve/Youth club teams pass with 0 false positives!
+    uintptr_t vt = *reinterpret_cast<const uintptr_t*>(tm);
+    bool fast_ok = false;
+    if (vt == VA_TEAM_VT_EARLY || vt == VA_NATTEAM_VT || vt == VA_MF_TEAM_BASE_VT) {
+        void* owner = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(tm) + 0x38);
+        if (is_plausible_ptr(owner)) {
+            uintptr_t ovt = *reinterpret_cast<const uintptr_t*>(owner);
+            if (vt == VA_TEAM_VT_EARLY) {
+                fast_ok = (ovt == VA_MF_CLUB_VT || ovt == VA_MF_LEAGUE_BODY_CLUB_VT);
+            } else if (vt == VA_NATTEAM_VT) {
+                fast_ok = (ovt == VA_MF_NATION_VT);
+            } else {
+                fast_ok = (ovt == VA_MF_CLUB_VT || ovt == VA_MF_NATION_VT || ovt == VA_MF_LEAGUE_BODY_CLUB_VT);
+            }
+        }
+    }
+    if (!fast_ok) {
+        DbWtChkCtx ctx{ tm, false };
+        if (!run_guarded_call(&db_wt_chk_inner, &ctx) || ctx.bad) {
+            if (++g_team_hmgr_guard_cnt <= 30u) {
+                log_newgame_diag("TEAM_HUMAN_MGR_GUARD #%u (0x00A1E1D0): bad TEAM*=%p -> nullptr (prevented EIP=0x00A1E1F0 crash)",
+                                 static_cast<unsigned>(g_team_hmgr_guard_cnt), tm);
+            }
+            return nullptr;
+        }
+    }
+    return g_orig_team_get_human_mgr ? g_orig_team_get_human_mgr(tm, flag) : nullptr;
+}
+
+// Guard F: CLUB_FINANCE_BASE::calc_wage_budget (0x008AB710 -> 0x008ABF9E..0x008ABFAC)
+// Vanilla FM 2006 NULL-dereference fix (crash 2026.12.23 07:51:41, July 1, 2028):
+//   Prologue at 0x008AB745..0x008AB76D loads club's domestic division COMP* into [esp+0x10] (may be NULL for
+//   Liechtenstein/lower/unassigned clubs). Four earlier checks (0x8AB792/7CE/AA4/DA6) NULL-check it, but at
+//   0x008ABF9E (after verifying club has current/last continental comp via 0x00A2A0C0/0x00A2A090), vanilla code
+//   does `mov eax, [esp+0x10]; cmp word ptr [eax+0x70], 0x0E; jle 0x008AC040` without checking eax != NULL!
+static constexpr uintptr_t VA_CF_NULL_DIV_SITE = 0x008ABF9Eu; // 15B: 8B 44 24 10 66 83 78 70 0E 0F 8E 93 00 00 00
+static constexpr uintptr_t VA_CF_NULL_DIV_CONT = 0x008ABFADu; // normal continue (div->rep > 14)
+static constexpr uintptr_t VA_CF_NULL_DIV_SKIP = 0x008AC040u; // skip continental bonus (div == NULL or rep <= 14)
+static uint32_t g_cf_null_div_guard_cnt = 0u;
+
+static size_t mf_emit_cf_null_div_guard_stub(uint8_t* stub, uintptr_t cont_va, uintptr_t skip_va, uint32_t* counter_ptr) {
+    size_t k = 0;
+    // 00: mov eax, dword ptr [esp + 0x10]
+    stub[k++] = 0x8B; stub[k++] = 0x44; stub[k++] = 0x24; stub[k++] = 0x10;
+    // 04: cmp eax, 0x00010000 (unsigned check: catches NULL and low bogus addresses)
+    stub[k++] = 0x3D; stub[k++] = 0x00; stub[k++] = 0x00; stub[k++] = 0x01; stub[k++] = 0x00;
+    // 09: jb +0x0C (-> 0x17 null_skip)
+    stub[k++] = 0x72; stub[k++] = 0x0C;
+    // 0B: cmp word ptr [eax + 0x70], 0x0E
+    stub[k++] = 0x66; stub[k++] = 0x83; stub[k++] = 0x78; stub[k++] = 0x70; stub[k++] = 0x0E;
+    // 10: jle +0x0B (-> 0x1D normal_skip)
+    stub[k++] = 0x7E; stub[k++] = 0x0B;
+    // 12: jmp rel32 cont_va (0x008ABFAD)
+    stub[k++] = 0xE9;
+    int32_t cont_rel = static_cast<int32_t>(
+        static_cast<intptr_t>(cont_va) - reinterpret_cast<intptr_t>(stub + k + 4));
+    memcpy(stub + k, &cont_rel, 4); k += 4;
+    // 17 (null_skip): inc dword ptr [counter_ptr] (6B)
+    stub[k++] = 0xFF; stub[k++] = 0x05;
+    uint32_t cnt_va = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(counter_ptr));
+    memcpy(stub + k, &cnt_va, 4); k += 4;
+    // 1D (normal_skip): jmp rel32 skip_va (0x008AC040)
+    stub[k++] = 0xE9;
+    int32_t skip_rel = static_cast<int32_t>(
+        static_cast<intptr_t>(skip_va) - reinterpret_cast<intptr_t>(stub + k + 4));
+    memcpy(stub + k, &skip_rel, 4); k += 4;
+    return k; // 34 bytes
+}
+
+static bool install_cf_null_div_guard_008ABFA2() {
+    static const uint8_t kExpected[15] = {
+        0x8B, 0x44, 0x24, 0x10,
+        0x66, 0x83, 0x78, 0x70, 0x0E,
+        0x0F, 0x8E, 0x93, 0x00, 0x00, 0x00
+    };
+    if (!verify_bytes(VA_CF_NULL_DIV_SITE, kExpected, sizeof(kExpected))) return false;
+    if (!g_tramp_page) {
+        g_tramp_page = reinterpret_cast<uint8_t*>(
+            VirtualAlloc(nullptr, TRAMP_PAGE_SIZE, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+        if (!g_tramp_page) return false;
+    }
+    if (g_tramp_used + 48u > TRAMP_PAGE_SIZE) return false;
+    uint8_t* stub = g_tramp_page + g_tramp_used;
+    size_t stub_len = mf_emit_cf_null_div_guard_stub(stub, VA_CF_NULL_DIV_CONT, VA_CF_NULL_DIV_SKIP, &g_cf_null_div_guard_cnt);
+    g_tramp_used = (g_tramp_used + stub_len + 15u) & ~size_t(15);
+    FlushInstructionCache(GetCurrentProcess(), stub, stub_len);
+
+    DWORD old_prot = 0;
+    uint8_t* dst = reinterpret_cast<uint8_t*>(VA_CF_NULL_DIV_SITE);
+    if (!VirtualProtect(dst, sizeof(kExpected), PAGE_EXECUTE_READWRITE, &old_prot)) return false;
+    dst[0] = 0xE9;
+    int32_t rel = static_cast<int32_t>(
+        reinterpret_cast<intptr_t>(stub) - reinterpret_cast<intptr_t>(dst + 5));
+    memcpy(dst + 1, &rel, 4);
+    for (size_t i = 5; i < sizeof(kExpected); ++i) dst[i] = 0x90;
+    FlushInstructionCache(GetCurrentProcess(), dst, sizeof(kExpected));
+    VirtualProtect(dst, sizeof(kExpected), old_prot, &old_prot);
+    return true;
+}
+
+static void install_modern_formats_common_hooks() {
+    mf_load_ini_config();
+    euro_prizes_load_ini_config();
+
+    // Always install Block 0A + Block 1D + EIP=0x00A1E1F0 crash shields & COMP_HISTORY hook!
+    static const uint8_t exp_cfix[7] = { 0x6A, 0xFF, 0x68, 0x9E, 0xEE, 0xDE, 0x00 };
+    static const uint8_t exp_fwat[8] = { 0x83, 0xEC, 0x14, 0x56, 0x8B, 0x74, 0x24, 0x24 };
+    static const uint8_t exp_cs98[6] = { 0x53, 0x55, 0x8B, 0x6C, 0x24, 0x14 };
+    static const uint8_t exp_dbwt[6] = { 0x53, 0x56, 0x8B, 0x74, 0x24, 0x0C };
+    static const uint8_t exp_cdn[7]  = { 0x6A, 0xFF, 0x68, 0xC8, 0xEE, 0xDE, 0x00 };
+    static const uint8_t exp_nst[7]  = { 0x6A, 0xFF, 0x68, 0x9B, 0x4E, 0xDC, 0x00 };
+    static const uint8_t exp_thm[7]  = { 0x83, 0xEC, 0x0C, 0x53, 0x56, 0x8B, 0xF1 };
+    static const uint8_t exp_hist[6] = { 0x83, 0xEC, 0x14, 0x53, 0x55, 0x56 };
+    g_orig_comp_rec_season_hist = reinterpret_cast<CompRecSeasonHistFn>(
+        install_hook(VA_MF_COMP_REC_HIST, exp_hist, sizeof(exp_hist),
+                     reinterpret_cast<void*>(&hook_mf_comp_rec_season_hist), true));
+    g_orig_cup_create_fix = reinterpret_cast<CupCreateFixFn>(
+        install_hook(VA_MF_CUP_CREATE_FIX, exp_cfix, sizeof(exp_cfix),
+                     reinterpret_cast<void*>(&hook_cup_create_single_fixture), true));
+    g_orig_fixture_watch = reinterpret_cast<FixtureWatchFn>(
+        install_hook(VA_MF_FIXTURE_WATCHED, exp_fwat, sizeof(exp_fwat),
+                     reinterpret_cast<void*>(&hook_fixture_watched_guard), true));
+    g_orig_cup_slot98 = reinterpret_cast<CupSlot98Fn>(
+        install_hook(VA_MF_CUP_STAGE_SLOT98, exp_cs98, sizeof(exp_cs98),
+                     reinterpret_cast<void*>(&hook_cup_stage_slot98), true));
+    g_orig_db_write_team = reinterpret_cast<DbWriteTeamFn>(
+        install_hook(VA_MF_DB_WRITE_TEAM, exp_dbwt, sizeof(exp_dbwt),
+                     reinterpret_cast<void*>(&hook_db_write_team_guard), true));
+    g_orig_cup_send_draw_news = reinterpret_cast<CupSendDrawNewsFn>(
+        install_hook(VA_MF_CUP_SEND_DRAW_NEWS, exp_cdn, sizeof(exp_cdn),
+                     reinterpret_cast<void*>(&hook_cup_send_draw_news), true));
+    g_orig_news_send_to_team = reinterpret_cast<NewsSendToTeamFn>(
+        install_hook(VA_MF_NEWS_SEND_TO_TEAM, exp_nst, sizeof(exp_nst),
+                     reinterpret_cast<void*>(&hook_news_send_to_team), true));
+    g_orig_team_get_human_mgr = reinterpret_cast<TeamGetHumanMgrFn>(
+        install_hook(VA_MF_TEAM_GET_HUMAN_MGR, exp_thm, sizeof(exp_thm),
+                     reinterpret_cast<void*>(&hook_team_get_human_mgr), true));
+    const bool cf_nulldiv_ok = install_cf_null_div_guard_008ABFA2();
+
+    if (!mf_multihost_active()) {
+        log_newgame_diag("ModernFormats Common (Multi-Host): disabled via INI / env (crash_shields=%d/%d/%d/%d/%d/%d/%d/%d)",
+                         g_orig_cup_create_fix ? 1 : 0, g_orig_fixture_watch ? 1 : 0,
+                         g_orig_cup_slot98 ? 1 : 0, g_orig_db_write_team ? 1 : 0,
+                         g_orig_cup_send_draw_news ? 1 : 0, g_orig_news_send_to_team ? 1 : 0,
+                         g_orig_team_get_human_mgr ? 1 : 0, cf_nulldiv_ok ? 1 : 0);
+        return;
+    }
+
+    static const uint8_t exp_s68[5]  = { 0x56, 0x6A, 0x00, 0x8B, 0xF1 };
+    static const uint8_t exp_hc[6]   = { 0x56, 0x57, 0x6A, 0x00, 0x8B, 0xF1 };
+    static const uint8_t exp_stad[7] = { 0x6A, 0xFF, 0x68, 0xA8, 0xF6, 0xDE, 0x00 };
+    static const uint8_t exp_ecnt[6] = { 0x53, 0x56, 0x6A, 0x00, 0x8B, 0xF1 };
+    static const uint8_t exp_ccnt[6] = { 0x53, 0x56, 0x6A, 0x00, 0x8B, 0xF1 };
+
+    g_orig_mh_slot68 = reinterpret_cast<MhSlot68Fn>(
+        install_hook(VA_MF_EURO_WC_SLOT68, exp_s68, sizeof(exp_s68),
+                     reinterpret_cast<void*>(&hook_mh_slot68_add_hosts), true));
+    g_orig_mh_hosts_has = reinterpret_cast<MhHostsHasFn>(
+        install_hook(VA_MF_HOSTS_CONTAINS, exp_hc, sizeof(exp_hc),
+                     reinterpret_cast<void*>(&hook_mh_hosts_contains), true));
+    g_orig_mh_stadium = reinterpret_cast<MhStadiumPickFn>(
+        install_hook(VA_MF_STADIUM_PICK_DB60, exp_stad, sizeof(exp_stad),
+                     reinterpret_cast<void*>(&hook_mh_stadium_select), true));
+    g_orig_mh_euro_hcnt = reinterpret_cast<MhEuroHcntFn>(
+        install_hook(VA_MF_EURO_HOSTS_COUNT, exp_ecnt, sizeof(exp_ecnt),
+                     reinterpret_cast<void*>(&hook_mh_euro_hosts_count), true));
+    g_orig_mh_wc_cont_cnt = reinterpret_cast<MhWcCountContFn>(
+        install_hook(VA_MF_WC_COUNT_HOSTS_CONT, exp_ccnt, sizeof(exp_ccnt),
+                     reinterpret_cast<void*>(&hook_mh_wc_count_hosts_cont), true));
+
+    log_newgame_diag("ModernFormats Common (Multi-Host + CrashShields + HistFix): installed (s68=%d contains=%d stad=%d hcnt=%d ccnt=%d cfix=%d fwat=%d cs98=%d dbwt=%d cdn=%d nst=%d thm=%d cfnd=%d hist=%d euro28_auto=%d | EuroPrizes: en=%d ucl=%.2f uel=%.2f uecl=%.2f rank=%d tv=%d/%.2f)",
+                     g_orig_mh_slot68 ? 1 : 0, g_orig_mh_hosts_has ? 1 : 0,
+                     g_orig_mh_stadium ? 1 : 0, g_orig_mh_euro_hcnt ? 1 : 0,
+                     g_orig_mh_wc_cont_cnt ? 1 : 0,
+                     g_orig_cup_create_fix ? 1 : 0, g_orig_fixture_watch ? 1 : 0,
+                     g_orig_cup_slot98 ? 1 : 0, g_orig_db_write_team ? 1 : 0,
+                     g_orig_cup_send_draw_news ? 1 : 0, g_orig_news_send_to_team ? 1 : 0,
+                     g_orig_team_get_human_mgr ? 1 : 0, cf_nulldiv_ok ? 1 : 0,
+                     g_orig_comp_rec_season_hist ? 1 : 0,
+                     g_mf_cfg.euro2028_auto_hosts,
+                     g_euro_prizes_cfg.enabled ? 1 : 0, g_euro_prizes_cfg.ucl_mult,
+                     g_euro_prizes_cfg.uel_mult, g_euro_prizes_cfg.uecl_mult,
+                     g_euro_prizes_cfg.league_rank_bonus ? 1 : 0,
+                     g_euro_prizes_cfg.tv_pool_enabled ? 1 : 0, g_euro_prizes_cfg.tv_pool_mult);
+}

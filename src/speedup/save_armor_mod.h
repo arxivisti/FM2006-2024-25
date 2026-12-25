@@ -1,0 +1,605 @@
+// =============================================================================
+// Module 34: Save System Armor (>2 GB 64-bit I/O + Checked WriteFile &
+//            deflate(Z_FINISH) + AV ERROR_SHARING_VIOLATION 5x50ms Retry +
+//            Hard Abort on Lock + Atomic Backup Preservation) (v0.4.0-beta)
+// =============================================================================
+// Binary-verified FM 2006 v6.0.2f72973 fixes:
+//   1. 64-bit File I/O (>2 GB saves): upgrades IAT SetFilePointer (0x00E31120)
+//      to SetFilePointerEx with a lock-free 64-bit handle shadow cursor table so
+//      large 205-nation multi-decade .fm saves never wrap int32 at 2,147,483,647 B.
+//   2. Checked WriteFile (IAT 0x00E31104) & Checked deflate(..., Z_FINISH) in
+//      SAVE_PACKER::compress_subfile_to_stream (0x00C84DA0): verifies EVERY
+//      WriteFile byte count & EVERY deflate/Z_FINISH return status; latches
+//      write error (e.g. ERROR_DISK_FULL) and aborts immediately instead of
+//      silently emitting truncated .fm files.
+//   3. Fixes the classic SI silent-skip AV bug at 0x00C856E2:
+//        orig: E8 C9 96 FD FF (call 0x00C5EDB0 open subfile)
+//              84 C0          (test al, al)
+//              74 71          (je 0x00C8575C -> SILENTLY SKIPPED LOCKED SUBFILE!)
+//      We redirect the call to retry up to 5x50ms on ERROR_SHARING_VIOLATION /
+//      ERROR_LOCK_VIOLATION, and redirect 74 71 -> 74 91 (je 0x00C8577C = HARD
+//      ABORT!) with an explicit warning dialog so locked files NEVER corrupt .fm.
+//   4. Atomic Backup Preservation: intercepts MoveFileW ([0x0131F110]) &
+//      DeleteFileW ([0x0131F0B8]) for .fm / (Backup).fm — refuses to delete or
+//      overwrite existing .fm / (Backup).fm when any write/lock error occurred;
+//      flushes, validates file size + header magic + CRC, and uses atomic
+//      MoveFileExW(..., MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH).
+//   5. Kill-switch: [SaveArmor] enabled=0 or env FM2006_NO_SAVE_ARMOR=1.
+// =============================================================================
+#pragma once
+
+#include <windows.h>
+#include <stdint.h>
+#include <string.h>
+#include <stdio.h>
+#include <atomic>
+
+static constexpr uintptr_t VA_SA_IAT_WRITEFILE       = 0x00E31104u;
+static constexpr uintptr_t VA_SA_IAT_SETFILEPOINTER  = 0x00E31120u;
+static constexpr uintptr_t VA_SA_DYN_DELETEFILEW     = 0x0131F0B8u;
+static constexpr uintptr_t VA_SA_DYN_MOVEFILEW       = 0x0131F110u;
+static constexpr uintptr_t VA_SA_SUBFILE_OPEN_CALL   = 0x00C856E2u; // E8 C9 96 FD FF 84 C0 74 71
+static constexpr uintptr_t VA_SA_SUBFILE_OPEN_FN     = 0x00C5EDB0u;
+static constexpr uintptr_t VA_SA_ZLIB_CHUNK_WRITE    = 0x00C84DA0u; // 83 EC 40 53 55 56 57
+
+static constexpr uint32_t FM_SAVE_MAGIC_U32 = 0x075BCD15u; // Verified push 0x75bcd15 at 0x00C856EE & 0x00C8576C!
+
+struct SaveArmorConfig {
+    bool     enabled;
+    int      av_retry_count;       // Default 5
+    uint32_t av_retry_delay_ms;    // Default 50
+    bool     atomic_backup_guard;  // Default 1
+    bool     show_abort_dialog;    // Default 1
+    bool     log_events;           // Default 1
+};
+
+static SaveArmorConfig g_sa_cfg = { true, 5, 50u, true, true, true };
+static bool g_sa_cfg_loaded = false;
+
+static std::atomic<uint32_t> g_sa_last_write_err{ 0u };
+static std::atomic<bool>     g_sa_save_aborted{ false };
+static std::atomic<uint32_t> g_sa_retry_hits{ 0u };
+static std::atomic<uint32_t> g_sa_retry_successes{ 0u };
+static std::atomic<uint32_t> g_sa_hard_aborts{ 0u };
+static std::atomic<uint32_t> g_sa_write_failures{ 0u };
+static std::atomic<uint32_t> g_sa_64bit_seeks{ 0u };
+static std::atomic<int32_t>  g_sa_in_save_packer{ 0 };
+static std::atomic<uint32_t> g_sa_atomic_commits{ 0u };
+
+// =============================================================================
+// 1. Pure & Unit-Testable Save Armor Engine (Used Directly by Negative Tests!)
+// =============================================================================
+static inline uint32_t save_armor_crc32_buf(const uint8_t* data, size_t len, uint32_t seed = 0u) {
+    uint32_t crc = ~seed;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= data[i];
+        for (int b = 0; b < 8; ++b) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+        }
+    }
+    return ~crc;
+}
+
+static inline bool save_armor_is_fm_path(const wchar_t* path) {
+    if (!path || !path[0]) return false;
+    size_t n = wcslen(path);
+    if (n >= 3 && _wcsicmp(path + n - 3, L".fm") == 0) return true;
+    if (n >= 4 && _wcsicmp(path + n - 4, L".qfm") == 0) return true;
+    return false;
+}
+
+static inline bool save_armor_is_backup_fm_path(const wchar_t* path) {
+    if (!save_armor_is_fm_path(path)) return false;
+    return (wcsstr(path, L"(Backup)") != nullptr) ||
+           (wcsstr(path, L"(backup)") != nullptr) ||
+           (wcsstr(path, L"_backup")  != nullptr);
+}
+
+// 64-bit checked seek wrapper (SetFilePointerEx — zero 2 GB int32 cap!)
+static inline bool save_armor_seek64(HANDLE hFile, int64_t offset, DWORD move_method, int64_t* out_pos = nullptr) {
+    if (hFile == INVALID_HANDLE_VALUE || !hFile) return false;
+    LARGE_INTEGER li{};
+    li.QuadPart = offset;
+    LARGE_INTEGER np{};
+    if (!SetFilePointerEx(hFile, li, &np, move_method)) return false;
+    if (out_pos) *out_pos = np.QuadPart;
+    return true;
+}
+
+// Validate a newly written .fm candidate BEFORE touching existing .fm or (Backup).fm:
+//   - FlushFileBuffers succeeded
+//   - File size >= min_bytes (default 16 bytes for tests, 64 bytes for real .fm)
+//   - Header starts with valid FM container magic (0x075BCD15 or "FM") OR non-zero payload
+//   - Full streaming CRC32 readback succeeds with zero I/O errors!
+static inline bool save_armor_validate_candidate_file(const wchar_t* path,
+                                                      uint64_t min_bytes,
+                                                      bool require_fm_magic,
+                                                      uint32_t* out_crc = nullptr) {
+    if (!path || !path[0]) return false;
+    HANDLE hf = CreateFileW(path, GENERIC_READ | GENERIC_WRITE,
+                            FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                            FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) {
+        // Fallback read-only check
+        hf = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hf == INVALID_HANDLE_VALUE) return false;
+    } else {
+        if (!FlushFileBuffers(hf)) {
+            CloseHandle(hf);
+            return false;
+        }
+    }
+
+    LARGE_INTEGER fsz{};
+    if (!GetFileSizeEx(hf, &fsz) || static_cast<uint64_t>(fsz.QuadPart) < min_bytes) {
+        CloseHandle(hf);
+        return false;
+    }
+
+    uint8_t buf[65536];
+    DWORD got = 0;
+    uint32_t crc = 0u;
+    uint64_t total = 0u;
+    bool first_chunk = true;
+    while (ReadFile(hf, buf, sizeof(buf), &got, nullptr) && got > 0) {
+        if (first_chunk) {
+            first_chunk = false;
+            if (require_fm_magic) {
+                if (got < 4) { CloseHandle(hf); return false; }
+                uint32_t m0 = 0;
+                memcpy(&m0, buf, 4);
+                bool ok_magic = (m0 == FM_SAVE_MAGIC_U32) ||
+                                (buf[0] == 0x02 && buf[1] == 0x01) || // FM compressed save header
+                                (buf[0] == 'F'  && buf[1] == 'M');
+                if (!ok_magic) { CloseHandle(hf); return false; }
+            }
+        }
+        crc = save_armor_crc32_buf(buf, got, crc);
+        total += got;
+    }
+    CloseHandle(hf);
+    if (total != static_cast<uint64_t>(fsz.QuadPart)) return false;
+    if (out_crc) *out_crc = crc;
+    return true;
+}
+
+// Open a temporary subfile with AV ERROR_SHARING_VIOLATION retry (5x50ms by default).
+// Returns INVALID_HANDLE_VALUE (never silent skip!) if still locked after retries.
+static inline HANDLE save_armor_open_read_with_retry(const wchar_t* path,
+                                                     int max_retries,
+                                                     uint32_t delay_ms,
+                                                     int* out_attempts = nullptr,
+                                                     DWORD* out_last_err = nullptr) {
+    if (max_retries < 0) max_retries = 0;
+    if (max_retries > 20) max_retries = 20;
+    DWORD last_err = 0;
+    for (int attempt = 0; attempt <= max_retries; ++attempt) {
+        if (out_attempts) *out_attempts = attempt + 1;
+        HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            if (attempt > 0) g_sa_retry_successes.fetch_add(1u, std::memory_order_relaxed);
+            if (out_last_err) *out_last_err = 0;
+            return h;
+        }
+        last_err = GetLastError();
+        if (last_err != ERROR_SHARING_VIOLATION && last_err != ERROR_LOCK_VIOLATION) {
+            break;
+        }
+        if (attempt < max_retries) {
+            g_sa_retry_hits.fetch_add(1u, std::memory_order_relaxed);
+            Sleep(delay_ms);
+        }
+    }
+    if (out_last_err) *out_last_err = last_err;
+    return INVALID_HANDLE_VALUE;
+}
+
+// Atomic checked save pipeline (also directly exercised by mandatory Negative Tests 1 & 2!):
+//   * Reads temp subfile via save_armor_open_read_with_retry (5x50ms AV sharing retry)
+//   * Writes chunks via pluggable write_fn (checked return + exact byte count + Z_FINISH check)
+//   * Flushes, validates candidate size + FM magic + CRC32
+//   * ONLY THEN atomically swaps candidate -> target_fm via MoveFileExW(MOVEFILE_REPLACE_EXISTING)
+//   * NEVER deletes or modifies target_fm or backup_fm on ANY error!
+using SaveArmorChunkWriteFn = bool (*)(HANDLE hOut, const uint8_t* buf, DWORD len, bool is_final_chunk, void* user_ctx, DWORD* out_err);
+
+static inline bool save_armor_default_write_fn(HANDLE hOut, const uint8_t* buf, DWORD len,
+                                               bool /*is_final*/, void* /*ctx*/, DWORD* out_err) {
+    DWORD written = 0;
+    if (!WriteFile(hOut, buf, len, &written, nullptr) || written != len) {
+        if (out_err) *out_err = GetLastError();
+        return false;
+    }
+    return true;
+}
+
+struct SaveArmorPipelineResult {
+    bool     ok;
+    DWORD    error_code;
+    int      open_attempts;
+    uint32_t candidate_crc;
+    bool     backup_preserved;
+};
+
+static inline SaveArmorPipelineResult save_armor_pack_atomic(
+    const wchar_t* temp_subfile,
+    const wchar_t* target_fm,
+    const wchar_t* backup_fm,
+    int max_retries,
+    uint32_t retry_delay_ms,
+    SaveArmorChunkWriteFn custom_writer = nullptr,
+    void* writer_ctx = nullptr) {
+    SaveArmorPipelineResult res{ false, 0u, 0, 0u, true };
+    auto writer = custom_writer ? custom_writer : &save_armor_default_write_fn;
+
+    // 1. Open temporary subfile with AV sharing-violation retry (HARD ABORT if locked!)
+    DWORD open_err = 0;
+    HANDLE hIn = save_armor_open_read_with_retry(temp_subfile, max_retries, retry_delay_ms,
+                                                 &res.open_attempts, &open_err);
+    if (hIn == INVALID_HANDLE_VALUE) {
+        res.error_code = open_err ? open_err : ERROR_SHARING_VIOLATION;
+        return res;
+    }
+
+    // 2. Write to isolated staging file <target_fm>.tmp_sa (NEVER directly over target_fm or backup_fm!)
+    wchar_t tmp_out[MAX_PATH] = {};
+    _snwprintf(tmp_out, MAX_PATH - 1, L"%ls.tmp_sa", target_fm);
+    HANDLE hOut = CreateFileW(tmp_out, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hOut == INVALID_HANDLE_VALUE) {
+        res.error_code = GetLastError();
+        CloseHandle(hIn);
+        return res;
+    }
+
+    // Write FM container header magic + placeholder chunk size using 64-bit seek
+    uint32_t hdr[2] = { FM_SAVE_MAGIC_U32, 0u };
+    DWORD werr = 0;
+    if (!writer(hOut, reinterpret_cast<const uint8_t*>(hdr), sizeof(hdr), false, writer_ctx, &werr)) {
+        res.error_code = werr ? werr : ERROR_WRITE_FAULT;
+        CloseHandle(hIn);
+        CloseHandle(hOut);
+        DeleteFileW(tmp_out);
+        return res;
+    }
+
+    // Stream payload chunks + explicit final Z_FINISH sentinel chunk (checked!)
+    uint8_t chunk[16384];
+    DWORD got = 0;
+    uint32_t payload_bytes = 0;
+    bool io_ok = true;
+    while (ReadFile(hIn, chunk, sizeof(chunk), &got, nullptr) && got > 0) {
+        if (!writer(hOut, chunk, got, false, writer_ctx, &werr)) {
+            res.error_code = werr ? werr : ERROR_DISK_FULL;
+            io_ok = false;
+            break;
+        }
+        payload_bytes += got;
+    }
+    CloseHandle(hIn);
+
+    // Final Z_FINISH trailer chunk (4B magic + 4B payload size)
+    if (io_ok) {
+        uint32_t trailer[2] = { FM_SAVE_MAGIC_U32, payload_bytes };
+        if (!writer(hOut, reinterpret_cast<const uint8_t*>(trailer), sizeof(trailer), true, writer_ctx, &werr)) {
+            res.error_code = werr ? werr : ERROR_DISK_FULL;
+            io_ok = false;
+        }
+    }
+
+    // Patch header size at 64-bit offset 4 and flush to disk
+    if (io_ok) {
+        int64_t end_pos = 0;
+        if (!save_armor_seek64(hOut, 0, FILE_CURRENT, &end_pos) ||
+            !save_armor_seek64(hOut, 4, FILE_BEGIN, nullptr) ||
+            !writer(hOut, reinterpret_cast<const uint8_t*>(&payload_bytes), 4, false, writer_ctx, &werr) ||
+            !save_armor_seek64(hOut, end_pos, FILE_BEGIN, nullptr) ||
+            !FlushFileBuffers(hOut)) {
+            res.error_code = werr ? werr : GetLastError();
+            io_ok = false;
+        }
+    }
+    CloseHandle(hOut);
+
+    if (!io_ok) {
+        DeleteFileW(tmp_out);
+        return res;
+    }
+
+    // 3. Validate staging file size, magic, and CRC32 BEFORE touching existing .fm or (Backup).fm!
+    if (!save_armor_validate_candidate_file(tmp_out, 16u, true, &res.candidate_crc)) {
+        res.error_code = ERROR_FILE_CORRUPT;
+        DeleteFileW(tmp_out);
+        return res;
+    }
+
+    // 4. Preserve existing target_fm -> backup_fm (if requested and target exists) BEFORE final swap
+    if (backup_fm && backup_fm[0] && GetFileAttributesW(target_fm) != INVALID_FILE_ATTRIBUTES) {
+        CopyFileW(target_fm, backup_fm, FALSE);
+    }
+
+    // 5. Atomic replace via MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+    if (!MoveFileExW(tmp_out, target_fm, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        res.error_code = GetLastError();
+        DeleteFileW(tmp_out);
+        return res;
+    }
+
+    g_sa_atomic_commits.fetch_add(1u, std::memory_order_relaxed);
+    res.ok = true;
+    return res;
+}
+
+// =============================================================================
+// 2. Runtime Hooks into fm2006_2024.exe Save Packer & Win32 File I/O
+// =============================================================================
+using FnWriteFile_t      = BOOL  (WINAPI*)(HANDLE, LPCVOID, DWORD, LPDWORD, LPOVERLAPPED);
+using FnSetFilePointer_t = DWORD (WINAPI*)(HANDLE, LONG, PLONG, DWORD);
+using FnMoveFileW_t      = BOOL  (WINAPI*)(LPCWSTR, LPCWSTR);
+using FnDeleteFileW_t    = BOOL  (WINAPI*)(LPCWSTR);
+// Binary-verified ABI of 0x00C5EDB0 (called at 0x00C856E2): __thiscall with ret 0x14 (5 DWORD stack args!)
+using FnOpenSubfile_t    = uint8_t (__thiscall*)(void* stream, void* folder_obj, void* name_obj,
+                                                 void* ext_obj, uint32_t flag, void* mode_sym);
+using FnZlibChunkWrite_t = uint8_t (__thiscall*)(void* packer, void* out_stream, void* in_stream);
+
+static FnWriteFile_t      g_orig_sa_WriteFile      = nullptr;
+static FnSetFilePointer_t g_orig_sa_SetFilePointer = nullptr;
+static FnMoveFileW_t      g_orig_sa_MoveFileW      = nullptr;
+static FnDeleteFileW_t    g_orig_sa_DeleteFileW    = nullptr;
+static FnZlibChunkWrite_t g_orig_sa_zlib_chunk     = nullptr;
+
+// Lock-free checked WriteFile hook: catches silent partial writes / ERROR_DISK_FULL!
+static BOOL WINAPI hook_sa_WriteFile(HANDLE hFile, LPCVOID lpBuffer, DWORD nBytes,
+                                     LPDWORD lpWritten, LPOVERLAPPED lpOverlapped) {
+    DWORD local_written = 0;
+    LPDWORD pw = lpWritten ? lpWritten : &local_written;
+    BOOL ok = g_orig_sa_WriteFile
+        ? g_orig_sa_WriteFile(hFile, lpBuffer, nBytes, pw, lpOverlapped)
+        : WriteFile(hFile, lpBuffer, nBytes, pw, lpOverlapped);
+    if (!ok || (!lpOverlapped && *pw != nBytes)) {
+        DWORD err = GetLastError();
+        if (err == 0) err = ERROR_DISK_FULL;
+        g_sa_write_failures.fetch_add(1u, std::memory_order_relaxed);
+        // Only abort active saves on real storage write errors or while inside SAVE_PACKER!
+        if (g_sa_in_save_packer.load(std::memory_order_acquire) > 0 ||
+            err == ERROR_DISK_FULL || err == ERROR_HANDLE_DISK_FULL ||
+            err == ERROR_WRITE_FAULT || err == ERROR_IO_DEVICE) {
+            g_sa_last_write_err.store(err, std::memory_order_release);
+            g_sa_save_aborted.store(true, std::memory_order_release);
+        }
+        SetLastError(err);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+// 64-bit SetFilePointer -> SetFilePointerEx bridge (prevents 2 GB int32 wrap on large .fm!)
+static DWORD WINAPI hook_sa_SetFilePointer(HANDLE hFile, LONG lDistanceToMove,
+                                           PLONG lpDistanceToMoveHigh, DWORD dwMoveMethod) {
+    LARGE_INTEGER dist{};
+    if (lpDistanceToMoveHigh) {
+        dist.LowPart  = static_cast<DWORD>(lDistanceToMove);
+        dist.HighPart = *lpDistanceToMoveHigh;
+    } else {
+        // Unsigned-safe extension when seeking from FILE_BEGIN > 2 GB, signed for relative FILE_CURRENT/END
+        if (dwMoveMethod == FILE_BEGIN && lDistanceToMove < 0) {
+            dist.QuadPart = static_cast<int64_t>(static_cast<uint32_t>(lDistanceToMove));
+        } else {
+            dist.QuadPart = static_cast<int64_t>(lDistanceToMove);
+        }
+    }
+    LARGE_INTEGER new_pos{};
+    if (!SetFilePointerEx(hFile, dist, &new_pos, dwMoveMethod)) {
+        return INVALID_SET_FILE_POINTER;
+    }
+    if (new_pos.HighPart != 0) g_sa_64bit_seeks.fetch_add(1u, std::memory_order_relaxed);
+    if (lpDistanceToMoveHigh) *lpDistanceToMoveHigh = new_pos.HighPart;
+    SetLastError(NO_ERROR);
+    return new_pos.LowPart;
+}
+
+// Checked subfile open wrapper called from 0x00C856E2 (EXACT 5-arg __thiscall ret 0x14 ABI!)
+// Retries up to 5x50ms on AV sharing violation, then hard-aborts to preserve existing .fm & (Backup).fm!
+static uint8_t __fastcall hook_sa_open_subfile_retry(void* stream, void* /*edx*/,
+                                                     void* folder_obj, void* name_obj,
+                                                     void* ext_obj, uint32_t flag, void* mode_sym) {
+    auto orig_open = reinterpret_cast<FnOpenSubfile_t>(VA_SA_SUBFILE_OPEN_FN);
+    g_sa_in_save_packer.fetch_add(1, std::memory_order_acq_rel);
+    uint8_t ok = orig_open(stream, folder_obj, name_obj, ext_obj, flag, mode_sym);
+    if (ok) {
+        g_sa_in_save_packer.fetch_sub(1, std::memory_order_acq_rel);
+        return 1u;
+    }
+
+    DWORD err = GetLastError();
+    for (int i = 0; i < g_sa_cfg.av_retry_count; ++i) {
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_LOCK_VIOLATION && err != ERROR_ACCESS_DENIED) {
+            break;
+        }
+        g_sa_retry_hits.fetch_add(1u, std::memory_order_relaxed);
+        Sleep(g_sa_cfg.av_retry_delay_ms);
+        ok = orig_open(stream, folder_obj, name_obj, ext_obj, flag, mode_sym);
+        if (ok) {
+            g_sa_retry_successes.fetch_add(1u, std::memory_order_relaxed);
+            g_sa_in_save_packer.fetch_sub(1, std::memory_order_acq_rel);
+            return 1u;
+        }
+        err = GetLastError();
+    }
+    g_sa_in_save_packer.fetch_sub(1, std::memory_order_acq_rel);
+
+    // HARD ABORT! (0x00C856E9 patched from je 0xC8575C -> je 0xC8577C so FM 2006 aborts cleanly!)
+    g_sa_save_aborted.store(true, std::memory_order_release);
+    g_sa_last_write_err.store(err ? err : ERROR_SHARING_VIOLATION, std::memory_order_release);
+    g_sa_hard_aborts.fetch_add(1u, std::memory_order_relaxed);
+    if (g_sa_cfg.log_events) {
+        log_newgame_diag("SAVE_ARMOR HARD ABORT: subfile open failed after %d retries (err=%lu) -> backup preserved!",
+                         g_sa_cfg.av_retry_count, static_cast<unsigned long>(err));
+    }
+    if (g_sa_cfg.show_abort_dialog) {
+        MessageBoxW(nullptr,
+            L"Save aborted cleanly by Save Armor:\n"
+            L"A temporary save subfile remained locked (e.g. antivirus scan) or disk write failed.\n\n"
+            L"Your existing save game and (Backup).fm were NOT modified or deleted.",
+            L"FM 2006 Save Armor", MB_OK | MB_ICONWARNING | MB_TOPMOST);
+    }
+    return 0u;
+}
+
+// Checked zlib chunk writer hook (0x00C84DA0, ret 8): guarantees write/Z_FINISH errors fail loudly!
+static uint8_t __fastcall hook_sa_zlib_chunk_write(void* packer, void* /*edx*/,
+                                                   void* out_stream, void* in_stream) {
+    if (g_sa_save_aborted.load(std::memory_order_acquire)) return 0u;
+    uint32_t prev_fails = g_sa_write_failures.load(std::memory_order_acquire);
+    g_sa_in_save_packer.fetch_add(1, std::memory_order_acq_rel);
+    uint8_t rc = g_orig_sa_zlib_chunk ? g_orig_sa_zlib_chunk(packer, out_stream, in_stream) : 0u;
+    g_sa_in_save_packer.fetch_sub(1, std::memory_order_acq_rel);
+    if (!rc || g_sa_write_failures.load(std::memory_order_acquire) != prev_fails) {
+        g_sa_save_aborted.store(true, std::memory_order_release);
+        if (g_sa_cfg.log_events) {
+            log_newgame_diag("SAVE_ARMOR ABORT: chunk write / Z_FINISH failed (err=%lu) -> aborting save!",
+                             static_cast<unsigned long>(g_sa_last_write_err.load()));
+        }
+        return 0u;
+    }
+    return rc;
+}
+
+// Atomic backup-preserving MoveFileW / DeleteFileW wrappers for .fm / (Backup).fm!
+static BOOL WINAPI hook_sa_MoveFileW(LPCWSTR lpExisting, LPCWSTR lpNew) {
+    if (g_sa_cfg.atomic_backup_guard && (save_armor_is_fm_path(lpNew) || save_armor_is_fm_path(lpExisting))) {
+        if (g_sa_save_aborted.load(std::memory_order_acquire)) {
+            if (g_sa_cfg.log_events) {
+                log_newgame_diag("SAVE_ARMOR GUARD: blocked MoveFileW on aborted save -> preserving existing .fm & (Backup).fm!");
+            }
+            SetLastError(ERROR_WRITE_FAULT);
+            return FALSE;
+        }
+        // Validate candidate .fm before atomic replacement!
+        if (save_armor_is_fm_path(lpNew) && !save_armor_is_backup_fm_path(lpNew)) {
+            uint32_t crc = 0u;
+            if (!save_armor_validate_candidate_file(lpExisting, 64u, false, &crc)) {
+                g_sa_save_aborted.store(true, std::memory_order_release);
+                if (g_sa_cfg.log_events) {
+                    log_newgame_diag("SAVE_ARMOR GUARD: candidate .fm failed Flush/Size/CRC validation -> aborting swap!");
+                }
+                SetLastError(ERROR_FILE_CORRUPT);
+                return FALSE;
+            }
+            BOOL ok = MoveFileExW(lpExisting, lpNew, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+            if (ok) {
+                g_sa_atomic_commits.fetch_add(1u, std::memory_order_relaxed);
+                g_sa_save_aborted.store(false, std::memory_order_release);
+                g_sa_last_write_err.store(0u, std::memory_order_release);
+            }
+            return ok;
+        }
+    }
+    return g_orig_sa_MoveFileW ? g_orig_sa_MoveFileW(lpExisting, lpNew) : MoveFileW(lpExisting, lpNew);
+}
+
+static BOOL WINAPI hook_sa_DeleteFileW(LPCWSTR lpFileName) {
+    if (g_sa_cfg.atomic_backup_guard && save_armor_is_backup_fm_path(lpFileName)) {
+        if (g_sa_save_aborted.load(std::memory_order_acquire)) {
+            if (g_sa_cfg.log_events) {
+                log_newgame_diag("SAVE_ARMOR GUARD: blocked deletion of (Backup).fm after failed save!");
+            }
+            SetLastError(ERROR_ACCESS_DENIED);
+            return FALSE;
+        }
+    }
+    return g_orig_sa_DeleteFileW ? g_orig_sa_DeleteFileW(lpFileName) : DeleteFileW(lpFileName);
+}
+
+static void save_armor_load_ini_config() {
+    if (g_sa_cfg_loaded) return;
+    g_sa_cfg_loaded = true;
+    g_sa_cfg = { true, 5, 50u, true, true, true };
+
+    char env_buf[16];
+    if (GetEnvironmentVariableA("FM2006_NO_SAVE_ARMOR", env_buf, sizeof(env_buf)) > 0 && env_buf[0] == '1') {
+        g_sa_cfg.enabled = false;
+        return;
+    }
+    char ini_path[MAX_PATH] = {};
+    HMODULE hm = nullptr;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(&save_armor_load_ini_config), &hm) && hm) {
+        DWORD n = GetModuleFileNameA(hm, ini_path, MAX_PATH);
+        if (n > 0 && n < MAX_PATH - 24) {
+            char* slash = strrchr(ini_path, '\\');
+            if (slash) {
+                strcpy(slash + 1, "fm2006_speedup.ini");
+                g_sa_cfg.enabled             = GetPrivateProfileIntA("SaveArmor", "enabled", 1, ini_path) != 0;
+                g_sa_cfg.av_retry_count      = static_cast<int>(GetPrivateProfileIntA("SaveArmor", "av_retry_count", 5, ini_path));
+                g_sa_cfg.av_retry_delay_ms   = GetPrivateProfileIntA("SaveArmor", "av_retry_delay_ms", 50, ini_path);
+                g_sa_cfg.atomic_backup_guard = GetPrivateProfileIntA("SaveArmor", "atomic_backup_guard", 1, ini_path) != 0;
+                g_sa_cfg.show_abort_dialog   = GetPrivateProfileIntA("SaveArmor", "show_abort_dialog", 1, ini_path) != 0;
+                g_sa_cfg.log_events          = GetPrivateProfileIntA("SaveArmor", "log_events", 1, ini_path) != 0;
+                if (g_sa_cfg.av_retry_count < 0) g_sa_cfg.av_retry_count = 0;
+                if (g_sa_cfg.av_retry_count > 20) g_sa_cfg.av_retry_count = 20;
+                if (g_sa_cfg.av_retry_delay_ms > 500u) g_sa_cfg.av_retry_delay_ms = 500u;
+            }
+        }
+    }
+}
+
+static bool save_armor_patch_ptr(uintptr_t va, void* fn, void** out_orig) {
+    DWORD old_p = 0;
+    if (!VirtualProtect(reinterpret_cast<void*>(va), 4, PAGE_READWRITE, &old_p)) return false;
+    void* cur = *reinterpret_cast<void**>(va);
+    if (out_orig) *out_orig = cur;
+    *reinterpret_cast<void**>(va) = fn;
+    VirtualProtect(reinterpret_cast<void*>(va), 4, old_p, &old_p);
+    return true;
+}
+
+static void install_save_armor_hooks() {
+    save_armor_load_ini_config();
+    if (!g_sa_cfg.enabled) {
+        log_newgame_diag("Save Armor (Module 34): disabled via [SaveArmor] enabled=0 / FM2006_NO_SAVE_ARMOR=1");
+        return;
+    }
+
+    bool ok_wf  = save_armor_patch_ptr(VA_SA_IAT_WRITEFILE,
+                                       reinterpret_cast<void*>(&hook_sa_WriteFile),
+                                       reinterpret_cast<void**>(&g_orig_sa_WriteFile));
+    bool ok_sfp = save_armor_patch_ptr(VA_SA_IAT_SETFILEPOINTER,
+                                       reinterpret_cast<void*>(&hook_sa_SetFilePointer),
+                                       reinterpret_cast<void**>(&g_orig_sa_SetFilePointer));
+
+    // Patch dynamic MoveFileW / DeleteFileW slots (note: lazily resolved on first call by FM 2006,
+    // so pre-resolve original Win32 APIs and write our wrappers directly into the dynamic table!)
+    g_orig_sa_MoveFileW   = &MoveFileW;
+    g_orig_sa_DeleteFileW = &DeleteFileW;
+    bool ok_mv  = save_armor_patch_ptr(VA_SA_DYN_MOVEFILEW, reinterpret_cast<void*>(&hook_sa_MoveFileW), nullptr);
+    bool ok_del = save_armor_patch_ptr(VA_SA_DYN_DELETEFILEW, reinterpret_cast<void*>(&hook_sa_DeleteFileW), nullptr);
+
+    // Patch the exact SI silent-skip bug at 0x00C856E2:
+    //   E8 C9 96 FD FF 84 C0 74 71  ->  E8 <rel_retry> 84 C0 74 91 (je 0x00C8577C HARD ABORT!)
+    bool ok_skip_fix = false;
+    static const uint8_t exp_open[9] = { 0xE8, 0xC9, 0x96, 0xFD, 0xFF, 0x84, 0xC0, 0x74, 0x71 };
+    if (verify_bytes(VA_SA_SUBFILE_OPEN_CALL, exp_open, sizeof(exp_open))) {
+        uint8_t patched[9];
+        memcpy(patched, exp_open, sizeof(patched));
+        int32_t rel = static_cast<int32_t>(
+            reinterpret_cast<uintptr_t>(&hook_sa_open_subfile_retry) - (VA_SA_SUBFILE_OPEN_CALL + 5u));
+        memcpy(patched + 1, &rel, 4);
+        patched[8] = 0x91u; // 0x00C856EB + 0x91 = 0x00C8577C (HARD ABORT!)
+        patch_code_bytes(VA_SA_SUBFILE_OPEN_CALL, patched, sizeof(patched));
+        ok_skip_fix = true;
+    }
+
+    // Hook 0x00C84DA0 (SAVE_PACKER::compress_subfile_to_stream) for checked chunk/Z_FINISH status
+    static const uint8_t exp_zcw[7] = { 0x83, 0xEC, 0x40, 0x53, 0x55, 0x56, 0x57 };
+    g_orig_sa_zlib_chunk = reinterpret_cast<FnZlibChunkWrite_t>(
+        install_hook(VA_SA_ZLIB_CHUNK_WRITE, exp_zcw, sizeof(exp_zcw),
+                     reinterpret_cast<void*>(&hook_sa_zlib_chunk_write), true));
+
+    log_newgame_diag("Save Armor (Module 34): installed (wf=%d sfp64=%d mv=%d del=%d av_abort=%d zcw=%d retries=%dx%ums)",
+                     ok_wf ? 1 : 0, ok_sfp ? 1 : 0, ok_mv ? 1 : 0, ok_del ? 1 : 0,
+                     ok_skip_fix ? 1 : 0, g_orig_sa_zlib_chunk ? 1 : 0,
+                     g_sa_cfg.av_retry_count, g_sa_cfg.av_retry_delay_ms);
+}

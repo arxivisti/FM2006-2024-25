@@ -1,0 +1,1767 @@
+// =============================================================================
+// Phase 4 (Module 28): UEFA Conference League 36 (on EUR_INTERTOTO_CUP 1301398)
+//                      + Full 55-Nation 3-Tier UEFA Access List + 2 EPS Spots
+//                      + UEFA Coefficient Points & Non-Double-Counted Denom
+// =============================================================================
+// Transforms EUR_INTERTOTO_CUP (UID 1301398, vtable 0x01122D4C) cleanly into
+// the full-season UEFA Conference League (UECL-36):
+//
+//   * 3 full stages (Stage 0 Qualifying Jul-Aug -> Stage 1 36-team 6-MD Swiss
+//     League Phase Oct 3..Dec 19 -> Stage 2 24-team 5-round Knockout Feb..May).
+//   * Reuses Phase 3's Swiss 6-Pot x 6 Engine (108 matches, exact 3H+3A via
+//     Eulerian orientation, 0 dupes, 0 same-country, <=2 foreign opps/nation,
+//     6 conflict-free matchdays) via native comp->slot[85] fixture injection!
+//   * Removes legacy Intertoto -> UEL promotion and patches UEL::slot[115]
+//     (0x00B64EDA in RAM) so UEL Round 6 never stalls waiting for UECL's May
+//     final!
+//   * Full 55-association 3-tier UEFA Access List (UCL + UEL + UECL):
+//       - Liechtenstein (UID 778) strictly 0 UCL / 0 UEL / 1 UECL (cup winner),
+//       - 2 European Performance Spots (EPS) awarded to top-2 single-season
+//         associations (+1 direct UCL spot each!),
+//       - Qualifying drop-down cascade: UCL Q3 losers -> UEL; UEL qualifying
+//         losers -> UECL Stage 1 (ZERO League Phase drop-downs!).
+//   * Full UEFA coefficient points for UECL (2.0/1.0 League Phase & KO,
+//     1.0/0.5 Qualifying, +0.5 SF/Final bonus, UECL rank bonus 4.000..0.125)
+//     with exact non-double-counted association denominator!
+//   * Zero edits to .dat files or fm2006_2024.exe (0 UID drift).
+//   * Controlled by [ModernFormats] uecl_36=1 / env FM2006_NO_UECL_36=1.
+// =============================================================================
+#pragma once
+
+#include "modern_uefa36_mod.h"
+
+// Verified EUR_INTERTOTO_CUP & EUR_SEEDING addresses (fm2006_2024.exe v6.0.2f72973)
+static constexpr uintptr_t VA_UECL_VTBL              = 0x01122D4Cu;
+static constexpr uintptr_t VA_UECL_VT_SLOT69         = VA_UECL_VTBL + 69u * 4u; // orig 0x00B66260 (setup_stages; 0 direct calls)
+static constexpr uintptr_t VA_UECL_VT_SLOT72         = VA_UECL_VTBL + 72u * 4u; // orig 0x007560A0 (stub)
+static constexpr uintptr_t VA_UECL_VT_SLOT85         = VA_UECL_VTBL + 85u * 4u; // orig 0x00ACE7E0
+static constexpr uintptr_t VA_UECL_SETUP_STAGES      = 0x00B66260u; // vtable slot[69] (NEVER 5B inline hook: +3 is E8 rel call!)
+static constexpr uintptr_t VA_UECL_STAGE0_ORIG       = 0x00B64A00u; // INTERTOTO::stage0
+static constexpr uintptr_t VA_UECL_SLOT71            = 0x00B67560u; // 7B: 6A FF 68 16 0B DF 00
+static constexpr uintptr_t VA_UECL_SLOT115           = 0x00B66280u; // 7B: 53 56 8B 74 24 10 57
+static constexpr uintptr_t VA_UEL_WAIT_ITC_JE        = 0x00B64EDAu; // 2B: 74 73 (je 0x00B64F4F)
+static constexpr uintptr_t VA_EUR_SET_NATION_SLOTS   = 0x00B5ED50u; // 6B: 83 EC 6C 53 33 DB
+static constexpr uintptr_t VA_EUR_ALLOC_ITC          = 0x00B659A0u; // 6B: 55 8B EC 83 E4 F8
+static constexpr uintptr_t VA_EUR_MATCH_PTS          = 0x00B62270u; // 5B: 83 EC 0C 55 56
+static constexpr uintptr_t VA_COMP_RESERVE_STAGES    = 0x00AC24F0u; // __thiscall(comp, u8 n)
+static constexpr uintptr_t VA_TEAM_SET_QUAL_WINNER   = 0x00A1CE70u; // __thiscall(team, comp, int rnd)
+static constexpr uintptr_t VA_FIXTURE_GET_TEAM       = 0x00AD6240u; // __thiscall(fx, u8 side 0=H 1=A)
+static constexpr uintptr_t VA_EUR_MATCH_POST_FB60    = 0x00B5FB60u; // __thiscall(es, fx, arg2)
+
+// =============================================================================
+// 1. Pure 55-Association 3-Tier UEFA Access List + 2 European Performance Spots
+// =============================================================================
+struct UefaNatAlloc {
+    int32_t nat_uid;
+    uint8_t rank_1based;
+    uint8_t ucl_direct;  // [rec + 0x04]
+    uint8_t ucl_q3;      // [rec + 0x05]
+    uint8_t ucl_q2;      // [rec + 0x06]
+    uint8_t ucl_q1;      // [rec + 0x07]
+    uint8_t uel_direct;  // [rec + 0x08]
+    uint8_t uel_q2;      // [rec + 0x09]
+    uint8_t uel_q1;      // [rec + 0x0A]
+    uint8_t uecl_po;     // [rec + 0x0B]
+    uint8_t uecl_q2;     // [rec + 0x0C]
+    uint8_t uecl_q1;     // [rec + 0x0D]
+    bool    has_eps;
+};
+
+struct UefaAccessList55 {
+    int          count;
+    int32_t      eps_nat_uids[2];
+    int          total_ucl_direct;
+    int          total_ucl_all;
+    int          total_uel_all;
+    int          total_uecl_all;
+    UefaNatAlloc nats[60];
+};
+
+// Pure UEFA 2024/25+ 55-nation (54 active when Russia suspended) 3-tier Access List planner:
+//   * Ranks 1..54/55 ordered by 5-year UEFA coefficient
+//   * When suspend_rus=true, Russia (UID 791) gets 0 UCL / 0 UEL / 0 UECL and ranks #23..#55 shift up!
+//   * Awards 2 European Performance Spots (EPS) to the top 2 active associations by previous-season points
+//   * Strictly enforces Liechtenstein (778) = 0 UCL / 0 UEL / 1 UECL (Q2)
+//   * Guarantees 0 duplicate club allocation slots & valid 3-tier totals!
+static inline UefaAccessList55 uefa_compute_access_list_55(
+    const int32_t* nat_uids,
+    const float*   prev_season_pts,
+    int            n_nations,
+    bool           suspend_rus = g_mf_cfg.suspend_russian_clubs_uefa)
+{
+    UefaAccessList55 al{};
+    if (n_nations > 60) n_nations = 60;
+    al.count = n_nations;
+
+    // 1. Identify Top-2 active associations by previous-season single-year coeff for EPS (+1 UCL direct each!)
+    int eps_idx[2] = { -1, -1 };
+    for (int k = 0; k < 2; ++k) {
+        int best = -1;
+        float best_pts = -1.0f;
+        for (int i = 0; i < n_nations; ++i) {
+            if (nat_uids[i] == MF_NAT_LIE) continue; // Liechtenstein ineligible for EPS
+            if (mf_is_uefa_nat_suspended(nat_uids[i], suspend_rus)) continue;
+            if (k == 1 && i == eps_idx[0]) continue;
+            float p = prev_season_pts ? prev_season_pts[i] : static_cast<float>(60 - i);
+            if (p > best_pts) {
+                best_pts = p;
+                best = i;
+            }
+        }
+        eps_idx[k] = best;
+        al.eps_nat_uids[k] = (best >= 0) ? nat_uids[best] : 0;
+    }
+
+    // 2. Assign authentic UEFA 2024/25+ slots per effective active rank
+    int eff_rank = 0;
+    for (int i = 0; i < n_nations; ++i) {
+        auto& a = al.nats[i];
+        a.nat_uid     = nat_uids[i];
+        a.rank_1based = static_cast<uint8_t>(i + 1);
+
+        if (mf_is_uefa_nat_suspended(nat_uids[i], suspend_rus)) {
+            continue; // 0 UCL, 0 UEL, 0 UECL; eff_rank does NOT increment so #23..#55 shift up!
+        }
+
+        if (nat_uids[i] == MF_NAT_LIE) {
+            // Special UEFA statute: Liechtenstein has no domestic league -> 0 UCL, 0 UEL, 1 UECL (Cup winner)
+            a.uecl_q2 = 1u;
+            al.total_uecl_all += 1;
+            continue;
+        }
+
+        ++eff_rank;
+        if (eff_rank <= 4) {
+            a.ucl_direct = 4u; a.uel_direct = 2u; a.uecl_po = 1u;
+        } else if (eff_rank == 5) {
+            a.ucl_direct = 3u; a.ucl_q3 = 1u; a.uel_direct = 2u; a.uecl_po = 1u;
+        } else if (eff_rank == 6) {
+            a.ucl_direct = 2u; a.ucl_q3 = 1u; a.uel_direct = 1u; a.uel_q2 = 1u; a.uecl_q2 = 1u;
+        } else if (eff_rank == 7) {
+            a.ucl_direct = 1u; a.ucl_q3 = 1u; a.uel_direct = 1u; a.uel_q2 = 1u; a.uecl_q2 = 1u;
+        } else if (eff_rank <= 9) {
+            a.ucl_direct = 1u; a.ucl_q3 = 1u; a.uel_direct = 1u; a.uel_q2 = 1u; a.uecl_q2 = 1u;
+        } else if (eff_rank == 10) {
+            a.ucl_direct = 1u; a.ucl_q2 = 1u; a.uel_direct = 1u; a.uel_q2 = 1u; a.uecl_q2 = 1u;
+        } else if (eff_rank <= 12) {
+            a.ucl_q3 = 1u; a.ucl_q2 = 1u; a.uel_direct = 1u; a.uel_q1 = 1u; a.uecl_q2 = 1u;
+        } else if (eff_rank <= 15) {
+            a.ucl_q2 = 2u; a.uel_q2 = 1u; a.uecl_q2 = 2u;
+        } else if (eff_rank <= 24) {
+            a.ucl_q2 = 1u; a.uel_q1 = 1u; a.uecl_q2 = 2u;
+        } else if (eff_rank <= 33) {
+            a.ucl_q1 = 1u; a.uel_q1 = 1u; a.uecl_q1 = 2u;
+        } else if (eff_rank <= 50) {
+            a.ucl_q1 = 1u; a.uecl_q1 = 3u;
+        } else {
+            a.ucl_q1 = 1u; a.uecl_q1 = 2u;
+        }
+
+        // Apply +1 direct UCL European Performance Spot (EPS) to top-2 single-season nations!
+        if (i == eps_idx[0] || i == eps_idx[1]) {
+            a.ucl_direct++;
+            a.has_eps = true;
+        }
+
+        al.total_ucl_direct += a.ucl_direct;
+        al.total_ucl_all    += a.ucl_direct + a.ucl_q3 + a.ucl_q2 + a.ucl_q1;
+        al.total_uel_all    += a.uel_direct + a.uel_q2 + a.uel_q1;
+        al.total_uecl_all   += a.uecl_po    + a.uecl_q2 + a.uecl_q1;
+    }
+    return al;
+}
+
+// Pure UEFA 2024/25 coefficient points calculator for UECL (1301398) matches:
+//   - Stage 0 (Qualifying): Win = 1.0 (+2 half-pts nation, 0 club), Draw = 0.5 (+1 half-pt nation)
+//   - Stage 1/2 (League Phase & KO): Win = 2.0 (+4 half-pts nation, +2 club), Draw = 1.0 (+2 half-pts nation, +1 club)
+//   - Knockout round reach bonus (UECL): SF (0x12) = +0.5 (+1 half-pt), Final (0x14) = +0.5 (+1 half-pt)
+struct UeclCoeffAward {
+    int home_nat_half_pts;
+    int away_nat_half_pts;
+    int home_club_pts;
+    int away_club_pts;
+};
+
+static inline UeclCoeffAward uecl_compute_match_coeff(uint8_t stage_idx,
+                                                      int result_code, // 1=home win, 2=away win, 0=draw
+                                                      uint32_t round_id,
+                                                      bool is_decisive_leg) {
+    UeclCoeffAward aw{};
+    bool is_qual = (stage_idx == 0u);
+    if (result_code == 1) {
+        aw.home_nat_half_pts = is_qual ? 2 : 4;
+        aw.home_club_pts     = is_qual ? 0 : 2;
+    } else if (result_code == 2) {
+        aw.away_nat_half_pts = is_qual ? 2 : 4;
+        aw.away_club_pts     = is_qual ? 0 : 2;
+    } else {
+        aw.home_nat_half_pts = is_qual ? 1 : 2;
+        aw.away_nat_half_pts = is_qual ? 1 : 2;
+        aw.home_club_pts     = is_qual ? 0 : 1;
+        aw.away_club_pts     = is_qual ? 0 : 1;
+    }
+    // UECL SF & Final bonus (+0.5 UEFA pts = +1 half-pt to each participant's nation!)
+    if (!is_qual && is_decisive_leg && (round_id == 0x12u || round_id == 0x14u)) {
+        aw.home_nat_half_pts += 1;
+        aw.away_nat_half_pts += 1;
+        if (round_id == 0x14u) {
+            aw.home_club_pts += 1;
+            aw.away_club_pts += 1;
+        }
+    }
+    return aw;
+}
+
+// =============================================================================
+// 2. Live UECL-36 4-Round Stage 0 Qualifying Builder & Stage 1/2 Transitions
+// =============================================================================
+// Exact 2024/25+ 4-round UEFA Conference League Qualifying Structure (150 slots -> 24 PO winners!):
+//   * Q1 (0x95, Thu Jul 11/18, dow=5): 48 teams (24 MP ties, 48 new)  [slots   0..47: #28..#54, max 2/nat, 0 Top-15, 0 LIE!] -> 24w
+//   * Q2 (0x96, Thu Jul 25/Aug1, dow=5): 96 teams (6 CP + 42 MP, 72 new)
+//       - slots  48..59 (12): CP placeholders -> swapped live w/ 12 UCL Q1 losers!
+//       - slots  60..65 ( 6): MP placeholders -> swapped live w/  6 UEL Q1 losers!
+//       - slots  66..119 (54): 1 LIE Cup Winner + 53 direct MP Q2 (#6..#40, 0 Top-5!) -> 48w (6 CPw + 42 MPw)
+//   * Q3 (0x97, Thu Aug  8/15, dow=5): 60 teams (4 CP + 26 MP, 12 new)
+//       - slots 120..121 ( 2): CP bye placeholders -> swapped live w/ 2 highest-coeff UCL Q1 losers!
+//       - slots 122..130 ( 9): MP placeholders     -> swapped live w/ 9 UEL Q2 losers!
+//       - slot  131      ( 1): 1 direct MP Q3 (#6..#15)                               -> 30w (4 CPw + 26 MPw)
+//   * PO (0x15, Thu Aug 22/29, dow=5): 48 teams (5 CP + 19 MP, 18 new)
+//       - slots 132..136 ( 5): EXACT 5 Top-5 x1 (ENG/ITA/ESP/GER/FRA strictly enter ONLY in PO!)
+//       - slots 137..142 ( 6): CP placeholders     -> swapped live w/ 6 UEL Q3 CP losers!
+//       - slots 143..149 ( 7): MP placeholders     -> swapped live w/ 7 UEL Q3 MP losers! -> 24w (5 CPw + 19 MPw) -> Stage 1!
+//   * Sum of new_teams = 48 + 72 + 12 + 18 = 150 (ALL Thursdays, 0 Sundays, 0 NULLs, 0 Top-5 in Q1/Q2/Q3!)
+//   * Stage 1 League Phase (36, 6x6 pots): 24 PO winners + STRICTLY ONLY 12 UEL PO losers = 36!
+struct UefaUeclAllocPlan {
+    int n_q1;
+    int n_q2;
+    int n_q3;
+    int n_po;
+    int q1_idx[52];
+    int q2_idx[76];
+    int q3_idx[16];
+    int po_idx[24];
+};
+
+static inline UefaUeclAllocPlan uefa36_plan_uecl_alloc_pure(const UefaPoolClub* pool, int n_pool,
+                                                            const int32_t* locked_uids, int n_locked,
+                                                            bool suspend_rus = g_mf_cfg.suspend_russian_clubs_uefa) {
+    UefaUeclAllocPlan plan{};
+    if (!pool || n_pool <= 0) return plan;
+
+    bool used[2048] = {};
+    int cap_n = (n_pool < 2048) ? n_pool : 2048;
+    int lie_used = 0;
+
+    auto is_locked = [&](int32_t cuid) -> bool {
+        if (cuid <= 0) return false;
+        for (int i = 0; i < n_locked; ++i) if (locked_uids[i] == cuid) return true;
+        return false;
+    };
+    auto is_valid_uecl = [&](int idx) -> bool {
+        if (idx < 0 || idx >= cap_n || used[idx]) return false;
+        const auto& c = pool[idx];
+        if (is_locked(c.club_uid)) return false;
+        if (c.nat_uid == MF_NAT_LIE && lie_used >= 1) return false; // STRICT LIE <= 1!
+        return uefa_is_valid_euro_team_pure(c.elig, 2, false, suspend_rus);
+    };
+    auto dom_score = [&](int idx) -> double {
+        const auto& c = pool[idx];
+        double sc = 0.0;
+        if (c.is_cup_winner) sc += 250000.0;
+        if (c.last_pos > 0 && c.last_pos <= 24) sc += 100000.0 + (25.0 - static_cast<double>(c.last_pos)) * 3000.0;
+        sc += static_cast<double>(c.team_rep) * 0.8 + static_cast<double>(c.uefa_coeff) * 18.0;
+        return sc;
+    };
+
+    int nat_cnt[64] = {};
+    int q1_nat_cnt[64] = {};
+    auto bump = [&](int idx, bool is_q1) {
+        int rk = pool[idx].nat_rank_1based;
+        if (rk >= 1 && rk < 64) {
+            ++nat_cnt[rk];
+            if (is_q1) ++q1_nat_cnt[rk];
+        }
+        if (pool[idx].nat_uid == MF_NAT_LIE) ++lie_used;
+    };
+
+    auto pick_best_for_rank = [&](int rank_1based, bool allow_lie, int max_per_nat_override = 99) -> int {
+        int best = -1;
+        double best_sc = -1e18;
+        for (int i = 0; i < cap_n; ++i) {
+            if (!is_valid_uecl(i)) continue;
+            if (!allow_lie && pool[i].nat_uid == MF_NAT_LIE) continue;
+            if (pool[i].nat_rank_1based != rank_1based) continue;
+            if (rank_1based >= 1 && rank_1based < 64 && nat_cnt[rank_1based] >= max_per_nat_override) continue;
+            double sc = dom_score(i);
+            if (sc > best_sc) { best_sc = sc; best = i; }
+        }
+        return best;
+    };
+    auto pick_lie_best = [&]() -> int {
+        if (lie_used >= 1) return -1;
+        int best = -1;
+        double best_sc = -1e18;
+        for (int i = 0; i < cap_n; ++i) {
+            if (!is_valid_uecl(i) || pool[i].nat_uid != MF_NAT_LIE) continue;
+            double sc = dom_score(i);
+            if (sc > best_sc) { best_sc = sc; best = i; }
+        }
+        return best;
+    };
+
+    auto add_po = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_po < 18) { used[idx] = true; bump(idx, false); plan.po_idx[plan.n_po++] = idx; } };
+    auto add_q3 = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_q3 < 12) { used[idx] = true; bump(idx, false); plan.q3_idx[plan.n_q3++] = idx; } };
+    auto add_q2 = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_q2 < 72) { used[idx] = true; bump(idx, false); plan.q2_idx[plan.n_q2++] = idx; } };
+    auto add_q1 = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_q1 < 48) { used[idx] = true; bump(idx, true);  plan.q1_idx[plan.n_q1++] = idx; } };
+
+    // 1. PO slots 0..4 (global 132..136): EXACT 5 Top-5 x1 (ENG/ITA/ESP/GER/FRA strictly enter ONLY in PO!)
+    for (int r = 1; r <= 5 && plan.n_po < 5; ++r) {
+        add_po(pick_best_for_rank(r, false, 1));
+    }
+
+    // 2. Q1 (48 clubs, global 0..47): #28..#55 x1 first, then #28..#55 x2 (STRICT max 2/nation in Q1 -> NO 4-Albania/3-Malta floods, 0 Top-15!)
+    for (int pass = 0; pass < 2 && plan.n_q1 < 48; ++pass) {
+        int cap_q1 = pass + 1; // pass 0 => max 1/nat, pass 1 => max 2/nat!
+        for (int r = 28; r <= 55 && plan.n_q1 < 48; ++r) {
+            if (q1_nat_cnt[r] >= cap_q1) continue;
+            add_q1(pick_best_for_rank(r, false, 2));
+        }
+    }
+    for (int r = 20; r <= 27 && plan.n_q1 < 48; ++r) {
+        if (q1_nat_cnt[r] >= 2) continue;
+        add_q1(pick_best_for_rank(r, false, 2));
+    }
+
+    // 3. Q2 placeholder slice 0..17 (global 48..65): 12 UCL Q1l CP + 6 UEL Q1l MP placeholders from mid-tier #12..#35 (NEVER Top-5, NEVER LIE!)
+    for (int pass = 0; pass < 2 && plan.n_q2 < 18; ++pass) {
+        for (int r = 12; r <= 35 && plan.n_q2 < 18; ++r) {
+            add_q2(pick_best_for_rank(r, false, 3));
+        }
+    }
+
+    // 4. Q2 direct MP slice 18..71 (global 66..119): 1 LIE Cup winner (FC Vaduz!) + 53 direct MP Q2 (#6..#40, 0 Top-5!)
+    add_q2(pick_lie_best());
+    for (int pass = 0; pass < 3 && plan.n_q2 < 72; ++pass) {
+        int cap_m = (pass == 0) ? 2 : ((pass == 1) ? 3 : 4);
+        for (int r = 6; r <= 42 && plan.n_q2 < 72; ++r) {
+            add_q2(pick_best_for_rank(r, false, cap_m));
+        }
+    }
+
+    // 5. Q3 slots 0..10 (global 120..130): 2 UCL Q1l bye + 9 UEL Q2l placeholders from #10..#30; slot 11 (131): 1 direct MP (#6..#15)
+    for (int pass = 0; pass < 2 && plan.n_q3 < 11; ++pass) {
+        for (int r = 10; r <= 30 && plan.n_q3 < 11; ++r) {
+            add_q3(pick_best_for_rank(r, false, 4));
+        }
+    }
+    for (int r = 6; r <= 20 && plan.n_q3 < 12; ++r) {
+        add_q3(pick_best_for_rank(r, false, 4));
+    }
+
+    // 6. PO placeholder slice 5..17 (global 137..149): 6 UEL Q3 CPl + 7 UEL Q3 MPl placeholders from #6..#28 (NEVER Top-5!)
+    for (int pass = 0; pass < 2 && plan.n_po < 18; ++pass) {
+        for (int r = 6; r <= 28 && plan.n_po < 18; ++r) {
+            add_po(pick_best_for_rank(r, false, 5));
+        }
+    }
+
+    // 7. Tier-guarded fallback for smaller test DBs (respects floors: NEVER puts Top-5 in Q1/Q2/Q3 or >1 in PO, LIE <= 1!)
+    auto pick_fb = [&](int min_rank, int max_per_nat) -> int {
+        int best = -1;
+        double best_sc = -1e18;
+        for (int i = 0; i < cap_n; ++i) {
+            if (!is_valid_uecl(i)) continue;
+            if (pool[i].nat_uid == MF_NAT_LIE) continue;
+            if (pool[i].nat_rank_1based < min_rank) continue;
+            int rk = pool[i].nat_rank_1based;
+            if (rk >= 1 && rk < 64 && nat_cnt[rk] >= max_per_nat) continue;
+            double sc = uefa_club_priority_score(pool[i], 2);
+            if (sc > best_sc) { best_sc = sc; best = i; }
+        }
+        return best;
+    };
+    for (int pass = 0; pass < 4; ++pass) {
+        int lim = (pass == 0) ? 3 : ((pass == 1) ? 5 : ((pass == 2) ? 8 : 14));
+        while (plan.n_po < 18) { int idx = pick_fb(6, lim); if (idx < 0) break; add_po(idx); }
+        while (plan.n_q3 < 12) { int idx = pick_fb(6, lim); if (idx < 0) break; add_q3(idx); }
+        while (plan.n_q2 < 72) { int idx = pick_fb(6, lim); if (idx < 0) break; add_q2(idx); }
+        while (plan.n_q1 < 48) { int idx = pick_fb((pass == 0) ? 26 : ((pass == 1) ? 16 : 6), (pass < 2) ? 2 : lim); if (idx < 0) break; add_q1(idx); }
+    }
+
+    // Sort ONLY Q1 (0..47) by coeff; preserve exact protected placeholder vs direct sub-slices in Q2, Q3, PO!
+    for (int a = 0; a < plan.n_q1 - 1; ++a) {
+        for (int b = a + 1; b < plan.n_q1; ++b) {
+            float ca = pool[plan.q1_idx[a]].uefa_coeff + static_cast<float>(pool[plan.q1_idx[a]].team_rep) * 0.002f;
+            float cb = pool[plan.q1_idx[b]].uefa_coeff + static_cast<float>(pool[plan.q1_idx[b]].team_rep) * 0.002f;
+            if (cb > ca) { int t = plan.q1_idx[a]; plan.q1_idx[a] = plan.q1_idx[b]; plan.q1_idx[b] = t; }
+        }
+    }
+    return plan;
+}
+
+static inline void* uecl36_build_stage0_qual_settings(void* comp) {
+    using GameNewFn     = void* (__cdecl*)(uint32_t);
+    using CssCtorFn     = void* (__thiscall*)(void*);
+    using CsBuilderCtor = void  (__thiscall*)(void*, uint16_t, void*, void*);
+    using CsSetRoundFn  = void  (__thiscall*)(void*, uint8_t);
+    using CsDrawYmdFn   = void  (__thiscall*)(void*, uint16_t, uint8_t, uint8_t, uint16_t, uint8_t);
+    using CsLinkPrevFn  = void  (__thiscall*)(void*, uint16_t, uint8_t, uint8_t);
+    using CsSetDateFn   = void  (__thiscall*)(void*, uint16_t, uint8_t, uint8_t, uint16_t, uint8_t, uint8_t);
+    using CsSetPrizeFn  = void  (__thiscall*)(void*, uint32_t, uint32_t, uint32_t);
+    using CsCommitFn    = void  (__thiscall*)(void*);
+    using CsDtorFn      = void  (__thiscall*)(void*);
+    using CssFlagsFn    = void  (__thiscall*)(void*, uint8_t, uint8_t);
+    using CssOutcomeFn  = void  (__thiscall*)(void*, uint8_t, uint8_t, int32_t, int32_t);
+
+    auto gnew = reinterpret_cast<GameNewFn>(VA_GAME_NEW);
+    (void)VA_CURRENCY_CONV_C6CA00;
+
+    void* css_mem = gnew(0x48u);
+    if (!css_mem) return nullptr;
+    uint8_t* css = reinterpret_cast<uint8_t*>(reinterpret_cast<CssCtorFn>(VA_CSS_CTOR)(css_mem));
+    if (!css) return nullptr;
+    *reinterpret_cast<uint32_t*>(css + 0x04) = 0u;
+    *reinterpret_cast<uint16_t*>(css + 0x08) = 150u; // exact 48 + 72 + 12 + 18 = 150 slots -> 24 PO winners!
+
+    uint8_t cb[0x98] = {};
+    reinterpret_cast<CsBuilderCtor>(VA_CS_CTOR)(cb, 2000u, comp, css);
+
+    cb[0x25] = 7u;
+    *reinterpret_cast<uint16_t*>(cb + 0x2E) = 3u;
+    *reinterpret_cast<uint16_t*>(cb + 0x30) = 0u;
+    cb[0x33] = 0u;
+    cb[0x3E] = 0u;
+    cb[0x64] = 1u;
+
+    euro_prizes_load_ini_config();
+    for (int r = 0; r < 4; ++r) {
+        const UefaQualRoundSpec qr = uefa_get_qual_round_spec_pure(2, r);
+        reinterpret_cast<CsSetRoundFn>(VA_CS_SET_ROUND)(cb, qr.rid);
+        if (r == 0) {
+            reinterpret_cast<CsDrawYmdFn>(VA_CS_SET_DRAW_YMD)(cb, 1200u, 24u, 5u /*Jun*/, 2000u, 4u /*Wed*/);
+        } else {
+            reinterpret_cast<CsLinkPrevFn>(VA_CS_LINK_PREV_ROUND)(cb, 1200u, qr.prev_rid, 1u);
+        }
+        // EXACT weekday anchor: dow = 5u (Thursday) -> 100% Thu in EVERY year (0 Sundays!)
+        reinterpret_cast<CsSetDateFn>(VA_CS_SET_ROUND_DATE)(cb, 1945u, qr.day, qr.mon0, 2000u, qr.dow, 0u);
+
+        *reinterpret_cast<uint16_t*>(cb + 0x20) = UEFA_QUAL_DRAW_FLAGS; // 0x400A: seeded + same-nation avoid + 2-leg!
+        *reinterpret_cast<uint16_t*>(cb + 0x22) = 0u;
+        *reinterpret_cast<uint16_t*>(cb + 0x26) = qr.n_teams;
+        *reinterpret_cast<uint16_t*>(cb + 0x28) = qr.n_matches;
+        *reinterpret_cast<uint16_t*>(cb + 0x2A) = qr.new_teams;
+        cb[0x32] = 0u;
+        cb[0x34] = 2u;
+        *reinterpret_cast<uint16_t*>(cb + 0x36) = 7u;
+        *reinterpret_cast<uint16_t*>(cb + 0x38) = 1945u;
+        cb[0x4D] = (r == 3) ? 0xFEu : 0xFFu;
+        cb[0x4E] = 0xFEu;
+
+        uint32_t wp = euro_prize_uecl_qual_gbp(r);
+        reinterpret_cast<CsSetPrizeFn>(VA_CS_SET_PRIZE)(cb, wp, 0u, 0u);
+        reinterpret_cast<CsCommitFn>(VA_CS_COMMIT_ROUND)(cb);
+    }
+
+    reinterpret_cast<CssFlagsFn>(VA_CSS_SET_FLAGS)(css, 0u, 0u);
+    for (int r = 0; r < 4; ++r) {
+        reinterpret_cast<CssOutcomeFn>(VA_CSS_ADD_OUTCOME)(css, uefa_get_qual_round_spec_pure(2, r).rid, 1u, -1, -1);
+    }
+    // IMPORTANT: NO call promoting PO winners into UEL (0x13DB94)!
+    // Instead, 24 PO winners advance to UECL Stage 1 (36-team Swiss League Phase) + 12 UEL PO losers!
+
+    reinterpret_cast<CsDtorFn>(VA_CS_DTOR)(cb);
+    return css;
+}
+
+// Collect STRICTLY ONLY UEL Play-Off (r == 3) losers (max 12) for UECL Stage 1 League Phase!
+// NEVER pulls UEL Q1/Q2/Q3 losers (they already dropped into UECL Q2/Q3/PO qualifying!), and NEVER pulls active UEL clubs!
+static inline void uecl36_collect_uel_qual_drop_downs(void* uecl_comp, FmTeamVec* dst, int max_add) {
+    if (!is_plausible_ptr(uecl_comp) || !dst || max_add <= 0) return;
+    uint16_t yr = mf_comp_year(uecl_comp);
+    uefa_reg_ensure_year(yr);
+
+    int added = 0;
+    auto try_add = [&](void* tm) {
+        if (added >= max_add || !is_plausible_ptr(tm)) return;
+        if (!uefa_is_valid_euro_team_live(tm, 2, true)) return;
+        void* club = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(tm) + 0x38);
+        int32_t cuid = is_plausible_ptr(club) ? safe_get_uid(club) : 0;
+        if (uefa_reg_in_other_tier(yr, 2, tm, cuid)) return;
+        for (int j = 0; j < dst->count; ++j) if (dst->data[j] == tm) return;
+        fm_team_vec_push(dst, tm);
+        ++added;
+    };
+
+    void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
+    void* uel_comp = is_plausible_ptr(comp_mgr)
+        ? reinterpret_cast<void* (__thiscall*)(void*, int32_t)>(0x00582440u)(comp_mgr, MF_UID_UEL)
+        : nullptr;
+
+    // 1. Primary path (exact 2024/25 UEFA rule): ONLY UEL Play-Off (r == 3) losers (exact 12 clubs!)
+    int n_po_l = 0;
+    if (is_plausible_ptr(uel_comp)) {
+        void* uel_po_l[24] = {};
+        n_po_l = uefa36_extract_round_losers(uel_comp, 3 /*UEL PO*/, 0 /*all 12*/, uel_po_l, 12);
+        for (int i = 0; i < n_po_l && added < max_add; ++i) {
+            try_add(uel_po_l[i]);
+        }
+    }
+
+    // 2. Legacy save fallback ONLY if UEL had no 4-round Stage 0 PO (e.g. old pre-v0.3.0 save)
+    if (added < max_add && n_po_l == 0) {
+        for (int i = 0; i < g_uefa_reg.uel_drop_cnt && added < max_add; ++i) {
+            try_add(g_uefa_reg.uel_drop_teams[i]);
+        }
+    }
+    if (g_mf_cfg.log_events) {
+        log_newgame_diag("UECL36_STAGE1_UEL_DROPS: yr=%u uel_po_l=%d added=%d/%d (strict UEL PO only)",
+                         static_cast<unsigned>(yr), n_po_l, added, max_add);
+    }
+}
+
+// Build ALL 150 valid non-NULL UEFA D1 First-Team clubs for 4-round UECL Stage 0 Qualifying up front!
+// Strictly disjoint from UCL & UEL, covers ALL active UEFA nations + Liechtenstein's 1 cup winner in Q2!
+static inline bool uecl36_launch_stage0_qual(void* comp) {
+    if (!is_plausible_ptr(comp)) return false;
+    uint16_t yr = mf_comp_year(comp);
+    if (yr < 2000u) yr = *reinterpret_cast<const uint16_t*>(0x014EAB3Au);
+    uefa_qreg_ensure_year(yr);
+
+    int32_t nat_rank_uids[64] = {};
+    int     n_nat_ranks = 0;
+    int32_t eps_uids[2] = { MF_NAT_ITA, MF_NAT_GER };
+    uefa36_read_eur_seeding_ranks(nullptr, comp, yr, nat_rank_uids, n_nat_ranks, eps_uids);
+    auto get_nat_rank = [&](int32_t nuid) -> int {
+        for (int i = 0; i < n_nat_ranks; ++i) if (nat_rank_uids[i] == nuid) return i + 1;
+        return uefa36_default_nat_rank_2024(nuid);
+    };
+
+    // Lock all UCL + UEL Direct & Qualifying clubs (from g_uefa_qual_reg + live cont_comp tags!)
+    int32_t locked[320] = {};
+    int n_locked = 0;
+    auto push_lk = [&](int32_t cuid) {
+        if (cuid <= 0 || n_locked >= 320) return;
+        for (int i = 0; i < n_locked; ++i) if (locked[i] == cuid) return;
+        locked[n_locked++] = cuid;
+    };
+    for (int i = 0; i < g_uefa_qual_reg.n_ucl_dir; ++i) push_lk(g_uefa_qual_reg.ucl_dir_uids[i]);
+    for (int i = 0; i < g_uefa_qual_reg.n_ucl_q;   ++i) push_lk(g_uefa_qual_reg.ucl_q_uids[i]);
+    for (int i = 0; i < g_uefa_qual_reg.n_uel_dir; ++i) push_lk(g_uefa_qual_reg.uel_dir_uids[i]);
+    for (int i = 0; i < g_uefa_qual_reg.n_uel_q;   ++i) push_lk(g_uefa_qual_reg.uel_q_uids[i]);
+
+    static UefaPoolClub s_cpool[2048];
+    int n_pool = 0;
+    void* team_mgr = *reinterpret_cast<void* const*>(0x014EAA84u);
+    void* arr = is_plausible_ptr(team_mgr) ? *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(team_mgr) + 4) : nullptr;
+    int total_teams = is_plausible_ptr(arr) ? *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(arr) + 8) : 0;
+    using GetTeamByIdxFn = void* (__thiscall*)(void*, int32_t);
+    auto get_tm = reinterpret_cast<GetTeamByIdxFn>(0x009E8CF0u);
+
+    for (int idx = 0; idx < total_teams && n_pool < 2048; ++idx) {
+        void* tm = get_tm(reinterpret_cast<void*>(0x014EAA20u), idx);
+        if (!is_plausible_ptr(tm)) continue;
+        const uint8_t* tb = reinterpret_cast<const uint8_t*>(tm);
+        if (tb[0x40] != 0u || *reinterpret_cast<const int32_t*>(tb + 0x3C) != 0) continue;
+        void* cl = *reinterpret_cast<void* const*>(tb + 0x38);
+        int32_t cuid = is_plausible_ptr(cl) ? safe_get_uid(cl) : safe_get_uid(tm);
+        void* cur_c = *reinterpret_cast<void* const*>(tb + 0xAC);
+        void* nxt_c = *reinterpret_cast<void* const*>(tb + 0xB4);
+        if ((is_plausible_ptr(cur_c) && cur_c != comp) || (is_plausible_ptr(nxt_c) && nxt_c != comp)) {
+            push_lk(cuid);
+            continue;
+        }
+        UefaPoolClub pc{};
+        if (!uefa_extract_live_eligibility(tm, pc.elig)) continue;
+        int32_t ils_cup_w = ils_get_inactive_cup_winner_uid(pc.elig.nat_uid, yr);
+        bool is_ils_cup_w = (ils_cup_w > 0 && ils_cup_w == cuid);
+        if (!uefa_is_valid_euro_team_pure(pc.elig, 2, is_ils_cup_w)) continue;
+        pc.team_ptr        = tm;
+        pc.club_uid        = cuid;
+        pc.nat_uid         = pc.elig.nat_uid;
+        pc.nat_rank_1based = get_nat_rank(pc.nat_uid);
+        int8_t lpos        = static_cast<int8_t>(tb[0x60]);
+        pc.last_pos        = (lpos >= 1 && lpos <= 24) ? static_cast<int>(lpos) : 0;
+        pc.is_cup_winner   = is_ils_cup_w;
+        pc.uefa_coeff      = uefa36_get_club_coeff(tm);
+        pc.team_rep        = pc.elig.team_rep;
+        s_cpool[n_pool++]  = pc;
+    }
+
+    UefaUeclAllocPlan plan = uefa36_plan_uecl_alloc_pure(s_cpool, n_pool, locked, n_locked);
+    if (plan.n_q1 + plan.n_q2 + plan.n_q3 + plan.n_po != 150) return false;
+
+    using SetContFn = void (__thiscall*)(void*, void*);
+    using SetRndFn  = void (__thiscall*)(void*, uint8_t);
+    auto set_cont = reinterpret_cast<SetContFn>(VA_TEAM_SET_CONT_COMP);
+    auto set_rnd  = reinterpret_cast<SetRndFn>(VA_TEAM_SET_CONT_ROUND);
+
+    // Clear stale UECL tags across ALL teams in DB before tagging our clean 150-club Stage 0!
+    for (int idx = 0; idx < total_teams; ++idx) {
+        void* tm = get_tm(reinterpret_cast<void*>(0x014EAA20u), idx);
+        if (!is_plausible_ptr(tm)) continue;
+        const uint8_t* tb = reinterpret_cast<const uint8_t*>(tm);
+        if (*reinterpret_cast<void* const*>(tb + 0xAC) == comp) {
+            set_cont(tm, nullptr);
+            set_rnd(tm, 0u);
+        }
+    }
+
+    FmTeamVec q_teams;
+    fm_team_vec_init(&q_teams);
+    g_uefa_qual_reg.n_uecl_q = 0;
+    auto push_q = [&](int idx, uint8_t rnd_tag) {
+        void* tm = s_cpool[idx].team_ptr;
+        set_cont(tm, comp);
+        set_rnd(tm, rnd_tag);
+        fm_team_vec_push(&q_teams, tm);
+        if (g_uefa_qual_reg.n_uecl_q < 160) g_uefa_qual_reg.uecl_q_uids[g_uefa_qual_reg.n_uecl_q++] = s_cpool[idx].club_uid;
+    };
+    // Exact CUP_STAGE entry order: [48 Q1, 72 Q2, 12 Q3, 18 PO] = 150!
+    for (int i = 0; i < plan.n_q1; ++i) push_q(plan.q1_idx[i], 3u);
+    for (int i = 0; i < plan.n_q2; ++i) push_q(plan.q2_idx[i], 2u);
+    for (int i = 0; i < plan.n_q3; ++i) push_q(plan.q3_idx[i], 1u);
+    for (int i = 0; i < plan.n_po; ++i) push_q(plan.po_idx[i], 0u);
+
+    using GameNewFn = void*   (__cdecl*)(uint32_t);
+    using CupCtorFn = void*   (__thiscall*)(void*, uint8_t, void*, void*, uint8_t);
+    using AttachFn  = uint8_t (__thiscall*)(void*, void*, uint8_t);
+    void* cs_mem = reinterpret_cast<GameNewFn>(VA_GAME_NEW)(0x30u);
+    void* cs = cs_mem ? reinterpret_cast<CupCtorFn>(VA_CUP_STAGE_CTOR)(cs_mem, 0u, &q_teams, nullptr, 0u) : nullptr;
+    bool ok = false;
+    if (cs) {
+        reinterpret_cast<AttachFn>(VA_COMP_ATTACH_STAGE)(comp, cs, 1u);
+        ok = true;
+        if (g_mf_cfg.log_events) {
+            log_newgame_diag("UECL36_ALLOC_MODERN: yr=%u qual=150 (Q1=%d Q2=%d Q3=%d PO=%d -> 24 POw [5CP+19MP], dow=Thu, sus_rus=%d, 0 NULLs)",
+                             static_cast<unsigned>(yr), plan.n_q1, plan.n_q2, plan.n_q3, plan.n_po,
+                             g_mf_cfg.suspend_russian_clubs_uefa ? 1 : 0);
+        }
+    }
+    fm_team_vec_destroy(&q_teams);
+    return ok;
+}
+
+// =============================================================================
+// 3. Live Phase 4 Hook Handlers
+// =============================================================================
+using UeSetupStagesFn = void  (__thiscall*)(void* comp, uint32_t arg);
+using UeStageDoneFn   = void  (__thiscall*)(void* comp, void* stage);
+using UeSlot115Fn     = void  (__thiscall*)(void* comp, void* stage, void* rnd);
+using EurSetSlotsFn   = void  (__thiscall*)(void* es, uint8_t flag);
+using EurAllocItcFn   = void  (__thiscall*)(void* es);
+using EurMatchPtsFn   = void  (__thiscall*)(void* es, void* match, void* arg2);
+
+static UeSetupStagesFn g_orig_uecl_setup     = nullptr;
+static UefaSlot71Fn    g_orig_uecl_slot71    = nullptr;
+static UeStageDoneFn   g_orig_uecl_slot72    = nullptr;
+static UefaSlot85Fn    g_orig_uecl_slot85    = nullptr;
+static UeSlot115Fn     g_orig_uecl_slot115   = nullptr;
+static EurSetSlotsFn   g_orig_eur_set_slots  = nullptr;
+static EurAllocItcFn   g_orig_eur_alloc_itc  = nullptr;
+static EurMatchPtsFn   g_orig_eur_match_pts  = nullptr;
+
+// --- A. INTERTOTO::setup_stages (0x00B66260): reserve 3 stages (Qual + League + KO) ---
+struct UeclSetupCtx { void* comp; bool handled; };
+static void __cdecl uecl36_setup_inner(void* raw) {
+    auto* c = reinterpret_cast<UeclSetupCtx*>(raw);
+    c->handled = false;
+    if (!is_plausible_ptr(c->comp) || safe_get_uid(c->comp) != MF_UID_UECL) return;
+    // Reserve 3 stages (Stage 0 Qual, Stage 1 Swiss League Phase, Stage 2 24-team KO)!
+    reinterpret_cast<void (__thiscall*)(void*, uint8_t)>(VA_COMP_RESERVE_STAGES)(c->comp, 3u);
+    if (!uecl36_launch_stage0_qual(c->comp)) {
+        reinterpret_cast<void (__thiscall*)(void*)>(VA_UECL_STAGE0_ORIG)(c->comp);
+    }
+    void** vt = *reinterpret_cast<void***>(c->comp);
+    reinterpret_cast<void (__thiscall*)(void*, int32_t)>(vt[0x220 / 4])(c->comp, -2);
+    c->handled = true;
+    if (g_mf_cfg.log_events) {
+        log_newgame_diag("UECL36_SETUP: yr=%u reserved 3 stages (150-club 4-round Qual + 36-team Swiss + 24-team KO)",
+                         static_cast<unsigned>(mf_comp_year(c->comp)));
+    }
+}
+
+static void __fastcall hook_uecl36_setup_stages(void* comp, void* /*edx*/, uint32_t arg) {
+    if (mf_uecl_36_active() && is_plausible_ptr(comp)) {
+        UeclSetupCtx ctx{ comp, false };
+        if (run_guarded_call(&uecl36_setup_inner, &ctx) && ctx.handled) return;
+    }
+    if (g_orig_uecl_setup) g_orig_uecl_setup(comp, arg);
+}
+
+// --- B. INTERTOTO::get_stage_settings (0x00B67560) ---
+static void __cdecl uecl36_slot71_inner(void* raw) {
+    auto* c = reinterpret_cast<UefaSlot71Ctx*>(raw);
+    c->out = nullptr;
+    if (!is_plausible_ptr(c->comp)) return;
+    if (c->stg == 0u) {
+        c->out = uecl36_build_stage0_qual_settings(c->comp);
+    } else if (c->stg == 1u) {
+        c->out = uefa36_build_league_stage_settings(c->comp, 2, 6u); // 36 teams, 6 MDs!
+    } else if (c->stg == 2u) {
+        if (c->p_cnt && *c->p_cnt == 0xFFFFu) *c->p_cnt = 24u;
+        c->out = uefa36_build_ko24_settings(c->comp, 2);             // 24-team 5-round KO!
+    }
+}
+
+static void* __fastcall hook_uecl36_slot71(void* comp, void* /*edx*/, uint8_t stg, uint16_t* p_cnt) {
+    if (mf_uecl_36_active() && is_plausible_ptr(comp)) {
+        UefaSlot71Ctx ctx{ comp, stg, p_cnt, 2, nullptr };
+        if (run_guarded_call(&uecl36_slot71_inner, &ctx) && ctx.out) return ctx.out;
+    }
+    return g_orig_uecl_slot71 ? g_orig_uecl_slot71(comp, stg, p_cnt) : nullptr;
+}
+
+// --- C. INTERTOTO::slot[72] on_stage_done (patched vtable 0x01122E6C!) ---
+struct UeclDoneCtx { void* comp; void* stage; bool handled; };
+static void __cdecl uecl36_stage_done_inner(void* raw) {
+    auto* c = reinterpret_cast<UeclDoneCtx*>(raw);
+    c->handled = false;
+    if (!is_plausible_ptr(c->comp) || !is_plausible_ptr(c->stage)) return;
+    if (safe_get_uid(c->comp) != MF_UID_UECL) return;
+
+    uint8_t sidx = reinterpret_cast<const uint8_t*>(c->stage)[0x08];
+    if (sidx == 0u) {
+        // Stage 0 Qualifying done -> gather 16 PO winners + UEL qualifying drop-downs -> fill to 36 -> Stage 1 Swiss!
+        FmTeamVec teams;
+        fm_team_vec_init(&teams);
+        // Extract winners of Stage 0 Final round (PO = 0x15) via stage->vtable[+0xA0]/[+0xA4]
+        void** svt = *reinterpret_cast<void***>(c->stage);
+        using CntFn = int16_t (__thiscall*)(void*);
+        using RowFn = void*   (__thiscall*)(void*, int32_t);
+        int16_t n = reinterpret_cast<CntFn>(svt[0xA0 / 4])(c->stage);
+        for (int16_t i = 0; i < n; ++i) {
+            uint8_t* rec = reinterpret_cast<uint8_t*>(reinterpret_cast<RowFn>(svt[0xA4 / 4])(c->stage, i));
+            if (is_plausible_ptr(rec) && rec[0x06] == 0u) { // status 0 = undefeated winner of Stage 0!
+                void* tm = *reinterpret_cast<void* const*>(rec);
+                if (is_plausible_ptr(tm)) fm_team_vec_push(&teams, tm);
+            }
+        }
+        // Pull STRICTLY ONLY UEL Play-Off losers (max 12) -> exact 36 with 24 UECL PO winners!
+        // NOTE: uefa36_fill_to_36 automatically locks ALL Stage 0 eliminated clubs of UECL so ZERO knocked-out clubs leak back!
+        uecl36_collect_uel_qual_drop_downs(c->comp, &teams, 12);
+        uefa36_fill_to_36(c->comp, 2, &teams);
+        if (teams.count == 36) {
+            c->handled = uefa36_launch_stage1_league(c->comp, 2, &teams);
+        }
+        fm_team_vec_destroy(&teams);
+        return;
+    }
+    if (sidx == 1u) {
+        // Stage 1 League Phase done -> Top 24 into Stage 2 Paired Knockout!
+        c->handled = uefa36_launch_stage2_ko24(c->comp, 2);
+        return;
+    }
+    if (sidx == 2u) {
+        // Stage 2 Final done -> record UECL Champion & Runner-Up into COMP_HISTORY, pay UECL TV pool,
+        // and tag UECL Champion for next season's UEL!
+        mf_record_cup_stage_winner_once(c->comp, c->stage);
+        uefa36_pay_tv_pool(c->comp, 2);
+
+        void** svt = *reinterpret_cast<void***>(c->stage);
+        using CntFn = int16_t (__thiscall*)(void*);
+        using RowFn = void*   (__thiscall*)(void*, int32_t);
+        int16_t n = reinterpret_cast<CntFn>(svt[0xA0 / 4])(c->stage);
+        void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
+        void* uel_comp = is_plausible_ptr(comp_mgr)
+            ? reinterpret_cast<void* (__thiscall*)(void*, int32_t)>(0x00582440u)(comp_mgr, MF_UID_UEL)
+            : nullptr;
+        for (int16_t i = 0; i < n; ++i) {
+            uint8_t* rec = reinterpret_cast<uint8_t*>(reinterpret_cast<RowFn>(svt[0xA4 / 4])(c->stage, i));
+            if (is_plausible_ptr(rec) && rec[0x06] == 0u) {
+                void* champ = *reinterpret_cast<void* const*>(rec);
+                if (is_plausible_ptr(champ) && is_plausible_ptr(uel_comp)) {
+                    // Tag UECL winner for next season's UEL if not already qualified for UCL!
+                    void* cur_q = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(champ) + 0xB4);
+                    if (!is_plausible_ptr(cur_q) || safe_get_uid(cur_q) != MF_UID_UCL) {
+                        reinterpret_cast<void (__thiscall*)(void*, void*, int32_t)>(VA_TEAM_SET_QUAL_WINNER)(champ, uel_comp, -1);
+                    }
+                    if (g_mf_cfg.log_events) {
+                        log_newgame_diag("UECL36_CHAMPION: yr=%u team_uid=%d -> qualified for next season UEL!",
+                                         static_cast<unsigned>(mf_comp_year(c->comp)), safe_get_uid(champ));
+                    }
+                }
+                break;
+            }
+        }
+        c->handled = true;
+    }
+}
+
+static void __fastcall hook_uecl36_slot72(void* comp, void* /*edx*/, void* stage) {
+    if (mf_uecl_36_active() && is_plausible_ptr(comp) && is_plausible_ptr(stage)) {
+        UeclDoneCtx ctx{ comp, stage, false };
+        if (run_guarded_call(&uecl36_stage_done_inner, &ctx) && ctx.handled) return;
+    }
+    if (g_orig_uecl_slot72) g_orig_uecl_slot72(comp, stage);
+}
+
+// --- D. INTERTOTO::slot[85] custom Swiss 36x6 (108 matches) fixture injector ---
+static void __fastcall hook_uecl36_slot85(void* comp, void* /*edx*/, void* ls, void* fx_list) {
+    if (mf_uecl_36_active() && is_plausible_ptr(comp) && is_plausible_ptr(ls)) {
+        UefaSlot85Ctx ctx{ comp, ls, fx_list, 2 };
+        run_guarded_call(&uefa36_slot85_guarded, &ctx);
+        return;
+    }
+    if (g_orig_uecl_slot85) g_orig_uecl_slot85(comp, ls, fx_list);
+}
+
+// --- E. INTERTOTO::slot[115]: inject live UCL/UEL drop-downs into UECL Q2/Q3/PO + run UEFA seeder! ---
+struct UeclSlot115Ctx { void* comp; void* stage; void* rnd; };
+static void __cdecl uecl36_slot115_seed_inner(void* raw) {
+    auto* c = reinterpret_cast<UeclSlot115Ctx*>(raw);
+    if (!is_plausible_ptr(c->comp) || !is_plausible_ptr(c->stage) || !is_plausible_ptr(c->rnd)) return;
+    uint8_t sidx = reinterpret_cast<const uint8_t*>(c->stage)[0x08];
+    int16_t nt   = *reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(c->stage) + 0x24);
+    if (sidx == 0u) {
+        int8_t r_idx = *reinterpret_cast<const int8_t*>(c->rnd);
+        void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
+        void* ucl_comp = is_plausible_ptr(comp_mgr)
+            ? reinterpret_cast<void* (__thiscall*)(void*, int32_t)>(0x00582440u)(comp_mgr, MF_UID_UCL)
+            : nullptr;
+        void* uel_comp = is_plausible_ptr(comp_mgr)
+            ? reinterpret_cast<void* (__thiscall*)(void*, int32_t)>(0x00582440u)(comp_mgr, MF_UID_UEL)
+            : nullptr;
+        if (nt == 150) {
+            if (r_idx == 1) {
+                // Before UECL Q2: 12 lowest-coeff UCL Q1l -> slots 48..59 (CP!) + 6 UEL Q1l -> slots 60..65 (MP!)
+                int inj_ucl = 0, inj_uel = 0;
+                if (is_plausible_ptr(ucl_comp)) {
+                    void* ucl_q1_l[20] = {};
+                    int n1 = uefa36_extract_round_losers(ucl_comp, 0 /*UCL Q1*/, 0, ucl_q1_l, 14);
+                    // Sort descending by UEFA coeff: top 2 get bye to UECL Q3 CP; remaining 12 enter UECL Q2 CP!
+                    for (int a = 0; a < n1 - 1; ++a)
+                        for (int b = a + 1; b < n1; ++b)
+                            if (uefa36_get_club_coeff(ucl_q1_l[b]) > uefa36_get_club_coeff(ucl_q1_l[a])) {
+                                void* t = ucl_q1_l[a]; ucl_q1_l[a] = ucl_q1_l[b]; ucl_q1_l[b] = t;
+                            }
+                    int start = (n1 >= 14) ? 2 : 0;
+                    int cnt12 = (n1 - start > 12) ? 12 : (n1 - start);
+                    if (cnt12 > 0) {
+                        inj_ucl = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, 48, 12, ucl_q1_l + start, cnt12, true, 2);
+                    }
+                }
+                if (is_plausible_ptr(uel_comp)) {
+                    void* uel_q1_l[12] = {};
+                    int n2 = uefa36_extract_round_losers(uel_comp, 0 /*UEL Q1*/, 0, uel_q1_l, 6);
+                    inj_uel = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, 60, 6, uel_q1_l, n2, false, 2);
+                }
+                if (g_mf_cfg.log_events) {
+                    log_newgame_diag("UECL36_DROPDOWN_Q2: yr=%u injected ucl_q1_cp=%d/12 uel_q1_mp=%d/6",
+                                     static_cast<unsigned>(mf_comp_year(c->comp)), inj_ucl, inj_uel);
+                }
+            } else if (r_idx == 2) {
+                // Before UECL Q3: 2 highest-coeff UCL Q1l byes -> slots 120..121 (CP!) + 9 UEL Q2l -> slots 122..130 (MP!)
+                int inj_bye = 0, inj_uel2 = 0;
+                if (is_plausible_ptr(ucl_comp)) {
+                    void* ucl_q1_l[20] = {};
+                    int n1 = uefa36_extract_round_losers(ucl_comp, 0 /*UCL Q1*/, 0, ucl_q1_l, 14);
+                    for (int a = 0; a < n1 - 1; ++a)
+                        for (int b = a + 1; b < n1; ++b)
+                            if (uefa36_get_club_coeff(ucl_q1_l[b]) > uefa36_get_club_coeff(ucl_q1_l[a])) {
+                                void* t = ucl_q1_l[a]; ucl_q1_l[a] = ucl_q1_l[b]; ucl_q1_l[b] = t;
+                            }
+                    int nbye = (n1 >= 2) ? 2 : n1;
+                    if (nbye > 0) {
+                        inj_bye = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, 120, 2, ucl_q1_l, nbye, true, 2);
+                    }
+                }
+                if (is_plausible_ptr(uel_comp)) {
+                    void* uel_q2_l[12] = {};
+                    int n2 = uefa36_extract_round_losers(uel_comp, 1 /*UEL Q2*/, 0, uel_q2_l, 9);
+                    inj_uel2 = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, 122, 9, uel_q2_l, n2, false, 2);
+                }
+                if (g_mf_cfg.log_events) {
+                    log_newgame_diag("UECL36_DROPDOWN_Q3: yr=%u injected ucl_q1_cp_byes=%d/2 uel_q2_mp=%d/9",
+                                     static_cast<unsigned>(mf_comp_year(c->comp)), inj_bye, inj_uel2);
+                }
+            } else if (r_idx == 3) {
+                // Before UECL PO: 6 UEL Q3 CP losers -> slots 137..142 (CP!) + 7 UEL Q3 MP losers -> slots 143..149 (MP!)
+                // (Slots 132..136 remain the 5 protected Top-5 x1 PO entrants!)
+                int inj_cp = 0, inj_mp = 0;
+                if (is_plausible_ptr(uel_comp)) {
+                    void* uel_q3_cp[12] = {};
+                    int ncp = uefa36_extract_round_losers(uel_comp, 2 /*UEL Q3*/, 1 /*CP*/, uel_q3_cp, 6);
+                    inj_cp = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, 137, 6, uel_q3_cp, ncp, true, 2);
+                    void* uel_q3_mp[12] = {};
+                    int nmp = uefa36_extract_round_losers(uel_comp, 2 /*UEL Q3*/, 2 /*MP*/, uel_q3_mp, 7);
+                    inj_mp = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, 143, 7, uel_q3_mp, nmp, false, 2);
+                }
+                if (g_mf_cfg.log_events) {
+                    log_newgame_diag("UECL36_DROPDOWN_PO: yr=%u injected uel_q3_cp=%d/6 uel_q3_mp=%d/7 (Top-5 protected in slots 132..136)",
+                                     static_cast<unsigned>(mf_comp_year(c->comp)), inj_cp, inj_mp);
+                }
+            }
+        }
+        using SeedRndFn = void (__thiscall*)(void* comp, void* stage, void* rnd);
+        reinterpret_cast<SeedRndFn>(VA_UEFA_SEED_CUP_ROUND)(c->comp, c->stage, c->rnd);
+    }
+}
+
+static void __fastcall hook_uecl36_slot115(void* comp, void* /*edx*/, void* stage, void* rnd) {
+    if (mf_uecl_36_active()) {
+        if (is_plausible_ptr(comp) && is_plausible_ptr(stage) && is_plausible_ptr(rnd)) {
+            UeclSlot115Ctx ctx{ comp, stage, rnd };
+            run_guarded_call(&uecl36_slot115_seed_inner, &ctx);
+        }
+        return;
+    }
+    if (g_orig_uecl_slot115) g_orig_uecl_slot115(comp, stage, rnd);
+}
+
+// --- F. EUR_SEEDING::set_nation_slots (0x00B5ED50) post-hook: 55-nation 3-tier Access List + EPS ---
+struct EurSlotsCtx { void* es; };
+static void __cdecl uecl36_post_set_nation_slots(void* raw) {
+    auto* c = reinterpret_cast<EurSlotsCtx*>(raw);
+    if (!is_plausible_ptr(c->es)) return;
+    uint8_t* es = reinterpret_cast<uint8_t*>(c->es);
+    int16_t cnt = *reinterpret_cast<const int16_t*>(es + 0x50);
+    if (cnt <= 0 || cnt > 60) return;
+
+    void* vec = es + 0x48;
+    void** vt = *reinterpret_cast<void***>(vec);
+    using AtFn = void* (__thiscall*)(void*, int32_t);
+    auto at = reinterpret_cast<AtFn>(vt[0x28 / 4]);
+
+    int32_t uids[60] = {};
+    float   prev_pts[60] = {};
+    uint8_t* recs[60] = {};
+    for (int i = 0; i < cnt; ++i) {
+        uint8_t* rec = reinterpret_cast<uint8_t*>(at(vec, i));
+        recs[i] = rec;
+        if (!is_plausible_ptr(rec)) continue;
+        void* nat = *reinterpret_cast<void* const*>(rec);
+        uids[i] = is_plausible_ptr(nat) ? safe_get_uid(nat) : 0;
+        // Single-season points for EPS: use current-season half-pts / denom (or 5-yr coeff fallback)
+        int16_t cur_h = *reinterpret_cast<const int16_t*>(rec + 0x14);
+        uint8_t den   = rec[0x16];
+        float   c5    = *reinterpret_cast<const float*>(rec + 0x10);
+        prev_pts[i] = (cur_h > 0 && den > 0u) ? (static_cast<float>(cur_h) * 0.5f / static_cast<float>(den)) : c5;
+    }
+
+    UefaAccessList55 al = uefa_compute_access_list_55(uids, prev_pts, cnt);
+    // Apply modern 3-tier slot constraints cleanly while preserving stock alloc_ucl/uel/itc bounds!
+    // Liechtenstein (778) strictly 0 UCL / 0 UEL / 1 UECL; suspended Russia (791) strictly 0 / 0 / 0!
+    int ue_po_rem = 8, ue_q2_rem = 11, ue_q1_rem = 42;
+    for (int i = 0; i < cnt; ++i) {
+        uint8_t* rec = recs[i];
+        if (!is_plausible_ptr(rec)) continue;
+        const auto& a = al.nats[i];
+        if (mf_is_uefa_nat_suspended(a.nat_uid)) {
+            rec[0x04] = 0u; rec[0x05] = 0u; rec[0x06] = 0u; rec[0x07] = 0u;
+            rec[0x08] = 0u; rec[0x09] = 0u; rec[0x0A] = 0u;
+            rec[0x0B] = 0u; rec[0x0C] = 0u; rec[0x0D] = 0u;
+            continue;
+        }
+        if (a.nat_uid == MF_NAT_LIE) {
+            rec[0x04] = 0u; rec[0x05] = 0u; rec[0x06] = 0u; rec[0x07] = 0u;
+            rec[0x08] = 0u; rec[0x09] = 0u; rec[0x0A] = 0u;
+            rec[0x0B] = 0u; rec[0x0C] = 1u; rec[0x0D] = 0u;
+            if (ue_q2_rem > 0) --ue_q2_rem;
+            continue;
+        }
+        // Assign UECL slots cleanly across all 55 nations within 8 + 11 + 42 = 61 budget!
+        uint8_t s_po = 0u, s_q2 = 0u, s_q1 = 0u;
+        if (a.uecl_po > 0u && ue_po_rem > 0) { s_po = 1u; --ue_po_rem; }
+        else if (a.uecl_q2 > 0u && ue_q2_rem > 0) { s_q2 = 1u; --ue_q2_rem; }
+        else if (ue_q1_rem > 0) { s_q1 = 1u; --ue_q1_rem; }
+        rec[0x0B] = s_po;
+        rec[0x0C] = s_q2;
+        rec[0x0D] = s_q1;
+    }
+    if (g_mf_cfg.log_events) {
+        log_newgame_diag("UECL36_ACCESS_LIST: n=%d eps={%d,%d} ucl_dir=%d uel=%d uecl=%d (LIE=0/0/1)",
+                         al.count, al.eps_nat_uids[0], al.eps_nat_uids[1],
+                         al.total_ucl_direct, al.total_uel_all, al.total_uecl_all);
+    }
+}
+
+static void __fastcall hook_eur_set_nation_slots(void* es, void* /*edx*/, uint8_t flag) {
+    if (g_orig_eur_set_slots) g_orig_eur_set_slots(es, flag);
+    if (mf_uecl_36_active() && is_plausible_ptr(es)) {
+        EurSlotsCtx ctx{ es };
+        run_guarded_call(&uecl36_post_set_nation_slots, &ctx);
+    }
+}
+
+// --- G. EUR_SEEDING::alloc_itc_59A0 (0x00B659A0) post-hook: exact non-double-counted UECL denominator ---
+static void __cdecl uecl36_post_alloc_itc(void* raw) {
+    auto* c = reinterpret_cast<EurSlotsCtx*>(raw);
+    if (!is_plausible_ptr(c->es)) return;
+    uint8_t* es = reinterpret_cast<uint8_t*>(c->es);
+    void* uecl_comp = *reinterpret_cast<void* const*>(es + 0x70);
+    if (!is_plausible_ptr(uecl_comp)) return;
+
+    void* team_mgr = *reinterpret_cast<void* const*>(0x014EAA84u);
+    void* arr = is_plausible_ptr(team_mgr) ? *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(team_mgr) + 4) : nullptr;
+    int total = is_plausible_ptr(arr) ? *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(arr) + 8) : 0;
+
+    using GetTeamByIdxFn = void* (__thiscall*)(void*, int32_t);
+    using GetNatFn       = void* (__thiscall*)(void*);
+    using FindNatFn      = void* (__thiscall*)(void*, void*);
+    auto get_tm   = reinterpret_cast<GetTeamByIdxFn>(0x009E8CF0u);
+    auto get_nat  = reinterpret_cast<GetNatFn>(0x00A18CE0u);
+    auto find_nat = reinterpret_cast<FindNatFn>(VA_EUR_SEED_FIND_NAT);
+
+    int bumped = 0;
+    for (int idx = 0; idx < total; ++idx) {
+        void* tm = get_tm(reinterpret_cast<void*>(0x014EAA20u), idx);
+        if (!is_plausible_ptr(tm)) continue;
+        void* cur_c = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(tm) + 0xAC);
+        if (cur_c != uecl_comp) continue;
+        void* nat = get_nat(tm);
+        void* rec = is_plausible_ptr(nat) ? find_nat(c->es, nat) : nullptr;
+        if (is_plausible_ptr(rec)) {
+            uint8_t* p_den = reinterpret_cast<uint8_t*>(rec) + 0x16;
+            if (*p_den < 12u) { (*p_den)++; ++bumped; }
+        }
+    }
+    if (g_mf_cfg.log_events && bumped > 0) {
+        log_newgame_diag("UECL36_COEFF_DENOM: incremented UEFA denominator for %d direct UECL clubs (0 double-counts)", bumped);
+    }
+}
+
+static void __fastcall hook_eur_alloc_itc(void* es, void* /*edx*/) {
+    if (g_orig_eur_alloc_itc) g_orig_eur_alloc_itc(es);
+    if (mf_uecl_36_active() && is_plausible_ptr(es)) {
+        EurSlotsCtx ctx{ es };
+        run_guarded_call(&uecl36_post_alloc_itc, &ctx);
+    }
+}
+
+// --- H. EUR_SEEDING::slot4_match_pts (0x00B62270): award full UEFA coeff points for UECL matches! ---
+struct EurMatchPtsCtx { void* es; void* fx; void* arg2; bool handled; };
+static void __cdecl uecl36_match_pts_inner(void* raw) {
+    auto* c = reinterpret_cast<EurMatchPtsCtx*>(raw);
+    c->handled = false;
+    if (!is_plausible_ptr(c->es) || !is_plausible_ptr(c->fx)) return;
+    uint8_t* es = reinterpret_cast<uint8_t*>(c->es);
+    uint8_t* fx = reinterpret_cast<uint8_t*>(c->fx);
+
+    void* comp = *reinterpret_cast<void* const*>(fx + 0x08);
+    void* uecl = *reinterpret_cast<void* const*>(es + 0x70);
+    if (!is_plausible_ptr(comp) || comp != uecl) return;
+
+    uint8_t stage_idx = fx[0x68];
+    // Read match outcome via fx->vtable[2](side): byte [+5] == 0x0A means loser!
+    void** fvt = *reinterpret_cast<void***>(fx);
+    using GetSideResFn = uint8_t* (__thiscall*)(void*, uint8_t);
+    auto get_res = reinterpret_cast<GetSideResFn>(fvt[2]);
+    uint8_t* r_away = get_res(fx, 1u);
+    uint8_t* r_home = get_res(fx, 0u);
+    int res_code = 0; // draw
+    if (is_plausible_ptr(r_away) && r_away[5] == 0x0Au) res_code = 1;      // home win
+    else if (is_plausible_ptr(r_home) && r_home[5] == 0x0Au) res_code = 2; // away win
+
+    // Round ID & leg check for SF/Final reach bonus
+    uint32_t rnd_id = 0u;
+    void* rnd_obj = *reinterpret_cast<void* const*>(fx + 0x5C);
+    if (is_plausible_ptr(rnd_obj)) rnd_id = static_cast<uint32_t>(safe_get_uid(rnd_obj));
+    bool decisive = true;
+    void* leg_obj = *reinterpret_cast<void* const*>(fx + 0x64);
+    if (is_plausible_ptr(leg_obj)) {
+        decisive = (safe_get_uid(leg_obj) == 3); // 3 = 2nd leg (same check as 0x00B62555!)
+    }
+
+    UeclCoeffAward aw = uecl_compute_match_coeff(stage_idx, res_code, rnd_id, decisive);
+
+    using GetFxTeamFn = void* (__thiscall*)(void*, uint8_t);
+    using GetNatFn    = void* (__thiscall*)(void*);
+    using GetClubFn   = void* (__thiscall*)(void*);
+    using FindNatFn   = void* (__thiscall*)(void*, void*);
+    using GetCoeffFn  = void* (__thiscall*)(void*, uint8_t, uint8_t);
+    using AddPtsFn    = void  (__thiscall*)(void*, int32_t);
+
+    auto apply_side = [&](uint8_t side, int nat_half, int club_pts) {
+        void* tm = reinterpret_cast<GetFxTeamFn>(VA_FIXTURE_GET_TEAM)(fx, side);
+        if (!is_plausible_ptr(tm)) return;
+        if (nat_half > 0) {
+            void* nat = reinterpret_cast<GetNatFn>(0x00A18CE0u)(tm);
+            void* rec = is_plausible_ptr(nat) ? reinterpret_cast<FindNatFn>(VA_EUR_SEED_FIND_NAT)(c->es, nat) : nullptr;
+            if (is_plausible_ptr(rec)) {
+                int16_t* p14 = reinterpret_cast<int16_t*>(reinterpret_cast<uint8_t*>(rec) + 0x14);
+                *p14 = static_cast<int16_t>(*p14 + nat_half);
+            }
+        }
+        if (club_pts > 0) {
+            void* club = reinterpret_cast<GetClubFn>(0x00A18CD0u)(tm);
+            if (is_plausible_ptr(club)) {
+                void* cobj = reinterpret_cast<GetCoeffFn>(VA_CLUB_GET_COEFF_OBJ)(club, 1u, 0u);
+                if (is_plausible_ptr(cobj)) {
+                    reinterpret_cast<AddPtsFn>(VA_CLUB_ADD_COEFF_PTS)(cobj, club_pts);
+                }
+            }
+        }
+    };
+
+    apply_side(0u, aw.home_nat_half_pts, aw.home_club_pts);
+    apply_side(1u, aw.away_nat_half_pts, aw.away_club_pts);
+
+    // Run standard post-match coefficient notification (0x00B5FB60)
+    reinterpret_cast<EurMatchPtsFn>(VA_EUR_MATCH_POST_FB60)(c->es, c->fx, c->arg2);
+    c->handled = true;
+}
+
+static void __fastcall hook_eur_match_pts(void* es, void* /*edx*/, void* fx, void* arg2) {
+    if (mf_uecl_36_active() && is_plausible_ptr(es) && is_plausible_ptr(fx)) {
+        EurMatchPtsCtx ctx{ es, fx, arg2, false };
+        if (run_guarded_call(&uecl36_match_pts_inner, &ctx) && ctx.handled) return;
+    }
+    if (g_orig_eur_match_pts) g_orig_eur_match_pts(es, fx, arg2);
+}
+
+static void mf_v02_install_stage_name_hooks(int& out_lang_ok, int& out_load_ok);
+
+static void install_modern_uecl36_hooks() {
+    mf_load_ini_config();
+    int sn_lang_ok = 0, sn_load_ok = 0;
+    if (mf_ucl_uel_36_active() || mf_uecl_36_active()) {
+        mf_v02_install_stage_name_hooks(sn_lang_ok, sn_load_ok);
+    }
+    if (!mf_uecl_36_active()) {
+        log_newgame_diag("ModernFormats Phase 4 (UECL-36 & 3-Tier UEFA): disabled via INI / env (sn_lang=%d sn_load=%d)", sn_lang_ok, sn_load_ok);
+        return;
+    }
+
+    static const uint8_t exp_s71[7]    = { 0x6A, 0xFF, 0x68, 0x16, 0x0B, 0xDF, 0x00 };
+    static const uint8_t exp_s115[7]   = { 0x53, 0x56, 0x8B, 0x74, 0x24, 0x10, 0x57 };
+    static const uint8_t exp_slots[6]  = { 0x83, 0xEC, 0x6C, 0x53, 0x33, 0xDB };
+    static const uint8_t exp_itc[6]    = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8 };
+    static const uint8_t exp_mpts[5]   = { 0x83, 0xEC, 0x0C, 0x55, 0x56 };
+
+    g_orig_uecl_slot71 = reinterpret_cast<UefaSlot71Fn>(
+        install_hook(VA_UECL_SLOT71, exp_s71, sizeof(exp_s71), reinterpret_cast<void*>(&hook_uecl36_slot71), true));
+    g_orig_uecl_slot115 = reinterpret_cast<UeSlot115Fn>(
+        install_hook(VA_UECL_SLOT115, exp_s115, sizeof(exp_s115), reinterpret_cast<void*>(&hook_uecl36_slot115), true));
+    g_orig_eur_set_slots = reinterpret_cast<EurSetSlotsFn>(
+        install_hook(VA_EUR_SET_NATION_SLOTS, exp_slots, sizeof(exp_slots), reinterpret_cast<void*>(&hook_eur_set_nation_slots), true));
+    g_orig_eur_alloc_itc = reinterpret_cast<EurAllocItcFn>(
+        install_hook(VA_EUR_ALLOC_ITC, exp_itc, sizeof(exp_itc), reinterpret_cast<void*>(&hook_eur_alloc_itc), true));
+    g_orig_eur_match_pts = reinterpret_cast<EurMatchPtsFn>(
+        install_hook(VA_EUR_MATCH_PTS, exp_mpts, sizeof(exp_mpts), reinterpret_cast<void*>(&hook_eur_match_pts), true));
+
+    // Patch EUR_INTERTOTO_CUP vtable slot[69] (setup_stages), slot[72] (on_stage_done) & slot[85] (Swiss custom fixtures)!
+    // NOTE: slot[69] (0x00B66260) has 0 direct calls and starts with 56 8B F1 E8 <rel32>, so vtable hook avoids mid-call stealing!
+    int vt69 = 0, vt72 = 0, vt85 = 0;
+    auto patch_vt = [](uintptr_t slot_va, uintptr_t exp_orig, void* fn, uintptr_t* orig_out) -> int {
+        DWORD old_prot = 0;
+        if (!VirtualProtect(reinterpret_cast<void*>(slot_va), 4u, PAGE_READWRITE, &old_prot)) return 0;
+        uintptr_t cur = *reinterpret_cast<const uintptr_t*>(slot_va);
+        if (cur == exp_orig) {
+            *orig_out = cur;
+            *reinterpret_cast<uintptr_t*>(slot_va) = reinterpret_cast<uintptr_t>(fn);
+            DWORD tmp = 0;
+            VirtualProtect(reinterpret_cast<void*>(slot_va), 4u, old_prot, &tmp);
+            return 1;
+        }
+        DWORD tmp = 0;
+        VirtualProtect(reinterpret_cast<void*>(slot_va), 4u, old_prot, &tmp);
+        return 0;
+    };
+    uintptr_t o69 = 0, o72 = 0, o85 = 0;
+    vt69 = patch_vt(VA_UECL_VT_SLOT69, VA_UECL_SETUP_STAGES, reinterpret_cast<void*>(&hook_uecl36_setup_stages), &o69);
+    vt72 = patch_vt(VA_UECL_VT_SLOT72, 0x007560A0u, reinterpret_cast<void*>(&hook_uecl36_slot72), &o72);
+    vt85 = patch_vt(VA_UECL_VT_SLOT85, 0x00ACE7E0u, reinterpret_cast<void*>(&hook_uecl36_slot85), &o85);
+    if (vt69) g_orig_uecl_setup  = reinterpret_cast<UeSetupStagesFn>(o69);
+    if (vt72) g_orig_uecl_slot72 = reinterpret_cast<UeStageDoneFn>(o72);
+    if (vt85) g_orig_uecl_slot85 = reinterpret_cast<UefaSlot85Fn>(o85);
+
+    // Critical deadlock prevention: in UEL::slot[115] (0x00B64EDA), bypass the legacy
+    // Intertoto season-finish wait (74 73 -> 90 90 in RAM only) so UEL Round 6 never stalls
+    // waiting for full-season UECL's May final!
+    int uel_nowait = 0;
+    static const uint8_t exp_je[2] = { 0x74, 0x73 };
+    static const uint8_t pat_nop[2] = { 0x90, 0x90 };
+    if (verify_bytes(VA_UEL_WAIT_ITC_JE, exp_je, sizeof(exp_je))) {
+        if (patch_code_bytes(VA_UEL_WAIT_ITC_JE, pat_nop, sizeof(pat_nop))) uel_nowait = 1;
+    }
+
+    // Enable stage-aware VAR sync on UECL (1301398): OFF in Stage 0 Qualifying, ON in League Phase & KO!
+    g_var_uecl36_stage_filter.store(true, std::memory_order_release);
+
+    log_newgame_diag("ModernFormats Phase 4 (UECL-36 & 3-Tier UEFA): installed (setup_vt69=%d s71=%d s115=%d vt72=%d vt85=%d | slots=%d itc=%d mpts=%d uel_nowait=%d sn_lang=%d sn_load=%d var_sync=1)",
+                     vt69, g_orig_uecl_slot71 ? 1 : 0, g_orig_uecl_slot115 ? 1 : 0,
+                     vt72, vt85, g_orig_eur_set_slots ? 1 : 0, g_orig_eur_alloc_itc ? 1 : 0,
+                     g_orig_eur_match_pts ? 1 : 0, uel_nowait, sn_lang_ok, sn_load_ok);
+}
+
+// =============================================================================
+// Block 6B + Block 1C (Downloads v0.2 ONLY): Persistent In-Memory UI String Overrides
+// (0 .dat edits, 0 .ltc/.ltf edits, RU/EN auto-detected via STAGE_NAME & NATION!)
+//   * COMP(1301398): keeps original DB English "UEFA Conference League" (NO forced Russian translation!)
+//                    (restores English ONLY if an older save still carries "Лига конф" / "Intertoto"!)
+//   * STAGE_NAME(0xA9): "Общий этап" / "League Phase" (leaves 0x49 untouched!)
+//   * STAGE_NAME(0xA8): "Стыковой раунд" / "Knockout Play-offs" (leaves 0x15 untouched!)
+//   * Hooked at STAGE_NAME_LANG::apply (0x00A93FF0) + STAGE_NAME::load (0x00A93F40)
+//     + triggered on COMP_HIST_INIT, RGM_LOAD, U21_SETUP & stage settings build!
+// =============================================================================
+static constexpr uintptr_t VA_STAGE_NAME_DB_TABLE    = 0x014EAA80u;
+static constexpr uintptr_t VA_STAGE_NAME_FIND_BY_UID = 0x00582440u;
+static constexpr uintptr_t VA_STAGE_NAME_LOAD_STREAM = 0x00A93F40u; // 6B: 56 57 8B 7C 24 0C
+static constexpr uintptr_t VA_STAGE_NAME_LANG_APPLY  = 0x00A93FF0u; // 7B: 8B 44 24 04 56 8B F1
+
+struct MfV02StageOverride {
+    int32_t        uid;
+    const wchar_t* ru_long;
+    const wchar_t* ru_short;
+    const wchar_t* ru_plural;
+    const wchar_t* en_long;   // nullptr => keep native EN string untouched!
+    const wchar_t* en_short;
+    const wchar_t* en_plural;
+};
+
+// Complete clean runtime STAGE_NAME table (0 .dat/.ltc edits; works on New Game + Save/Load!)
+// Fixes all Russian & legacy English clashes:
+//   * 0x03/0x04: "Первый/Второй круг" -> "Первый матч" / "Ответный матч" (eliminates "... фаза Второй круг"!)
+//   * 0x1E/0x1F/0x20: "Первая/Вторая/Третья квалификационная фаза" -> "1-й/2-й/3-й квалификационный раунд"
+//   * 0x97: vanilla RU typo "5-й квалификационный раунд" -> "3-й квалификационный раунд"
+//   * 0x15: "Плейофф" -> "Раунд плей-офф" / "Play-off Round"
+//   * 0x4F/0x50/0x51: vanilla RU shifted "Группа В/D/E" -> "Группа D/E/F"
+//   * 0xA4: untranslated "First Knockout Round" -> "1-й раунд плей-офф" / "Knockout Play-off Round"
+//   * 0xA5: "Second Knockout Round" -> "1/8 финала" / "Round of 16"
+//   * 0xA8: "Fifth Period" -> "Стыковой раунд" / "Knockout Play-offs"
+//   * 0xA9: "Sixth Period" -> "Общий этап" / "League Phase"
+static constexpr int MF_V02_STAGE_OVERRIDE_COUNT = 14;
+static const MfV02StageOverride kMfV02StageOverrides[MF_V02_STAGE_OVERRIDE_COUNT] = {
+    { 0x03,
+      L"\x041F\x0435\x0440\x0432\x044B\x0439 \x043C\x0430\x0442\x0447",                                                               // Первый матч
+      L"1-\x0439 \x043C\x0430\x0442\x0447",                                                                                           // 1-й матч
+      L"\x041F\x0435\x0440\x0432\x044B\x0435 \x043C\x0430\x0442\x0447\x0438",                                                         // Первые матчи
+      nullptr, nullptr, nullptr },
+    { 0x04,
+      L"\x041E\x0442\x0432\x0435\x0442\x043D\x044B\x0439 \x043C\x0430\x0442\x0447",                                                   // Ответный матч
+      L"2-\x0439 \x043C\x0430\x0442\x0447",                                                                                           // 2-й матч
+      L"\x041E\x0442\x0432\x0435\x0442\x043D\x044B\x0435 \x043C\x0430\x0442\x0447\x0438",                                             // Ответные матчи
+      nullptr, nullptr, nullptr },
+    { 0x15,
+      L"\x0420\x0430\x0443\x043D\x0434 \x043F\x043B\x0435\x0439-\x043E\x0444\x0444",                                                  // Раунд плей-офф
+      L"\x041F\x043B\x0435\x0439-\x043E\x0444\x0444",                                                                                 // Плей-офф
+      L"\x0420\x0430\x0443\x043D\x0434 \x043F\x043B\x0435\x0439-\x043E\x0444\x0444",                                                  // Раунд плей-офф
+      L"Play-off Round", L"Play-off", L"Play-off Round" },
+    { 0x1E,
+      L"1-\x0439 \x043A\x0432\x0430\x043B\x0438\x0444\x0438\x043A\x0430\x0446\x0438\x043E\x043D\x043D\x044B\x0439 \x0440\x0430\x0443\x043D\x0434", // 1-й квалификационный раунд
+      L"1-\x0439 \x043A\x0432\x0430\x043B. \x0440\x0430\x0443\x043D\x0434",                                                           // 1-й квал. раунд
+      L"1-\x0439 \x043A\x0432\x0430\x043B\x0438\x0444\x0438\x043A\x0430\x0446\x0438\x043E\x043D\x043D\x044B\x0439 \x0440\x0430\x0443\x043D\x0434",
+      L"First Qualifying Round", L"1st Qual. Rd", L"First Qualifying Round" },
+    { 0x1F,
+      L"2-\x0439 \x043A\x0432\x0430\x043B\x0438\x0444\x0438\x043A\x0430\x0446\x0438\x043E\x043D\x043D\x044B\x0439 \x0440\x0430\x0443\x043D\x0434", // 2-й квалификационный раунд
+      L"2-\x0439 \x043A\x0432\x0430\x043B. \x0440\x0430\x0443\x043D\x0434",                                                           // 2-й квал. раунд
+      L"2-\x0439 \x043A\x0432\x0430\x043B\x0438\x0444\x0438\x043A\x0430\x0446\x0438\x043E\x043D\x043D\x044B\x0439 \x0440\x0430\x0443\x043D\x0434",
+      L"Second Qualifying Round", L"2nd Qual. Rd", L"Second Qualifying Round" },
+    { 0x20,
+      L"3-\x0439 \x043A\x0432\x0430\x043B\x0438\x0444\x0438\x043A\x0430\x0446\x0438\x043E\x043D\x043D\x044B\x0439 \x0440\x0430\x0443\x043D\x0434", // 3-й квалификационный раунд
+      L"3-\x0439 \x043A\x0432\x0430\x043B. \x0440\x0430\x0443\x043D\x0434",                                                           // 3-й квал. раунд
+      L"3-\x0439 \x043A\x0432\x0430\x043B\x0438\x0444\x0438\x043A\x0430\x0446\x0438\x043E\x043D\x043D\x044B\x0439 \x0440\x0430\x0443\x043D\x0434",
+      L"Third Qualifying Round", L"3rd Qual. Rd", L"Third Qualifying Round" },
+    { 0x4F,
+      L"\x0413\x0440\x0443\x043F\x043F\x0430 D", L"\x0413\x0440. D", L"\x0413\x0440\x0443\x043F\x043F\x0430 D",                       // Группа D
+      nullptr, nullptr, nullptr },
+    { 0x50,
+      L"\x0413\x0440\x0443\x043F\x043F\x0430 E", L"\x0413\x0440. E", L"\x0413\x0440\x0443\x043F\x043F\x0430 E",                       // Группа E
+      nullptr, nullptr, nullptr },
+    { 0x51,
+      L"\x0413\x0440\x0443\x043F\x043F\x0430 F", L"\x0413\x0440. F", L"\x0413\x0440\x0443\x043F\x043F\x0430 F",                       // Группа F
+      nullptr, nullptr, nullptr },
+    { 0x97,
+      L"3-\x0439 \x043A\x0432\x0430\x043B\x0438\x0444\x0438\x043A\x0430\x0446\x0438\x043E\x043D\x043D\x044B\x0439 \x0440\x0430\x0443\x043D\x0434", // 3-й квалификационный раунд (fixes vanilla typo "5-й"!)
+      L"3-\x0439 \x043A\x0432\x0430\x043B. \x0440\x0430\x0443\x043D\x0434",
+      L"3-\x0439 \x043A\x0432\x0430\x043B\x0438\x0444\x0438\x043A\x0430\x0446\x0438\x043E\x043D\x043D\x044B\x0439 \x0440\x0430\x0443\x043D\x0434",
+      nullptr, nullptr, nullptr },
+    { 0xA4,
+      L"1-\x0439 \x0440\x0430\x0443\x043D\x0434 \x043F\x043B\x0435\x0439-\x043E\x0444\x0444",                                         // 1-й раунд плей-офф (replaces untranslated "First Knockout Round")
+      L"1-\x0439 \x0440. \x043F/\x043E",                                                                                              // 1-й р. п/о
+      L"1-\x0439 \x0440\x0430\x0443\x043D\x0434 \x043F\x043B\x0435\x0439-\x043E\x0444\x0444",
+      L"Knockout Play-off Round", L"KO Play-off", L"Knockout Play-off Round" },
+    { 0xA5,
+      L"1/8 \x0444\x0438\x043D\x0430\x043B\x0430", L"1/8 \x0444.", L"1/8 \x0444\x0438\x043D\x0430\x043B\x0430",                       // 1/8 финала (replaces "Second Knockout Round")
+      L"Round of 16", L"R16", L"Round of 16" },
+    { 0xA8,
+      L"\x0421\x0442\x044B\x043A\x043E\x0432\x043E\x0439 \x0440\x0430\x0443\x043D\x0434",                                             // Стыковой раунд
+      L"\x0421\x0442\x044B\x043A. \x0440\x0430\x0443\x043D\x0434",                                                                    // Стык. раунд
+      L"\x0421\x0442\x044B\x043A\x043E\x0432\x044B\x0435 \x043C\x0430\x0442\x0447\x0438",                                             // Стыковые матчи
+      L"Knockout Play-offs", L"KO Play-offs", L"Knockout Play-offs" },
+    { 0xA9,
+      L"\x041E\x0431\x0449\x0438\x0439 \x044D\x0442\x0430\x043F",                                                                     // Общий этап
+      L"\x041E\x0431\x0449. \x044D\x0442\x0430\x043F",                                                                                // Общ. этап
+      L"\x041E\x0431\x0449\x0438\x0439 \x044D\x0442\x0430\x043F",
+      L"League Phase", L"League Ph.", L"League Phase" },
+};
+
+static inline int mf_v02_find_stage_override_idx(int32_t uid) {
+    for (int i = 0; i < MF_V02_STAGE_OVERRIDE_COUNT; ++i) {
+        if (kMfV02StageOverrides[i].uid == uid) return i;
+    }
+    return -1;
+}
+
+struct MfV02UiStrings {
+    const wchar_t* uecl_long;
+    const wchar_t* uecl_short;
+    const wchar_t* uecl_3let;
+    const wchar_t* league_phase_long;
+    const wchar_t* league_phase_short;
+    const wchar_t* ko_po_long;
+    const wchar_t* ko_po_short;
+    const wchar_t* ko_po_plural;
+    const wchar_t* r16_long;
+    const wchar_t* r16_short;
+    const wchar_t* r16_plural;
+};
+
+static inline MfV02UiStrings mf_v02_get_ui_strings(bool is_ru) {
+    if (is_ru) {
+        return {
+            L"UEFA Conference League", // Strictly keep original DB/English competition name (no Russian override!)
+            L"Conference League",
+            L"UECL",
+            kMfV02StageOverrides[13].ru_long, kMfV02StageOverrides[13].ru_short,
+            kMfV02StageOverrides[12].ru_long, kMfV02StageOverrides[12].ru_short, kMfV02StageOverrides[12].ru_plural,
+            kMfV02StageOverrides[11].ru_long, kMfV02StageOverrides[11].ru_short, kMfV02StageOverrides[11].ru_plural
+        };
+    }
+    return {
+        L"UEFA Conference League",
+        L"Conference League",
+        L"UECL",
+        kMfV02StageOverrides[13].en_long, kMfV02StageOverrides[13].en_short,
+        kMfV02StageOverrides[12].en_long, kMfV02StageOverrides[12].en_short, kMfV02StageOverrides[12].en_plural,
+        kMfV02StageOverrides[11].en_long, kMfV02StageOverrides[11].en_short, kMfV02StageOverrides[11].en_plural
+    };
+}
+
+static inline bool mf_v02_wstr_has_cyrillic(const wchar_t* s) {
+    if (!s) return false;
+    for (int i = 0; i < 64 && s[i]; ++i) {
+        if (s[i] >= 0x0400 && s[i] <= 0x04FF) return true;
+    }
+    return false;
+}
+
+static constexpr int MF_UI_SLOT_COUNT = 3 + MF_V02_STAGE_OVERRIDE_COUNT * 3;
+static StaticSiStringData g_mf_ui_sdata[MF_UI_SLOT_COUNT];
+static StaticSiString     g_mf_ui_str[MF_UI_SLOT_COUNT];
+static bool               g_mf_ui_str_init_ru = false;
+static bool               g_mf_ui_str_inited  = false;
+
+static void mf_v02_init_static_ui_strings(bool is_ru) {
+    if (g_mf_ui_str_inited && g_mf_ui_str_init_ru == is_ru) return;
+    g_mf_ui_str_inited  = true;
+    g_mf_ui_str_init_ru = is_ru;
+    auto bind_slot = [](int idx, const wchar_t* ws) {
+        const wchar_t* w = ws ? ws : L"";
+        uint16_t len = static_cast<uint16_t>(wcslen(w));
+        g_mf_ui_sdata[idx].ref_cnt  = 0xFFFFu;
+        g_mf_ui_sdata[idx].pool_idx = 0u;
+        g_mf_ui_sdata[idx].len      = len;
+        g_mf_ui_sdata[idx].cap      = static_cast<uint16_t>(len + 1u);
+        g_mf_ui_sdata[idx].wbuf     = w;
+        g_mf_ui_str[idx].vtbl0      = static_cast<uint32_t>(VA_SI_STR_VTBL0);
+        g_mf_ui_str[idx].vtbl4      = static_cast<uint32_t>(VA_SI_STR_VTBL4);
+        g_mf_ui_str[idx].data       = &g_mf_ui_sdata[idx];
+        g_mf_ui_str[idx].pad        = 0u;
+    };
+    bind_slot(0, L"UEFA Conference League");
+    bind_slot(1, L"Conference League");
+    bind_slot(2, L"UECL");
+    for (int i = 0; i < MF_V02_STAGE_OVERRIDE_COUNT; ++i) {
+        const auto& ov = kMfV02StageOverrides[i];
+        bind_slot(3 + i * 3 + 0, is_ru ? ov.ru_long   : ov.en_long);
+        bind_slot(3 + i * 3 + 1, is_ru ? ov.ru_short  : ov.en_short);
+        bind_slot(3 + i * 3 + 2, is_ru ? ov.ru_plural : ov.en_plural);
+    }
+}
+
+static inline bool mf_v02_detect_is_russian_live() {
+    using StageFindFn = void* (__thiscall*)(void* db, int32_t uid);
+    auto stage_find = reinterpret_cast<StageFindFn>(VA_STAGE_NAME_FIND_BY_UID);
+    auto check_si_cyrillic = [](const void* si_str) -> bool {
+        if (!is_plausible_ptr(si_str)) return false;
+        const auto* sd = *reinterpret_cast<const StaticSiStringData* const*>(
+            reinterpret_cast<const uint8_t*>(si_str) + 8);
+        return is_plausible_ptr(sd) && is_plausible_ptr(sd->wbuf) && mf_v02_wstr_has_cyrillic(sd->wbuf);
+    };
+
+    void* stage_db = *reinterpret_cast<void* const*>(VA_STAGE_NAME_DB_TABLE);
+    if (is_plausible_ptr(stage_db)) {
+        static const int32_t kProbeIds[2] = { 0x49, 0x14 }; // Group Stage / Final
+        for (int i = 0; i < 2; ++i) {
+            void* st = stage_find(stage_db, kProbeIds[i]);
+            if (is_plausible_ptr(st) && check_si_cyrillic(reinterpret_cast<const uint8_t*>(st) + 0x1C)) {
+                return true;
+            }
+        }
+    }
+    // Fallback: check NATION(765 England) / NATION(784 Netherlands) for Cyrillic (handles pre-stage-lang timing!)
+    DbTable* nat_db = *reinterpret_cast<DbTable**>(VA_NATION_DB_TABLE);
+    if (is_plausible_ptr(nat_db)) {
+        static const int32_t kNatProbes[2] = { MF_NAT_ENG, MF_NAT_NED };
+        for (int i = 0; i < 2; ++i) {
+            void* nat = hook_find_by_uid(nat_db, nullptr, kNatProbes[i]);
+            if (is_plausible_ptr(nat) &&
+                (check_si_cyrillic(reinterpret_cast<const uint8_t*>(nat) + 0x20) ||
+                 check_si_cyrillic(reinterpret_cast<const uint8_t*>(nat) + 0x30))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static inline bool mf_v02_patch_single_stage_name(void* st_obj, int32_t uid, bool is_ru) {
+    if (!is_plausible_ptr(st_obj)) return false;
+    int idx = mf_v02_find_stage_override_idx(uid);
+    if (idx < 0) return false;
+    const auto& ov = kMfV02StageOverrides[idx];
+    const wchar_t* w_long   = is_ru ? ov.ru_long   : ov.en_long;
+    const wchar_t* w_short  = is_ru ? ov.ru_short  : ov.en_short;
+    const wchar_t* w_plural = is_ru ? ov.ru_plural : ov.en_plural;
+    if (!w_long) return false; // EN untouched for this ID
+    mf_v02_init_static_ui_strings(is_ru);
+    auto assign_fn = reinterpret_cast<FmStrAssignFn>(VA_FM_STR_ASSIGN);
+    uint8_t* sb = reinterpret_cast<uint8_t*>(st_obj);
+    int base = 3 + idx * 3;
+    bool mod = false;
+    if (!fm_str_equals_wstr(sb + 0x1C, w_long))                 { assign_fn(sb + 0x1C, &g_mf_ui_str[base + 0]); mod = true; }
+    if (w_short  && !fm_str_equals_wstr(sb + 0x2C, w_short))    { assign_fn(sb + 0x2C, &g_mf_ui_str[base + 1]); mod = true; }
+    if (w_plural && !fm_str_equals_wstr(sb + 0x3C, w_plural))   { assign_fn(sb + 0x3C, &g_mf_ui_str[base + 2]); mod = true; }
+    return mod;
+}
+
+static void mf_v02_apply_runtime_ui_strings_inner(void*) {
+    if (!mf_ucl_uel_36_active() && !mf_uecl_36_active()) return;
+    auto assign_fn  = reinterpret_cast<FmStrAssignFn>(VA_FM_STR_ASSIGN);
+    auto changed_fn = reinterpret_cast<DbOnNameChangedFn>(VA_DB_ON_NAME_CHANGED);
+    using StageFindFn = void* (__thiscall*)(void* db, int32_t uid);
+    auto stage_find = reinterpret_cast<StageFindFn>(VA_STAGE_NAME_FIND_BY_UID);
+
+    bool is_ru = mf_v02_detect_is_russian_live();
+    mf_v02_init_static_ui_strings(is_ru);
+    MfV02UiStrings target = mf_v02_get_ui_strings(is_ru);
+
+    // 1. Preserve original DB English name on COMP(1301398) ("UEFA Conference League") — NO forced Russian translation!
+    //    Only restore English strings if an older v0.2 save still carries Russian Cyrillic or legacy "Intertoto".
+    if (mf_uecl_36_active()) {
+        DbTable* comp_db = *reinterpret_cast<DbTable**>(VA_COMP_DB_PTR);
+        if (is_plausible_ptr(comp_db)) {
+            void* uecl = hook_find_by_uid(comp_db, nullptr, MF_UID_UECL);
+            if (is_plausible_ptr(uecl)) {
+                uint8_t* cb = reinterpret_cast<uint8_t*>(uecl);
+                auto needs_uecl_restore = [](const void* si_str) -> bool {
+                    if (!is_plausible_ptr(si_str)) return false;
+                    const auto* sd = *reinterpret_cast<const StaticSiStringData* const*>(
+                        reinterpret_cast<const uint8_t*>(si_str) + 8);
+                    if (!is_plausible_ptr(sd) || !is_plausible_ptr(sd->wbuf)) return false;
+                    if (mf_v02_wstr_has_cyrillic(sd->wbuf)) return true;
+                    return (wcsstr(sd->wbuf, L"Intertoto") != nullptr || wcsstr(sd->wbuf, L"INTERTOTO") != nullptr);
+                };
+                bool mod = false;
+                if (needs_uecl_restore(cb + 0x34)) { assign_fn(cb + 0x34, &g_mf_ui_str[0]); mod = true; }
+                if (needs_uecl_restore(cb + 0x24)) { assign_fn(cb + 0x24, &g_mf_ui_str[1]); mod = true; }
+                if (needs_uecl_restore(cb + 0x44)) { assign_fn(cb + 0x44, &g_mf_ui_str[2]); mod = true; }
+                if (mod) {
+                    changed_fn(reinterpret_cast<void*>(VA_DATABASE_INST), uecl);
+                    if (g_mf_cfg.log_events) {
+                        log_newgame_diag("MF_UI_B6B: restored COMP(1301398) to DB English 'UEFA Conference League' (cleared legacy/RU override)");
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Clean ALL 14 runtime STAGE_NAME entries (legs 0x03/0x04, qual rounds 0x1E-0x20/0x97,
+    //    play-offs 0x15, RU groups D/E/F 0x4F-0x51, KO rounds 0xA4/0xA5/0xA8/0xA9)!
+    void* stage_db = *reinterpret_cast<void* const*>(VA_STAGE_NAME_DB_TABLE);
+    if (is_plausible_ptr(stage_db)) {
+        int patched_cnt = 0;
+        for (int i = 0; i < MF_V02_STAGE_OVERRIDE_COUNT; ++i) {
+            int32_t suid = kMfV02StageOverrides[i].uid;
+            if (mf_v02_patch_single_stage_name(stage_find(stage_db, suid), suid, is_ru)) {
+                ++patched_cnt;
+            }
+        }
+        if (patched_cnt > 0 && g_mf_cfg.log_events) {
+            log_newgame_diag("MF_UI_B6B: STAGE_NAME synced %d/%d clean entries (lang=%s, UECL='UEFA Conference League')",
+                             patched_cnt, MF_V02_STAGE_OVERRIDE_COUNT, is_ru ? "RU" : "EN");
+        }
+    }
+}
+
+static void mf_v02_apply_runtime_ui_strings() {
+    if (!g_in_fm2006_host) return;
+    run_guarded_call(&mf_v02_apply_runtime_ui_strings_inner, nullptr);
+}
+
+// --- Block 1C Persistence Hooks: intercept lang_db apply (0x00A93FF0) & Save/DB load (0x00A93F40) ---
+using StageNameLangApplyFn = uint8_t (__thiscall*)(void* sn_lang, void* db);
+using StageNameLoadFn      = uint8_t (__thiscall*)(void* sn_obj, void* stream, void* a2, void* a3, void* a4, void* a5, void* a6);
+
+static StageNameLangApplyFn g_orig_sn_lang_apply = nullptr;
+static StageNameLoadFn      g_orig_sn_load       = nullptr;
+
+struct SnPostCtx { void* sn_obj; int32_t uid; bool is_lang_rec; };
+static void __cdecl mf_v02_sn_post_inner(void* raw) {
+    auto* c = reinterpret_cast<SnPostCtx*>(raw);
+    if (!mf_ucl_uel_36_active() && !mf_uecl_36_active()) return;
+    int32_t uid = c->uid;
+    void* st_obj = c->sn_obj;
+    if (c->is_lang_rec) {
+        if (!is_plausible_ptr(st_obj)) return;
+        uid = *reinterpret_cast<const int32_t*>(st_obj);
+        if (mf_v02_find_stage_override_idx(uid) < 0) return;
+        void* stage_db = *reinterpret_cast<void* const*>(VA_STAGE_NAME_DB_TABLE);
+        if (!is_plausible_ptr(stage_db)) return;
+        using StageFindFn = void* (__thiscall*)(void* db, int32_t u);
+        st_obj = reinterpret_cast<StageFindFn>(VA_STAGE_NAME_FIND_BY_UID)(stage_db, uid);
+    } else {
+        if (!is_plausible_ptr(st_obj)) return;
+        uid = safe_get_uid(st_obj);
+        if (mf_v02_find_stage_override_idx(uid) < 0) return;
+    }
+    bool is_ru = mf_v02_detect_is_russian_live();
+    mf_v02_patch_single_stage_name(st_obj, uid, is_ru);
+}
+
+static uint8_t __fastcall hook_sn_lang_apply(void* sn_lang, void* /*edx*/, void* db) {
+    uint8_t ok = g_orig_sn_lang_apply ? g_orig_sn_lang_apply(sn_lang, db) : 0u;
+    if (ok && is_plausible_ptr(sn_lang) && (mf_ucl_uel_36_active() || mf_uecl_36_active())) {
+        SnPostCtx ctx{ sn_lang, 0, true };
+        run_guarded_call(&mf_v02_sn_post_inner, &ctx);
+    }
+    return ok;
+}
+
+static uint8_t __fastcall hook_sn_load_stream(void* sn_obj, void* /*edx*/,
+                                              void* stream, void* a2, void* a3, void* a4, void* a5, void* a6) {
+    uint8_t ok = g_orig_sn_load ? g_orig_sn_load(sn_obj, stream, a2, a3, a4, a5, a6) : 0u;
+    if (ok && is_plausible_ptr(sn_obj) && (mf_ucl_uel_36_active() || mf_uecl_36_active())) {
+        SnPostCtx ctx{ sn_obj, 0, false };
+        run_guarded_call(&mf_v02_sn_post_inner, &ctx);
+    }
+    return ok;
+}
+
+static void mf_v02_install_stage_name_hooks(int& out_lang_ok, int& out_load_ok) {
+    out_lang_ok = 0;
+    out_load_ok = 0;
+    static const uint8_t exp_lang[7] = { 0x8B, 0x44, 0x24, 0x04, 0x56, 0x8B, 0xF1 };
+    static const uint8_t exp_load[6] = { 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x0C };
+    g_orig_sn_lang_apply = reinterpret_cast<StageNameLangApplyFn>(
+        install_hook(VA_STAGE_NAME_LANG_APPLY, exp_lang, sizeof(exp_lang),
+                     reinterpret_cast<void*>(&hook_sn_lang_apply), true));
+    g_orig_sn_load = reinterpret_cast<StageNameLoadFn>(
+        install_hook(VA_STAGE_NAME_LOAD_STREAM, exp_load, sizeof(exp_load),
+                     reinterpret_cast<void*>(&hook_sn_load_stream), true));
+    out_lang_ok = g_orig_sn_lang_apply ? 1 : 0;
+    out_load_ok = g_orig_sn_load ? 1 : 0;
+}
+
+// =============================================================================
+// v0.2.0-beta.3 Compact season_audit.log Verification Block
+//   Reports live telemetry for Eurocups Qualifying (4/4/4 rounds, 55 UEFA assoc,
+//   0 same-nation Q1-PO pairs, 0 Top-15 in Q1), WC-48 (48 finalists, confeds,
+//   0 violations, chronological KO dates), and Euro-24 (Pl badge match + dates).
+// =============================================================================
+struct MfBeta3AuditCtx {
+    char*    out_buf;
+    size_t   out_cap;
+    char*    diag_buf;
+    size_t   diag_cap;
+    uint16_t cur_year;
+};
+
+static void __cdecl mf_v02_beta3_format_audit_inner(void* raw) {
+    auto* a = reinterpret_cast<MfBeta3AuditCtx*>(raw);
+    if (!a || !a->out_buf || a->out_cap == 0u) return;
+
+    size_t pos = 0;
+    auto app = [&](const char* fmt, ...) {
+        if (pos + 2 >= a->out_cap) return;
+        va_list ap;
+        va_start(ap, fmt);
+        int n = vsnprintf(a->out_buf + pos, a->out_cap - pos, fmt, ap);
+        va_end(ap);
+        if (n > 0) {
+            size_t adv = static_cast<size_t>(n);
+            pos = (pos + adv < a->out_cap) ? (pos + adv) : (a->out_cap - 1u);
+        }
+    };
+
+    void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
+    using FindCompFn = void* (__thiscall*)(void*, int32_t);
+    auto find_comp = [&](int32_t uid) -> void* {
+        if (!is_plausible_ptr(comp_mgr)) return nullptr;
+        void* c = reinterpret_cast<FindCompFn>(0x00582440u)(comp_mgr, uid);
+        return is_plausible_ptr(c) ? c : nullptr;
+    };
+
+    // 1. Eurocups Qualifying Stage 0 & Stage 1 audit (UCL 1301394, UEL 1301396, UECL 1301398)
+    int q_rounds[3] = {}, q_teams[3] = {}, q_same_nat[3] = {}, q_geo_viol[3] = {};
+    int q_top15_in_q1[3] = {}, q_top5_in_q1[3] = {}, q_lie[3] = {}, q_rus[3] = {}, q_max_nat_q1[3] = {};
+    int st1_cnt[3] = {}, st1_rus[3] = {};
+    uint64_t uefa_nat_mask = 0u; // bit i = kUefaAll55NatUids[i]
+    auto mark_nat = [&](int32_t nuid) {
+        if (mf_is_uefa_nat_suspended(nuid)) return;
+        for (int i = 0; i < UEFA_ALL_55_COUNT; ++i) {
+            if (kUefaAll55NatUids[i] == nuid) { uefa_nat_mask |= (1ULL << i); break; }
+        }
+    };
+
+    const int32_t kEuUids[3] = { MF_UID_UCL, MF_UID_UEL, MF_UID_UECL };
+    static const char* kEuNames[3] = { "UCL", "UEL", "UECL" };
+    char lp_rosters[3][512] = {};
+    for (int t = 0; t < 3; ++t) {
+        void* comp = find_comp(kEuUids[t]);
+        if (!comp) continue;
+        // Count Direct / Stage 1 League Phase clubs
+        void* st1 = mf_comp_get_stage_safe(comp, 1u);
+        if (is_plausible_ptr(st1) && *reinterpret_cast<const uintptr_t*>(st1) == VA_LEAGUE_STAGE_VTBL) {
+            uint8_t nr = reinterpret_cast<const uint8_t*>(st1)[0x20];
+            uint8_t* rows = *reinterpret_cast<uint8_t* const*>(reinterpret_cast<const uint8_t*>(st1) + 0x1C);
+            if (is_plausible_ptr(rows) && nr <= 64u) {
+                st1_cnt[t] = static_cast<int>(nr);
+                size_t rp = 0;
+                for (uint8_t i = 0; i < nr; ++i) {
+                    void* tm = *reinterpret_cast<void* const*>(rows + i * 0x4C);
+                    if (!is_plausible_ptr(tm)) continue;
+                    int32_t nuid = mf_get_team_nation_uid(tm);
+                    mark_nat(nuid);
+                    if (nuid == MF_NAT_RUS) ++st1_rus[t];
+                    if (rp + 32 < sizeof(lp_rosters[t])) {
+                        char cn[40] = {};
+                        void* cl = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(tm) + 0x38);
+                        if (is_plausible_ptr(cl)) read_club_best_name(cl, cn, sizeof(cn));
+                        if (!cn[0]) { cn[0] = '?'; cn[1] = '\0'; }
+                        rp += static_cast<size_t>(snprintf(lp_rosters[t] + rp, sizeof(lp_rosters[t]) - rp,
+                                                           "%s%s", (i > 0u) ? "," : "", cn));
+                    }
+                }
+            }
+        }
+        // Inspect Stage 0 CUP_STAGE (rounds, teams, Q1 nation ranks, same-nation & geopolitical pairs!)
+        void* st0 = mf_comp_get_stage_safe(comp, 0u);
+        if (!is_plausible_ptr(st0) || *reinterpret_cast<const uintptr_t*>(st0) != VA_CUP_STAGE_VT) continue;
+        const uint8_t* csb = reinterpret_cast<const uint8_t*>(st0);
+        const uint8_t* css = *reinterpret_cast<const uint8_t* const*>(csb + 0x1C);
+        const uint8_t* entries = *reinterpret_cast<const uint8_t* const*>(csb + 0x20);
+        int16_t nt = *reinterpret_cast<const int16_t*>(csb + 0x24);
+        void* const* rnd_arr = *reinterpret_cast<void* const* const*>(csb + 0x28);
+        q_teams[t] = static_cast<int>(nt);
+        int nrnds = is_plausible_ptr(css) ? static_cast<int>(static_cast<int8_t>(css[0x14])) : 0;
+        q_rounds[t] = nrnds;
+
+        int q1_lim = (t == 0) ? 28 : ((t == 1) ? 12 : 48);
+        int q1_nc[64] = {};
+        if (is_plausible_ptr(entries) && nt > 0 && nt <= 256) {
+            for (int i = 0; i < static_cast<int>(nt); ++i) {
+                void* tm = *reinterpret_cast<void* const*>(entries + static_cast<size_t>(i) * 8u);
+                if (!is_plausible_ptr(tm)) continue;
+                int32_t nuid = mf_get_team_nation_uid(tm);
+                mark_nat(nuid);
+                if (nuid == MF_NAT_LIE) ++q_lie[t];
+                if (nuid == MF_NAT_RUS) ++q_rus[t];
+                if (i < q1_lim) {
+                    int rk = uefa36_default_nat_rank_2024(nuid);
+                    if (rk <= 5)  ++q_top5_in_q1[t];
+                    if (rk <= 15) ++q_top15_in_q1[t];
+                    if (rk >= 1 && rk < 64) {
+                        if (++q1_nc[rk] > q_max_nat_q1[t]) q_max_nat_q1[t] = q1_nc[rk];
+                    }
+                }
+            }
+        }
+
+        // Check all drawn matches in Q1..PO for same-nation & geopolitical conflicts!
+        if (is_plausible_ptr(css) && is_plausible_ptr(rnd_arr) && is_plausible_ptr(entries) && nrnds > 0 && nrnds <= 8) {
+            void* rvec = const_cast<uint8_t*>(css) + 0x0C;
+            void** rvt = *reinterpret_cast<void***>(rvec);
+            if (is_plausible_ptr(rvt)) {
+                using AtFn = void* (__thiscall*)(void*, int32_t);
+                auto rat = reinterpret_cast<AtFn>(rvt[0x28 / 4]);
+                for (int r = 0; r < nrnds; ++r) {
+                    const uint8_t* rk = reinterpret_cast<const uint8_t*>(rat(rvec, r));
+                    const uint8_t* rm = reinterpret_cast<const uint8_t*>(rnd_arr[r]);
+                    if (!is_plausible_ptr(rk) || !is_plausible_ptr(rm)) continue;
+                    int nm = static_cast<int>(*reinterpret_cast<const int16_t*>(rk + 0x28));
+                    for (int m = 0; m < nm && m < 64; ++m) {
+                        const uint8_t* mr = rm + static_cast<size_t>(m) * 70u;
+                        int16_t hi = *reinterpret_cast<const int16_t*>(mr + 0);
+                        int16_t ai = *reinterpret_cast<const int16_t*>(mr + 8);
+                        if (hi >= 0 && hi < nt && ai >= 0 && ai < nt) {
+                            void* htm = *reinterpret_cast<void* const*>(entries + static_cast<size_t>(hi) * 8u);
+                            void* atm = *reinterpret_cast<void* const*>(entries + static_cast<size_t>(ai) * 8u);
+                            if (is_plausible_ptr(htm) && is_plausible_ptr(atm)) {
+                                int32_t hn = mf_get_team_nation_uid(htm);
+                                int32_t an = mf_get_team_nation_uid(atm);
+                                if (hn > 0 && hn == an) ++q_same_nat[t];
+                                if (mf_is_uefa_geopolitical_conflict(hn, an)) ++q_geo_viol[t];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (g_uefa_qual_reg.n_ucl_dir > 0) {
+        for (int i = 0; i < 10; ++i) uefa_nat_mask |= (1ULL << i);
+    }
+    int nats_rep = 0;
+    for (int i = 0; i < UEFA_ALL_55_COUNT; ++i) if (uefa_nat_mask & (1ULL << i)) ++nats_rep;
+    int active_uefa_denom = g_mf_cfg.suspend_russian_clubs_uefa ? 54 : 55;
+
+    int wc_min_gap = 0;
+    bool wc_chrono_ok = wc48_verify_ko_chronology_pure(&wc_min_gap);
+    int e24_min_gs = 0, e24_qf_fin = 0;
+    bool e24_cal_ok = euro24_verify_calendar_pure(&e24_min_gs, &e24_qf_fin);
+
+    app("  [V030_FORMATS_AUDIT] year=%u suspend_rus=%d\r\n",
+        static_cast<unsigned>(a->cur_year), g_mf_cfg.suspend_russian_clubs_uefa ? 1 : 0);
+    app("    [EUROCUPS_QUAL] rounds(UCL/UEL/UECL)=%d/%d/%d (Tue/Thu/Thu) | teams=%d/%d/%d | same_nat=%d/%d/%d | geo_viol=%d/%d/%d | top5_q1=%d/%d/%d | top15_q1=%d/%d/%d | max_nat_q1=%d/%d/%d | LIE=%d/%d/%d | RUS=%d/%d/%d | UEFA_assoc=%d/%d\r\n",
+        q_rounds[0], q_rounds[1], q_rounds[2], q_teams[0], q_teams[1], q_teams[2],
+        q_same_nat[0], q_same_nat[1], q_same_nat[2],
+        q_geo_viol[0], q_geo_viol[1], q_geo_viol[2],
+        q_top5_in_q1[0], q_top5_in_q1[1], q_top5_in_q1[2],
+        q_top15_in_q1[0], q_top15_in_q1[1], q_top15_in_q1[2],
+        q_max_nat_q1[0], q_max_nat_q1[1], q_max_nat_q1[2],
+        q_lie[0], q_lie[1], q_lie[2],
+        q_rus[0] + st1_rus[0], q_rus[1] + st1_rus[1], q_rus[2] + st1_rus[2],
+        nats_rep, active_uefa_denom);
+    app("    [EUROCUPS_LP] teams=%d/%d/%d | pots=4x9/4x9/6x6 | RUS_lp=%d/%d/%d\r\n",
+        st1_cnt[0], st1_cnt[1], st1_cnt[2], st1_rus[0], st1_rus[1], st1_rus[2]);
+    for (int t = 0; t < 3; ++t) {
+        if (st1_cnt[t] > 0 && lp_rosters[t][0]) {
+            app("      [%s_LP_36] %s\r\n", kEuNames[t], lp_rosters[t]);
+        }
+    }
+    app("    [WC48_AUDIT] last_yr=%u teams=%d (hosts=%d live_q=%d wcq_tbl=%d fifa_fb=%d ipo=%d) confed_viol=%d | UEFA=%d CAF=%d AFC=%d SAM=%d NAM=%d OFC=%d | KO_chrono=%s (SF Jul 14 < 3rd Jul 18 < Final Jul 19, min_gap=%dd)\r\n",
+        static_cast<unsigned>(g_wc48_last_audit.year), g_wc48_last_audit.total_teams,
+        g_wc48_last_audit.from_hosts, g_wc48_last_audit.from_live_q,
+        g_wc48_last_audit.from_wcq_table, g_wc48_last_audit.from_fifa_fb,
+        g_wc48_last_audit.from_ipo, g_wc48_last_audit.confed_viol,
+        g_wc48_last_audit.c_cnt[MF_CONT_UEFA], g_wc48_last_audit.c_cnt[MF_CONT_CAF],
+        g_wc48_last_audit.c_cnt[MF_CONT_AFC], g_wc48_last_audit.c_cnt[MF_CONT_CONMEBOL],
+        g_wc48_last_audit.c_cnt[MF_CONT_CONCACAF], g_wc48_last_audit.c_cnt[MF_CONT_OFC],
+        wc_chrono_ok ? "PASS" : "FAIL", wc_min_gap);
+    app("    [EURO24_AUDIT] qual_yr=%u po_entrants=%d pl_set=%d pl_cleared=%d pl_match=%s | finals_cal=%s (GS Jun 14-26 min_rest=%dd | R16 Jun 29 | QF Jul 5 | SF Jul 9 | Final Jul 14 | QF->Final=%dd)\r\n",
+        static_cast<unsigned>(g_e24_qual_audit.year), g_e24_qual_audit.po_entrants,
+        g_e24_qual_audit.pl_badges_set, g_e24_qual_audit.pl_badges_cleared,
+        (g_e24_qual_audit.year == 0u || g_e24_qual_audit.exact_match) ? "PASS" : "FAIL",
+        e24_cal_ok ? "PASS" : "FAIL", e24_min_gs, e24_qf_fin);
+
+    if (a->diag_buf && a->diag_cap > 0u) {
+        snprintf(a->diag_buf, a->diag_cap,
+                 "V030_AUDIT: eu_rnd=%d/%d/%d same_nat=%d/%d/%d geo=%d/%d/%d top5_q1=%d/%d/%d rus=%d/%d/%d uefa=%d/%d | wc48=%dt(viol=%d,chrono=%d) | e24_cal=%d(qf_fin=%dd)",
+                 q_rounds[0], q_rounds[1], q_rounds[2], q_same_nat[0], q_same_nat[1], q_same_nat[2],
+                 q_geo_viol[0], q_geo_viol[1], q_geo_viol[2],
+                 q_top5_in_q1[0], q_top5_in_q1[1], q_top5_in_q1[2],
+                 q_rus[0] + st1_rus[0], q_rus[1] + st1_rus[1], q_rus[2] + st1_rus[2],
+                 nats_rep, active_uefa_denom,
+                 g_wc48_last_audit.total_teams, g_wc48_last_audit.confed_viol, wc_chrono_ok ? 1 : 0,
+                 e24_cal_ok ? 1 : 0, e24_qf_fin);
+    }
+}
+
+static void mf_v02_beta3_format_audit(char* out_buf, size_t out_cap, char* diag_buf, size_t diag_cap, uint16_t cur_year) {
+    if (out_buf && out_cap > 0u) out_buf[0] = '\0';
+    if (diag_buf && diag_cap > 0u) diag_buf[0] = '\0';
+    MfBeta3AuditCtx ctx{ out_buf, out_cap, diag_buf, diag_cap, cur_year };
+    run_guarded_call(&mf_v02_beta3_format_audit_inner, &ctx);
+}

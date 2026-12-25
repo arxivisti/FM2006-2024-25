@@ -1,0 +1,8 @@
+CC0 1.0 Universal (Public Domain Dedication)
+============================================
+All original C++/Python source files in src/speedup/ for the Football Manager 2006
+(2024/25 Modern Edition) engine extension (fm2006_speedup.dll) are dedicated to the
+public domain under CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/).
+
+Third-party vendored libraries (zlib-ng, mimalloc) retain their respective upstream
+permissive licenses (zlib / MIT).

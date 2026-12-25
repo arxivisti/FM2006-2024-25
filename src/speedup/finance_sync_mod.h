@@ -181,6 +181,7 @@ static inline int32_t finance_sync_adjust_wage_budget(int32_t base_wb, int32_t r
 }
 
 // Safe helper to read senior team's live division COMP* (rep 1..20 & uid) from CLUB*
+// Block 3 fix: TEAM.cur_div is binary-verified at [TEAM + 0x54] (fallback [TEAM + 0x58]), NOT [TEAM + 0x68]!
 static inline void finance_sync_read_club_div(const void* club, int32_t* out_div_rep, int32_t* out_div_uid) {
     *out_div_rep = 0;
     *out_div_uid = -1;
@@ -192,8 +193,10 @@ static inline void finance_sync_read_club_div(const void* club, int32_t* out_div
     if (!is_plausible_ptr(teams)) return;
     const uint8_t* t0 = reinterpret_cast<const uint8_t*>(teams[0]);
     if (!is_plausible_ptr(t0)) return;
-    const uint8_t* div = *reinterpret_cast<const uint8_t* const*>(t0 + 0x68);
+    const uint8_t* div = *reinterpret_cast<const uint8_t* const*>(t0 + 0x54);
+    if (!is_plausible_ptr(div)) div = *reinterpret_cast<const uint8_t* const*>(t0 + 0x58);
     if (!is_plausible_ptr(div)) return;
+    if (div[0x73] != 0u) return; // domestic league only
     int16_t drep = *reinterpret_cast<const int16_t*>(div + 0x70);
     if (drep >= 1 && drep <= 20) {
         *out_div_rep = static_cast<int32_t>(drep);
