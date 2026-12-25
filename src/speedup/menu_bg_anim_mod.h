@@ -168,6 +168,7 @@ static void menu_bg_sync_child_window(bool want_show) {
             ShowWindow(ch, SW_HIDE);
             InvalidateRect(parent, nullptr, FALSE);
         }
+        dof_poll_ui_from_wndproc(true);
         return;
     }
 
@@ -264,6 +265,7 @@ static void menu_bg_sync_child_window(bool want_show) {
         }
     }
     if (!IsWindowVisible(ch)) ShowWindow(ch, SW_SHOWNA);
+    dof_poll_ui_from_wndproc(true);
 }
 
 static DWORD WINAPI menu_bg_render_thread(LPVOID) {

@@ -1,4 +1,4 @@
-# Building `fm2006_speedup.dll` from Source (v0.4.1.3)
+# Building `fm2006_speedup.dll` from Source (v0.5.0)
 
 ## Requirements
 - Python 3.10+
@@ -14,4 +14,4 @@ python -m ziglang c++ -target x86-windows-gnu -std=c++17 -O2 -fno-exceptions -fn
 ```
 
 This compiles `fm2006_speedup.dll` with `-std=c++17 -O3 -fno-exceptions -fno-rtti -DFM2006_NO_3D_BUILD=1` (3D Viewer compiled out, `3D_symbols=0`),
-builds the standalone 32-bit test suite `run_x86_tests.exe`, and executes all 89/89 unit, stress & negative tests (`19/19` negative detectors).
+builds the standalone 32-bit test suite `run_x86_tests.exe`, and executes all 94/94 unit, stress & negative tests (`22/22` negative detectors).

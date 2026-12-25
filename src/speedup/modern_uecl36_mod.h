@@ -32,6 +32,7 @@
 
 // Verified EUR_INTERTOTO_CUP & EUR_SEEDING addresses (fm2006_2024.exe v6.0.2f72973)
 static constexpr uintptr_t VA_UECL_VTBL              = 0x01122D4Cu;
+static constexpr uintptr_t VA_UECL_VT_SLOT59         = VA_UECL_VTBL + 59u * 4u; // orig 0x0084E950 (false -> strips 'cshi' Past Winners!) -> 0x0074EBE0 (true!)
 static constexpr uintptr_t VA_UECL_VT_SLOT69         = VA_UECL_VTBL + 69u * 4u; // orig 0x00B66260 (setup_stages; 0 direct calls)
 static constexpr uintptr_t VA_UECL_VT_SLOT72         = VA_UECL_VTBL + 72u * 4u; // orig 0x007560A0 (stub)
 static constexpr uintptr_t VA_UECL_VT_SLOT85         = VA_UECL_VTBL + 85u * 4u; // orig 0x00ACE7E0
@@ -319,15 +320,17 @@ static inline UefaUeclAllocPlan uefa36_plan_uecl_alloc_pure(const UefaPoolClub* 
         add_po(pick_best_for_rank(r, false, 1));
     }
 
-    // 2. Q1 (48 clubs, global 0..47): #28..#55 x1 first, then #28..#55 x2 (STRICT max 2/nation in Q1 -> NO 4-Albania/3-Malta floods, 0 Top-15!)
+    // 2. Q1 (48 clubs, global 0..47): fill from #55 DOWN to #28 (Pass 0: 1/nat, Pass 1: 2/nat)
+    //    so bottom-tier associations #51..#55 (AND, WAL, MNE, GIB, SMR) ALWAYS get 2 UECL Q1 clubs
+    //    (+ 1 UCL Q1 = full 3 Euro clubs each; STRICT max 2/nat -> 0 floods, 0 Top-15)!
     for (int pass = 0; pass < 2 && plan.n_q1 < 48; ++pass) {
         int cap_q1 = pass + 1; // pass 0 => max 1/nat, pass 1 => max 2/nat!
-        for (int r = 28; r <= 55 && plan.n_q1 < 48; ++r) {
+        for (int r = 55; r >= 28 && plan.n_q1 < 48; --r) {
             if (q1_nat_cnt[r] >= cap_q1) continue;
             add_q1(pick_best_for_rank(r, false, 2));
         }
     }
-    for (int r = 20; r <= 27 && plan.n_q1 < 48; ++r) {
+    for (int r = 27; r >= 20 && plan.n_q1 < 48; --r) {
         if (q1_nat_cnt[r] >= 2) continue;
         add_q1(pick_best_for_rank(r, false, 2));
     }
@@ -1157,7 +1160,11 @@ static void install_modern_uecl36_hooks() {
         VirtualProtect(reinterpret_cast<void*>(slot_va), 4u, old_prot, &tmp);
         return 0;
     };
-    uintptr_t o69 = 0, o72 = 0, o85 = 0;
+    uintptr_t o59 = 0, o69 = 0, o72 = 0, o85 = 0;
+    // v0.4.1.4 Fix: Unlock 'cshi' (History -> Past Winners screen @ 0x008ADB71) for UECL (1301398)!
+    // Vanilla EUR_INTERTOTO_CUP slot[59] (+0xEC) = 0x0084E950 (return false) hid Past Winners;
+    // replacing with 0x0074EBE0 (return true, identical to UCL & UEL) shows 2022/2023/2024+ winners!
+    int vt59 = patch_vt(VA_UECL_VT_SLOT59, 0x0084E950u, reinterpret_cast<void*>(0x0074EBE0u), &o59);
     vt69 = patch_vt(VA_UECL_VT_SLOT69, VA_UECL_SETUP_STAGES, reinterpret_cast<void*>(&hook_uecl36_setup_stages), &o69);
     vt72 = patch_vt(VA_UECL_VT_SLOT72, 0x007560A0u, reinterpret_cast<void*>(&hook_uecl36_slot72), &o72);
     vt85 = patch_vt(VA_UECL_VT_SLOT85, 0x00ACE7E0u, reinterpret_cast<void*>(&hook_uecl36_slot85), &o85);
@@ -1178,8 +1185,8 @@ static void install_modern_uecl36_hooks() {
     // Enable stage-aware VAR sync on UECL (1301398): OFF in Stage 0 Qualifying, ON in League Phase & KO!
     g_var_uecl36_stage_filter.store(true, std::memory_order_release);
 
-    log_newgame_diag("ModernFormats Phase 4 (UECL-36 & 3-Tier UEFA): installed (setup_vt69=%d s71=%d s115=%d vt72=%d vt85=%d | slots=%d itc=%d mpts=%d uel_nowait=%d sn_lang=%d sn_load=%d var_sync=1)",
-                     vt69, g_orig_uecl_slot71 ? 1 : 0, g_orig_uecl_slot115 ? 1 : 0,
+    log_newgame_diag("ModernFormats Phase 4 (UECL-36 & 3-Tier UEFA): installed (hist_vt59=%d setup_vt69=%d s71=%d s115=%d vt72=%d vt85=%d | slots=%d itc=%d mpts=%d uel_nowait=%d sn_lang=%d sn_load=%d var_sync=1)",
+                     vt59, vt69, g_orig_uecl_slot71 ? 1 : 0, g_orig_uecl_slot115 ? 1 : 0,
                      vt72, vt85, g_orig_eur_set_slots ? 1 : 0, g_orig_eur_alloc_itc ? 1 : 0,
                      g_orig_eur_match_pts ? 1 : 0, uel_nowait, sn_lang_ok, sn_load_ok);
 }

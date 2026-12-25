@@ -1527,8 +1527,12 @@ static ImageDecodeFn     g_orig_jpeg_decode        = nullptr;
 
 static inline bool is_plausible_ptr(const void* p) {
     uintptr_t v = reinterpret_cast<uintptr_t>(p);
-    return v >= 0x00010000u && v < 0xFFFE0000u && (v & 3u) == 0u;
+    // Reject <64KB (null/small ints) AND >=0xF0000000 (rejects 0xFFxxxxxx ARGB colors like 0xFFF8F8F8
+    // and negative int32s while supporting full 3.75GB LAA user-space on WoW64!)
+    return v >= 0x00010000u && v < 0xF0000000u && (v & 3u) == 0u;
 }
+
+static volatile LONG g_total_veh_faults = 0;
 
 static LONG CALLBACK trophy_veh_handler(PEXCEPTION_POINTERS ep) {
     if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) {
@@ -1549,6 +1553,7 @@ static LONG CALLBACK trophy_veh_handler(PEXCEPTION_POINTERS ep) {
                 code == 0xC0000096u || code == 0xC000008Cu || code == 0x80000003u ||
                 (code & 0xF0000000u) == 0xC0000000u) {
                 dump_exception_context("VEH_FATAL", ep);
+                InterlockedIncrement(&g_total_veh_faults);
                 if (code != 0xE06D7363u && code != 0x80000003u) {
                     // FM 2006's WinMain SEH swallows hardware faults before SetUnhandledExceptionFilter runs,
                     // so capture crash_minidump.dmp right here on the first fatal hardware fault!
@@ -1570,6 +1575,7 @@ static LONG CALLBACK trophy_veh_handler(PEXCEPTION_POINTERS ep) {
     }
     // Restore outer guard (or nullptr if top-level) immediately to prevent any recursive fault loop
     TlsSetValue(g_veh_tls, ctx->prev);
+    InterlockedIncrement(&g_total_veh_faults);
 
     log_gfx_error("VEH caught exception=0x%08lX at EIP=0x%08lX info0=%lu info1=0x%08lX",
                   static_cast<unsigned long>(code),
@@ -4916,6 +4922,8 @@ static inline void shutdown_match3d_telemetry() {}
 #include "match_header_contrast_mod.h"
 #include "skin_theme_mod.h"
 #include "instant_result_mod.h"
+#include "dof_mode_mod.h"
+#include "dof_autoverify_mod.h"
 #include "si_legacy_fixes_mod.h"
 #include "ui_multipos_mod.h"
 #include "exe_integrity_mod.h"
@@ -5548,6 +5556,8 @@ static void install_all_hooks() {
     install_match_engine_dev_hooks();
     install_match_header_contrast_hook();
     init_instant_result_mod();
+    init_dof_mode_mod();
+    init_dof_autoverify_mod();
     install_si_legacy_fixes_hooks();
     install_ui_multipos_hooks();
     install_menu_bg_anim_hooks();
@@ -6343,9 +6353,9 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v30_modules(void) {
     if (vec->data[0]->team != reinterpret_cast<void*>(0x1001) ||
         vec->data[1]->team != reinterpret_cast<void*>(0x1002)) return 7;
 
-    // 3. Verify Russia Autumn-Spring patch table sanity (v30: 13 -> v60: 18 -> v61: 21 entries, non-empty, orig != patched)
+    // 3. Verify Russia Autumn-Spring patch table sanity (v30: 13 -> v60: 18 -> v61: 21 -> v0.4.1.4: 23 entries, non-empty, orig != patched)
     const size_t n_rus = sizeof(kRusCodePatches) / sizeof(kRusCodePatches[0]);
-    if (n_rus != 21) return 8;
+    if (n_rus != 23) return 8;
     for (size_t i = 0; i < n_rus; ++i) {
         if (kRusCodePatches[i].len == 0 || kRusCodePatches[i].len > 24) return 9;
         if (memcmp(kRusCodePatches[i].orig, kRusCodePatches[i].patched, kRusCodePatches[i].len) == 0) return 10;
@@ -15169,7 +15179,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v60_rus_and_50_stadiums
 extern "C" __declspec(dllexport) int __cdecl fm2006_test_v61_rusfeb_uefa_fin(double* out_metrics) {
     // --- PART A: Block 1 (Russia Transfer Rules & Start Date / Eurocup Alignment) ---
     constexpr size_t kRusCnt = sizeof(kRusCodePatches) / sizeof(kRusCodePatches[0]);
-    if (kRusCnt != 21u) return 1;
+    if (kRusCnt != 23u) return 1;
 
     bool has_cs_jun = false, has_win_winter = false, has_win_summer = false;
     for (size_t i = 0; i < kRusCnt; ++i) {
@@ -21599,6 +21609,1639 @@ extern "C" __declspec(dllexport) int fm2006_test_v0412_instant_result_autosubs(d
     return 0;
 }
 
+// =============================================================================
+// v0.5.0 Director of Football (DoF) Career Mode Tests (90..94, L1-L3 + Neg)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v050_dof_manager_isolation(double* out_m) {
+    // 1. Default Mode=manager MUST install 0 DoF hooks & be 100% inert!
+    DofConfig saved_cfg = g_dof_cfg;
+    uint32_t saved_hooks = g_dof_rt.hooks_installed;
+    g_dof_cfg.active = false;
+    snprintf(g_dof_cfg.mode_str, sizeof(g_dof_cfg.mode_str), "manager");
+    g_dof_rt.hooks_installed = 0u;
+    g_dof_rt.tactics_locked.store(false, std::memory_order_release);
+
+    bool act = dof_is_active();
+    bool lk  = dof_is_tactics_locked();
+    bool k9  = dof_handle_keydown(VK_F9);
+    int  pb  = dof_get_project_player_boost_live(12345, 95u, false, false);
+    uint32_t hk = g_dof_rt.hooks_installed;
+
+    g_dof_cfg = saved_cfg;
+    g_dof_rt.hooks_installed = saved_hooks;
+    if (out_m) {
+        out_m[0] = static_cast<double>(hk);
+        out_m[1] = act ? 1.0 : 0.0;
+        out_m[2] = lk  ? 1.0 : 0.0;
+        out_m[3] = k9  ? 1.0 : 0.0;
+        out_m[4] = static_cast<double>(pb);
+    }
+    if (hk != 0u || act || lk || k9 || pb != 0) return 1;
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v050_dof_match_modes_rollback(double* out_m) {
+    DofConfig    saved_cfg = g_dof_cfg;
+    DofSaveState saved_st  = g_dof_state;
+    g_dof_cfg.active = true;
+    g_dof_cfg.club_profile = DOF_PROFILE_STANDARD;
+    g_dof_cfg.log_events = false;
+    dof_init_default_state(g_dof_state, "test91_dof");
+    g_dof_state.coach.present = true;
+    g_dof_state.coach.attacking = 15; g_dof_state.coach.pressing = 14;
+    g_dof_state.coach.warn_matches_left = 2;
+    snprintf(g_dof_state.coach.name, sizeof(g_dof_state.coach.name), "Test Head Coach");
+
+    // 1. Watch from Director's Box: locks tactics, never sets holiday, updates form/xG, 100% rollback on FT!
+    dof_begin_match_mode(DOF_MATCH_WATCH_BOX);
+    if (!dof_is_watch_box_active() || !dof_is_tactics_locked() || g_dof_rt.holiday_guard_flag.load()) {
+        g_dof_cfg = saved_cfg; g_dof_state = saved_st; return 1;
+    }
+    dof_end_match_rollback("full_time", 2, 1, 2.35f);
+    if (dof_is_watch_box_active() || dof_is_tactics_locked() || g_dof_rt.holiday_guard_flag.load()) {
+        g_dof_cfg = saved_cfg; g_dof_state = saved_st; return 2;
+    }
+    if (g_dof_state.matches_played != 1 || g_dof_state.points_earned != 3 || g_dof_state.form_last10[0] != 'W') {
+        g_dof_cfg = saved_cfg; g_dof_state = saved_st; return 3;
+    }
+
+    // 2. Instant Result (Head Coach) + simulated VEH fault rollback!
+    InstantResultPlan hc_plan = dof_choose_plan_from_coach(g_dof_state.coach, g_dof_cfg.club_profile);
+    if (hc_plan != IR_PLAN_WIN) { g_dof_cfg = saved_cfg; g_dof_state = saved_st; return 4; }
+    dof_begin_match_mode(DOF_MATCH_INSTANT_HC);
+    if (g_dof_rt.match_mode.load() != DOF_MATCH_INSTANT_HC || g_dof_rt.holiday_guard_flag.load()) {
+        g_dof_cfg = saved_cfg; g_dof_state = saved_st; return 5;
+    }
+    // Simulate VEH fault abort (-1 goals -> clean rollback without corrupting stats!)
+    dof_end_match_rollback("veh_fault_sim", -1, -1, 0.0f);
+    if (g_dof_rt.match_mode.load() != DOF_MATCH_NONE || g_dof_state.matches_played != 1 || g_dof_rt.holiday_guard_flag.load()) {
+        g_dof_cfg = saved_cfg; g_dof_state = saved_st; return 6;
+    }
+
+    // 3. L3 Negative Detector #1: stuck holiday flag -> CAUGHT!
+    bool neg_holiday_caught = dof_detect_stuck_holiday_flag(true) && !dof_detect_stuck_holiday_flag(g_dof_rt.holiday_guard_flag.load());
+
+    if (out_m) {
+        out_m[0] = 1.0; // watch_box_ok
+        out_m[1] = 1.0; // instant_hc_ok
+        out_m[2] = static_cast<double>(g_dof_state.points_earned);
+        out_m[3] = neg_holiday_caught ? 1.0 : 0.0;
+        out_m[4] = static_cast<double>(g_dof_rt.rollbacks_count);
+    }
+    g_dof_cfg = saved_cfg;
+    g_dof_state = saved_st;
+    return neg_holiday_caught ? 0 : 7;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v050_dof_subsystems(double* out_m) {
+    // 1. Deal Grader (S / A / B / C / Flop across buys & sales)
+    uint8_t g_s    = dof_grade_transfer_pure(0,        2400, 7.65f, 3000000, 12000000, false); // Bosman star -> S
+    uint8_t g_a    = dof_grade_transfer_pure(8000000,  2100, 7.15f, 8000000, 11000000, false); // Solid starter -> A
+    uint8_t g_b    = dof_grade_transfer_pure(10000000, 1100, 6.80f, 10000000, 9500000, false); // Rotation -> B
+    uint8_t g_c    = dof_grade_transfer_pure(12000000, 450,  6.55f, 12000000, 8000000, false); // Underwhelming -> C
+    uint8_t g_flop = dof_grade_transfer_pure(35000000, 180,  6.15f, 35000000,14000000, false); // Expensive flop -> Flop
+    uint8_t g_sale = dof_grade_transfer_pure(30000000, 0,    0.0f,  16000000,16000000, true);  // 1.87x sale -> S
+    if (g_s != DOF_GRADE_S || g_a != DOF_GRADE_A || g_b != DOF_GRADE_B ||
+        g_c != DOF_GRADE_C || g_flop != DOF_GRADE_FLOP || g_sale != DOF_GRADE_S) return 1;
+
+    // 2. Coach Wishlist (2-3 concrete requests driven by formation, depth & avg rating)
+    DofHeadCoachInfo hc{};
+    hc.present = true; hc.preferred_formation = 4; // 4-2-3-1
+    hc.attacking = 16; hc.pressing = 15; hc.directness = 11;
+    DofSquadRoleMetrics sm{};
+    sm.fit_count[1] = 5; sm.injured_count[1] = 1; sm.avg_rating[1] = 6.50f; // Weak DEF
+    sm.fit_count[2] = 1; sm.injured_count[2] = 0; sm.avg_rating[2] = 6.60f; // Thin DM
+    sm.fit_count[3] = 5; sm.avg_rating[3] = 7.20f;
+    sm.fit_count[4] = 4; sm.avg_rating[4] = 7.10f;
+    sm.fit_count[5] = 2; sm.avg_rating[5] = 7.05f;
+    DofWishlistItem wl[DOF_MAX_WISHLIST] = {};
+    int wl_n = dof_generate_coach_wishlist_pure(hc, sm, wl);
+    if (wl_n < 2 || wl_n > 3) return 2;
+    bool has_def_or_dm = (wl[0].role_group == 1 || wl[0].role_group == 2);
+    if (!has_def_or_dm) return 3;
+
+    // 3. Bosman Radar (expiring <= 185 days, wage filter, wishlist priority!)
+    int32_t cur_day = 2025 * 365 + 15; // Jan 15, 2025
+    DofBosmanInput pool[4] = {};
+    pool[0] = { 101, "Bosman_DM",  24, 2, "DM", 25000, 2025, 180, 148, 6200 }; // Expires Jun 30 2025 -> MATCH + WISHLIST!
+    pool[1] = { 102, "Too_Pricey", 26, 2, "DM", 95000, 2025, 180, 160, 7500 }; // Over wage cap -> REJECT!
+    pool[2] = { 103, "Long_Deal",  22, 1, "D",  18000, 2027, 180, 150, 6000 }; // >6 months -> REJECT!
+    pool[3] = { 104, "Bosman_MC",  27, 3, "MC", 22000, 2025, 175, 145, 5800 }; // Valid backup
+    DofBosmanTarget b_out[DOF_MAX_BOSMAN] = {};
+    int bn = dof_filter_bosman_radar_pure(pool, 4, cur_day, 40000, 6500, wl, wl_n, b_out, DOF_MAX_BOSMAN);
+    if (bn != 2 || b_out[0].person_uid != 101 || !b_out[0].matches_wishlist) return 4;
+
+    // 4. Project Player soft priority (>=80% fit U23) + 5-match ignored streak conflict trigger
+    DofProjectPlayer projs[DOF_MAX_PROJECTS] = {};
+    projs[0] = { true, 9001, "Wonderkid_U19", 19, 0, 0, 0 };
+    int b_fit  = dof_project_player_priority_boost_pure(9001, 88u, false, false, projs);
+    int b_tir  = dof_project_player_priority_boost_pure(9001, 72u, false, false, projs);
+    int b_inj  = dof_project_player_priority_boost_pure(9001, 95u, true,  false, projs);
+    if (b_fit <= 0 || b_tir != 0 || b_inj != 0) return 5;
+
+    int32_t fit_ids[1] = { 9001 };
+    int32_t none_played[1] = { 7777 };
+    int     none_mins[1]   = { 90 };
+    bool conflict = false;
+    for (int m = 0; m < 5; ++m) {
+        conflict = dof_record_project_player_match_pure(projs, none_played, none_mins, 1, fit_ids, 1);
+    }
+    if (!conflict || projs[0].ignored_streak != 5) return 6;
+
+    // 5. Seasonal Focus Calendar check across key months
+    if (strstr(dof_seasonal_focus_for_month(11).badge, "BOSMAN") == nullptr) return 7;
+    if (strstr(dof_seasonal_focus_for_month(5).badge,  "DEAL GRADER") == nullptr) return 8;
+
+    if (out_m) {
+        out_m[0] = 6.0; // all 6 grade cases
+        out_m[1] = static_cast<double>(wl_n);
+        out_m[2] = static_cast<double>(bn);
+        out_m[3] = static_cast<double>(b_fit);
+        out_m[4] = static_cast<double>(projs[0].ignored_streak);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v050_dof_events_30_and_neg(const wchar_t* json_path, double* out_m) {
+    DofEventDb db{};
+    if (!dof_load_events_json_file(json_path, db)) return 1;
+    if (!db.loaded || db.count < 30) return 2;
+
+    int cat_cnt[DOF_CAT_COUNT] = {};
+    int total_opts = 0;
+    int clamp_violations = 0;
+    for (int i = 0; i < db.count; ++i) {
+        const auto& ev = db.events[i];
+        if (ev.category >= DOF_CAT_COUNT) return 3;
+        cat_cnt[ev.category]++;
+        if (ev.option_count < 2 || ev.option_count > 3) return 4;
+        if (ev.cooldown_days < 365 || ev.cooldown_days > 730) return 5;
+        if (!ev.trigger[0]) return 6;
+
+        // Apply EVERY option at BOTH floor (1 / 0) and ceiling (20 / 100) boundaries -> MUST have 0 out-of-range writes!
+        for (int o = 0; o < ev.option_count; ++o) {
+            ++total_opts;
+            for (int bound = 0; bound < 2; ++bound) {
+                int bp = bound ? 100 : 0, ct = bound ? 100 : 0, dr = bound ? 100 : 0;
+                int bc = bound ? 100 : 0, fc = bound ? 100 : 0;
+                uint8_t mor = bound ? 20u : 0u;
+                uint8_t loy = bound ? 20u : 1u, prf = bound ? 20u : 1u, prs = bound ? 20u : 1u, tmp = bound ? 20u : 1u;
+                uint8_t att = bound ? 20u : 1u, dir = bound ? 20u : 1u, prg = bound ? 20u : 1u, sub = bound ? 20u : 1u;
+                int32_t rtb = bound ? 1900000000 : 0, stb = bound ? 1900000000 : 0, wb = bound ? 1900000000 : 0;
+                DofMutableTargets mt{ &bp, &ct, &dr, &bc, &fc, &mor, &loy, &prs, &prf, &tmp, &att, &dir, &prg, &sub, &rtb, &stb, &wb };
+                char ol[160] = {};
+                dof_apply_event_effects_clamped(ev.options[o], mt, ol, sizeof(ol));
+                if (bp < 0 || bp > 100 || ct < 0 || ct > 100 || dr < 0 || dr > 100 || bc < 0 || bc > 100 || fc < 0 || fc > 100 ||
+                    mor > 20u || loy < 1u || loy > 20u || prf < 1u || prf > 20u || prs < 1u || prs > 20u || tmp < 1u || tmp > 20u ||
+                    att < 1u || att > 20u || dir < 1u || dir > 20u || prg < 1u || prg > 20u || sub < 1u || sub > 20u ||
+                    rtb < 0 || stb < 0 || wb < 0) {
+                    ++clamp_violations;
+                }
+            }
+        }
+    }
+    if (cat_cnt[0] < 7 || cat_cnt[1] < 7 || cat_cnt[2] < 6 || cat_cnt[3] < 5 || cat_cnt[4] < 5) return 7;
+    if (clamp_violations != 0) return 8;
+
+    // Verify real trigger fires ONLY when condition holds + strict global & per-event cooldown enforcement!
+    DofTriggerSnapshot snap{};
+    snap.abs_game_day = 2024 * 365 + 290; snap.month = 10; snap.day_of_month = 17;
+    snap.has_head_coach = true; snap.matches_played = 6; snap.winless_streak = 4; snap.xg_minus_goals_10 = 3.8f;
+    int32_t ev_days[DOF_MAX_EVENTS] = {};
+    int idx1 = dof_pick_eligible_event_pure(db, snap, 0, ev_days, DOF_MAX_EVENTS, 24);
+    if (idx1 < 0) return 9;
+    // Within 24-day global cooldown -> MUST return -1!
+    snap.abs_game_day += 10;
+    int idx_gcd = dof_pick_eligible_event_pure(db, snap, snap.abs_game_day - 10, ev_days, DOF_MAX_EVENTS, 24);
+    if (idx_gcd != -1) return 10;
+    // Past global cooldown (30d) but same event within 365-day per-event cooldown -> MUST NOT repeat idx1!
+    ev_days[idx1] = snap.abs_game_day - 10;
+    snap.abs_game_day += 30;
+    int idx_ecd = dof_pick_eligible_event_pure(db, snap, snap.abs_game_day - 40, ev_days, DOF_MAX_EVENTS, 24);
+    if (idx_ecd == idx1) return 11;
+
+    // L3 Negative Detectors #2 & #3:
+    bool neg_attr_oob = dof_detect_attr_bounds_violation(20, +2) && dof_detect_attr_bounds_violation(1, -1) &&
+                        !dof_detect_attr_bounds_violation(10, +2);
+    bool neg_cd_viol  = dof_detect_cooldown_violation(1000, 990, 24, 0, 365) &&
+                        dof_detect_cooldown_violation(1200, 1000, 24, 1000, 365) &&
+                        !dof_detect_cooldown_violation(1500, 1000, 24, 1000, 365);
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(db.count);
+        out_m[1] = static_cast<double>(total_opts);
+        out_m[2] = static_cast<double>(clamp_violations);
+        out_m[3] = neg_attr_oob ? 1.0 : 0.0;
+        out_m[4] = neg_cd_viol  ? 1.0 : 0.0;
+    }
+    return (neg_attr_oob && neg_cd_viol) ? 0 : 12;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v050_dof_atomic_sidecar_json(double* out_m) {
+    DWORD gdi0 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD usr0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    DWORD hnd0 = 0, hnd1 = 0;
+    GetProcessHandleCount(GetCurrentProcess(), &hnd0);
+
+    wchar_t tmp_dir[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH - 40, tmp_dir);
+    wchar_t test_dir[MAX_PATH] = {}, save_p[MAX_PATH] = {}, bak_p[MAX_PATH] = {}, hof_p[MAX_PATH] = {};
+    _snwprintf(test_dir, MAX_PATH - 1, L"%lsfm06_dof_test94", tmp_dir);
+    CreateDirectoryW(test_dir, nullptr);
+    _snwprintf(save_p, MAX_PATH - 1, L"%ls\\test_save.json", test_dir);
+    _snwprintf(bak_p,  MAX_PATH - 1, L"%ls\\test_save.json.bak", test_dir);
+    _snwprintf(hof_p,  MAX_PATH - 1, L"%ls\\dof_career.json", test_dir);
+    DeleteFileW(save_p); DeleteFileW(bak_p); DeleteFileW(hof_p);
+
+    // 1. Atomic write #1 & #2 (creates .bak) + clean round-trip load
+    DofSaveState s_in{};
+    dof_init_default_state(s_in, "save_v050_test");
+    snprintf(s_in.club_name, sizeof(s_in.club_name), "Real Madrid");
+    s_in.club_uid = 1736; s_in.board_pressure = 84; s_in.coach_trust = 79; s_in.dressing_room = 88;
+    s_in.matches_played = 12; s_in.points_earned = 31; s_in.season_buys_gbp = 15000000; s_in.season_sales_gbp = 28000000;
+    s_in.projects[0] = { true, 42001, "Arda Guler", 19, 640, 8, 0 };
+    s_in.journal_count = 1;
+    snprintf(s_in.journal[0].event_id, sizeof(s_in.journal[0].event_id), "coach_xg_crisis");
+    snprintf(s_in.journal[0].choice_label, sizeof(s_in.journal[0].choice_label), "Publicly back Head Coach");
+    snprintf(s_in.journal[0].outcome_line, sizeof(s_in.journal[0].outcome_line), "Coach +14, Board -8");
+
+    if (!dof_save_state_file_atomic(save_p, s_in)) return 1;
+    s_in.board_pressure = 86;
+    if (!dof_save_state_file_atomic(save_p, s_in)) return 2; // Also creates .bak!
+
+    DofSaveState s_out{};
+    if (!dof_load_state_file_safe(save_p, s_out)) return 3;
+    if (s_out.club_uid != 1736 || s_out.board_pressure != 86 || s_out.points_earned != 31 ||
+        !s_out.projects[0].active || s_out.projects[0].person_uid != 42001 || s_out.journal_count != 1) return 4;
+
+    // 2. Corrupt primary JSON -> verify automatic .bak recovery!
+    const char* bad_json = "{ \"schema\": 1, \"club_name\": \"CORRUPT_TRUNC";
+    HANDLE hc = CreateFileW(save_p, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hc != INVALID_HANDLE_VALUE) { DWORD wr = 0; WriteFile(hc, bad_json, static_cast<DWORD>(strlen(bad_json)), &wr, nullptr); CloseHandle(hc); }
+    DofSaveState s_rec{};
+    bool recovered = false;
+    bool ok_rec = dof_load_state_file_safe(save_p, s_rec, &recovered);
+    if (!ok_rec || !recovered || s_rec.club_uid != 1736 || s_rec.board_pressure != 84) return 5;
+
+    // 3. Atomic Hall of Fame (dof_career.json) round-trip
+    DofCareerHallOfFame hof_in{ 3, 2, 42500000LL, 5, 4, 29, 3.4f, "Real Madrid" };
+    if (!dof_save_career_hof_file_atomic(hof_p, hof_in)) return 6;
+    DofCareerHallOfFame hof_out{};
+    if (!dof_load_career_hof_file_safe(hof_p, hof_out)) return 7;
+    if (hof_out.seasons_completed != 3 || hof_out.total_net_profit_gbp != 42500000LL ||
+        hof_out.s_grade_signings != 5 || hof_out.decisions_logged != 29) return 8;
+
+    DeleteFileW(save_p); DeleteFileW(bak_p); DeleteFileW(hof_p); RemoveDirectoryW(test_dir);
+
+    DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD usr1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    GetProcessHandleCount(GetCurrentProcess(), &hnd1);
+    int d_gdi = static_cast<int>(gdi1) - static_cast<int>(gdi0);
+    int d_usr = static_cast<int>(usr1) - static_cast<int>(usr0);
+    int d_hnd = static_cast<int>(hnd1) - static_cast<int>(hnd0);
+
+    if (out_m) {
+        out_m[0] = 1.0; // atomic roundtrip
+        out_m[1] = recovered ? 1.0 : 0.0;
+        out_m[2] = 1.0; // hof roundtrip
+        out_m[3] = static_cast<double>(d_gdi);
+        out_m[4] = static_cast<double>(d_usr);
+        out_m[5] = static_cast<double>(d_hnd);
+    }
+    if (d_gdi > 0 || d_usr > 0 || d_hnd > 0) return 9;
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v050_dof_live_memory_resolver(double* out_m) {
+    // Realistic binary-layout FM 2006 memory graph mirroring live Larne FC save (27 June 2024):
+    //   HUMAN_NON_PLAYER ("Tom Jerry") -> TEAM (+0x38 CLUB "Larne FC", +0x80 StepArray squad)
+    //   ACTUAL_NON_PLAYER ("Seamus Lynch", FULL_CONTRACT+0x45 == 0x14 Assistant Manager)
+    //   ACTUAL_CLUB_FINANCE (CLUB+0x118, rem_tb=350k GBP -> 980k display @ 2.80x)
+    //   3 First-Team players (2 U23), 1 Loaned-out player, 2 External Bosman targets (<= 185d)
+    struct MockSiData { uint32_t refcnt; uint16_t len; uint16_t cap; const wchar_t* ptr; };
+    struct MockSiStr  { uintptr_t vt0; uintptr_t vt4; MockSiData* sd; uint32_t pad; };
+    struct MockNameObj { uint8_t pad[0x20]; MockSiStr str; };
+
+    auto init_si = [](MockSiData& d, MockSiStr& s, const wchar_t* ws) {
+        uint16_t l = static_cast<uint16_t>(wcslen(ws));
+        d = { 0xFFFFu, l, static_cast<uint16_t>(l + 1u), ws };
+        s = { 0u, 0u, &d, 0u };
+    };
+    auto init_nobj = [&](MockSiData& d, MockNameObj& n, const wchar_t* ws) {
+        memset(&n, 0, sizeof(n));
+        init_si(d, n.str, ws);
+    };
+
+    // Static vtable with VA_STEP_ARR_AT_FAST at slot [10] so get_array_elem uses direct data[] safely!
+    static void* s_fast_arr_vt[12] = {};
+    s_fast_arr_vt[10] = reinterpret_cast<void*>(VA_STEP_ARR_AT_FAST);
+
+    // 1. Club "Larne FC" (uid=5001) + Loan Club "Glentoran" (uid=5002) + Rival Club (uid=5003) + Finance
+    alignas(16) uint8_t club_larne[0x140] = {};
+    alignas(16) uint8_t club_loan[0x140]  = {};
+    alignas(16) uint8_t club_other[0x140] = {};
+    alignas(16) uint8_t cf_larne[0xA0]    = {};
+    MockSiData sd_larne{}, sd_glent{};
+    *reinterpret_cast<int32_t*>(club_larne + 0x14) = 5001;
+    init_si(sd_larne, *reinterpret_cast<MockSiStr*>(club_larne + 0x20), L"Larne FC");
+    init_si(sd_larne, *reinterpret_cast<MockSiStr*>(club_larne + 0x30), L"Larne FC");
+    *reinterpret_cast<int32_t*>(club_loan + 0x14)  = 5002;
+    init_si(sd_glent, *reinterpret_cast<MockSiStr*>(club_loan + 0x20), L"Glentoran");
+    init_si(sd_glent, *reinterpret_cast<MockSiStr*>(club_loan + 0x30), L"Glentoran");
+    *reinterpret_cast<int32_t*>(club_other + 0x14) = 5003;
+
+    *reinterpret_cast<uintptr_t*>(cf_larne + 0x00) = VA_DOF_VT_ACTUAL_CF;
+    *reinterpret_cast<int32_t*>(cf_larne + 0x04)   = 1200000;
+    *reinterpret_cast<int32_t*>(cf_larne + 0x1C)   = 350000;  // rem_tb internal GBP
+    *reinterpret_cast<int32_t*>(cf_larne + 0x20)   = 500000;  // season_tb
+    *reinterpret_cast<int32_t*>(cf_larne + 0x8C)   = 35000;   // wage budget
+    *reinterpret_cast<void**>(club_larne + 0x118)  = cf_larne;
+
+    // 2. Human Manager ("Tom Jerry", vt=VA_DOF_VT_HUMAN_NP_PERSON) + Club Contract (+0x45 = 0x10 Manager)
+    alignas(16) uint8_t human_buf[0x340] = {};
+    uint8_t* human_p     = human_buf + 0x200;
+    uint8_t* human_iface = human_buf + 0x100; // vd = 0 -> p = iface - 0 + 0x100 = buf + 0x200!
+    *reinterpret_cast<int32_t*>(human_iface - 4)   = 0;
+    *reinterpret_cast<uintptr_t*>(human_iface)     = VA_DOF_VT_HUMAN_NP_PERSON;
+    *reinterpret_cast<int32_t*>(human_iface + 0x14)= 900001;
+    alignas(16) uint8_t ct_human[0x60] = {};
+    *reinterpret_cast<uintptr_t*>(ct_human)        = VA_DOF_VT_FULL_CONTRACT;
+    *reinterpret_cast<void**>(ct_human + 0x08)     = club_larne;
+    ct_human[0x45] = DOF_FM06_JOB_MANAGER;
+    void* human_cts[1] = { ct_human };
+    *reinterpret_cast<void***>(human_p - 0x68)     = human_cts;
+    *reinterpret_cast<int8_t*>(human_p - 0x64)     = 1;
+
+    // 3. Assistant Manager ("Seamus Lynch", vt=VA_DOF_VT_ACTUAL_NP_PERSON, FULL_CONTRACT+0x45 == 0x14!)
+    alignas(16) uint8_t hc_buf[0x360] = {};
+    uint8_t* hc_p     = hc_buf + 0x220;
+    uint8_t* hc_iface = hc_buf + 0x120; // vd = 0 -> p = iface + 0x100 = buf + 0x220; np = p - 0x144 = buf + 0xDC!
+    uint8_t* hc_np    = hc_p - 0x144;
+    alignas(16) uint8_t hc_npd[0x60] = {};
+    hc_npd[0x1C] = 14; hc_npd[0x1E] = 11; hc_npd[0x24] = 15; hc_npd[0x27] = 13;
+    hc_npd[0x28] = 15; hc_npd[0x3A] = 13; hc_npd[0x3B] = 14; hc_npd[0x3D] = 14;
+    *reinterpret_cast<int32_t*>(hc_iface - 4)   = 0;
+    *reinterpret_cast<uintptr_t*>(hc_iface)     = VA_DOF_VT_ACTUAL_NP_PERSON;
+    *reinterpret_cast<int32_t*>(hc_iface + 0x14)= 900002;
+    hc_np[0x12] = 4u; // 4-2-3-1
+    *reinterpret_cast<void**>(hc_np + 0x3C) = hc_npd;
+    MockSiData sd_hc_f{}, sd_hc_s{}; MockNameObj no_hc_f{}, no_hc_s{};
+    init_nobj(sd_hc_f, no_hc_f, L"Seamus");
+    init_nobj(sd_hc_s, no_hc_s, L"Lynch");
+    *reinterpret_cast<void**>(hc_p - 0xD4) = &no_hc_f;
+    *reinterpret_cast<void**>(hc_p - 0xD0) = &no_hc_s;
+    *reinterpret_cast<uint8_t*>(hc_p - 0x88) = DOF_FM06_JOB_ASST_MGR;
+    alignas(16) uint8_t ct_hc[0x60] = {};
+    *reinterpret_cast<uintptr_t*>(ct_hc)       = VA_DOF_VT_FULL_CONTRACT;
+    *reinterpret_cast<void**>(ct_hc + 0x08)    = club_larne;
+    ct_hc[0x45] = DOF_FM06_JOB_ASST_MGR;
+    void* hc_cts[1] = { ct_hc };
+    *reinterpret_cast<void***>(hc_p - 0x68)    = hc_cts;
+    *reinterpret_cast<int8_t*>(hc_p - 0x64)    = 1;
+
+    // 4. Helper to synthesize realistic ACTUAL_PLAYER (p - 0x1CC = pl!)
+    struct MockPlayer {
+        alignas(16) uint8_t buf[0x3C0];
+        alignas(16) uint8_t pdata[0x40];
+        alignas(16) uint8_t ct_full[0x60];
+        alignas(16) uint8_t ct_loan[0x60];
+        void* cts[2];
+        MockSiData sd_f, sd_s;
+        MockNameObj no_f, no_s;
+        uint8_t* iface() { return buf + 0x140; } // vd=0 -> p=buf+0x240, pl=p-0x1CC=buf+0x74!
+        uint8_t* p()     { return buf + 0x240; }
+        uint8_t* pl()    { return buf + 0x74;  }
+    };
+    auto setup_pl = [&](MockPlayer& mp, int32_t uid, const wchar_t* fn, const wchar_t* sn,
+                        int16_t dob_yr, int16_t ca, uint8_t pos_idx, void* org, int32_t wage,
+                        int16_t exp_d, int16_t exp_yr, void* loan_org) {
+        memset(&mp, 0, sizeof(mp));
+        uint8_t* iface = mp.iface(); uint8_t* p = mp.p(); uint8_t* pl = mp.pl();
+        *reinterpret_cast<int32_t*>(iface - 4)    = 0;
+        *reinterpret_cast<uintptr_t*>(iface)      = VA_DOF_VT_ACTUAL_PL_PERSON;
+        *reinterpret_cast<int32_t*>(iface + 0x14) = uid;
+        *reinterpret_cast<uintptr_t*>(pl)         = VA_DOF_VT_ACTUAL_PL;
+        *reinterpret_cast<int16_t*>(pl + 0x14)    = ca;
+        *reinterpret_cast<int16_t*>(pl + 0x16)    = static_cast<int16_t>(ca + 25);
+        *reinterpret_cast<int16_t*>(pl + 0x18)    = 2200;
+        *reinterpret_cast<int32_t*>(pl + 0x1C)    = 180000;
+        pl[0x29] = 15u;
+        mp.pdata[0x1C + pos_idx] = 20u;
+        *reinterpret_cast<void**>(pl + 0xAC)      = mp.pdata;
+        init_nobj(mp.sd_f, mp.no_f, fn); init_nobj(mp.sd_s, mp.no_s, sn);
+        *reinterpret_cast<void**>(p - 0xD4)       = &mp.no_f;
+        *reinterpret_cast<void**>(p - 0xD0)       = &mp.no_s;
+        *reinterpret_cast<int16_t*>(p - 0xB8)     = 30;
+        *reinterpret_cast<int16_t*>(p - 0xB6)     = dob_yr;
+        *reinterpret_cast<uintptr_t*>(mp.ct_full) = VA_DOF_VT_FULL_CONTRACT;
+        *reinterpret_cast<void**>(mp.ct_full + 0x08) = org;
+        *reinterpret_cast<int32_t*>(mp.ct_full + 0x10) = wage;
+        *reinterpret_cast<int16_t*>(mp.ct_full + 0x20) = exp_d;
+        *reinterpret_cast<int16_t*>(mp.ct_full + 0x22) = exp_yr;
+        mp.ct_full[0x45] = DOF_FM06_JOB_PLAYER;
+        mp.cts[0] = mp.ct_full;
+        int8_t nc = 1;
+        if (loan_org) {
+            *reinterpret_cast<uintptr_t*>(mp.ct_loan) = VA_DOF_VT_LOAN_CONTRACT;
+            *reinterpret_cast<void**>(mp.ct_loan + 0x08) = loan_org;
+            mp.cts[1] = mp.ct_loan;
+            nc = 2;
+        }
+        *reinterpret_cast<void***>(p - 0x68) = mp.cts;
+        *reinterpret_cast<int8_t*>(p - 0x64) = nc;
+    };
+
+    static MockPlayer s_pl[6];
+    // 3 Larne first-team players (2 U23 + 1 senior)
+    setup_pl(s_pl[0], 7101, L"Cian",    L"Bolger",   2004, 86, 3,  club_larne, 900,  180, 2026, nullptr); // U23 DC
+    setup_pl(s_pl[1], 7102, L"Liam",    L"McBride",  2003, 92, 14, club_larne, 1100, 180, 2026, nullptr); // U23 ST
+    setup_pl(s_pl[2], 7103, L"Tomas",   L"Cosgrove", 1994, 96, 8,  club_larne, 1600, 180, 2026, nullptr); // 30yo MC
+    // 1 Larne loaned-out player
+    setup_pl(s_pl[3], 7104, L"Dylan",   L"Sloan",    2004, 80, 8,  club_larne, 600,  180, 2026, club_loan);
+    // 2 External Bosman targets expiring <= 185d from 27 June 2024 (doy=178, yr=2024)
+    setup_pl(s_pl[4], 7201, L"Conor",   L"McMenamin",1998, 95, 11, club_other, 1400, 181, 2024, nullptr); // 3 days left!
+    setup_pl(s_pl[5], 7202, L"Ryan",    L"Curran",   1997, 90, 14, club_other, 1200, 300, 2024, nullptr); // 122 days left!
+
+    // 5. Larne First Team (TEAM+0x38 CLUB*, +0x3C=0, +0x40=0, +0x6C rep=2200, +0x70 human, +0x80 StepArray squad)
+    alignas(16) uint8_t team_larne[0xC0] = {};
+    *reinterpret_cast<void**>(team_larne + 0x38)   = club_larne;
+    *reinterpret_cast<int32_t*>(team_larne + 0x3C) = 0;
+    team_larne[0x40] = 0u;
+    *reinterpret_cast<int16_t*>(team_larne + 0x6C) = 2200;
+    *reinterpret_cast<void**>(team_larne + 0x70)   = human_iface;
+    void* sq_ptrs[3] = { s_pl[0].iface(), s_pl[1].iface(), s_pl[2].iface() };
+    StepArray* sq_arr = reinterpret_cast<StepArray*>(team_larne + 0x80);
+    sq_arr->vtable = s_fast_arr_vt;
+    sq_arr->data   = sq_ptrs;
+    sq_arr->count  = 3;
+
+    // 6. DbTable -> StepArray double-indirection (exact FM06 binary layout!)
+    void* team_ptrs[1] = { team_larne };
+    StepArray team_sarr{}; team_sarr.vtable = s_fast_arr_vt; team_sarr.data = team_ptrs; team_sarr.count = 1;
+    DbTable   team_db{};   team_db.arr = &team_sarr;
+
+    void* pers_ptrs[8] = {
+        human_iface, hc_iface,
+        s_pl[0].iface(), s_pl[1].iface(), s_pl[2].iface(),
+        s_pl[3].iface(), s_pl[4].iface(), s_pl[5].iface()
+    };
+    StepArray pers_sarr{}; pers_sarr.vtable = s_fast_arr_vt; pers_sarr.data = pers_ptrs; pers_sarr.count = 8;
+    DbTable   pers_db{};   pers_db.arr = &pers_sarr;
+
+    // 7. Run EXACT production resolver `dof_sync_live_club_core`!
+    DofSaveState st{}; dof_init_default_state(st, "test95");
+    DofRuntime   rt{};
+    DofLiveScanEnv env{};
+    env.team_db          = &team_db;
+    env.person_db        = &pers_db;
+    env.game_date_u32    = (2024u << 16) | 178u; // 27 June 2024
+    env.money_disp_rate  = 2.80;
+    env.allow_sidecar_io = false;
+    env.allow_events     = false;
+
+    DofLiveScanResult r = dof_sync_live_club_core(env, st, rt);
+    if (!r.human_found) return 1;
+    if (strcmp(st.club_name, "Larne FC") != 0 || strcmp(st.club_name, "Active Club") == 0) return 2;
+    if (!r.hc_found || strcmp(st.coach.name, "Seamus Lynch") != 0 || st.coach.raw_job_role != 0x14u) return 3;
+    if (st.coach.preferred_formation != 4u || st.coach.attacking != 14u || st.coach.pressing != 15u) return 4;
+    if (r.squad_count != 3 || r.u23_count != 2 || r.wishlist_count < 2) return 5;
+    if (r.bosman_count != 2 || r.loan_count != 1) return 6;
+    if (r.rem_tb_gbp != 350000 || fabs(r.rem_tb_disp - 980000.0) > 1.0) return 7;
+
+    // Negative Detector #23: null / empty DbTable must fail safely without crash!
+    DofLiveScanEnv bad_env = env; bad_env.team_db = nullptr;
+    DofLiveScanResult bad_r = dof_sync_live_club_core(bad_env, st, rt);
+    if (bad_r.human_found) return 8;
+
+    if (out_m) {
+        out_m[0] = r.hc_found ? 1.0 : 0.0;
+        out_m[1] = static_cast<double>(r.squad_count);
+        out_m[2] = static_cast<double>(r.u23_count);
+        out_m[3] = static_cast<double>(r.wishlist_count);
+        out_m[4] = static_cast<double>(r.bosman_count);
+        out_m[5] = static_cast<double>(r.loan_count);
+        out_m[6] = r.rem_tb_disp / 1e6;
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v050_dof_display_role_override_and_neg(double* out_m) {
+    // 1. Raw internal job_role bytes MUST remain completely untouched (read-only invariant!)
+    uint8_t human_raw_job = DOF_FM06_JOB_MANAGER;   // 0x10
+    uint8_t asst_raw_job  = DOF_FM06_JOB_ASST_MGR;  // 0x14
+    uint8_t coach_raw_job = 0x02u;                  // Regular coach
+
+    // 2. Mode=dof: display-only sentinels + exact RU & EN strings
+    uint8_t d_hum   = dof_map_display_job_byte_pure(true, DOF_SUBJ_HUMAN_DOF, human_raw_job);
+    uint8_t d_asst  = dof_map_display_job_byte_pure(true, DOF_SUBJ_CLUB_ASSISTANT, asst_raw_job);
+    uint8_t d_other = dof_map_display_job_byte_pure(true, DOF_SUBJ_OTHER, coach_raw_job);
+    if (d_hum != DOF_DISPLAY_SENTINEL_DOF || d_asst != DOF_DISPLAY_SENTINEL_HC || d_other != coach_raw_job) return 1;
+
+    const wchar_t* ru_dof = dof_format_display_role_wstr_pure(true, d_hum,  true,  false);
+    const wchar_t* en_dof = dof_format_display_role_wstr_pure(true, d_hum,  false, false);
+    const wchar_t* ru_hc  = dof_format_display_role_wstr_pure(true, d_asst, true,  false);
+    const wchar_t* en_hc  = dof_format_display_role_wstr_pure(true, d_asst, false, false);
+    if (!ru_dof || wcscmp(ru_dof, L"Спортивный директор") != 0) return 2;
+    if (!en_dof || wcscmp(en_dof, L"Director of Football") != 0) return 3;
+    if (!ru_hc  || wcscmp(ru_hc,  L"Главный тренер") != 0) return 4;
+    if (!en_hc  || wcscmp(en_hc,  L"Head Coach") != 0) return 5;
+
+    // 3. Mode=manager: instant revert to vanilla (no sentinel, nullptr override!)
+    if (dof_map_display_job_byte_pure(false, DOF_SUBJ_HUMAN_DOF, human_raw_job) != human_raw_job) return 6;
+    if (dof_map_display_job_byte_pure(false, DOF_SUBJ_CLUB_ASSISTANT, asst_raw_job) != asst_raw_job) return 7;
+    if (dof_format_display_role_wstr_pure(false, DOF_DISPLAY_SENTINEL_DOF, true, false) != nullptr) return 8;
+
+    // 4. Verify raw bytes stayed untouched + L3 Negative Detector #24 catches raw mutation!
+    if (dof_detect_raw_job_role_mutation(DOF_FM06_JOB_MANAGER, human_raw_job)) return 9;
+    if (dof_detect_raw_job_role_mutation(DOF_FM06_JOB_ASST_MGR, asst_raw_job)) return 10;
+    bool neg_caught = dof_detect_raw_job_role_mutation(DOF_FM06_JOB_MANAGER, DOF_FM06_JOB_DOF);
+    if (!neg_caught) return 11;
+
+    if (out_m) {
+        out_m[0] = 1.0; // RU+EN DoF & HC verified
+        out_m[1] = 1.0; // Manager revert verified
+        out_m[2] = neg_caught ? 1.0 : 0.0;
+        out_m[3] = static_cast<double>(human_raw_job);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v050_dof_mode_switcher_and_ini_atomic(double* out_m) {
+    wchar_t tmp_dir[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH - 40, tmp_dir);
+    wchar_t test_dir[MAX_PATH] = {}, ini_p[MAX_PATH] = {}, ini_bak[MAX_PATH] = {}, ini_missing[MAX_PATH] = {};
+    _snwprintf(test_dir, MAX_PATH - 1, L"%lsfm06_dof_test97", tmp_dir);
+    CreateDirectoryW(test_dir, nullptr);
+    _snwprintf(ini_p,       MAX_PATH - 1, L"%ls\\fm2006_speedup.ini", test_dir);
+    _snwprintf(ini_bak,     MAX_PATH - 1, L"%ls\\fm2006_speedup.ini.bak", test_dir);
+    _snwprintf(ini_missing, MAX_PATH - 1, L"%ls\\missing_cm.ini", test_dir);
+    DeleteFileW(ini_p); DeleteFileW(ini_bak); DeleteFileW(ini_missing);
+
+    const char* seed_ini =
+        "; Header comment\r\n"
+        "[CurrencyScale]\r\n"
+        "enabled=1\r\n"
+        "multiplier=2.80\r\n"
+        "\r\n"
+        "[Skin]\r\n"
+        "theme=emerald\r\n"
+        "\r\n"
+        "[CareerMode]\r\n"
+        "Mode=manager\r\n"
+        "ClubProfile=standard\r\n"
+        "Language=auto\r\n"
+        "GlobalEventCooldownDays=24\r\n"
+        "\r\n"
+        "[MatchAnalytics]\r\n"
+        "Enabled=1\r\n";
+
+    if (!dof_atomic_write_file_w(ini_p, seed_ini, strlen(seed_ini))) return 1;
+
+    // 1. Switch manager -> dof (selling_club) and check atomic preservation of ALL other sections!
+    if (!dof_update_ini_career_mode_file(ini_p, true, DOF_PROFILE_SELLING_CLUB)) return 2;
+
+    char ini_a[MAX_PATH] = {};
+    WideCharToMultiByte(CP_ACP, 0, ini_p, -1, ini_a, MAX_PATH, nullptr, nullptr);
+    char mode_v[32] = {}, prof_v[32] = {}, lang_v[32] = {}, skin_v[32] = {}, mult_v[32] = {};
+    GetPrivateProfileStringA("CareerMode",    "Mode",        "", mode_v, sizeof(mode_v), ini_a);
+    GetPrivateProfileStringA("CareerMode",    "ClubProfile", "", prof_v, sizeof(prof_v), ini_a);
+    GetPrivateProfileStringA("CareerMode",    "Language",    "", lang_v, sizeof(lang_v), ini_a);
+    GetPrivateProfileStringA("Skin",          "theme",       "", skin_v, sizeof(skin_v), ini_a);
+    GetPrivateProfileStringA("CurrencyScale", "multiplier",  "", mult_v, sizeof(mult_v), ini_a);
+    int ana_en = static_cast<int>(GetPrivateProfileIntA("MatchAnalytics", "Enabled", 0, ini_a));
+    if (strcmp(mode_v, "dof") != 0 || strcmp(prof_v, "selling_club") != 0) return 3;
+    if (strcmp(lang_v, "auto") != 0 || strcmp(skin_v, "emerald") != 0 || strcmp(mult_v, "2.80") != 0 || ana_en != 1) return 4;
+
+    // 2. Switch back dof -> manager (youth_project) and verify instant revert + intact other sections!
+    if (!dof_update_ini_career_mode_file(ini_p, false, DOF_PROFILE_YOUTH_PROJECT)) return 5;
+    GetPrivateProfileStringA("CareerMode", "Mode",        "", mode_v, sizeof(mode_v), ini_a);
+    GetPrivateProfileStringA("CareerMode", "ClubProfile", "", prof_v, sizeof(prof_v), ini_a);
+    GetPrivateProfileStringA("Skin",       "theme",       "", skin_v, sizeof(skin_v), ini_a);
+    if (strcmp(mode_v, "manager") != 0 || strcmp(prof_v, "youth_project") != 0 || strcmp(skin_v, "emerald") != 0) return 6;
+
+    // 3. Negative/Edge check #25: INI without [CareerMode] appends cleanly without clobbering [Skin]!
+    const char* no_cm = "[Skin]\r\ntheme=obsidian_crimson\r\n";
+    if (!dof_atomic_write_file_w(ini_missing, no_cm, strlen(no_cm))) return 7;
+    if (!dof_update_ini_career_mode_file(ini_missing, true, DOF_PROFILE_STANDARD)) return 8;
+    char miss_a[MAX_PATH] = {};
+    WideCharToMultiByte(CP_ACP, 0, ini_missing, -1, miss_a, MAX_PATH, nullptr, nullptr);
+    GetPrivateProfileStringA("CareerMode", "Mode",  "", mode_v, sizeof(mode_v), miss_a);
+    GetPrivateProfileStringA("Skin",       "theme", "", skin_v, sizeof(skin_v), miss_a);
+    if (strcmp(mode_v, "dof") != 0 || strcmp(skin_v, "obsidian_crimson") != 0) return 9;
+
+    DeleteFileW(ini_p); DeleteFileW(ini_bak);
+    wchar_t mbak[MAX_PATH] = {}; _snwprintf(mbak, MAX_PATH - 1, L"%ls.bak", ini_missing);
+    DeleteFileW(ini_missing); DeleteFileW(mbak); RemoveDirectoryW(test_dir);
+
+    if (out_m) {
+        out_m[0] = 1.0; // manager -> dof persisted
+        out_m[1] = 1.0; // dof -> manager reverted
+        out_m[2] = 1.0; // other INI sections preserved
+        out_m[3] = 1.0; // missing section auto-append
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v050_dof_ru_localization_and_skin_themes(const wchar_t* json_path, double* out_m) {
+    DWORD gdi0 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD usr0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    DWORD hnd0 = 0, hnd1 = 0;
+    GetProcessHandleCount(GetCurrentProcess(), &hnd0);
+
+    DofEventDb db{};
+    if (!dof_load_events_json_file(json_path, db) || db.count < 30) return 1;
+
+    auto is_valid_ru_utf8 = [](const char* s) -> bool {
+        if (!s || !s[0]) return false;
+        wchar_t wb[512] = {};
+        int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, wb, 511);
+        if (n <= 1) return false;
+        for (int i = 0; i < n - 1; ++i) {
+            if (wb[i] >= 0x0400 && wb[i] <= 0x04FF) return true; // Must contain valid Cyrillic!
+        }
+        return false;
+    };
+
+    int empty_ru = 0;
+    int ru_opts_ok = 0;
+    for (int i = 0; i < db.count; ++i) {
+        const auto& ev = db.events[i];
+        if (!is_valid_ru_utf8(ev.title_ru) || !is_valid_ru_utf8(ev.text_ru)) ++empty_ru;
+        for (int o = 0; o < ev.option_count; ++o) {
+            if (!is_valid_ru_utf8(ev.options[o].label_ru) || !is_valid_ru_utf8(ev.options[o].outcome_ru)) ++empty_ru;
+            else ++ru_opts_ok;
+        }
+    }
+    if (empty_ru != 0 || ru_opts_ok < 80) return 2;
+
+    // Verify all categories, seasonal months, profiles & deal grades localize cleanly in RU + EN
+    for (uint8_t c = 0; c < DOF_CAT_COUNT; ++c) {
+        if (!is_valid_ru_utf8(dof_cat_name_loc(c, true))) return 3;
+    }
+    for (int m = 1; m <= 12; ++m) {
+        auto ph = dof_seasonal_focus_for_month(m, true);
+        if (!is_valid_ru_utf8(ph.badge) || !is_valid_ru_utf8(ph.summary)) return 4;
+    }
+    for (uint8_t p = 0; p < 3; ++p) {
+        if (!is_valid_ru_utf8(dof_profile_name(p, true))) return 5;
+    }
+    if (!is_valid_ru_utf8(dof_grade_str(DOF_GRADE_FLOP, true))) return 6;
+
+    // Verify all 3 Skin v3.2 palettes are distinct and theme-matched!
+    DofThemePalette p_mid = dof_palette_for_skin_theme(SKIN_THEME_MIDNIGHT);
+    DofThemePalette p_eme = dof_palette_for_skin_theme(SKIN_THEME_EMERALD);
+    DofThemePalette p_obs = dof_palette_for_skin_theme(SKIN_THEME_OBSIDIAN_CRIMSON);
+    if (!(p_eme.bg_btn_active.g > p_eme.bg_btn_active.r && p_eme.bg_btn_active.g > p_eme.bg_btn_active.b)) return 7;
+    if (!(p_obs.bg_btn_active.r > p_obs.bg_btn_active.g && p_obs.bg_btn_active.r > p_obs.bg_btn_active.b)) return 8;
+    if (!(p_mid.bg_btn_active.b > p_mid.bg_btn_active.r)) return 9;
+
+    DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD usr1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    GetProcessHandleCount(GetCurrentProcess(), &hnd1);
+    int d_gdi = static_cast<int>(gdi1) - static_cast<int>(gdi0);
+    int d_usr = static_cast<int>(usr1) - static_cast<int>(usr0);
+    int d_hnd = static_cast<int>(hnd1) - static_cast<int>(hnd0);
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(db.count);
+        out_m[1] = static_cast<double>(ru_opts_ok);
+        out_m[2] = static_cast<double>(empty_ru);
+        out_m[3] = 3.0; // 3 themes verified
+        out_m[4] = static_cast<double>(d_gdi);
+        out_m[5] = static_cast<double>(d_usr);
+        out_m[6] = static_cast<double>(d_hnd);
+    }
+    if (d_gdi > 0 || d_usr > 0 || d_hnd > 0) return 10;
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0501_dof_autopick_captain_projects_and_neg(double* out_m) {
+    // 1. Build 16-man squad: 2 GKs + 14 outfielders (including 2 fit >=80% U23 Project Players with lower CA
+    //    so normal CA-only autopick wouldn't start them, plus 1 senior captain with leadership=18!)
+    DofPrematchSlot sq[16] = {};
+    // Slot 0-1: GKs
+    sq[0] = { 8001, 1, 19, 0, 96, 0, 0, 12, 130, 27, 0 }; // #1 GK
+    sq[1] = { 8002, 1, 15, 0, 98, 0, 0, 10, 110, 23, 0 }; // Backup GK
+    // Slots 2-11: 10 senior high-CA starters (DEF/DM/MID/AM/FWD)
+    sq[2]  = { 8003, 0, 1, 1, 92, 0, 0, 18, 135, 31, 0 }; // Veteran CB (Captain candidate!)
+    sq[3]  = { 8004, 0, 1, 1, 90, 0, 0, 12, 132, 26, 0 };
+    sq[4]  = { 8005, 0, 1, 1, 91, 0, 0, 11, 130, 25, 0 };
+    sq[5]  = { 8006, 0, 1, 1, 89, 0, 0, 11, 129, 27, 0 };
+    sq[6]  = { 8007, 0, 1, 2, 92, 0, 0, 14, 134, 28, 0 };
+    sq[7]  = { 8008, 0, 1, 3, 91, 0, 0, 13, 133, 26, 0 };
+    sq[8]  = { 8009, 0, 1, 3, 88, 0, 0, 10, 126, 25, 0 }; // Replaceable MC
+    sq[9]  = { 8010, 0, 1, 4, 90, 0, 0, 11, 131, 24, 0 };
+    sq[10] = { 8011, 0, 1, 4, 89, 0, 0, 10, 128, 25, 0 };
+    sq[11] = { 8012, 0, 1, 5, 86, 0, 0, 10, 125, 29, 0 }; // Replaceable ST
+    // Slots 12-13: 2 fit (>=80%) U23 Project Players (lower CA than seniors, should be softly promoted!)
+    sq[12] = { 8021, 0, 1, 3, 94, 0, 0,  9, 108, 19, 0 }; // U23 MC Project #1
+    sq[13] = { 8022, 0, 1, 5, 92, 0, 0,  8, 106, 20, 0 }; // U23 ST Project #2
+    // Slots 14-15: Bench reserves
+    sq[14] = { 8023, 0, 1, 1, 95, 0, 0,  9, 102, 22, 0 };
+    sq[15] = { 8024, 0, 1, 4, 72, 0, 0,  8, 100, 19, 0 }; // Unfit (<80%) U23
+
+    DofProjectPlayer projs[DOF_MAX_PROJECTS] = {};
+    projs[0].active = true; projs[0].person_uid = 8021; projs[0].age = 19; snprintf(projs[0].name, 64, "Kid Mid");
+    projs[1].active = true; projs[1].person_uid = 8022; projs[1].age = 20; snprintf(projs[1].name, 64, "Kid Striker");
+
+    DofPrematchSlot xi[11] = {};
+    int cap_slot = -1, proj_prom = 0;
+    int xi_n = dof_apply_prematch_autopick_and_projects_pure(sq, 16, projs, xi, &cap_slot, &proj_prom);
+    if (xi_n != 11) return 1;
+    if (dof_detect_gk_lineup_violation_pure(xi, 11)) return 2;
+    if (xi[0].person_uid != 8001) return 3;
+    if (cap_slot < 0 || cap_slot >= 11 || xi[cap_slot].person_uid != 8003) return 4;
+    if (proj_prom != 2) return 5;
+    bool has_p1 = false, has_p2 = false;
+    for (int i = 1; i < 11; ++i) {
+        if (xi[i].person_uid == 8021) has_p1 = true;
+        if (xi[i].person_uid == 8022) has_p2 = true;
+    }
+    if (!has_p1 || !has_p2) return 6;
+
+    // Negative Detector (NegOutfieldAsGK): catches outfield in slot 0 AND GK in outfield slot 5!
+    DofPrematchSlot bad_gk[11];
+    memcpy(bad_gk, xi, sizeof(xi));
+    bad_gk[0] = sq[2]; // Outfield CB placed in goal!
+    bool neg_outfield_in_gk = dof_detect_gk_lineup_violation_pure(bad_gk, 11);
+
+    DofPrematchSlot bad_out[11];
+    memcpy(bad_out, xi, sizeof(xi));
+    bad_out[5] = sq[1]; // Backup GK placed outfield!
+    bool neg_gk_in_outfield = dof_detect_gk_lineup_violation_pure(bad_out, 11);
+    if (!neg_outfield_in_gk || !neg_gk_in_outfield) return 7;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(xi_n);
+        out_m[1] = static_cast<double>(cap_slot);
+        out_m[2] = static_cast<double>(proj_prom);
+        out_m[3] = (neg_outfield_in_gk && neg_gk_in_outfield) ? 1.0 : 0.0;
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0501_dof_box_lock_and_hc_autosubs(double* out_m) {
+    // 1. Always-On Director's Box Lock vs Thread-Safe g_dof_ai_sub_in_progress Pass-Through!
+    g_dof_ai_sub_in_progress.store(false, std::memory_order_release);
+    bool manual_blocked = !mr_dof_tactics_gate_allowed_pure(true, g_dof_ai_sub_in_progress.load());
+    bool ai_allowed = false;
+    {
+        DofAiSubScope guard;
+        ai_allowed = mr_dof_tactics_gate_allowed_pure(true, g_dof_ai_sub_in_progress.load());
+    }
+    bool restored_after_scope = !g_dof_ai_sub_in_progress.load();
+    if (!manual_blocked || !ai_allowed || !restored_after_scope) return 1;
+
+    // 2. Head Coach Use of Subs (NON_PLAYER_DATA+0x27) timing & fatigue modulation!
+    int t1_hi = 0, t2_hi = 0, t3_hi = 0, f_hi = 0;
+    int t1_lo = 0, t2_lo = 0, t3_lo = 0, f_lo = 0;
+    ir_compute_sub_windows_pure(IR_PLAN_WIN, 18, &t1_hi, &t2_hi, &t3_hi, &f_hi);
+    ir_compute_sub_windows_pure(IR_PLAN_WIN, 6,  &t1_lo, &t2_lo, &t3_lo, &f_lo);
+    if (!(t1_hi < t1_lo && t2_hi < t2_lo && t3_hi < t3_lo && f_hi > f_lo)) return 2;
+
+    // 3. Simulate full official match auto-sub pipeline for BOTH Instant HC (use_of_subs=18) AND Watch Box (use_of_subs=13)!
+    auto run_sim_match = [](int hc_use_of_subs, InstantResultPlan plan, int* out_gk_viols) -> int {
+        IrLiveSlotInfo sl[18] = {};
+        // Slot 0: GK
+        sl[0].slot = 0; sl[0].person_id = 9100; sl[0].is_on_pitch = 1; sl[0].is_gk = 1; sl[0].gk_rating = 19;
+        sl[0].role_group = IR_ROLE_GK; sl[0].condition_pct = 92; sl[0].rating = 7.0f;
+        // Slots 1..10: Outfield starters tiring over 2nd half
+        static const uint8_t kRg[10] = { 1, 1, 1, 1, 2, 3, 3, 4, 4, 5 };
+        for (int i = 1; i <= 10; ++i) {
+            sl[i].slot = static_cast<uint8_t>(i); sl[i].person_id = 9100 + i;
+            sl[i].is_on_pitch = 1; sl[i].is_gk = 0; sl[i].gk_rating = 1;
+            sl[i].role_group = kRg[i - 1]; sl[i].pos_compat[kRg[i - 1]] = 20;
+            sl[i].side_mask = 7; sl[i].condition_pct = static_cast<uint8_t>(68 + (i % 4) * 3);
+            sl[i].rating = 6.5f; sl[i].ca = 135;
+        }
+        // Slot 11: Bench GK (MUST NEVER come on for an outfielder!)
+        sl[11].slot = 11; sl[11].person_id = 9111; sl[11].available = 1; sl[11].is_gk = 1; sl[11].gk_rating = 17;
+        sl[11].role_group = IR_ROLE_GK; sl[11].condition_pct = 100;
+        // Slots 12..17: 6 Outfield bench subs (DEF, DM, MID, MID, AM, FWD)
+        static const uint8_t kBrg[6] = { 1, 2, 3, 3, 4, 5 };
+        for (int b = 0; b < 6; ++b) {
+            int i = 12 + b;
+            sl[i].slot = static_cast<uint8_t>(i); sl[i].person_id = 9100 + i;
+            sl[i].available = 1; sl[i].is_gk = 0; sl[i].gk_rating = 1;
+            sl[i].role_group = kBrg[b]; sl[i].pos_compat[kBrg[b]] = 20;
+            sl[i].side_mask = 7; sl[i].condition_pct = 98; sl[i].ca = 128;
+        }
+
+        int subs_used = 0, win_used = 0, gk_v = 0;
+        bool ht = false, w1 = false, w2 = false, w3 = false;
+        int t1 = 0, t2 = 0, t3 = 0;
+        ir_compute_sub_windows_pure(plan, hc_use_of_subs, &t1, &t2, &t3, nullptr);
+        int mins[4] = { 45, t1, t2, t3 };
+        MatchSubPeriod pers[4] = { MR_PERIOD_HALFTIME, MR_PERIOD_SECOND_HALF, MR_PERIOD_SECOND_HALF, MR_PERIOD_SECOND_HALF };
+        for (int step = 0; step < 4; ++step) {
+            IrSubBatchPlan bp = ir_plan_autosubs_pure(
+                sl, 18, plan, mins[step], pers[step], 0,
+                subs_used, 5, win_used, 3, false, ht, w1, w2, w3, false, hc_use_of_subs);
+            if (bp.count > 0) {
+                for (int k = 0; k < bp.count; ++k) {
+                    uint8_t o = bp.pairs[k].slot_out, in = bp.pairs[k].slot_in;
+                    if (sl[o].is_gk != sl[in].is_gk) ++gk_v;
+                    sl[o].is_on_pitch = 0;
+                    sl[in].is_on_pitch = 1; sl[in].subbed_on = 1; sl[in].available = 0;
+                    ++subs_used;
+                }
+                if (step == 0) ht = true;
+                else {
+                    ++win_used;
+                    if (step == 1) w1 = true;
+                    else if (step == 2) w2 = true;
+                    else w3 = true;
+                }
+            } else if (step == 0) ht = true;
+        }
+        if (out_gk_viols) *out_gk_viols = gk_v;
+        return subs_used;
+    };
+
+    int gk_v1 = 0, gk_v2 = 0;
+    int subs_inst = run_sim_match(18, IR_PLAN_WIN, &gk_v1);
+    int subs_box  = run_sim_match(13, IR_PLAN_ROTATE, &gk_v2);
+    if (subs_inst < 3 || subs_box < 3 || gk_v1 != 0 || gk_v2 != 0) return 3;
+
+    // 4. Verify lifecycle rollback guarantees holiday_flag == 0 & tactics_locked == false
+    bool prev_act = g_dof_cfg.active;
+    g_dof_cfg.active = true;
+    dof_begin_match_mode(DOF_MATCH_WATCH_BOX);
+    if (!dof_is_tactics_locked()) { g_dof_cfg.active = prev_act; return 4; }
+    dof_end_match_rollback("test100_ft", -1, -1, 0.0f);
+    bool clean_rb = (!dof_is_tactics_locked() && !g_dof_rt.holiday_guard_flag.load() && !g_dof_ai_sub_in_progress.load());
+    g_dof_cfg.active = prev_act;
+    if (!clean_rb) return 5;
+
+    if (out_m) {
+        out_m[0] = (manual_blocked && ai_allowed) ? 1.0 : 0.0;
+        out_m[1] = static_cast<double>(subs_inst);
+        out_m[2] = static_cast<double>(subs_box);
+        out_m[3] = static_cast<double>(t1_hi);
+        out_m[4] = static_cast<double>(t1_lo);
+        out_m[5] = clean_rb ? 1.0 : 0.0;
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0501_dof_bosman_may23_and_finances(double* out_m) {
+    // Realistic Zalgiris Vilnius fixture on 23 May 2024 (doy=143, yr=2024) with contracts expiring 30 June 2024 (doy=181 -> diff=38d <= 40!)
+    // Tests ALL 3 player contract vtables (FULL_CONTRACT 0x00EB3954, CONTRACT 0x010F006C, LEAGUE_CONTRACT 0x010D5DAC),
+    // small-club soft fallback (>= 5 targets), AND all 4 ACTUAL_CLUB_FINANCE fields (+0x04/+0x1C/+0x8C/+0x90)!
+    static void* s_fast_vt[12] = {};
+    s_fast_vt[10] = reinterpret_cast<void*>(VA_STEP_ARR_AT_FAST);
+
+    struct MockSiData { uint32_t refcnt; uint16_t len; uint16_t cap; const wchar_t* ptr; };
+    struct MockSiStr  { uintptr_t vt0; uintptr_t vt4; MockSiData* sd; uint32_t pad; };
+    struct MockNameObj { uint8_t pad[0x20]; MockSiStr str; };
+    auto init_si = [](MockSiData& d, MockSiStr& s, const wchar_t* ws) {
+        uint16_t l = static_cast<uint16_t>(wcslen(ws));
+        d = { 0xFFFFu, l, static_cast<uint16_t>(l + 1u), ws };
+        s = { 0u, 0u, &d, 0u };
+    };
+    auto init_nobj = [&](MockSiData& d, MockNameObj& n, const wchar_t* ws) {
+        memset(&n, 0, sizeof(n));
+        init_si(d, n.str, ws);
+    };
+
+    alignas(16) uint8_t cf_zal[0xA0] = {};
+    *reinterpret_cast<uintptr_t*>(cf_zal)         = VA_DOF_VT_ACTUAL_CF;
+    *reinterpret_cast<int32_t*>(cf_zal + 0x04)    = 1250000; // Balance: 1.25M GBP
+    *reinterpret_cast<int32_t*>(cf_zal + 0x1C)    = 180000;  // Rem Transfer Budget: 180k GBP
+    *reinterpret_cast<int32_t*>(cf_zal + 0x20)    = 250000;  // Season Transfer Budget
+    *reinterpret_cast<int32_t*>(cf_zal + 0x8C)    = 6000;    // Wage Budget: 6,000 GBP/wk
+    *reinterpret_cast<int32_t*>(cf_zal + 0x90)    = 4850;    // Current Wages: 4,850 GBP/wk!
+
+    alignas(16) uint8_t club_zal[0x140] = {}, club_ext[0x140] = {};
+    MockSiData sd_zal{};
+    *reinterpret_cast<int32_t*>(club_zal + 0x14) = 1218;
+    init_si(sd_zal, *reinterpret_cast<MockSiStr*>(club_zal + 0x20), L"Zalgiris Vilnius");
+    init_si(sd_zal, *reinterpret_cast<MockSiStr*>(club_zal + 0x30), L"Zalgiris Vilnius");
+    *reinterpret_cast<void**>(club_zal + 0x118)  = cf_zal;
+    *reinterpret_cast<int32_t*>(club_ext + 0x14) = 9999;
+
+    alignas(16) uint8_t hum_buf[0x340] = {};
+    uint8_t* hum_p = hum_buf + 0x200; uint8_t* hum_if = hum_buf + 0x100;
+    *reinterpret_cast<uintptr_t*>(hum_if)      = VA_DOF_VT_HUMAN_NP_PERSON;
+    *reinterpret_cast<int32_t*>(hum_if + 0x14) = 990001;
+    alignas(16) uint8_t ct_hum[0x60] = {};
+    *reinterpret_cast<uintptr_t*>(ct_hum)      = VA_DOF_VT_FULL_CONTRACT;
+    *reinterpret_cast<void**>(ct_hum + 0x08)   = club_zal;
+    ct_hum[0x45] = DOF_FM06_JOB_MANAGER;
+    void* hum_cts[1] = { ct_hum };
+    *reinterpret_cast<void***>(hum_p - 0x68)   = hum_cts;
+    *reinterpret_cast<int8_t*>(hum_p - 0x64)   = 1;
+
+    struct MockPl {
+        alignas(16) uint8_t buf[0x3C0];
+        alignas(16) uint8_t pdata[0x40];
+        alignas(16) uint8_t ct[0x60];
+        void* cts[1];
+        MockSiData sd_f, sd_s; MockNameObj no_f, no_s;
+        uint8_t* iface() { return buf + 0x140; }
+        uint8_t* p()     { return buf + 0x240; }
+        uint8_t* pl()    { return buf + 0x74;  }
+    };
+    static MockPl s_bp[10];
+    auto mk = [&](int idx, int32_t uid, const wchar_t* sn, int16_t ca, int16_t rw,
+                  uintptr_t ct_vt, int32_t wage, int16_t exp_d, int16_t exp_y) {
+        auto& mp = s_bp[idx]; memset(&mp, 0, sizeof(mp));
+        uint8_t *ifc = mp.iface(), *p = mp.p(), *pl = mp.pl();
+        *reinterpret_cast<uintptr_t*>(ifc)      = VA_DOF_VT_ACTUAL_PL_PERSON;
+        *reinterpret_cast<int32_t*>(ifc + 0x14) = uid;
+        *reinterpret_cast<uintptr_t*>(pl)       = VA_DOF_VT_ACTUAL_PL;
+        *reinterpret_cast<int16_t*>(pl + 0x0E)  = rw;
+        *reinterpret_cast<int16_t*>(pl + 0x14)  = ca;
+        mp.pdata[0x1C + 8] = 20u;
+        *reinterpret_cast<void**>(pl + 0xAC)    = mp.pdata;
+        init_nobj(mp.sd_f, mp.no_f, L"Bosman"); init_nobj(mp.sd_s, mp.no_s, sn);
+        *reinterpret_cast<void**>(p - 0xD4)     = &mp.no_f;
+        *reinterpret_cast<void**>(p - 0xD0)     = &mp.no_s;
+        *reinterpret_cast<int16_t*>(p - 0xB8)   = 20;
+        *reinterpret_cast<int16_t*>(p - 0xB6)   = 1998;
+        *reinterpret_cast<uintptr_t*>(mp.ct)       = ct_vt;
+        *reinterpret_cast<void**>(mp.ct + 0x08)    = club_ext;
+        *reinterpret_cast<int32_t*>(mp.ct + 0x10)  = wage;
+        *reinterpret_cast<int16_t*>(mp.ct + 0x20)  = exp_d;
+        *reinterpret_cast<int16_t*>(mp.ct + 0x22)  = exp_y;
+        mp.cts[0] = mp.ct;
+        *reinterpret_cast<void***>(p - 0x68)    = mp.cts;
+        *reinterpret_cast<int8_t*>(p - 0x64)    = 1;
+    };
+
+    // 2 strict targets + 6 small-club fallback targets (all expiring 30.06.2024 = doy 181 -> diff = 38d from 23.05.2024!)
+    // Across FULL_CONTRACT (0x00EB3954), CONTRACT (0x010F006C), and LEAGUE_CONTRACT (0x010D5DAC), ALL <= 15% of 6000 GBP/wk (<=900)!
+    mk(0, 8801, L"Alpha",   62, 2200, VA_DOF_VT_FULL_CONTRACT,    850, 181, 2024); // Strict (FULL_CONTRACT)
+    mk(1, 8802, L"Beta",    60, 2100, VA_DOF_VT_CONTRACT,         820, 181, 2024); // Strict (CONTRACT subclass!)
+    mk(2, 8803, L"Gamma",   48, 1900, VA_DOF_VT_LEAGUE_CONTRACT,  700, 181, 2024); // Fallback CA (LEAGUE_CONTRACT!)
+    mk(3, 8804, L"Delta",   46, 1800, VA_DOF_VT_CONTRACT,         650, 181, 2024); // Fallback CA
+    mk(4, 8805, L"Epsilon", 45, 1700, VA_DOF_VT_FULL_CONTRACT,    600, 181, 2024); // Fallback CA
+    mk(5, 8806, L"Zeta",    58, 3000, VA_DOF_VT_CONTRACT,         880, 181, 2024); // Fallback rep
+    mk(6, 8807, L"Eta",     50, 1600, VA_DOF_VT_FULL_CONTRACT,    550, 181, 2024); // Fallback CA
+    mk(7, 8808, L"Theta",   44, 1500, VA_DOF_VT_LEAGUE_CONTRACT,  500, 181, 2024); // Fallback CA
+    // 2 non-expiring players (2026) that MUST NOT appear!
+    mk(8, 8809, L"LongA",   80, 2000, VA_DOF_VT_FULL_CONTRACT,   1500, 181, 2026);
+    mk(9, 8810, L"LongB",   82, 2000, VA_DOF_VT_CONTRACT,        1500, 181, 2026);
+
+    alignas(16) uint8_t team_zal[0xC0] = {};
+    *reinterpret_cast<void**>(team_zal + 0x38)   = club_zal;
+    *reinterpret_cast<int16_t*>(team_zal + 0x6C) = 2100;
+    *reinterpret_cast<void**>(team_zal + 0x70)   = hum_if;
+    void* t_ptrs[1] = { team_zal };
+    StepArray t_sarr{}; t_sarr.vtable = s_fast_vt; t_sarr.data = t_ptrs; t_sarr.count = 1;
+    DbTable   t_db{};   t_db.arr = &t_sarr;
+
+    void* p_ptrs[11] = {
+        hum_if,
+        s_bp[0].iface(), s_bp[1].iface(), s_bp[2].iface(), s_bp[3].iface(), s_bp[4].iface(),
+        s_bp[5].iface(), s_bp[6].iface(), s_bp[7].iface(), s_bp[8].iface(), s_bp[9].iface()
+    };
+    StepArray p_sarr{}; p_sarr.vtable = s_fast_vt; p_sarr.data = p_ptrs; p_sarr.count = 11;
+    DbTable   p_db{};   p_db.arr = &p_sarr;
+
+    DofSaveState st{}; dof_init_default_state(st, "test101");
+    DofRuntime   rt{};
+    DofLiveScanEnv env{};
+    env.team_db          = &t_db;
+    env.person_db        = &p_db;
+    env.game_date_u32    = (2024u << 16) | 143u; // 23 May 2024!
+    env.money_disp_rate  = 2.80;
+    env.allow_sidecar_io = false;
+    env.allow_events     = false;
+
+    DofLiveScanResult r = dof_sync_live_club_core(env, st, rt);
+    if (!r.human_found) return 1;
+    if (r.bosman_count < 5 || r.bosman_count != 8) return 2;
+    if (r.bosman_diag.exp_le_180 != 8 || r.bosman_diag.passed_filter != 8) return 3;
+    // Verify diff <= 40 days on 23 May 2024 -> 30 June 2024 (38 days)!
+    for (int i = 0; i < rt.bosman_count; ++i) {
+        if (rt.bosman[i].days_left <= 0 || rt.bosman[i].days_left > 40) return 4;
+    }
+    // Verify all 4 ACTUAL_CLUB_FINANCE fields!
+    if (r.balance_gbp != 1250000 || r.rem_tb_gbp != 180000 ||
+        r.wage_budget_gbp != 6000 || r.current_wages_gbp != 4850) return 5;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(r.bosman_count);
+        out_m[1] = static_cast<double>(rt.bosman[0].days_left);
+        out_m[2] = static_cast<double>(r.balance_gbp) / 1e6;
+        out_m[3] = static_cast<double>(r.rem_tb_gbp) / 1e3;
+        out_m[4] = static_cast<double>(r.wage_budget_gbp);
+        out_m[5] = static_cast<double>(r.current_wages_gbp);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0501_dof_native_sack_digest_and_mechanics(double* out_m) {
+    DWORD gdi0 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD usr0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    DWORD hnd0 = 0, hnd1 = 0;
+    GetProcessHandleCount(GetCurrentProcess(), &hnd0);
+
+    DofSaveState st{};
+    dof_init_default_state(st, "test102");
+    st.balance_gbp    = 1500000;
+    st.board_pressure = 60;
+    st.coach_trust    = 65;
+    st.dressing_room  = 62;
+    st.coach.present  = true;
+    st.coach.person_uid = 777001;
+    snprintf(st.coach.name, sizeof(st.coach.name), "Vladimir Cheburin");
+
+    // 1. Clamped Compensation + Real Native Sack state transition (staff removed + comp deducted + caretaker + board_shield=6!)
+    int32_t comp      = dof_calc_clamped_comp_pure(2500, 365); // ~130,357 GBP
+    int32_t comp_cap  = dof_calc_clamped_comp_pure(200000, 1800); // MUST clamp to 10,000,000!
+    if (comp < 125000 || comp > 135000 || comp_cap != 10000000) return 1;
+
+    int32_t club_bal = st.balance_gbp;
+    DofSackOutcome sk = dof_sack_coach_apply_state_pure(st, &club_bal, true, comp, true);
+    if (!sk.terminated_native || !sk.caretaker_active || st.coach.present) return 2;
+    if (sk.board_shield_matches != 6 || st.board_shield_matches != 6) return 3;
+    if (club_bal != (1500000 - comp) || st.balance_gbp != club_bal) return 4;
+
+    // 2. Post-Match DoF Digest + Board Shield softening (-1 instead of -3 on loss) + Project Player minutes & >=3 ignore streak!
+    st.projects[0].active = true; st.projects[0].person_uid = 5001; st.projects[0].age = 19; snprintf(st.projects[0].name, 64, "Wonderkid A");
+    st.projects[1].active = true; st.projects[1].person_uid = 5002; st.projects[1].age = 20; snprintf(st.projects[1].name, 64, "Wonderkid B");
+    st.projects[1].ignored_streak = 2; // Already ignored 2 matches -> 3rd consecutive ignore MUST trigger trust drop!
+
+    int bp_before = st.board_pressure;
+    int ct_before = st.coach_trust;
+    int32_t played_uids[1] = { 5001 };
+    int     played_mins[1] = { 68 };
+    int32_t fit_uids[2]    = { 5001, 5002 };
+
+    dof_finalize_match_state_pure(st, 1, 2, 1.45f, 4, played_uids, played_mins, 1, fit_uids, 2);
+    // Board Shield softened loss from -3 to -1 and decremented 6 -> 5!
+    if (st.board_pressure != (bp_before - 1) || st.board_shield_matches != 5) return 5;
+    // Project #1 got 68 mins (ignored=0), Project #2 hit ignored_streak=3 -> coach_trust dropped by -4!
+    if (st.projects[0].minutes_played != 68 || st.projects[0].ignored_streak != 0) return 6;
+    if (st.projects[1].ignored_streak != 3 || st.coach_trust != (ct_before - 4)) return 7;
+    // Post-Match DoF Digest populated in RU + EN!
+    if (!st.last_digest.valid || st.last_digest.hc_subs_made != 4 || st.last_digest.proj_mins[0] != 68) return 8;
+    if (!strstr(st.last_digest.summary_ru, "1-2") || !strstr(st.last_digest.summary_en, "HC Subs: 4")) return 9;
+
+    // 3. Coach Wishlist: signing matching role marks FULFILLED (+6 trust); window close with open critical drops trust (-4)!
+    st.wishlist_count = 2;
+    st.wishlist[0].active = true; st.wishlist[0].fulfilled = false; st.wishlist[0].role_group = 5; st.wishlist[0].urgency = 3;
+    st.wishlist[1].active = true; st.wishlist[1].fulfilled = false; st.wishlist[1].role_group = 1; st.wishlist[1].urgency = 2;
+
+    int ct_wl0 = st.coach_trust;
+    int closed = dof_check_wishlist_signing_pure(st.wishlist, st.wishlist_count, 5, &st.coach_trust);
+    if (closed != 1 || !st.wishlist[0].fulfilled || st.coach_trust != (ct_wl0 + 6)) return 10;
+
+    int ct_wl1 = st.coach_trust;
+    int open_crit = dof_apply_window_close_wishlist_penalty_pure(st.wishlist, st.wishlist_count, &st.coach_trust);
+    if (open_crit != 1 || st.coach_trust != (ct_wl1 - 4)) return 11;
+
+    DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD usr1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    GetProcessHandleCount(GetCurrentProcess(), &hnd1);
+    if (gdi1 > gdi0 || usr1 > usr0 || hnd1 > hnd0) return 12;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(sk.comp_gbp);
+        out_m[1] = static_cast<double>(sk.board_shield_matches);
+        out_m[2] = static_cast<double>(st.projects[0].minutes_played);
+        out_m[3] = static_cast<double>(st.projects[1].ignored_streak);
+        out_m[4] = st.wishlist[0].fulfilled ? 1.0 : 0.0;
+        out_m[5] = static_cast<double>(open_crit);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0502_dof_hc_tactics_and_formation(double* out_m) {
+    // 1. Initialize TACTIC (0x494 bytes) to vanilla 4-4-2 (enum 3) with default sliders (10/10/10) + override flag 0x0A
+    alignas(16) uint8_t tact[0x494] = {};
+    dof_write_formation_slots_pure(tact, 3u); // 4-4-2
+    *reinterpret_cast<uint32_t*>(tact + 0x478u) = 0x0Au;
+    tact[0x485u] = 10u; // Mentality
+    tact[0x48Au] = 10u; // Passing Style
+    tact[0x486u] = 10u; // Closing Down
+
+    // Verify 4-4-2 baseline (slot 9=0x0140 STR, slot 10=0x0440 STL)
+    if (*reinterpret_cast<uint16_t*>(tact + 0x72u + 9u * 0x62u) != 0x0140u) return 1;
+    if (*reinterpret_cast<uint16_t*>(tact + 0x72u + 10u * 0x62u) != 0x0440u) return 2;
+
+    // 2. Apply Head Coach Glenn Wilkinson: 4-2-3-1 (FM06 enum 18), ATT=5, DIR=7, PRS=19!
+    DofHeadCoachInfo hc{};
+    hc.present             = true;
+    hc.person_uid          = 770123;
+    hc.preferred_formation = 18u; // Binary-verified FM06 enum 18 == "4-2-3-1"!
+    hc.attacking           = 5u;
+    hc.directness          = 7u;
+    hc.pressing            = 19u;
+    snprintf(hc.name, sizeof(hc.name), "Glenn Wilkinson");
+    if (strcmp(dof_formation_name(hc.preferred_formation), "4-2-3-1") != 0) return 3;
+
+    DofHcTacticsReport rep{};
+    if (!dof_apply_hc_tactics_to_tactic_buf_pure(tact, hc, true, nullptr, &rep)) return 4;
+    if (!rep.applied || rep.pref_form != 18u || rep.ment != 5u || rep.pass != 7u || rep.press != 19u) return 5;
+
+    // Verify real formation switch 4-4-2 -> 4-2-3-1 (2 DMs 0x0108/0x0408 + 3 AMs 0x0820/0x00A0/0x0220 + 1 ST 0x0240)
+    if (*reinterpret_cast<uint16_t*>(tact + 0x72u + 5u * 0x62u) != 0x0108u) return 6;
+    if (*reinterpret_cast<uint16_t*>(tact + 0x72u + 6u * 0x62u) != 0x0408u) return 7;
+    if (*reinterpret_cast<uint16_t*>(tact + 0x72u + 9u * 0x62u) != 0x0220u) return 8;
+    if (*reinterpret_cast<uint16_t*>(tact + 0x72u + 10u * 0x62u) != 0x0240u) return 9;
+    if (*reinterpret_cast<uint16_t*>(tact + 0x74u + 10u * 0x62u) != 0x0240u) return 10; // Mirror word verified!
+
+    // Verify exact TEAM_INSTRUCTIONS sliders inside TACTIC+0x470 & override bits cleared!
+    if (tact[0x485u] != 5u || tact[0x48Au] != 7u || tact[0x486u] != 19u) return 11;
+    if ((*reinterpret_cast<uint32_t*>(tact + 0x478u) & 0x0Au) != 0u) return 12;
+
+    // 3. Mode=manager isolation & Caretaker protection: user's 4-3-3 tactic MUST remain 100% untouched!
+    alignas(16) uint8_t user_tact[0x494] = {}, user_copy[0x494] = {};
+    dof_write_formation_slots_pure(user_tact, 4u); // 4-3-3
+    user_tact[0x485u] = 16u; user_tact[0x48Au] = 4u; user_tact[0x486u] = 15u;
+    memcpy(user_copy, user_tact, sizeof(user_tact));
+
+    DofHcTacticsReport rep_mgr{};
+    if (dof_apply_hc_tactics_to_tactic_buf_pure(user_tact, hc, false, nullptr, &rep_mgr)) return 13;
+    if (memcmp(user_tact, user_copy, sizeof(user_tact)) != 0) return 14;
+
+    DofHeadCoachInfo caretaker{}; caretaker.present = false;
+    if (dof_apply_hc_tactics_to_tactic_buf_pure(user_tact, caretaker, true, nullptr, &rep_mgr)) return 15;
+    if (memcmp(user_tact, user_copy, sizeof(user_tact)) != 0) return 16;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(rep.pref_form);
+        out_m[1] = static_cast<double>(rep.ment);
+        out_m[2] = static_cast<double>(rep.pass);
+        out_m[3] = static_cast<double>(rep.press);
+        out_m[4] = 1.0; // manager/caretaker untouched
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0502_dof_live_finance_bosman_cap_and_positions(double* out_m) {
+    // Realistic Larne FC live memory graph using exact live CLUB_FINANCE vtable 0x010EFE14!
+    // Tests: (1) all 4 live finance fields non-zero, (2) 15% Bosman wage cap rejecting €12k/wk star,
+    //        (3) exact PLAYER_DATA+0x1C position decoding across ALL 6 roles (GK/D/DM/M/AM/ST — NOT all "D"!).
+    static void* s_fast_vt[12] = {};
+    s_fast_vt[10] = reinterpret_cast<void*>(VA_STEP_ARR_AT_FAST);
+
+    struct MockSiData { uint32_t refcnt; uint16_t len; uint16_t cap; const wchar_t* ptr; };
+    struct MockSiStr  { uintptr_t vt0; uintptr_t vt4; MockSiData* sd; uint32_t pad; };
+    struct MockNameObj { uint8_t pad[0x20]; MockSiStr str; };
+    auto init_si = [](MockSiData& d, MockSiStr& s, const wchar_t* ws) {
+        uint16_t l = static_cast<uint16_t>(wcslen(ws));
+        d = { 0xFFFFu, l, static_cast<uint16_t>(l + 1u), ws };
+        s = { 0u, 0u, &d, 0u };
+    };
+    auto init_nobj = [&](MockSiData& d, MockNameObj& n, const wchar_t* ws) {
+        memset(&n, 0, sizeof(n));
+        init_si(d, n.str, ws);
+    };
+
+    // Exact Larne FC finance proportions (@ 4.06 EUR/GBP -> €887k / €137k / €30.26k / €20.4k)!
+    alignas(16) uint8_t cf_larne[0xA0] = {};
+    *reinterpret_cast<uintptr_t*>(cf_larne)       = VA_DOF_VT_ACTUAL_CF_LIVE; // 0x010EFE14!
+    *reinterpret_cast<int32_t*>(cf_larne + 0x04)  = 218500; // Balance (~€887k)
+    *reinterpret_cast<int32_t*>(cf_larne + 0x1C)  = 33750;  // Rem Transfer Budget (~€137k)
+    *reinterpret_cast<int32_t*>(cf_larne + 0x20)  = 45000;
+    *reinterpret_cast<int32_t*>(cf_larne + 0x88)  = 7453;   // Wage Budget (~€30.26k/wk, FINANCES_PANEL_INFO 0x006B6B43 -> 15% cap = 1117 GBP!)
+    *reinterpret_cast<int32_t*>(cf_larne + 0x90)  = 5025;   // Current Wages (~€20.4k/wk, vt[19]=0x00A80DE0)
+    *reinterpret_cast<int32_t*>(cf_larne + 0x94)  = 258;    // Max Single-Player Wage (vt[18]=0x00A317C0 — NOT total wage budget!)
+
+    alignas(16) uint8_t club_larne[0x140] = {}, club_ext[0x140] = {};
+    MockSiData sd_l{};
+    *reinterpret_cast<int32_t*>(club_larne + 0x14) = 5001;
+    init_si(sd_l, *reinterpret_cast<MockSiStr*>(club_larne + 0x20), L"Larne FC");
+    init_si(sd_l, *reinterpret_cast<MockSiStr*>(club_larne + 0x30), L"Larne FC");
+    *reinterpret_cast<void**>(club_larne + 0x118)  = cf_larne;
+    *reinterpret_cast<int32_t*>(club_ext + 0x14)   = 9901;
+
+    alignas(16) uint8_t hum_buf[0x340] = {};
+    uint8_t* hum_p = hum_buf + 0x200; uint8_t* hum_if = hum_buf + 0x100;
+    *reinterpret_cast<uintptr_t*>(hum_if)      = VA_DOF_VT_HUMAN_NP_PERSON;
+    *reinterpret_cast<int32_t*>(hum_if + 0x14) = 990001;
+    alignas(16) uint8_t ct_hum[0x60] = {};
+    *reinterpret_cast<uintptr_t*>(ct_hum)      = VA_DOF_VT_FULL_CONTRACT;
+    *reinterpret_cast<void**>(ct_hum + 0x08)   = club_larne;
+    ct_hum[0x45] = DOF_FM06_JOB_MANAGER;
+    void* hum_cts[1] = { ct_hum };
+    *reinterpret_cast<void***>(hum_p - 0x68)   = hum_cts;
+    *reinterpret_cast<int8_t*>(hum_p - 0x64)   = 1;
+
+    struct MockPl {
+        alignas(16) uint8_t buf[0x3C0];
+        alignas(16) uint8_t pdata[0x40];
+        alignas(16) uint8_t ct[0x60];
+        void* cts[1];
+        MockSiData sd_f, sd_s; MockNameObj no_f, no_s;
+        uint8_t* iface() { return buf + 0x140; }
+        uint8_t* p()     { return buf + 0x240; }
+        uint8_t* pl()    { return buf + 0x74;  }
+    };
+    static MockPl s_p[7];
+    auto mk = [&](int idx, int32_t uid, const wchar_t* sn, uint8_t pos_off, int32_t wage) {
+        auto& mp = s_p[idx]; memset(&mp, 0, sizeof(mp));
+        uint8_t *ifc = mp.iface(), *p = mp.p(), *pl = mp.pl();
+        *reinterpret_cast<uintptr_t*>(ifc)      = VA_DOF_VT_ACTUAL_PL_PERSON;
+        *reinterpret_cast<int32_t*>(ifc + 0x14) = uid;
+        *reinterpret_cast<uintptr_t*>(pl)       = VA_DOF_VT_ACTUAL_PL;
+        *reinterpret_cast<int16_t*>(pl + 0x0E)  = 2200;
+        *reinterpret_cast<int16_t*>(pl + 0x14)  = 78;
+        mp.pdata[0x1C + pos_off] = 20u; // Exact binary PLAYER_DATA+0x1C index!
+        *reinterpret_cast<void**>(pl + 0xAC)    = mp.pdata;
+        init_nobj(mp.sd_f, mp.no_f, L"Target"); init_nobj(mp.sd_s, mp.no_s, sn);
+        *reinterpret_cast<void**>(p - 0xD4)     = &mp.no_f;
+        *reinterpret_cast<void**>(p - 0xD0)     = &mp.no_s;
+        *reinterpret_cast<int16_t*>(p - 0xB8)   = 10;
+        *reinterpret_cast<int16_t*>(p - 0xB6)   = 1998;
+        *reinterpret_cast<uintptr_t*>(mp.ct)       = VA_DOF_VT_FULL_CONTRACT;
+        *reinterpret_cast<void**>(mp.ct + 0x08)    = club_ext;
+        *reinterpret_cast<int32_t*>(mp.ct + 0x10)  = wage;
+        *reinterpret_cast<int16_t*>(mp.ct + 0x20)  = 181;
+        *reinterpret_cast<int16_t*>(mp.ct + 0x22)  = 2025;
+        mp.cts[0] = mp.ct;
+        *reinterpret_cast<void***>(p - 0x68)    = mp.cts;
+        *reinterpret_cast<int8_t*>(p - 0x64)    = 1;
+    };
+
+    // 6 affordable targets (<= 1117 GBP/wk = 15% of 7453) across ALL 6 positions + 1 overpriced €12k/wk star (2956 GBP/wk)!
+    mk(0, 9401, L"Keeper",   0x00,  750); // GK
+    mk(1, 9402, L"Defender", 0x0D,  800); // DC -> D
+    mk(2, 9403, L"Anchor",   0x03,  900); // DM -> DM (previously misread as D!)
+    mk(3, 9404, L"Midfield", 0x11, 1050); // MC -> M  (previously misread as D!)
+    mk(4, 9405, L"Playmaker",0x14,  980); // AMC-> AM (previously misread as D!)
+    mk(5, 9406, L"Striker",  0x16, 1100); // ST -> ST
+    mk(6, 9407, L"TooExp",   0x16, 2956); // €12k/wk -> MUST BE REJECTED by 15% cap!
+
+    alignas(16) uint8_t team_l[0xC0] = {};
+    *reinterpret_cast<void**>(team_l + 0x38)   = club_larne;
+    *reinterpret_cast<int16_t*>(team_l + 0x6C) = 2300;
+    *reinterpret_cast<void**>(team_l + 0x70)   = hum_if;
+    void* t_ptrs[1] = { team_l };
+    StepArray t_sarr{}; t_sarr.vtable = s_fast_vt; t_sarr.data = t_ptrs; t_sarr.count = 1;
+    DbTable   t_db{};   t_db.arr = &t_sarr;
+
+    void* p_ptrs[8] = {
+        hum_if, s_p[0].iface(), s_p[1].iface(), s_p[2].iface(),
+        s_p[3].iface(), s_p[4].iface(), s_p[5].iface(), s_p[6].iface()
+    };
+    StepArray p_sarr{}; p_sarr.vtable = s_fast_vt; p_sarr.data = p_ptrs; p_sarr.count = 8;
+    DbTable   p_db{};   p_db.arr = &p_sarr;
+
+    DofSaveState st{}; dof_init_default_state(st, "test104");
+    DofRuntime   rt{};
+    DofLiveScanEnv env{};
+    env.team_db          = &t_db;
+    env.person_db        = &p_db;
+    env.game_date_u32    = (2025u << 16) | 10u; // 10 Jan 2025 -> 171d to 30 June 2025!
+    env.money_disp_rate  = 4.06;
+    env.allow_sidecar_io = false;
+    env.allow_events     = false;
+
+    DofLiveScanResult r = dof_sync_live_club_core(env, st, rt);
+    if (!r.human_found) return 1;
+    if (r.balance_gbp != 218500 || r.rem_tb_gbp != 33750 || r.wage_budget_gbp != 7453 || r.current_wages_gbp != 5025) return 2;
+
+    int32_t max_allowed = (7453 * 15) / 100; // 1117 GBP/wk
+    if (r.bosman_count != 6) return 3; // Overpriced 2956 GBP/wk star MUST be filtered out!
+    uint32_t pos_mask = 0u;
+    int32_t max_seen_wage = 0;
+    for (int i = 0; i < rt.bosman_count; ++i) {
+        if (rt.bosman[i].person_uid == 9407) return 4;
+        if (rt.bosman[i].weekly_wage_gbp > max_allowed) return 5;
+        if (rt.bosman[i].weekly_wage_gbp > max_seen_wage) max_seen_wage = rt.bosman[i].weekly_wage_gbp;
+        if      (strcmp(rt.bosman[i].pos_tag, "GK") == 0) pos_mask |= (1u << 0);
+        else if (strcmp(rt.bosman[i].pos_tag, "D")  == 0) pos_mask |= (1u << 1);
+        else if (strcmp(rt.bosman[i].pos_tag, "DM") == 0) pos_mask |= (1u << 2);
+        else if (strcmp(rt.bosman[i].pos_tag, "M")  == 0) pos_mask |= (1u << 3);
+        else if (strcmp(rt.bosman[i].pos_tag, "AM") == 0) pos_mask |= (1u << 4);
+        else if (strcmp(rt.bosman[i].pos_tag, "ST") == 0) pos_mask |= (1u << 5);
+    }
+    if (pos_mask != 0x3Fu) return 6; // ALL 6 distinct roles (GK/D/DM/M/AM/ST) MUST be decoded accurately!
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(r.balance_gbp);
+        out_m[1] = static_cast<double>(r.wage_budget_gbp);
+        out_m[2] = static_cast<double>(r.current_wages_gbp);
+        out_m[3] = static_cast<double>(r.bosman_count);
+        out_m[4] = static_cast<double>(max_seen_wage);
+        out_m[5] = static_cast<double>(6); // 6/6 distinct positions verified
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0502_dof_ft_commit_idempotent_and_utf8_trunc(double* out_m) {
+    DWORD gdi0 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD usr0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    DWORD hnd0 = 0, hnd1 = 0;
+    GetProcessHandleCount(GetCurrentProcess(), &hnd0);
+
+    DofSaveState st{};
+    dof_init_default_state(st, "test105");
+    st.board_shield_matches = 6;
+    st.projects[0].active = true; st.projects[0].person_uid = 6101; st.projects[0].age = 19; snprintf(st.projects[0].name, 64, "Youth A");
+    st.projects[1].active = true; st.projects[1].person_uid = 6102; st.projects[1].age = 20; snprintf(st.projects[1].name, 64, "Youth B");
+
+    // 1. Official Match #1 (Portadown 2-1) -> Form "W", Shield 6->5, Digest appended to Journal!
+    int32_t p1_u[2] = { 6101, 6102 };
+    int     p1_m[2] = { 74, 25 };
+    bool ok1 = dof_commit_match_ft_once_pure(st, 0x10001001u, 2, 1, 1.92f, 4, true, p1_u, p1_m, 2, p1_u, 2, true);
+    if (!ok1 || st.form_len != 1 || strcmp(st.form_last10, "W") != 0) return 1;
+    if (st.board_shield_matches != 5 || st.journal_count != 1) return 2;
+
+    // 2. Idempotency check: duplicate commit for SAME match_id MUST be ignored!
+    bool dup = dof_commit_match_ft_once_pure(st, 0x10001001u, 2, 1, 1.92f, 4, true, p1_u, p1_m, 2, p1_u, 2, true);
+    if (dup || st.form_len != 1 || st.board_shield_matches != 5 || st.journal_count != 1) return 3;
+
+    // 3. Official Match #2 (Ards 4-0) -> Form "WW" (2/2), Shield 5->4, Digest #2 in Journal!
+    int p2_m[2] = { 90, 62 };
+    bool ok2 = dof_commit_match_ft_once_pure(st, 0x10002002u, 4, 0, 2.85f, 5, true, p1_u, p2_m, 2, p1_u, 2, true);
+    if (!ok2 || st.form_len != 2 || strcmp(st.form_last10, "WW") != 0) return 4;
+    if (st.board_shield_matches != 4 || st.journal_count != 2) return 5;
+    if (st.projects[0].minutes_played != 164 || st.projects[1].minutes_played != 87) return 6;
+    if (!st.last_digest.valid || !strstr(st.journal[1].choice_label, "4-0")) return 7;
+
+    // 4. UTF-8 safe Cyrillic truncation across EVERY byte cut boundary (15..75 bytes -> 0 broken multibyte chars!)
+    const char* ru_long = "Публично поддержать официальные оферты спортивного директора и согласовать стратегию развития";
+    int utf8_bad = 0;
+    int ellipsis_ok = 0;
+    for (size_t lim = 15u; lim <= 75u; ++lim) {
+        char buf[160] = {};
+        dof_utf8_copy_safe(buf, sizeof(buf), ru_long, lim);
+        size_t blen = strlen(buf);
+        if (blen > lim) { ++utf8_bad; continue; }
+        wchar_t wchk[160] = {};
+        int wres = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, buf, -1, wchk, 159);
+        if (wres <= 1) { ++utf8_bad; continue; }
+        if (blen >= 3u && strcmp(buf + blen - 3u, "...") == 0) ++ellipsis_ok;
+    }
+    if (utf8_bad != 0 || ellipsis_ok < 55) return 8;
+
+    DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD usr1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    GetProcessHandleCount(GetCurrentProcess(), &hnd1);
+    if (gdi1 > gdi0 || usr1 > usr0 || hnd1 > hnd0) return 9;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(st.form_len);
+        out_m[1] = static_cast<double>(st.board_shield_matches);
+        out_m[2] = static_cast<double>(st.journal_count);
+        out_m[3] = dup ? 0.0 : 1.0; // duplicate ignored
+        out_m[4] = static_cast<double>(ellipsis_ok);
+        out_m[5] = static_cast<double>(utf8_bad);
+    }
+    return 0;
+}
+
+// =============================================================================
+// v0.4.1.4 Hotfix Regression Tests (#106..#110) — Covering All 6 BoldFatCat Fixes!
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0414_wc48_podium_venues_dates_confed(double* out_m) {
+    // 1. Podium integrity: 3rd place (Austria) MUST NEVER overwrite Final Champion (Argentina)!
+    int tm_aut = 1, tm_arg = 2, tm_fra = 3, tm_cro = 4;
+    // Test A: proper v0.4.1.4 statuses (0x13 winner=2, loser=3; 0x14 winner=0, loser=1)
+    MfCupTeamRow r_ok[4] = {
+        { &tm_aut, 2u }, { &tm_cro, 3u }, { &tm_arg, 0u }, { &tm_fra, 1u }
+    };
+    MfCupPodium p_ok = mf_extract_cup_podium_pure(r_ok, 4, &tm_arg, &tm_fra, &tm_aut, &tm_cro);
+    if (p_ok.winner != &tm_arg || p_ok.runner_up != &tm_fra || p_ok.third != &tm_aut) return 1;
+
+    // Test B: even if legacy save gave 3rd-place winner status=0 BEFORE Argentina, Final pair guard blocks hijack!
+    MfCupTeamRow r_leg[4] = {
+        { &tm_aut, 0u }, { &tm_cro, 3u }, { &tm_arg, 0u }, { &tm_fra, 1u }
+    };
+    MfCupPodium p_leg = mf_extract_cup_podium_pure(r_leg, 4, &tm_arg, &tm_fra, &tm_aut, &tm_cro);
+    if (p_leg.winner != &tm_arg || p_leg.runner_up != &tm_fra || p_leg.third != &tm_aut) return 2;
+
+    // 2. Neutral host venues for BOTH multi-host WC-2026 (USA/MEX/CAN) AND single-host Euro-2024 (GER) / WC-2034 (KSA)
+    MultiHostCycle wc26 = mh_resolve_cycle(MF_UID_WORLD_CUP, 2026u);
+    if (wc26.total_hosts != 3u) return 3;
+    int32_t h_arg_ukr = mh_pick_stadium_host_uid(wc26, MF_NAT_ARG, 800 /*UKR*/, false, 12345u);
+    int32_t h_eng_per = mh_pick_stadium_host_uid(wc26, MF_NAT_ENG, 1654 /*PER*/, false, 67891u);
+    int32_t h_final   = mh_pick_stadium_host_uid(wc26, MF_NAT_ARG, MF_NAT_FRA, true,  99999u);
+    if (!mh_is_any_stadium_host_uid(wc26, h_arg_ukr) || !mh_is_any_stadium_host_uid(wc26, h_eng_per)) return 4;
+    if (h_final != MF_NAT_USA) return 5;
+    MultiHostCycle eu24 = mh_resolve_cycle(MF_UID_EURO_CHAMP, 2024u);
+    if (eu24.total_hosts != 1u || mh_pick_stadium_host_uid(eu24, MF_NAT_ESP, MF_NAT_ENG, false, 42u) != MF_NAT_GER) return 6;
+
+    // 3. Group & KO calendar gaps >= 4 days (exact calendar dates, NO weekday snap collapse!)
+    int wc_gs_gap = 0, wc_ko_gap = 0, e24_gs_gap = 0, e24_qf_fin = 0;
+    if (!wc48_verify_gs_dates_pure(&wc_gs_gap) || wc_gs_gap < 4) return 7;
+    if (!wc48_verify_ko_chronology_pure(&wc_ko_gap) || wc_ko_gap < 4) return 8;
+    if (!euro24_verify_calendar_pure(&e24_gs_gap, &e24_qf_fin) || e24_gs_gap < 4) return 9;
+
+    // 4. WC-48 Group Draw confederation separation across 100 seeds (worst-case 10 CAF + 16 UEFA + 9 AFC + 6 CONMEBOL + 6 CONCACAF + 1 OFC)
+    Wc48FinalistEntry fin48[48]{};
+    const int32_t cont_dist[48] = {
+        // 3 CONCACAF hosts + 16 UEFA + 10 CAF + 9 AFC + 6 CONMEBOL + 3 more CONCACAF + 1 OFC = 48!
+        MF_CONT_CONCACAF, MF_CONT_CONCACAF, MF_CONT_CONCACAF,
+        MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA,
+        MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA,
+        MF_CONT_CAF, MF_CONT_CAF, MF_CONT_CAF, MF_CONT_CAF, MF_CONT_CAF, MF_CONT_CAF, MF_CONT_CAF, MF_CONT_CAF, MF_CONT_CAF, MF_CONT_CAF,
+        MF_CONT_AFC, MF_CONT_AFC, MF_CONT_AFC, MF_CONT_AFC, MF_CONT_AFC, MF_CONT_AFC, MF_CONT_AFC, MF_CONT_AFC, MF_CONT_AFC,
+        MF_CONT_CONMEBOL, MF_CONT_CONMEBOL, MF_CONT_CONMEBOL, MF_CONT_CONMEBOL, MF_CONT_CONMEBOL, MF_CONT_CONMEBOL,
+        MF_CONT_CONCACAF, MF_CONT_CONCACAF, MF_CONT_CONCACAF,
+        MF_CONT_OFC
+    };
+    for (int i = 0; i < 48; ++i) {
+        fin48[i].team_uid   = 1000 + i;
+        fin48[i].nat_uid    = 1000 + i;
+        fin48[i].cont_uid   = cont_dist[i];
+        fin48[i].fifa_score = 1850 - i * 15;
+        fin48[i].is_host    = (i < 3);
+    }
+    int total_viol = 0, caf_viol = 0;
+    for (uint32_t s = 1u; s <= 100u; ++s) {
+        Wc48FinalistEntry drawn[48]{};
+        int v = wc48_draw_groups_12x4_pure(fin48, 0x20260000u + s * 7919u, drawn);
+        total_viol += v;
+        for (int g = 0; g < 12; ++g) {
+            int caf_g = 0;
+            for (int p = 0; p < 4; ++p) if (drawn[g * 4 + p].cont_uid == MF_CONT_CAF) ++caf_g;
+            if (caf_g > 1) caf_viol += (caf_g - 1);
+        }
+    }
+    if (total_viol != 0 || caf_viol != 0) return 10;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(wc_gs_gap);
+        out_m[1] = static_cast<double>(e24_gs_gap);
+        out_m[2] = static_cast<double>(total_viol);
+        out_m[3] = static_cast<double>(caf_viol);
+        out_m[4] = static_cast<double>(h_arg_ukr);
+        out_m[5] = static_cast<double>(h_final);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0414_uefa_q3_dropdown_and_ranks52_55(double* out_m) {
+    // 1. Verify San Marino (792, div_level=0x64) is eligible for UCL Q1 & UECL Q1!
+    UefaTeamEligibility smr_el{ false, 0, false, false, MF_CONT_UEFA, 792, 0x64u, 1300 };
+    if (!uefa_is_valid_euro_team_pure(smr_el, 0, false, true)) return 1;
+    if (!uefa_is_valid_euro_team_pure(smr_el, 2, false, true)) return 2;
+
+    // 2. Build full 55-association pool (4 clubs/nation -> 220 clubs; SMR uses div_level=0x64, LIE uses div_level=1!)
+    static UefaPoolClub pool[300];
+    static uint8_t prev_rnd[300];
+    int np = 0;
+    for (int r = 0; r < UEFA_ALL_55_COUNT; ++r) {
+        int32_t nu = kUefaAll55NatUids[r];
+        int eff_rk = uefa36_effective_nat_rank_pure(nu, true);
+        int cnt_c = (nu == MF_NAT_LIE) ? 1 : 4;
+        for (int k = 0; k < cnt_c && np < 300; ++k) {
+            UefaPoolClub pc{};
+            pc.club_uid        = 50000 + r * 10 + k;
+            pc.nat_uid         = nu;
+            pc.nat_rank_1based = eff_rk;
+            pc.last_pos        = k + 1;
+            pc.uefa_coeff      = static_cast<float>(120 - r * 2 - k);
+            pc.team_rep        = static_cast<int16_t>(8500 - r * 110 - k * 200);
+            pc.has_nat_eps     = (nu == MF_NAT_ITA || nu == MF_NAT_GER);
+            pc.elig = {
+                false, 0, false, false, MF_CONT_UEFA, nu,
+                static_cast<uint8_t>((nu == MF_NAT_LIE) ? 1u : ((nu == 792) ? 0x64u : 0u)),
+                pc.team_rep
+            };
+            prev_rnd[np] = 0xFFu;
+            pool[np++] = pc;
+        }
+    }
+
+    // 3. UCL allocation: verify #52 WAL (801), #53 MNE (68002127), #54 GIB (68002129), #55 SMR (792) ALL get UCL Q1!
+    UefaUclAllocPlan ucl_p = uefa36_plan_ucl_alloc_pure(pool, np, prev_rnd, 0, 0, true);
+    if (ucl_p.n_direct != 29 || ucl_p.n_q1 != 28 || ucl_p.n_q2 != 14 || ucl_p.n_q3 != 6 || ucl_p.n_po != 4) return 3;
+    int ucl_bot4_hit = 0;
+    const int32_t kBot4[4] = { 801, 68002127, 68002129, 792 };
+    for (int b = 0; b < 4; ++b) {
+        for (int i = 0; i < ucl_p.n_q1; ++i) {
+            if (pool[ucl_p.q1_idx[i]].nat_uid == kBot4[b]) { ++ucl_bot4_hit; break; }
+        }
+    }
+    if (ucl_bot4_hit != 4) return 4;
+
+    // 4. Verify Save/Load-invariant Q2 deterministic partition [10 CP first (slots 28..37), 4 LP second (slots 38..41)]
+    int q2_cp = 0, q2_lp = 0;
+    for (int i = 0; i < ucl_p.n_q2; ++i) {
+        bool want_cp = (i < 10);
+        if (ucl_p.q2_is_cp[i] != want_cp) return 5;
+        if (uefa_ucl52_slot_is_cp_pure(28 + i) != want_cp) return 6;
+        if (want_cp) ++q2_cp; else ++q2_lp;
+    }
+    if (q2_cp != 10 || q2_lp != 4) return 7;
+    for (int s = 0; s < 52; ++s) {
+        bool want = (s <= 37 || s >= 48);
+        if (uefa_ucl52_slot_is_cp_pure(s) != want) return 8;
+    }
+
+    // 5. UECL allocation: verify bottom-4 nations (WAL/MNE/GIB/SMR) ALL receive 2 UECL Q1 clubs (total 3 Euro clubs each!)
+    int32_t locked[128] = {};
+    int nl = 0;
+    for (int i = 0; i < ucl_p.n_direct; ++i) locked[nl++] = pool[ucl_p.direct_idx[i]].club_uid;
+    for (int i = 0; i < ucl_p.n_q1;     ++i) locked[nl++] = pool[ucl_p.q1_idx[i]].club_uid;
+    for (int i = 0; i < ucl_p.n_q2;     ++i) locked[nl++] = pool[ucl_p.q2_idx[i]].club_uid;
+    for (int i = 0; i < ucl_p.n_q3;     ++i) locked[nl++] = pool[ucl_p.q3_idx[i]].club_uid;
+    for (int i = 0; i < ucl_p.n_po;     ++i) locked[nl++] = pool[ucl_p.po_idx[i]].club_uid;
+
+    UefaUeclAllocPlan uecl_p = uefa36_plan_uecl_alloc_pure(pool, np, locked, nl, true);
+    if (uecl_p.n_q1 != 48) return 9;
+    int uecl_bot4_clubs = 0;
+    for (int b = 0; b < 4; ++b) {
+        int c = 0;
+        for (int i = 0; i < uecl_p.n_q1; ++i) {
+            if (pool[uecl_p.q1_idx[i]].nat_uid == kBot4[b]) ++c;
+        }
+        if (c != 2) return 10;
+        uecl_bot4_clubs += c;
+    }
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(ucl_bot4_hit);
+        out_m[1] = static_cast<double>(uecl_bot4_clubs);
+        out_m[2] = static_cast<double>(q2_cp);
+        out_m[3] = static_cast<double>(q2_lp);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0414_hd2d_net_wobble_and_highlights_reset(double* out_m) {
+    // 1. Simulate ball entering net and RESTING inside net for 3.0s (180 frames @ 60fps)
+    float wave = 0.0f, cd = 0.0f;
+    bool was_in = false;
+    float settle_s = -1.0f;
+    const float dt = 1.0f / 60.0f;
+    for (int f = 1; f <= 180; ++f) {
+        wave = hd2d_step_net_wave_pure(wave, dt, true /*resting inside net!*/, false, &was_in, &cd);
+        if (f == 1 && wave < 0.90f) return 1; // must trigger immediately on entry!
+        if (wave == 0.0f && settle_s < 0.0f) settle_s = static_cast<float>(f) * dt;
+    }
+    if (settle_s < 1.15f || settle_s > 1.50f) return 2; // must settle in ~1.2..1.5s (actual ~1.35s!)
+    if (wave != 0.0f) return 3;
+
+    // 2. Simulate Highlight #1 -> Goal #1 celebration micro-stalls (0.22s x 10) -> Highlight #2 jump (4.5s)
+    double iv = 0.050;
+    bool has_prev = true, reset_fx = false;
+    for (int i = 0; i < 10; ++i) {
+        iv = hd2d_update_tick_interval_pure(iv, 0.220, &has_prev, &reset_fx);
+        if (iv > 0.095 || reset_fx) return 4; // NEVER inflate to 0.22s!
+    }
+    double max_iv_stall = iv;
+    // Highlight #2 transition after 4.5s commentary skip:
+    iv = hd2d_update_tick_interval_pure(iv, 4.500, &has_prev, &reset_fx);
+    if (fabs(iv - 0.050) > 1e-6 || has_prev != false || reset_fx != true) return 5;
+    // Normal 50ms playback on Goal #2 resumes smoothly!
+    has_prev = true;
+    iv = hd2d_update_tick_interval_pure(iv, 0.050, &has_prev, &reset_fx);
+    if (fabs(iv - 0.050) > 1e-6 || reset_fx != false) return 6;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(settle_s);
+        out_m[1] = max_iv_stall;
+        out_m[2] = iv;
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0414_russia_fnl_rel3_and_bteam_popup_guard(double* out_m) {
+    // 1. Verify Russia FNL relegation 5 -> 3 (modern 18-team DB) and 5 (stock 22-team DB)
+    if (rus_fnl_relegation_spots_pure(16, 18) != 3) return 1;
+    if (rus_fnl_relegation_spots_pure(16, 22) != 5) return 2;
+    if (kRusCodePatchCount != 23) return 3;
+    bool found_c14 = false, found_c40 = false;
+    for (int i = 0; i < kRusCodePatchCount; ++i) {
+        if (kRusCodePatches[i].va == 0x00BABC14u && kRusCodePatches[i].orig[3] == 0x05u && kRusCodePatches[i].patched[3] == 0x03u) found_c14 = true;
+        if (kRusCodePatches[i].va == 0x00BABC40u && kRusCodePatches[i].orig[1] == 0x05u && kRusCodePatches[i].patched[1] == 0x03u) found_c40 = true;
+    }
+    if (!found_c14 || !found_c40) return 4;
+
+    // 2. Verify B-team late relegation popup suppressor stub & VA 0x00B0A519
+    if (VA_BT_LATE_RELEG_CALL != 0x00B0A519u) return 5;
+    uint32_t before = g_bteams_popup_suppressed;
+    hook_bt_suppress_late_releg_popup(1, "B team relegated to actual division after league has finished", 0);
+    uint32_t after = g_bteams_popup_suppressed;
+    if (after != before + 1u) return 6;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(kRusCodePatchCount);
+        out_m[1] = 3.0;
+        out_m[2] = static_cast<double>(after - before);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0414_uecl_history_slot59(double* out_m) {
+    // Verify UECL (1301398) vtable slot[59] (+0xEC) address & History unlock target
+    if (MF_UID_UECL != 1301398) return 1;
+    if (VA_UECL_VTBL != 0x01122D4Cu) return 2;
+    if (VA_UECL_VT_SLOT59 != 0x01122E38u) return 3;
+    // Also verify D2 non-cup-winner still rejected while LIE (Swiss D2) & SMR (0x64) accepted
+    UefaTeamEligibility d2_norm{ false, 0, false, false, MF_CONT_UEFA, MF_NAT_ENG, 1u, 6000 };
+    UefaTeamEligibility lie_d2 { false, 0, false, false, MF_CONT_UEFA, MF_NAT_LIE, 1u, 4900 };
+    if (uefa_is_valid_euro_team_pure(d2_norm, 2, false, true)) return 4;
+    if (!uefa_is_valid_euro_team_pure(lie_d2, 2, false, true)) return 5;
+    if (uefa_is_valid_euro_team_pure(lie_d2, 0, false, true))  return 6; // LIE NEVER in UCL!
+    if (uefa_is_valid_euro_team_pure(lie_d2, 1, false, true))  return 7; // LIE NEVER in UEL!
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(VA_UECL_VT_SLOT59);
+        out_m[1] = 1.0;
+    }
+    return 0;
+}
+
 extern "C" BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinst);
@@ -21613,6 +23256,7 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         // CRITICAL: Never release Direct2D/DirectWrite COM interfaces when reserved != nullptr (ExitProcess!),
         // because d2d1.dll may already be torn down by the Windows loader -> prevents d2d1.dll+0x2D8912 AV on exit!
         if (reserved == nullptr) {
+            dof_shutdown_ui();
             ir_shutdown_ui();
             shutdown_hd2d_overlay();
         }

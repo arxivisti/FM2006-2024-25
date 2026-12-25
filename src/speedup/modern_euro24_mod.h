@@ -539,13 +539,15 @@ static void __cdecl e24_slot71_inner(void* raw) {
             uint32_t qcond[4] = { 0x01117604u, 0x011175F8u, static_cast<uint32_t>(MF_STAGE_ID_R16), 0xFFFFFFFFu };
             reinterpret_cast<LsAddCondFn>(VA_MF_LS_ADD_RULE_COND)(lss, 5u, qcond);
 
-            // Explicit dates (Jun 14..26), arg6 = 0u -> EXACT calendar dates (NO weekday snap -> 4-5d rest between MD1/MD2/MD3!)
+            // v0.4.1.4 Fix: arg5 = 0u -> EXACT calendar date (NO weekday snap -> guaranteed 4-5d rest between MD1/MD2/MD3!);
+            // arg6 = 6..15 -> host-nation neutral venue (triggers 0x00B4E86E -> STADIUM_PICK -> hook_mh_stadium_select!).
             reinterpret_cast<LsSetDrawFn>(VA_MF_LS_SET_DRAW_RULE)(builder, 0u, 1900u, 8u);
             for (int md = 0; md < 3; ++md) {
                 uint16_t hhmm = (md == 2) ? 2000u : ((g & 1) ? 2000u : 1700u);
+                uint8_t venue_type = static_cast<uint8_t>(6u + ((g * 3 + md) % 10));
                 reinterpret_cast<LsAddDateFn>(VA_MF_LS_ADD_MATCH_DATE)(
                     builder, kEuro24MdDays[g][md], 5u /* June */, 2000u, hhmm,
-                    static_cast<uint8_t>(md * 2), 0u);
+                    0u /* exact date, NO weekday snap! */, venue_type);
             }
             reinterpret_cast<GsAddGroupFn>(VA_MF_GS_ADD_GROUP)(gss, g, lss);
             reinterpret_cast<LsBuilderDtor>(VA_LS_DTOR_OFF8)(builder + 8);
@@ -568,7 +570,7 @@ static void __cdecl e24_slot71_inner(void* raw) {
 
         // Base match rules (exact binary-verified CUP_ROUND_SETTINGS offsets from 0x00C31FF8!)
         *reinterpret_cast<uint16_t*>(cb + 0x20) = 4u;    // ET + Pens
-        *reinterpret_cast<uint16_t*>(cb + 0x22) = 3u;    // neutral venue
+        *reinterpret_cast<uint16_t*>(cb + 0x22) = 6u;    // host-nation neutral venue (routes through comp->get_hosts -> hook_mh_stadium_select!)
         cb[0x25] = 9u;                                   // 9 subs on bench
         *reinterpret_cast<uint16_t*>(cb + 0x2E) = 0u;
         *reinterpret_cast<uint16_t*>(cb + 0x30) = 0u;

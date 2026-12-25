@@ -865,9 +865,32 @@ static inline void mr_sync_fx_and_period(const void* fx, int side,
     if (out_period) *out_period = per;
 }
 
+static inline bool dof_is_tactics_locked();
+static std::atomic<bool> g_dof_ai_sub_in_progress{ false };
+
+// RAII pass-through guard: ensures internal Head Coach / Instant Result auto-subs ALWAYS
+// pass hook_mr_can_more_subs (0x00623480) and hook_mr_recv_tactics (0x00648150) while
+// manual user clicks remain strictly blocked in Watch from Director's Box!
+struct DofAiSubScope {
+    bool prev;
+    DofAiSubScope() : prev(g_dof_ai_sub_in_progress.exchange(true, std::memory_order_acq_rel)) {}
+    ~DofAiSubScope() { g_dof_ai_sub_in_progress.store(prev, std::memory_order_release); }
+};
+
+// Pure testable Director's Box gate decision (true = allowed, false = blocked)
+static inline bool mr_dof_tactics_gate_allowed_pure(bool tactics_locked, bool ai_sub_in_progress) {
+    return (!tactics_locked || ai_sub_in_progress);
+}
+
 // HOOK 1 (0x00648150): Real live Confirm in Match Tactics -> MATCH_CONTROLLER::receive_human_tactics(tb)
 static void __fastcall hook_mr_recv_tactics(void* mc, void* /*edx*/, void* tb) {
     if (!g_orig_mr_recv_tactics) return;
+    // Director's Box lock (Mode=dof): block manual tactics/subs, allow Head Coach / AI auto-subs!
+    if (!mr_dof_tactics_gate_allowed_pure(dof_is_tactics_locked(),
+                                          g_dof_ai_sub_in_progress.load(std::memory_order_acquire))) {
+        if (is_plausible_ptr(tb)) mr_clear_pending_subs_tb(tb);
+        return;
+    }
     if (!g_mr_cfg.enabled || !g_mr_cfg.five_subs_three_windows ||
         !is_plausible_ptr(mc) || !is_plausible_ptr(tb)) {
         g_orig_mr_recv_tactics(mc, tb);
@@ -946,6 +969,10 @@ static void __fastcall hook_mr_recv_tactics(void* mc, void* /*edx*/, void* tb) {
 // HOOK 2 (0x00623480): UI gate MATCH_TACTICS::can_make_more_subs()
 static uint8_t __fastcall hook_mr_can_more_subs(void* self, void* /*edx*/) {
     if (!g_orig_mr_can_more_subs) return 0u;
+    if (!mr_dof_tactics_gate_allowed_pure(dof_is_tactics_locked(),
+                                          g_dof_ai_sub_in_progress.load(std::memory_order_acquire))) {
+        return 0u; // Manual subs locked in Watch from Director's Box!
+    }
     uint8_t base_ok = g_orig_mr_can_more_subs(self);
     if (!base_ok || !g_mr_cfg.enabled || !g_mr_cfg.five_subs_three_windows || !is_plausible_ptr(self)) {
         return base_ok;
@@ -1025,23 +1052,39 @@ static uint8_t __fastcall hook_mr_make_sub(void* self, void* /*edx*/, uint32_t s
     return g_orig_mr_make_sub(self, slot_a, slot_b);
 }
 
-// Helper to safely read an ASCII-converted SI_STRING name from COMP* or CLUB* for audit logs
-static inline void mr_read_obj_name_ascii(const void* obj, size_t str_off, char* out, size_t cap) {
-    if (!out || cap < 2) return;
-    out[0] = '\0';
-    if (!is_plausible_ptr(obj)) return;
-    const uint8_t* p = reinterpret_cast<const uint8_t*>(obj) + str_off;
+// Helper to safely read an ASCII-converted SI_STRING name from COMP* or CLUB* for audit logs (VEH-guarded + vtbl check!)
+struct MrReadObjNameCtx {
+    const void* obj;
+    size_t      str_off;
+    char*       out;
+    size_t      cap;
+};
+static void __cdecl mr_read_obj_name_ascii_inner(void* raw) {
+    auto* c = reinterpret_cast<MrReadObjNameCtx*>(raw);
+    if (!c || !c->out || c->cap < 2 || !is_plausible_ptr(c->obj)) return;
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(c->obj) + c->str_off;
+    // Verify SI_STRING primary vtable lies inside fm2006_2024.exe .rdata (rejects ARGB colors / raw ints!)
+    uintptr_t svt = *reinterpret_cast<const uintptr_t*>(p);
+    if (svt < 0x00E30000u || svt >= 0x012C0000u) return;
     const uint8_t* sd = *reinterpret_cast<const uint8_t* const*>(p + 0x08);
     if (!is_plausible_ptr(sd)) return;
     uint16_t len = *reinterpret_cast<const uint16_t*>(sd + 0x04);
     const wchar_t* wp = *reinterpret_cast<const wchar_t* const*>(sd + 0x08);
     if (len == 0u || len > 128u || !is_plausible_ptr(wp)) return;
-    size_t n = (len < cap - 1) ? len : (cap - 1);
+    size_t n = (len < c->cap - 1) ? len : (c->cap - 1);
     for (size_t i = 0; i < n; ++i) {
         wchar_t ch = wp[i];
-        out[i] = (ch >= 32 && ch < 127) ? static_cast<char>(ch) : '?';
+        c->out[i] = (ch >= 32 && ch < 127) ? static_cast<char>(ch) : '?';
     }
-    out[n] = '\0';
+    c->out[n] = '\0';
+}
+
+static inline void mr_read_obj_name_ascii(const void* obj, size_t str_off, char* out, size_t cap) {
+    if (!out || cap < 2) return;
+    out[0] = '\0';
+    if (!is_plausible_ptr(obj)) return;
+    MrReadObjNameCtx ctx{ obj, str_off, out, cap };
+    run_guarded_call(&mr_read_obj_name_ascii_inner, &ctx);
 }
 
 // HOOK 4 (0x00B668A0): Extend UEFA Homegrown List A/B registration windows to UECL (1301398) as well as UCL/UEL!

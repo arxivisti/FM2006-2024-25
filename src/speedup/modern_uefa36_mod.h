@@ -1178,6 +1178,13 @@ static inline bool uefa_is_valid_euro_team_pure(const UefaTeamEligibility& e,
         return (e.div_level <= 1u) || (allow_cup_winner_d2 && e.div_level <= 2u);
     }
 
+    // v0.4.1.4 Fix: San Marino (UID 792, UEFA #55) has no separate domestic D1 table in server_db.dat —
+    // all 15 active Sammarinese clubs live in global Lower Division (uid 1300021, div_level == 0x64).
+    // Allow active non-extinct non-reserve SMR clubs in UCL Q1 & UECL Q1 (never blocked by div_level == 0x64)!
+    if (e.nat_uid == 792 /* MF_NAT_SMR */) {
+        return (e.div_level == 0u || e.div_level == 0x64u || e.div_level == 0xFFu);
+    }
+
     // Strict 0-based division level gate (verified COMP::load_server_db @ 0x00A8C241: b16 -> COMP+0x74!):
     //   UCL (tier 0): strictly D1 (div_level == 0)!
     //   UEL/UECL (tier 1/2): D1 (div_level == 0), or D2 (div_level == 1) ONLY when explicitly flagged as domestic cup winner!
@@ -2265,26 +2272,28 @@ static inline UefaUclAllocPlan uefa36_plan_ucl_alloc_pure(const UefaPoolClub* po
     }
 
     // 4c. Q2 (10 Champions Path + 4 League Path = 14 clubs):
-    //     First 4 League Path non-champions (#11..#15 runners-up, NEVER Top-4, NEVER Q1!)
-    //     Next 10 Champions Path champions (#15..#26!)
+    //     v0.4.1.4 Save/Load-Invariant Layout: store EXACTLY [10 CP first (slots 28..37), 4 LP second (slots 38..41)]!
+    //     First pick 10 Champions Path champions (#15..#27), then 4 League Path runners-up (#11..#16)!
+    int q2_cp_added = 0;
+    for (int rank = 15; rank <= 27 && q2_cp_added < 10 && plan.n_q2 < 14; ++rank) {
+        int idx = pick_best_for_rank(rank);
+        if (idx >= 0) { add_q2(idx, true); ++q2_cp_added; }
+    }
     int q2_lp_added = 0;
     for (int rank = 11; rank <= 16 && q2_lp_added < 4 && plan.n_q2 < 14; ++rank) {
         // Pick 2nd-best club in nation (since champion was picked in PO/Direct!)
         int idx = pick_best_for_rank(rank);
         if (idx >= 0) { add_q2(idx, false); ++q2_lp_added; }
     }
-    for (int rank = 15; rank <= 28 && plan.n_q2 < 14; ++rank) {
-        int idx = pick_best_for_rank(rank);
-        if (idx >= 0) add_q2(idx, true);
-    }
 
-    // 4d. Q1 Champions Path (28 clubs): 1 champion per active nation #25..#55 (excl LIE & suspended RUS)!
+    // 4d. Q1 Champions Path (28 clubs): fill from #55 DOWN to #25 (excl LIE & suspended RUS)
+    //     so bottom-tier associations #52 WAL, #53 MNE, #54 GIB & #55 SMR are 100% GUARANTEED UCL Q1!
     //     STRICT: 0 Top-15 clubs, 0 Top-5 clubs, 0 non-champions in Q1!
-    for (int rank = 25; rank <= 55 && plan.n_q1 < 28; ++rank) {
+    for (int rank = 55; rank >= 25 && plan.n_q1 < 28; --rank) {
         int idx = pick_best_for_rank(rank);
         if (idx >= 0) add_q1(idx);
     }
-    for (int rank = 16; rank <= 24 && plan.n_q1 < 28; ++rank) {
+    for (int rank = 24; rank >= 16 && plan.n_q1 < 28; --rank) {
         int idx = pick_best_for_rank(rank);
         if (idx >= 0) add_q1(idx);
     }
@@ -2331,10 +2340,35 @@ static inline UefaUclAllocPlan uefa36_plan_ucl_alloc_pure(const UefaPoolClub* po
             }
     };
     sort_b(plan.q1_idx, nullptr,       plan.n_q1);
-    sort_b(plan.q2_idx, plan.q2_is_cp, plan.n_q2);
+    // Partition Q2 cleanly into [all CP first (slots 28..37), all LP second (slots 38..41)]
+    // and sort each sub-slice independently so slot index ALONE identifies CP vs LP across Save/Load!
+    {
+        int cp_end = 0;
+        for (int i = 0; i < plan.n_q2; ++i) {
+            if (plan.q2_is_cp[i]) {
+                if (i != cp_end) {
+                    int ti = plan.q2_idx[cp_end]; plan.q2_idx[cp_end] = plan.q2_idx[i]; plan.q2_idx[i] = ti;
+                    bool tb = plan.q2_is_cp[cp_end]; plan.q2_is_cp[cp_end] = plan.q2_is_cp[i]; plan.q2_is_cp[i] = tb;
+                }
+                ++cp_end;
+            }
+        }
+        sort_b(plan.q2_idx,          plan.q2_is_cp,          cp_end);
+        sort_b(plan.q2_idx + cp_end, plan.q2_is_cp + cp_end, plan.n_q2 - cp_end);
+    }
     sort_b(plan.q3_idx, plan.q3_is_cp, plan.n_q3);
     sort_b(plan.po_idx, plan.po_is_cp, plan.n_po);
     return plan;
+}
+
+// Pure Save/Load-invariant UCL Stage 0 (52-club) Champions Path vs League Path classifier:
+//   Slots  0..27 (28): Q1 Champions Path -> CP
+//   Slots 28..37 (10): Q2 Champions Path -> CP
+//   Slots 38..41 ( 4): Q2 League Path    -> LP
+//   Slots 42..47 ( 6): Q3 League Path    -> LP
+//   Slots 48..51 ( 4): PO Champions Path -> CP
+static inline bool uefa_ucl52_slot_is_cp_pure(int slot_idx) {
+    return (slot_idx >= 0 && slot_idx <= 37) || (slot_idx >= 48 && slot_idx <= 51);
 }
 
 // Builds modern 4-round seeded UCL Stage 0 Qualifying CUP_STAGE_SETTINGS (52 clubs -> EXACTLY 7 qualifiers!):
@@ -2877,6 +2911,9 @@ static inline int uefa36_extract_round_losers(void* src_comp, int src_round_idx,
         }
     }
 
+    int32_t src_cuid = safe_get_uid(src_comp);
+    bool is_ucl52 = (src_cuid == MF_UID_UCL && nt == 52);
+
     int n_out = 0;
     for (int m = 0; m < nm && n_out < max_out; ++m) {
         const uint8_t* mr = rm + static_cast<size_t>(m) * 70u;
@@ -2886,16 +2923,23 @@ static inline int uefa36_extract_round_losers(void* src_comp, int src_round_idx,
         };
         for (int s = 0; s < 2 && n_out < max_out; ++s) {
             int16_t slot = sides[s];
+            int16_t opp  = sides[1 - s];
             if (slot < 0 || slot >= nt || in_next_rnd[slot]) continue;
             const uint8_t* rec = entries + static_cast<size_t>(slot) * 8u;
             uint8_t st = rec[0x06];
-            if (st == 0u || st == 0xFFu) continue; // still alive / winner!
+            bool opp_advanced = (opp >= 0 && opp < nt && in_next_rnd[opp]);
+            // Confirmed loser if eliminated status set OR tie opponent already advanced to r+1!
+            if ((st == 0u || st == 0xFFu) && !opp_advanced) continue;
             void* tm = *reinterpret_cast<void* const*>(rec);
             if (!is_plausible_ptr(tm)) continue;
             void* cl = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(tm) + 0x38);
             int32_t cuid = is_plausible_ptr(cl) ? safe_get_uid(cl) : safe_get_uid(tm);
-            if (path_filter == 1 && !uefa_qreg_is_cp(cuid)) continue;
-            if (path_filter == 2 &&  uefa_qreg_is_cp(cuid)) continue;
+            // v0.4.1.4 Save/Load-Invariant Path Classification:
+            // For 52-club UCL Stage 0, slot index ALONE identifies CP vs LP (never lost on Save/Load!).
+            bool slot_is_cp = is_ucl52 ? uefa_ucl52_slot_is_cp_pure(static_cast<int>(slot))
+                                       : (uefa_qreg_is_cp(cuid) || (src_cuid == MF_UID_UEL && static_cast<int>(slot) >= 46));
+            if (path_filter == 1 && !slot_is_cp) continue;
+            if (path_filter == 2 &&  slot_is_cp) continue;
             bool dup = false;
             for (int k = 0; k < n_out; ++k) if (out_teams[k] == tm) { dup = true; break; }
             if (!dup) out_teams[n_out++] = tm;
@@ -4291,11 +4335,15 @@ static void __cdecl uefa36_stage1_inner(void* raw) {
         };
 
         // 1. Direct UEL League Phase entrants (tagged round 0 by uefa36_launch_uel_stage0_qual)
-        //    STRICT D1 GUARD: reject any stray D2/non-cup-winner club before adding to Stage 1!
+        //    STRICT D1 GUARD + EXACT 13-CLUB CAP so stale DB/vanilla tags can NEVER starve the
+        //    12 UEL PO winners + 7 UCL PO losers + 4 UCL Q3 LP losers (13 + 12 + 11 = 36)!
         FmTeamVec dir_v;
         fm_team_vec_init(&dir_v);
         reinterpret_cast<GetQualFn>(VA_COMP_GET_QUAL_TEAMS)(safe_get_uid(comp), 0u, &dir_v);
-        for (int i = 0; i < dir_v.count; ++i) {
+        struct UelDirCand { void* tm; float sc; };
+        UelDirCand dcands[64]{};
+        int ndc = 0;
+        for (int i = 0; i < dir_v.count && ndc < 64; ++i) {
             void* tm = dir_v.data[i];
             if (!is_plausible_ptr(tm) || is_in_ucl_lk(tm) || has_t(tm)) continue;
             int32_t nuid = mf_get_team_nation_uid(tm);
@@ -4303,9 +4351,19 @@ static void __cdecl uefa36_stage1_inner(void* raw) {
             int32_t cuid = is_plausible_ptr(cl) ? safe_get_uid(cl) : safe_get_uid(tm);
             bool is_cup_w = (ils_get_inactive_cup_winner_uid(nuid, yr) == cuid && cuid > 0);
             if (!uefa_is_valid_euro_team_live(tm, 1, is_cup_w)) continue;
-            fm_team_vec_push(&teams, tm);
+            bool dup = false;
+            for (int k = 0; k < ndc; ++k) if (dcands[k].tm == tm) { dup = true; break; }
+            if (dup) continue;
+            float sc = uefa36_get_club_coeff(tm) +
+                       static_cast<float>(*reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(tm) + 0x6C)) * 0.004f;
+            dcands[ndc++] = { tm, sc };
         }
         fm_team_vec_destroy(&dir_v);
+        for (int a = 0; a < ndc - 1; ++a)
+            for (int b = a + 1; b < ndc; ++b)
+                if (dcands[b].sc > dcands[a].sc) { UelDirCand tmp = dcands[a]; dcands[a] = dcands[b]; dcands[b] = tmp; }
+        int max_dir = (ndc < 13) ? ndc : 13;
+        for (int i = 0; i < max_dir; ++i) fm_team_vec_push(&teams, dcands[i].tm);
 
         // 2. UEL Stage 0 PO winners (12 clubs in 4-round mode, or 40 in legacy mode)
         uint32_t cond[4] = { 0x01117604u, 0x011175F8u, 0x49u, 0xFFFFFFFFu };
@@ -4632,7 +4690,9 @@ static void __cdecl uefa36_post_cup_draw_seeded_inner(void* raw) {
             de.club_uid          = club_uid;
             de.nat_uid           = mf_get_team_nation_uid(tm);
             de.uefa_coeff        = uefa36_get_club_coeff(tm);
-            de.is_champions_path = uefa_qreg_is_cp(club_uid);
+            de.is_champions_path = (tier == 0 && nt == 52)
+                ? uefa_ucl52_slot_is_cp_pure(static_cast<int>(slot))
+                : uefa_qreg_is_cp(club_uid);
             ents[n_ents++] = de;
         }
     }

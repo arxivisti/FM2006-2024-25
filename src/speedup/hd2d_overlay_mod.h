@@ -1553,6 +1553,64 @@ static std::atomic<int16_t> g_hd2d_ui_last_log_x{ 0 };
 static std::atomic<int16_t> g_hd2d_ui_last_log_y{ 0 };
 static std::atomic<int16_t> g_hd2d_ui_last_log_w{ 0 };
 static std::atomic<int16_t> g_hd2d_ui_last_log_h{ 0 };
+static std::atomic<uint32_t> g_hd2d_highlight_gen{ 0u };
+
+// v0.4.1.4 Pure Highlights & Net-Wobble Helpers (100% unit-testable!):
+// 1) Realistic goal net wobble (~1.33s decay: -ln(0.01) / 3.45 = 1.335s).
+//    Triggers ONLY on rising edge (ball entering net OR score delta) with a 2.0s cooldown —
+//    NEVER re-pinned to 1.0f on every frame while the ball rests inside the net during celebration!
+static constexpr float HD2D_NET_WAVE_DECAY_RATE = 3.45f;
+static constexpr float HD2D_NET_WAVE_CUTOFF     = 0.01f;
+static constexpr float HD2D_NET_WAVE_COOLDOWN_S = 2.00f;
+
+static inline float hd2d_step_net_wave_pure(float cur_wave, float dt_s,
+                                            bool now_in_net, bool score_edge,
+                                            bool* io_was_in_net, float* io_cooldown_s) {
+    if (dt_s < 0.0f) dt_s = 0.0f;
+    if (dt_s > 0.25f) dt_s = 0.016f;
+    float cd = io_cooldown_s ? *io_cooldown_s : 0.0f;
+    if (cd > 0.0f) {
+        cd -= dt_s;
+        if (cd < 0.0f) cd = 0.0f;
+    }
+    bool was_in = io_was_in_net ? *io_was_in_net : false;
+    bool enter_edge = (now_in_net && !was_in);
+    if ((enter_edge || score_edge) && cd <= 0.0f) {
+        cur_wave = 1.0f;
+        cd = HD2D_NET_WAVE_COOLDOWN_S;
+    }
+    if (io_was_in_net) *io_was_in_net = now_in_net;
+    if (io_cooldown_s) *io_cooldown_s = cd;
+
+    if (cur_wave > 0.0f) {
+        cur_wave *= expf(-dt_s * HD2D_NET_WAVE_DECAY_RATE);
+        if (cur_wave < HD2D_NET_WAVE_CUTOFF) cur_wave = 0.0f;
+    }
+    return cur_wave;
+}
+
+// 2) Highlights tick-interval stabilizer:
+//    Clamps EMA tick interval strictly to [0.016s, 0.095s] so goal-celebration / replay pauses
+//    (0.14s..0.24s) NEVER inflate tick_interval_s to 0.25s (which caused 4-5x sluggish alpha /
+//    post-1st-goal stutter on subsequent highlights!). Resets cleanly on >0.25s highlight gaps!
+static inline double hd2d_update_tick_interval_pure(double cur_interval_s, double dt_s,
+                                                    bool* io_has_prev, bool* out_reset_fx) {
+    if (out_reset_fx) *out_reset_fx = false;
+    if (dt_s > 0.250 || dt_s < 0.0) {
+        if (io_has_prev) *io_has_prev = false;
+        if (out_reset_fx) *out_reset_fx = true;
+        return 0.050;
+    }
+    if (dt_s >= 0.012 && dt_s <= 0.110) {
+        double nxt = cur_interval_s * 0.70 + dt_s * 0.30;
+        if (nxt < 0.016) nxt = 0.016;
+        if (nxt > 0.095) nxt = 0.095;
+        return nxt;
+    }
+    // 0.110..0.250s micro-stall (e.g. goal celebration / whistle): hold steady clamped interval!
+    if (cur_interval_s < 0.016 || cur_interval_s > 0.095) return 0.050;
+    return cur_interval_s;
+}
 
 static bool hd2d_is_match_analytics_input_active() {
     return g_hd2d_pitch_visible.load(std::memory_order_acquire) &&
@@ -1560,8 +1618,18 @@ static bool hd2d_is_match_analytics_input_active() {
            !g_hd2d_fault_disabled.load(std::memory_order_acquire);
 }
 
+static void hd2d_reset_highlight_interpolation() {
+    uint32_t s = g_hd2d_shared.seq.load(std::memory_order_relaxed);
+    g_hd2d_shared.seq.store(s + 1u, std::memory_order_release);
+    g_hd2d_shared.has_prev        = false;
+    g_hd2d_shared.tick_interval_s = 0.050;
+    g_hd2d_shared.seq.store(s + 2u, std::memory_order_release);
+    g_hd2d_highlight_gen.fetch_add(1u, std::memory_order_release);
+}
+
 static void hd2d_ui_hide_overlay() {
     g_hd2d_pitch_visible.store(false, std::memory_order_release);
+    hd2d_reset_highlight_interpolation();
     hd2d_audio_reset_match();
     hd2d_ui_hide_window_only();
 }
@@ -2172,10 +2240,11 @@ static void hd2d_publish_snapshot(const HD2DTickSnapshot& snap) {
         g_hd2d_shared.prev = g_hd2d_shared.curr;
         g_hd2d_shared.curr = snap;
         g_hd2d_shared.has_prev = true;
-        if (dt >= 0.012 && dt <= 0.250) {
-            g_hd2d_shared.tick_interval_s = g_hd2d_shared.tick_interval_s * 0.70 + dt * 0.30;
-        } else if (dt > 0.250) {
-            g_hd2d_shared.has_prev = false;
+        bool reset_fx = false;
+        g_hd2d_shared.tick_interval_s = hd2d_update_tick_interval_pure(
+            g_hd2d_shared.tick_interval_s, dt, &g_hd2d_shared.has_prev, &reset_fx);
+        if (reset_fx) {
+            g_hd2d_highlight_gen.fetch_add(1u, std::memory_order_release);
         }
         g_hd2d_shared.tick_count++;
     } else {
@@ -2366,6 +2435,11 @@ struct HD2DRenderer {
     float                      net_wave_r;
     float                      net_hit_t_l;    // [0.1..0.9] actual impact Y along left/top goal mouth
     float                      net_hit_t_r;    // [0.1..0.9] actual impact Y along right/bottom goal mouth
+    bool                       net_was_in_l;
+    bool                       net_was_in_r;
+    float                      net_cd_l;
+    float                      net_cd_r;
+    uint32_t                   last_hl_gen;
     uint8_t                    prev_score_h;
     uint8_t                    prev_score_a;
     bool                       has_prev_score;
@@ -4919,6 +4993,20 @@ struct HD2DRenderer {
         if (!rt || !brush_solid) return E_FAIL;
         anim_time_s += dt_s;
 
+        // v0.4.1.4 Fix: Cleanly reset transient FX state on Highlight transitions (HIDN/HIDP / >0.25s jump)
+        // so Goal #2+ highlights start crisp with ZERO stale net-wave, trail or interpolation lag!
+        uint32_t cur_hl_gen = g_hd2d_highlight_gen.load(std::memory_order_acquire);
+        if (cur_hl_gen != last_hl_gen) {
+            last_hl_gen  = cur_hl_gen;
+            net_wave_l   = 0.0f;
+            net_wave_r   = 0.0f;
+            net_was_in_l = false;
+            net_was_in_r = false;
+            net_cd_l     = 0.0f;
+            net_cd_r     = 0.0f;
+            for (int i = 0; i < HD2D_BALL_TRAIL_LEN; ++i) trail[i].age_s = 99.0f;
+        }
+
         // Turbo Instant Result fast-path: skip 100% of heavy 2D stadium/pitch/player/ball/analytics
         // rendering so GPU never throttles the native batch loop (<0.05ms per frame)!
         if (ir_is_simulating()) {
@@ -5007,35 +5095,33 @@ struct HD2DRenderer {
             if (hit_t < 0.12f) hit_t = 0.12f;
             if (hit_t > 0.88f) hit_t = 0.88f;
 
-            if (in_goal_net && goal_end < 0) {
-                if (!g.is_vertical) { net_wave_l = 1.0f; net_hit_t_l = hit_t; }
-                else                { net_wave_r = 1.0f; net_hit_t_r = hit_t; }
-            } else if (in_goal_net && goal_end > 0) {
-                if (!g.is_vertical) { net_wave_r = 1.0f; net_hit_t_r = hit_t; }
-                else                { net_wave_l = 1.0f; net_hit_t_l = hit_t; }
-            }
+            bool now_in_l = (in_goal_net && ((goal_end < 0 && !g.is_vertical) || (goal_end > 0 && g.is_vertical)));
+            bool now_in_r = (in_goal_net && ((goal_end > 0 && !g.is_vertical) || (goal_end < 0 && g.is_vertical)));
+            bool score_l  = false;
+            bool score_r  = false;
 
             // Secondary reinforcement from live FIXTURE_CORE score delta (only when ball is near goal end)
             if (g.score_valid) {
                 if (has_prev_score && (g.score_home > prev_score_h || g.score_away > prev_score_a)) {
                     if (ball_wy < g.world_len * 0.12) {
-                        if (!g.is_vertical) { net_wave_l = 1.0f; net_hit_t_l = hit_t; }
-                        else                { net_wave_r = 1.0f; net_hit_t_r = hit_t; }
+                        if (!g.is_vertical) score_l = true; else score_r = true;
                     } else if (ball_wy > g.world_len * 0.88) {
-                        if (!g.is_vertical) { net_wave_r = 1.0f; net_hit_t_r = hit_t; }
-                        else                { net_wave_l = 1.0f; net_hit_t_l = hit_t; }
+                        if (!g.is_vertical) score_r = true; else score_l = true;
                     }
                 }
                 prev_score_h = g.score_home;
                 prev_score_a = g.score_away;
                 has_prev_score = true;
             }
+            if ((now_in_l && !net_was_in_l) || score_l) net_hit_t_l = hit_t;
+            if ((now_in_r && !net_was_in_r) || score_r) net_hit_t_r = hit_t;
+            net_wave_l = hd2d_step_net_wave_pure(net_wave_l, dt_s, now_in_l, score_l, &net_was_in_l, &net_cd_l);
+            net_wave_r = hd2d_step_net_wave_pure(net_wave_r, dt_s, now_in_r, score_r, &net_was_in_r, &net_cd_r);
+        } else {
+            net_wave_l = hd2d_step_net_wave_pure(net_wave_l, dt_s, false, false, &net_was_in_l, &net_cd_l);
+            net_wave_r = hd2d_step_net_wave_pure(net_wave_r, dt_s, false, false, &net_was_in_r, &net_cd_r);
         }
 
-        net_wave_l *= expf(-dt_s * 2.4f);
-        net_wave_r *= expf(-dt_s * 2.4f);
-        if (net_wave_l < 0.008f) net_wave_l = 0.0f;
-        if (net_wave_r < 0.008f) net_wave_r = 0.0f;
         for (int i = 0; i < HD2D_MAX_SCUFFS; ++i) {
             if (scuffs[i].active) scuffs[i].age_s += dt_s;
         }
@@ -5532,8 +5618,13 @@ static void __fastcall hook_pwp_render(void* self, void* edx, void* surface) {
             VarOverlaySnap vs{};
             uint32_t var_cid = (var_read_overlay_snapshot(&vs) && vs.phase == VAR_PHASE_CHECKING) ? vs.check_id : 0u;
             hd2d_audio_on_match_frame(true, false, bnx, bny, var_cid);
-            // Goal roar trigger whenever match score increments cleanly!
+            // Goal roar trigger whenever match score increments cleanly (reset cleanly per match!)
             static uint16_t s_prev_goals = 0xFFFFu;
+            static const void* s_prev_goals_mc = nullptr;
+            if (mc != s_prev_goals_mc) {
+                s_prev_goals_mc = mc;
+                s_prev_goals    = 0xFFFFu;
+            }
             if (snap.geom.score_valid) {
                 uint16_t cur_goals = static_cast<uint16_t>(snap.geom.score_home) + static_cast<uint16_t>(snap.geom.score_away);
                 if (s_prev_goals != 0xFFFFu && cur_goals > s_prev_goals && cur_goals <= s_prev_goals + 2u) {
@@ -5584,6 +5675,14 @@ static void __fastcall hook_mpp_handle_event(void* self, void* edx, uint32_t eve
     if (want_match_hooks && hd2d_ptr_plausible(self)) {
         if (event_4cc == HD2D_EV_HIDN || event_4cc == HD2D_EV_HIDP || event_4cc == HD2D_EV_SCCL) {
             hd2d_ui_hide_overlay();
+            // v0.4.1.4 Fix: If a VAR check/verdict was active when a Highlight ends (HIDN/HIDP),
+            // cleanly clear the VAR hold & banner so the NEXT highlight never lags or pauses!
+            if (g_var_rt.phase != VAR_PHASE_NONE) {
+                void* cur_mc = g_hd2d_active_mc.load(std::memory_order_acquire);
+                if (cur_mc) var_restore_commentary_safe(cur_mc);
+                g_var_rt.phase = VAR_PHASE_NONE;
+                var_clear_overlay();
+            }
             // CRITICAL v49 FIX: Pause / Tactics / Highlight end fires HIDN/HIDP — SUSPEND 3D overlay
             // cleanly WITHOUT clearing user's F10/Ctrl+F9 preference so unpausing resumes 3D automatically!
             match3d_on_pitch_hidden("mpp_hidden");

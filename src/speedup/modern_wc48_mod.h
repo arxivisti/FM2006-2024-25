@@ -178,7 +178,18 @@ static inline int wc48_draw_groups_12x4_pure(const Wc48FinalistEntry in48[48],
     Wc48FinalistEntry best_groups[12][4]{};
     int best_viol = 999;
 
-    for (int attempt = 0; attempt < 24 && best_viol > 0; ++attempt) {
+    auto count_viol_fn = [](const int gc[12][7]) -> int {
+        int v = 0;
+        for (int g = 0; g < 12; ++g) {
+            for (int cu = 1; cu <= 6; ++cu) {
+                int cap = (cu == MF_CONT_UEFA) ? 2 : 1;
+                if (gc[g][cu] > cap) v += (gc[g][cu] - cap);
+            }
+        }
+        return v;
+    };
+
+    for (int attempt = 0; attempt < 200 && best_viol > 0; ++attempt) {
         Wc48FinalistEntry grp[12][4]{};
         int grp_cont[12][7] = {};
 
@@ -205,7 +216,7 @@ static inline int wc48_draw_groups_12x4_pure(const Wc48FinalistEntry in48[48],
                 pcont[i] = sorted[p * 12 + i].cont_uid;
                 order[i] = i;
             }
-            // Shuffle pot items deterministically; place non-UEFA constrained teams first for fast DFS
+            // Shuffle pot items deterministically; place non-UEFA constrained teams first (CAF/AFC/CONCACAF/CONMEBOL/OFC) for fast DFS
             for (int i = 11; i > 0; --i) {
                 int j = static_cast<int>(next_rng() % static_cast<uint32_t>(i + 1));
                 int t = order[i]; order[i] = order[j]; order[j] = t;
@@ -220,9 +231,9 @@ static inline int wc48_draw_groups_12x4_pure(const Wc48FinalistEntry in48[48],
 
             uint8_t used_g[12] = {};
             int assign_g[12] = {};
-            int steps = 4000;
+            int steps = 16000;
             if (!wc48_pot_assign_dfs(0, pcont, order, used_g, grp_cont, assign_g, steps)) {
-                // Fallback greedy min-violation placement for this pot
+                // Fallback greedy min-violation placement for this pot (repaired by 2-opt below!)
                 ok_all = false;
                 memset(used_g, 0, sizeof(used_g));
                 for (int k = 0; k < 12; ++k) {
@@ -246,18 +257,50 @@ static inline int wc48_draw_groups_12x4_pure(const Wc48FinalistEntry in48[48],
             }
         }
 
-        // Count total confederation cap violations across all 12 groups
-        int viol = 0;
-        for (int g = 0; g < 12; ++g) {
-            for (int cu = 1; cu <= 6; ++cu) {
-                int cap = (cu == MF_CONT_UEFA) ? 2 : 1;
-                if (grp_cont[g][cu] > cap) viol += (grp_cont[g][cu] - cap);
+        // v0.4.1.4 Hardening: Same-pot cross-group 2-opt swap repair eliminates ANY residual CAF/confed collisions!
+        int viol = count_viol_fn(grp_cont);
+        if (viol > 0) {
+            bool improved = true;
+            for (int iter = 0; iter < 64 && viol > 0 && improved; ++iter) {
+                improved = false;
+                for (int p = 0; p < 4 && viol > 0; ++p) {
+                    int g_start = (p == 0) ? n_hosts : 0; // Keep hosts anchored in Groups A, B, C...
+                    for (int g1 = g_start; g1 < 12 && viol > 0; ++g1) {
+                        int32_t c1 = grp[g1][p].cont_uid;
+                        int cap1 = (c1 == MF_CONT_UEFA) ? 2 : 1;
+                        if (c1 < 1 || c1 > 6 || grp_cont[g1][c1] <= cap1) continue;
+                        for (int g2 = g_start; g2 < 12; ++g2) {
+                            if (g1 == g2) continue;
+                            int32_t c2 = grp[g2][p].cont_uid;
+                            if (c1 == c2) continue;
+                            // Evaluate swapping grp[g1][p] <-> grp[g2][p]
+                            grp_cont[g1][c1]--;
+                            if (c2 >= 1 && c2 <= 6) { grp_cont[g2][c2]--; grp_cont[g1][c2]++; }
+                            grp_cont[g2][c1]++;
+                            int nv = count_viol_fn(grp_cont);
+                            if (nv < viol) {
+                                Wc48FinalistEntry tmp = grp[g1][p];
+                                grp[g1][p] = grp[g2][p];
+                                grp[g2][p] = tmp;
+                                viol = nv;
+                                improved = true;
+                                break;
+                            } else {
+                                // Revert
+                                grp_cont[g2][c1]--;
+                                if (c2 >= 1 && c2 <= 6) { grp_cont[g1][c2]--; grp_cont[g2][c2]++; }
+                                grp_cont[g1][c1]++;
+                            }
+                        }
+                    }
+                }
             }
         }
+
         if (viol < best_viol) {
             best_viol = viol;
             memcpy(best_groups, grp, sizeof(grp));
-            if (ok_all && viol == 0) break;
+            if (viol == 0) break;
         }
     }
 
@@ -293,6 +336,25 @@ static const Wc48KoRoundSpec kWc48KoRounds[6] = {
 static inline int wc48_date_to_day_num(uint8_t month0, uint8_t day) {
     // month0: 5=June (30 days), 6=July (31 days)
     return (month0 == 5u) ? static_cast<int>(day) : (30 + static_cast<int>(day));
+}
+
+static const uint8_t kWc48GsMdDays[12][3] = {
+    { 11, 17, 23 }, { 11, 17, 23 }, { 12, 18, 24 }, { 12, 18, 24 },
+    { 13, 19, 25 }, { 13, 19, 25 }, { 14, 20, 26 }, { 14, 20, 26 },
+    { 15, 21, 27 }, { 15, 21, 27 }, { 16, 22, 27 }, { 16, 22, 27 },
+};
+
+static inline bool wc48_verify_gs_dates_pure(int* out_min_gap = nullptr) {
+    int min_g = 999;
+    for (int g = 0; g < 12; ++g) {
+        int d12 = static_cast<int>(kWc48GsMdDays[g][1]) - static_cast<int>(kWc48GsMdDays[g][0]);
+        int d23 = static_cast<int>(kWc48GsMdDays[g][2]) - static_cast<int>(kWc48GsMdDays[g][1]);
+        if (d12 < min_g) min_g = d12;
+        if (d23 < min_g) min_g = d23;
+        if (d12 < 4 || d23 < 4) return false;
+    }
+    if (out_min_gap) *out_min_gap = min_g;
+    return true;
 }
 
 static inline bool wc48_verify_ko_chronology_pure(int* out_min_gap = nullptr) {
@@ -1013,11 +1075,6 @@ static void __cdecl wc48_slot71_inner(void* raw) {
         *reinterpret_cast<uint16_t*>(gss + 0x0A) = 0x0200u; // pre-drawn confederation-balanced groups + best-3rd enabled!
         reinterpret_cast<GsBestPlacedFn>(VA_MF_GS_ADD_BEST_PLACED)(gss, 8u, -1, 0u, -1, 1u); // Top 8 best 3rd!
 
-        static const uint8_t kWcMdDays[12][3] = {
-            { 11, 17, 23 }, { 11, 17, 23 }, { 12, 18, 24 }, { 12, 18, 24 },
-            { 13, 19, 25 }, { 13, 19, 25 }, { 14, 20, 26 }, { 14, 20, 26 },
-            { 15, 21, 27 }, { 15, 21, 27 }, { 16, 22, 27 }, { 16, 22, 27 },
-        };
         static const uint8_t kDiscA[4] = { 0, 0, 6, 7 };
         static const uint8_t kDiscB[4] = { 5, 5, 6, 7 };
         static const uint8_t kDiscC[4] = { 0, 0, 6, 7 };
@@ -1056,13 +1113,15 @@ static void __cdecl wc48_slot71_inner(void* raw) {
             uint32_t qcond[4] = { 0x01117604u, 0x011175F8u, 0x06u /* R32 */, 0xFFFFFFFFu };
             reinterpret_cast<LsAddCondFn>(VA_MF_LS_ADD_RULE_COND)(lss, 5u, qcond);
 
+            // v0.4.1.4 Fix: arg5 = 0u -> EXACT calendar dates (NO weekday snap -> guaranteed 5-6d rest between MD1/MD2/MD3!);
+            // arg6 = 6..15 -> host-nation neutral venue (triggers 0x00B4E86E -> STADIUM_PICK -> USA/MEX/CAN stadiums!).
             reinterpret_cast<LsSetDrawFn>(VA_MF_LS_SET_DRAW_RULE)(builder, 0u, 1900u, 8u);
             for (int md = 0; md < 3; ++md) {
                 uint16_t hhmm = (g & 1) ? 2000u : 1700u;
-                // arg6 = 0u -> EXACT calendar date (NO weekday snap!)
+                uint8_t venue_type = static_cast<uint8_t>(6u + ((g * 3 + md) % 10));
                 reinterpret_cast<LsAddDateFn>(VA_MF_LS_ADD_MATCH_DATE)(
-                    builder, kWcMdDays[g][md], 5u /* June */, 2000u, hhmm,
-                    static_cast<uint8_t>(md * 2), 0u);
+                    builder, kWc48GsMdDays[g][md], 5u /* June */, 2000u, hhmm,
+                    0u /* exact date, NO weekday snap! */, venue_type);
             }
             reinterpret_cast<GsAddGroupFn>(VA_MF_GS_ADD_GROUP)(gss, g, lss);
             reinterpret_cast<LsBuilderDtor>(VA_LS_DTOR_OFF8)(builder + 8);
@@ -1085,7 +1144,7 @@ static void __cdecl wc48_slot71_inner(void* raw) {
 
         // Exact binary-verified CUP_ROUND_SETTINGS offsets from 0x00C31FF8!
         *reinterpret_cast<uint16_t*>(cb + 0x20) = 4u;
-        *reinterpret_cast<uint16_t*>(cb + 0x22) = 3u;
+        *reinterpret_cast<uint16_t*>(cb + 0x22) = 6u; // host-nation neutral venue (routes through comp->get_hosts -> hook_mh_stadium_select!)
         cb[0x25] = 9u;
         *reinterpret_cast<uint16_t*>(cb + 0x2E) = 0u;
         *reinterpret_cast<uint16_t*>(cb + 0x30) = 0u;
@@ -1116,12 +1175,30 @@ static void __cdecl wc48_slot71_inner(void* raw) {
             // SF winners -> Final (round 5), SF losers -> 3rd Place (round 4)!
             cb[0x4D] = is_sf ? 5u : ((is_final || is_3rd) ? 0xFEu : 0xFFu);
             cb[0x4E] = is_sf ? 4u : 0xFEu;
-            reinterpret_cast<CsSetETFn>(VA_MF_CS_SET_EXTRA_TIME)(cb, 0u, 0u, (is_final || is_3rd) ? -1 : 3, (is_final || is_3rd) ? -1 : 0);
-            reinterpret_cast<CsSetETFn>(VA_MF_CS_SET_EXTRA_TIME)(cb, 1u, is_final ? 1u : 3u, -1, -1);
+            // v0.4.1.4 Fix: Exact vanilla WC_WORLD_CUP::slot71 (0x00C45A2B..0x00C45AF9) finishing positions!
+            // 0x00B3BAD0 = set_round_finishing_pos(is_loser, finish_pos, next_pos_a, next_pos_b):
+            //   - Final (0x14): winner -> 0 (Champion!), loser -> 1 (Runner-Up!)
+            //   - 3rd Place (0x13): winner -> 2 (3rd Place!), loser -> 3 (4th Place!) — NEVER status 0!
+            //   - SF (0x12): winner -> (0, 1, 0), loser -> (2, 3, 2)
+            //   - R32/R16/QF: winner -> (0, 3, 0), loser -> (4, -1, -1)
+            if (is_final) {
+                reinterpret_cast<CsSetETFn>(VA_MF_CS_SET_EXTRA_TIME)(cb, 0u, 0u, -1, -1);
+                reinterpret_cast<CsSetETFn>(VA_MF_CS_SET_EXTRA_TIME)(cb, 1u, 1u, -1, -1);
+            } else if (is_3rd) {
+                reinterpret_cast<CsSetETFn>(VA_MF_CS_SET_EXTRA_TIME)(cb, 0u, 2u, -1, -1);
+                reinterpret_cast<CsSetETFn>(VA_MF_CS_SET_EXTRA_TIME)(cb, 1u, 3u, -1, -1);
+            } else if (is_sf) {
+                reinterpret_cast<CsSetETFn>(VA_MF_CS_SET_EXTRA_TIME)(cb, 0u, 0u, 1, 0);
+                reinterpret_cast<CsSetETFn>(VA_MF_CS_SET_EXTRA_TIME)(cb, 1u, 2u, 3, 2);
+            } else {
+                reinterpret_cast<CsSetETFn>(VA_MF_CS_SET_EXTRA_TIME)(cb, 0u, 0u, 3, 0);
+                reinterpret_cast<CsSetETFn>(VA_MF_CS_SET_EXTRA_TIME)(cb, 1u, 4u, -1, -1);
+            }
             reinterpret_cast<CsCommitFn>(VA_CS_COMMIT_ROUND)(cb);
         }
 
-        // Register official knockout outcomes so COMP_FATES & COMP_HISTORY record WC Champion, Runner-Up & 3rd!
+        // Register official knockout outcomes matching vanilla WC_WORLD_CUP (0x00C45A90):
+        // ONLY Final (0x14) registers Champion outcome (0u); 3rd Place (0x13) NEVER registers outcome 0u!
         using CssFlagsFn   = void (__thiscall*)(void*, uint8_t, uint8_t);
         using CssOutcomeFn = void (__thiscall*)(void*, uint8_t, uint8_t, int32_t, int32_t);
         reinterpret_cast<CssFlagsFn>(VA_CSS_SET_FLAGS)(css, 0u, 0u);
@@ -1129,8 +1206,7 @@ static void __cdecl wc48_slot71_inner(void* raw) {
             if (kWc48KoRounds[r].rid == 0x12u) continue; // SF losers advance to 3rd Place Playoff (0x13), not eliminated!
             reinterpret_cast<CssOutcomeFn>(VA_CSS_ADD_OUTCOME)(css, kWc48KoRounds[r].rid, 1u, -1, -1);
         }
-        reinterpret_cast<CssOutcomeFn>(VA_CSS_ADD_OUTCOME)(css, 0x13u, 0u, -1, -1); // 3rd Place winner!
-        reinterpret_cast<CssOutcomeFn>(VA_CSS_ADD_OUTCOME)(css, 0x14u, 0u, -1, -1); // World Cup Champion!
+        reinterpret_cast<CssOutcomeFn>(VA_CSS_ADD_OUTCOME)(css, 0x14u, 0u, -1, -1); // World Cup Champion (Final ONLY!)
 
         reinterpret_cast<CsDtorFn>(VA_CS_DTOR)(cb);
         c->out_settings = css;

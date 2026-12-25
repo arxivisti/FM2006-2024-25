@@ -577,9 +577,24 @@ static void display_apply_mode_on_hwnd(HWND hwnd, int mode) {
 static bool ir_handle_wndproc_key(UINT msg, WPARAM wp, bool in_live_match);
 static bool ir_handle_wndproc_lbuttondown(HWND game_hwnd, int px, int py, bool in_live_match);
 static void ir_poll_ui_from_wndproc(bool force = false);
+static bool dof_handle_keydown(WPARAM vk);
+static void dof_poll_ui_from_wndproc(bool force = false);
+static inline bool dof_is_hub_open();
+static inline void dof_close_hub_from_outside_click();
+static inline bool dof_av_is_enabled();
+static inline void dof_autoverify_arm_timer_if_needed(HWND hwnd);
+static void dof_autoverify_on_timer(HWND hwnd);
 
 static LRESULT CALLBACK display_hidpi_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (!g_disp_orig_wndproc) return DefWindowProcW(hwnd, msg, wp, lp);
+
+    if (dof_av_is_enabled()) {
+        dof_autoverify_arm_timer_if_needed(hwnd);
+        if (msg == WM_TIMER && wp == 0xDF05u) {
+            dof_autoverify_on_timer(hwnd);
+            return 0;
+        }
+    }
 
     switch (msg) {
         case WM_GETMINMAXINFO: {
@@ -601,6 +616,7 @@ static LRESULT CALLBACK display_hidpi_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
                 hd2d_resync_if_active();
                 menu_bg_resync_if_active();
                 ir_poll_ui_from_wndproc(true);
+                dof_poll_ui_from_wndproc(true);
             }
             break;
         }
@@ -611,6 +627,7 @@ static LRESULT CALLBACK display_hidpi_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
                 hd2d_resync_if_active();
                 menu_bg_resync_if_active();
                 ir_poll_ui_from_wndproc(true);
+                dof_poll_ui_from_wndproc(true);
             }
             break;
         }
@@ -643,6 +660,7 @@ static LRESULT CALLBACK display_hidpi_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
                 hd2d_resync_if_active();
                 menu_bg_resync_if_active();
                 ir_poll_ui_from_wndproc(true);
+                dof_poll_ui_from_wndproc(true);
                 if (!g_disp_in_relayout && g_disp_cfg.mode == DISP_MODE_WINDOWED &&
                     (wp == SIZE_MAXIMIZED || wp == SIZE_RESTORED)) {
                     g_disp_cfg.maximized = (wp == SIZE_MAXIMIZED);
@@ -654,11 +672,20 @@ static LRESULT CALLBACK display_hidpi_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
         case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
         case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK:
         case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_MBUTTONDBLCLK:
-        case WM_XBUTTONDOWN: case WM_XBUTTONUP: {
+        case WM_XBUTTONDOWN: case WM_XBUTTONUP:
+        case WM_MOUSEWHEEL: {
+            // Strict modal click-capture when DoF Hub is open: NEVER pass clicks through to FM menus behind it!
+            if (dof_is_hub_open()) {
+                if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) {
+                    dof_close_hub_from_outside_click();
+                }
+                return 0;
+            }
             // Bug 4 Fix: Alt + LMB personal player heatmap (swallowed ONLY with Alt or on [SAVE PNG] / [Instant Result];
             // normal LMB always passes untouched to FM 2006!)
             if (msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP) {
                 ir_poll_ui_from_wndproc(false);
+                dof_poll_ui_from_wndproc(false);
             }
             if (msg == WM_LBUTTONDOWN) {
                 int p_x = static_cast<int>(static_cast<int16_t>(LOWORD(lp)));
@@ -671,7 +698,7 @@ static LRESULT CALLBACK display_hidpi_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
                     return 0;
                 }
             }
-            if (g_disp_cfg.enabled && display_get_active_scale() > 1.001f) {
+            if (msg != WM_MOUSEWHEEL && g_disp_cfg.enabled && display_get_active_scale() > 1.001f) {
                 int px = static_cast<int>(static_cast<int16_t>(LOWORD(lp)));
                 int py = static_cast<int>(static_cast<int16_t>(HIWORD(lp)));
                 int lx = px, ly = py;
@@ -689,7 +716,10 @@ static LRESULT CALLBACK display_hidpi_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
         case WM_SYSKEYDOWN:
         case WM_KEYUP:
         case WM_SYSKEYUP: {
-            // Swallow Instant Result (Ctrl+Shift+I, 1/2/3, Enter, ESC) & Stage 4 MatchAnalytics hotkeys cleanly!
+            // Swallow Director of Football Hub (F9 outside match / Ctrl+Shift+D anywhere), Instant Result & MatchAnalytics hotkeys!
+            if (msg == WM_KEYDOWN && dof_handle_keydown(wp)) {
+                return 0;
+            }
             if (ir_handle_wndproc_key(msg, wp, hd2d_is_match_analytics_input_active())) {
                 return 0;
             }

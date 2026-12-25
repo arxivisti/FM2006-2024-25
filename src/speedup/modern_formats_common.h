@@ -853,7 +853,7 @@ static void __cdecl mh_stadium_pick_inner(void* raw) {
     if (yr < 2024u) return;
 
     MultiHostCycle cyc = mh_resolve_cycle(cuid, yr);
-    if (cyc.total_hosts < 2u) return;
+    if (cyc.total_hosts < 1u) return;
 
     void* home_tm = *reinterpret_cast<void* const*>(fx + 0x1C);
     void* away_tm = *reinterpret_cast<void* const*>(fx + 0x28); // binary-verified via FIXTURE::get_team (0x00AD6240)
@@ -871,7 +871,12 @@ static void __cdecl mh_stadium_pick_inner(void* raw) {
     void* picked_nat = mf_find_nation_by_uid(picked_uid);
     if (picked_nat) {
         c->new_nation = picked_nat;
-        if (is_final) c->new_rank = 0u;
+        // Mark fixture as neutral venue unless home team itself is playing in its own host country!
+        if (h_nat != picked_uid) {
+            fx[0x14] = 1u;
+        }
+        // Final uses premier host stadium (rank 0); all other matches spread across top 6 host stadiums!
+        c->new_rank = is_final ? 0u : ((c->orig_rank > 0u && c->orig_rank <= 5u) ? c->orig_rank : (fhash % 6u));
     }
 }
 
@@ -1032,28 +1037,63 @@ struct MfCupTeamRow {
     uint8_t status; // 0 = Champion, 1 = Final Runner-Up, 2 = 3rd Place (or SF loser if 2 teams)
 };
 
-// Pure unit-testable podium resolver matching FM 2006 CUP_STAGE & 0x00AB7E00 semantics
+// Pure unit-testable podium resolver matching FM 2006 CUP_STAGE & 0x00AB7E00 semantics.
+// v0.4.1.4 Hardening: When Final match participants [fin_h, fin_a] are provided, Winner & Runner-Up
+// MUST come strictly from {fin_h, fin_a} so a 3rd-place playoff team can NEVER overwrite Champion!
 static inline MfCupPodium mf_extract_cup_podium_pure(const MfCupTeamRow* rows, int n_rows,
                                                      void* final_home_fallback = nullptr,
-                                                     void* final_away_fallback = nullptr) {
+                                                     void* final_away_fallback = nullptr,
+                                                     void* third_home_fallback = nullptr,
+                                                     void* third_away_fallback = nullptr) {
     MfCupPodium p{ nullptr, nullptr, nullptr };
+    bool have_final_pair = (final_home_fallback != nullptr && final_away_fallback != nullptr &&
+                            final_home_fallback != final_away_fallback);
+    auto in_final_pair = [&](void* tm) -> bool {
+        return tm && (tm == final_home_fallback || tm == final_away_fallback);
+    };
+    bool have_third_pair = (third_home_fallback != nullptr && third_away_fallback != nullptr &&
+                            third_home_fallback != third_away_fallback);
+    auto in_third_pair = [&](void* tm) -> bool {
+        return tm && (tm == third_home_fallback || tm == third_away_fallback);
+    };
+
     int third_cnt = 0;
     for (int i = 0; i < n_rows; ++i) {
-        if (!rows[i].team) continue;
-        if (rows[i].status == 0u && !p.winner) {
-            p.winner = rows[i].team;
-        } else if (rows[i].status == 1u && !p.runner_up) {
-            p.runner_up = rows[i].team;
+        void* tm = rows[i].team;
+        if (!tm) continue;
+        if (rows[i].status == 0u) {
+            if (!have_final_pair || in_final_pair(tm)) {
+                if (!p.winner) p.winner = tm;
+            } else if (have_third_pair && in_third_pair(tm) && !p.third) {
+                // Legacy pre-v0.4.1.4 save safety: 3rd-place winner had status==0!
+                p.third = tm;
+                third_cnt = 1;
+            }
+        } else if (rows[i].status == 1u) {
+            if (!have_final_pair || in_final_pair(tm)) {
+                if (!p.runner_up) p.runner_up = tm;
+            }
         } else if (rows[i].status == 2u) {
-            if (third_cnt == 0) p.third = rows[i].team;
-            else p.third = nullptr; // >1 team with status==2 (SF losers, no 3rd-place playoff) -> clear 3rd!
-            ++third_cnt;
+            if (!have_final_pair || !in_final_pair(tm)) {
+                if (have_third_pair) {
+                    if (in_third_pair(tm) && !p.third) { p.third = tm; third_cnt = 1; }
+                } else {
+                    if (third_cnt == 0) p.third = tm;
+                    else p.third = nullptr; // >1 team with status==2 (SF losers, no 3rd-place playoff) -> clear 3rd!
+                    ++third_cnt;
+                }
+            }
         }
     }
-    // Fallback: if winner known & Final match teams provided, derive runner-up directly from Final pair!
-    if (p.winner && !p.runner_up && final_home_fallback && final_away_fallback) {
-        if (final_home_fallback == p.winner && final_away_fallback != p.winner) p.runner_up = final_away_fallback;
-        else if (final_away_fallback == p.winner && final_home_fallback != p.winner) p.runner_up = final_home_fallback;
+    // Derive missing runner-up (or winner) cleanly from the Final pair if one side is known
+    if (have_final_pair) {
+        if (p.winner && !p.runner_up) {
+            p.runner_up = (final_home_fallback == p.winner) ? final_away_fallback : final_home_fallback;
+        } else if (!p.winner && p.runner_up) {
+            p.winner = (final_home_fallback == p.runner_up) ? final_away_fallback : final_home_fallback;
+        }
+        // Ensure 3rd place can never equal Winner or Runner-Up
+        if (p.third && (p.third == p.winner || p.third == p.runner_up)) p.third = nullptr;
     }
     return p;
 }
@@ -1107,9 +1147,11 @@ static inline bool mf_record_cup_stage_winner_once(void* comp, void* cup_stage) 
         rows[nr++] = { tm, rec[6] };
     }
 
-    // Also inspect the last round's match 0 as fallback for runner-up if needed!
+    // Inspect Final round (nrnds - 1) & optional 3rd-place round (nrnds - 2 if 1 match!)
     void* fin_h = nullptr;
     void* fin_a = nullptr;
+    void* p3_h  = nullptr;
+    void* p3_a  = nullptr;
     const uint8_t* csb = reinterpret_cast<const uint8_t*>(cup_stage);
     const uint8_t* css = *reinterpret_cast<const uint8_t* const*>(csb + 0x1C);
     void* const* rnd_arr = *reinterpret_cast<void* const* const*>(csb + 0x28);
@@ -1125,10 +1167,20 @@ static inline bool mf_record_cup_stage_winner_once(void* comp, void* cup_stage) 
                 if (hi >= 0 && hi < num_entries) fin_h = *reinterpret_cast<void* const*>(entries + static_cast<size_t>(hi) * 8u);
                 if (ai >= 0 && ai < num_entries) fin_a = *reinterpret_cast<void* const*>(entries + static_cast<size_t>(ai) * 8u);
             }
+            // If this tournament has a 3rd-place playoff (e.g. WC-48: 6 rounds, round 4 == 1 match 0x13), read its pair too!
+            if (nrnds >= 2 && safe_get_uid(comp) == MF_UID_WORLD_CUP) {
+                const uint8_t* p3_m = reinterpret_cast<const uint8_t*>(rnd_arr[nrnds - 2]);
+                if (is_plausible_ptr(p3_m)) {
+                    int16_t hi3 = *reinterpret_cast<const int16_t*>(p3_m + 0);
+                    int16_t ai3 = *reinterpret_cast<const int16_t*>(p3_m + 8);
+                    if (hi3 >= 0 && hi3 < num_entries) p3_h = *reinterpret_cast<void* const*>(entries + static_cast<size_t>(hi3) * 8u);
+                    if (ai3 >= 0 && ai3 < num_entries) p3_a = *reinterpret_cast<void* const*>(entries + static_cast<size_t>(ai3) * 8u);
+                }
+            }
         }
     }
 
-    MfCupPodium pod = mf_extract_cup_podium_pure(rows, nr, fin_h, fin_a);
+    MfCupPodium pod = mf_extract_cup_podium_pure(rows, nr, fin_h, fin_a, p3_h, p3_a);
     if (!is_plausible_ptr(pod.winner) || !is_plausible_ptr(pod.runner_up)) return false;
 
     void* hist_mgr = *reinterpret_cast<void* const*>(VA_MF_COMP_HIST_MGR_PTR);
@@ -1510,11 +1562,35 @@ static bool install_cf_null_div_guard_008ABFA2() {
     return true;
 }
 
+// Guard G: POPUP_BUTTON::update_layout (0x00CF2270 -> 0x00CF2290)
+// Vanilla FM 2006 NULL-dereference fix during screen transitions (e.g. Half-Time -> Team Talk):
+//   0x00CF2282 calls 0x00C6DDB0 (`mov eax,[0x014EF828]; mov eax,[eax+0x138]; ret`) and immediately
+//   dereferences `mov eax,[edi]` at 0x00CF2290 with zero NULL check when active_screen->window is NULL.
+static constexpr uintptr_t VA_MF_POPUP_BTN_LAYOUT = 0x00CF2270u;
+using PopupBtnLayoutFn = void (__thiscall*)(void* self);
+static PopupBtnLayoutFn g_orig_popup_btn_layout = nullptr;
+static volatile uint32_t g_popup_btn_layout_guard_cnt = 0u;
+
+static void __fastcall hook_popup_btn_layout_guard(void* self, void* /*edx*/) {
+    if (!is_plausible_ptr(self)) { ++g_popup_btn_layout_guard_cnt; return; }
+    void* scr = *reinterpret_cast<void* const*>(0x014EF828u);
+    if (!is_plausible_ptr(scr)) { ++g_popup_btn_layout_guard_cnt; return; }
+    void* win = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(scr) + 0x138u);
+    if (!is_plausible_ptr(win)) {
+        if (++g_popup_btn_layout_guard_cnt <= 20u) {
+            log_newgame_diag("POPUP_BTN_LAYOUT_GUARD #%u (0x00CF2270): active_screen=%p has NULL window (prevented EIP=0x00CF2290 crash)",
+                             static_cast<unsigned>(g_popup_btn_layout_guard_cnt), scr);
+        }
+        return;
+    }
+    if (g_orig_popup_btn_layout) g_orig_popup_btn_layout(self);
+}
+
 static void install_modern_formats_common_hooks() {
     mf_load_ini_config();
     euro_prizes_load_ini_config();
 
-    // Always install Block 0A + Block 1D + EIP=0x00A1E1F0 crash shields & COMP_HISTORY hook!
+    // Always install Block 0A + Block 1D + EIP=0x00A1E1F0 + EIP=0x00CF2290 crash shields & COMP_HISTORY hook!
     static const uint8_t exp_cfix[7] = { 0x6A, 0xFF, 0x68, 0x9E, 0xEE, 0xDE, 0x00 };
     static const uint8_t exp_fwat[8] = { 0x83, 0xEC, 0x14, 0x56, 0x8B, 0x74, 0x24, 0x24 };
     static const uint8_t exp_cs98[6] = { 0x53, 0x55, 0x8B, 0x6C, 0x24, 0x14 };
@@ -1522,6 +1598,7 @@ static void install_modern_formats_common_hooks() {
     static const uint8_t exp_cdn[7]  = { 0x6A, 0xFF, 0x68, 0xC8, 0xEE, 0xDE, 0x00 };
     static const uint8_t exp_nst[7]  = { 0x6A, 0xFF, 0x68, 0x9B, 0x4E, 0xDC, 0x00 };
     static const uint8_t exp_thm[7]  = { 0x83, 0xEC, 0x0C, 0x53, 0x56, 0x8B, 0xF1 };
+    static const uint8_t exp_pbl[6]  = { 0x83, 0xEC, 0x08, 0x56, 0x8B, 0xF1 };
     static const uint8_t exp_hist[6] = { 0x83, 0xEC, 0x14, 0x53, 0x55, 0x56 };
     g_orig_comp_rec_season_hist = reinterpret_cast<CompRecSeasonHistFn>(
         install_hook(VA_MF_COMP_REC_HIST, exp_hist, sizeof(exp_hist),
@@ -1547,14 +1624,18 @@ static void install_modern_formats_common_hooks() {
     g_orig_team_get_human_mgr = reinterpret_cast<TeamGetHumanMgrFn>(
         install_hook(VA_MF_TEAM_GET_HUMAN_MGR, exp_thm, sizeof(exp_thm),
                      reinterpret_cast<void*>(&hook_team_get_human_mgr), true));
+    g_orig_popup_btn_layout = reinterpret_cast<PopupBtnLayoutFn>(
+        install_hook(VA_MF_POPUP_BTN_LAYOUT, exp_pbl, sizeof(exp_pbl),
+                     reinterpret_cast<void*>(&hook_popup_btn_layout_guard), true));
     const bool cf_nulldiv_ok = install_cf_null_div_guard_008ABFA2();
 
     if (!mf_multihost_active()) {
-        log_newgame_diag("ModernFormats Common (Multi-Host): disabled via INI / env (crash_shields=%d/%d/%d/%d/%d/%d/%d/%d)",
+        log_newgame_diag("ModernFormats Common (Multi-Host): disabled via INI / env (crash_shields=%d/%d/%d/%d/%d/%d/%d/%d/%d)",
                          g_orig_cup_create_fix ? 1 : 0, g_orig_fixture_watch ? 1 : 0,
                          g_orig_cup_slot98 ? 1 : 0, g_orig_db_write_team ? 1 : 0,
                          g_orig_cup_send_draw_news ? 1 : 0, g_orig_news_send_to_team ? 1 : 0,
-                         g_orig_team_get_human_mgr ? 1 : 0, cf_nulldiv_ok ? 1 : 0);
+                         g_orig_team_get_human_mgr ? 1 : 0, cf_nulldiv_ok ? 1 : 0,
+                         g_orig_popup_btn_layout ? 1 : 0);
         return;
     }
 
@@ -1580,7 +1661,7 @@ static void install_modern_formats_common_hooks() {
         install_hook(VA_MF_WC_COUNT_HOSTS_CONT, exp_ccnt, sizeof(exp_ccnt),
                      reinterpret_cast<void*>(&hook_mh_wc_count_hosts_cont), true));
 
-    log_newgame_diag("ModernFormats Common (Multi-Host + CrashShields + HistFix): installed (s68=%d contains=%d stad=%d hcnt=%d ccnt=%d cfix=%d fwat=%d cs98=%d dbwt=%d cdn=%d nst=%d thm=%d cfnd=%d hist=%d euro28_auto=%d | EuroPrizes: en=%d ucl=%.2f uel=%.2f uecl=%.2f rank=%d tv=%d/%.2f)",
+    log_newgame_diag("ModernFormats Common (Multi-Host + CrashShields + HistFix): installed (s68=%d contains=%d stad=%d hcnt=%d ccnt=%d cfix=%d fwat=%d cs98=%d dbwt=%d cdn=%d nst=%d thm=%d cfnd=%d pbl=%d hist=%d euro28_auto=%d | EuroPrizes: en=%d ucl=%.2f uel=%.2f uecl=%.2f rank=%d tv=%d/%.2f)",
                      g_orig_mh_slot68 ? 1 : 0, g_orig_mh_hosts_has ? 1 : 0,
                      g_orig_mh_stadium ? 1 : 0, g_orig_mh_euro_hcnt ? 1 : 0,
                      g_orig_mh_wc_cont_cnt ? 1 : 0,
@@ -1588,6 +1669,7 @@ static void install_modern_formats_common_hooks() {
                      g_orig_cup_slot98 ? 1 : 0, g_orig_db_write_team ? 1 : 0,
                      g_orig_cup_send_draw_news ? 1 : 0, g_orig_news_send_to_team ? 1 : 0,
                      g_orig_team_get_human_mgr ? 1 : 0, cf_nulldiv_ok ? 1 : 0,
+                     g_orig_popup_btn_layout ? 1 : 0,
                      g_orig_comp_rec_season_hist ? 1 : 0,
                      g_mf_cfg.euro2028_auto_hosts,
                      g_euro_prizes_cfg.enabled ? 1 : 0, g_euro_prizes_cfg.ucl_mult,

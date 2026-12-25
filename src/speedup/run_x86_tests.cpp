@@ -1305,6 +1305,374 @@ int main(int argc, char** argv) {
         }
     }
 
+    // 90. v0.5.0 DoF Mode: Mode=manager 100% Zero-Hook Vanilla Isolation
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v050_dof_manager_isolation"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v050_dof_manager_isolation");
+            printf("         v0.5.0 DoF Isolation: Mode=manager hooks=%.0f active=%.0f lock=%.0f key=%.0f boost=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v050_dof_manager_isolation", rc);
+        }
+    }
+
+    // 91. v0.5.0 DoF Mode: Watch from Box + Instant Result (HC) + Rollback + Neg#1 Stuck Holiday
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v050_dof_match_modes_rollback"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v050_dof_match_modes_rollback");
+            printf("         v0.5.0 DoF MatchModes: WatchBox=%.0f InstantHC=%.0f pts=%.0f NegHoliday=CAUGHT(%.0f) rb=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v050_dof_match_modes_rollback", rc);
+        }
+    }
+
+    // 92. v0.5.0 DoF Subsystems: Deal Grader (S..Flop), Coach Wishlist, Bosman Radar, Project Player, Calendar
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v050_dof_subsystems"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v050_dof_subsystems");
+            printf("         v0.5.0 DoF Subsystems: DealGrader=%.0f/6 Wishlist=%.0f Bosman=%.0f ProjBoost=+%.0f IgnStreak=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v050_dof_subsystems", rc);
+        }
+    }
+
+    // 93. v0.5.0 DoF 30 External Events (data/dof_events.json) + Clamp Bounds + Neg#2 AttrOOB + Neg#3 Cooldown
+    {
+        ++total;
+        using DofEvTestFn = int (__cdecl*)(const wchar_t*, double*);
+        auto fn = reinterpret_cast<DofEvTestFn>(GetProcAddress(dll, "fm2006_test_v050_dof_events_30_and_neg"));
+        wchar_t ev_path[MAX_PATH] = {};
+        wchar_t env_db[MAX_PATH]  = {};
+        if (GetEnvironmentVariableW(L"FM2006_TEST_DB_DIR", env_db, MAX_PATH - 32) > 0) {
+            wcsncpy(ev_path, env_db, MAX_PATH - 32);
+            wchar_t* sl = wcsrchr(ev_path, L'\\');
+            if (sl) wcscpy(sl + 1, L"dof_events.json");
+        }
+        if (!ev_path[0] || GetFileAttributesW(ev_path) == INVALID_FILE_ATTRIBUTES) {
+            wchar_t dll_w[MAX_PATH] = {};
+            MultiByteToWideChar(CP_UTF8, 0, dll_path, -1, dll_w, MAX_PATH - 32);
+            wchar_t* sl = wcsrchr(dll_w, L'\\');
+            if (sl) { *sl = L'\0'; _snwprintf(ev_path, MAX_PATH - 1, L"%ls\\data\\dof_events.json", dll_w); }
+            else    { wcscpy(ev_path, L"data\\dof_events.json"); }
+        }
+        double m[8] = {};
+        int rc = fn ? fn(ev_path, m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v050_dof_events_30_and_neg");
+            printf("         v0.5.0 DoF Events: events=%.0f opts=%.0f clamp_viol=%.0f NegAttrOOB=CAUGHT(%.0f) NegCooldown=CAUGHT(%.0f)\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d (events=%.0f opts=%.0f viol=%.0f)\n",
+                   "fm2006_test_v050_dof_events_30_and_neg", rc, m[0], m[1], m[2]);
+        }
+    }
+
+    // 94. v0.5.0 DoF Atomic Sidecar JSON (dof_saves/*.json + dof_career.json + Corrupt Recovery + 0 Leaks)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v050_dof_atomic_sidecar_json"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v050_dof_atomic_sidecar_json");
+            printf("         v0.5.0 DoF SidecarJSON: atomic=%.0f corrupt_rec=%.0f hof=%.0f dGDI=%+.0f dUSER=%+.0f dHnd=%+.0f\n",
+                   m[0], m[1], m[2], m[3], m[4], m[5]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v050_dof_atomic_sidecar_json", rc);
+        }
+    }
+
+    // 95. v0.5.0 DoF Live Memory Resolver (Larne FC mock: StepArray, Seamus Lynch role=0x14, U23, Wishlist, Bosman, Loans, 2.80x TB)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v050_dof_live_memory_resolver"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v050_dof_live_memory_resolver");
+            printf("         v0.5.0 DoF LiveBind: club=Larne FC hc=%.0f(Seamus Lynch) squad=%.0f u23=%.0f wl=%.0f bosman=%.0f loans=%.0f tb_disp=%.2fM\n",
+                   m[0], m[1], m[2], m[3], m[4], m[5], m[6]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v050_dof_live_memory_resolver", rc);
+        }
+    }
+
+    // 96. v0.5.0 DoF Display-Only Role Override (RU+EN) + Manager Revert + Neg#24 Raw job_role Mutation Detector
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v050_dof_display_role_override_and_neg"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v050_dof_display_role_override_and_neg");
+            printf("         v0.5.0 DoF RoleDisplay: ru_en=%.0f mgr_revert=%.0f raw_job=0x%02X(UNTOUCHED) NegRawMut=CAUGHT(%.0f)\n",
+                   m[0], m[1], static_cast<unsigned>(m[3]), m[2]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v050_dof_display_role_override_and_neg", rc);
+        }
+    }
+
+    // 97. v0.5.0 DoF In-Game Mode Switcher + Atomic INI Persistence (Preserves All Other Sections + Neg#25)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v050_dof_mode_switcher_and_ini_atomic"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v050_dof_mode_switcher_and_ini_atomic");
+            printf("         v0.5.0 DoF ModeSwitch: to_dof=%.0f to_mgr=%.0f other_ini_intact=%.0f missing_sec_ok=%.0f\n",
+                   m[0], m[1], m[2], m[3]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v050_dof_mode_switcher_and_ini_atomic", rc);
+        }
+    }
+
+    // 98. v0.5.0 DoF Full RU Localization (30/30 Dilemmas, 0 Empty) + 3 Skin v3.2 Theme Palettes + 0 Leaks
+    {
+        ++total;
+        using DofEvTestFn = int (__cdecl*)(const wchar_t*, double*);
+        auto fn = reinterpret_cast<DofEvTestFn>(GetProcAddress(dll, "fm2006_test_v050_dof_ru_localization_and_skin_themes"));
+        wchar_t ev_path[MAX_PATH] = {};
+        wchar_t env_db[MAX_PATH]  = {};
+        if (GetEnvironmentVariableW(L"FM2006_TEST_DB_DIR", env_db, MAX_PATH - 32) > 0) {
+            wcsncpy(ev_path, env_db, MAX_PATH - 32);
+            wchar_t* sl = wcsrchr(ev_path, L'\\');
+            if (sl) wcscpy(sl + 1, L"dof_events.json");
+        }
+        if (!ev_path[0] || GetFileAttributesW(ev_path) == INVALID_FILE_ATTRIBUTES) {
+            wchar_t dll_w[MAX_PATH] = {};
+            MultiByteToWideChar(CP_UTF8, 0, dll_path, -1, dll_w, MAX_PATH - 32);
+            wchar_t* sl = wcsrchr(dll_w, L'\\');
+            if (sl) { *sl = L'\0'; _snwprintf(ev_path, MAX_PATH - 1, L"%ls\\data\\dof_events.json", dll_w); }
+            else    { wcscpy(ev_path, L"data\\dof_events.json"); }
+        }
+        double m[8] = {};
+        int rc = fn ? fn(ev_path, m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v050_dof_ru_localization_and_skin_themes");
+            printf("         v0.5.0 DoF RU+Themes: events=%.0f/30 ru_opts=%.0f empty_ru=%.0f themes=%.0f/3 dGDI=%+.0f dUSER=%+.0f dHnd=%+.0f\n",
+                   m[0], m[1], m[2], m[3], m[4], m[5], m[6]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d (ev=%.0f opts=%.0f empty=%.0f)\n",
+                   "fm2006_test_v050_dof_ru_localization_and_skin_themes", rc, m[0], m[1], m[2]);
+        }
+    }
+
+    // 99. v0.5.0.1 DoF Auto-Lineup + Auto-Captain + Project Player Soft Priority + NegOutfieldAsGK Detector
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0501_dof_autopick_captain_projects_and_neg"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v0501_dof_autopick_captain_projects_and_neg");
+            printf("         v0.5.0.1 AutoPick: xi=%.0f/11 cap_slot=%.0f proj_promoted=%.0f/2 NegOutfieldAsGK=CAUGHT(%.0f)\n",
+                   m[0], m[1], m[2], m[3]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v0501_dof_autopick_captain_projects_and_neg", rc);
+        }
+    }
+
+    // 100. v0.5.0.1 DoF Always-On Box Lock + g_dof_ai_sub_in_progress Pass-Through + HC Use-of-Subs Auto-Subs
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0501_dof_box_lock_and_hc_autosubs"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v0501_dof_box_lock_and_hc_autosubs");
+            printf("         v0.5.0.1 BoxLock+Subs: gate_ok=%.0f instant_subs=%.0f box_subs=%.0f t1_pro=%.0f' t1_caut=%.0f' rb_clean=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4], m[5]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v0501_dof_box_lock_and_hc_autosubs", rc);
+        }
+    }
+
+    // 101. v0.5.0.1 DoF Bosman Radar (23.05.2024->30.06.2024, 3 Contract VTs, Small-Club Fallback) + 4 Finances
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0501_dof_bosman_may23_and_finances"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v0501_dof_bosman_may23_and_finances");
+            printf("         v0.5.0.1 Bosman+Fin: targets=%.0f diff=%.0fd bal=%.2fM tb=%.0fk wbud=%.0f cur_wages=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4], m[5]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v0501_dof_bosman_may23_and_finances", rc);
+        }
+    }
+
+    // 102. v0.5.0.1 DoF Real Native HC Sack (Comp+Caretaker+Shield=6) + Post-Match Digest + Proj Mins/3+Ign + Wishlist
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0501_dof_native_sack_digest_and_mechanics"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v0501_dof_native_sack_digest_and_mechanics");
+            printf("         v0.5.0.1 Sack+Digest+WL: comp=%.0f shield=%.0f proj_mins=%.0f' ign_streak=%.0f wl_ok=%.0f win_pen=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4], m[5]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v0501_dof_native_sack_digest_and_mechanics", rc);
+        }
+    }
+
+    // 103. v0.5.0.2 DoF Real Head Coach Formation (4-4-2->4-2-3-1) + Sliders (ATT/DIR/PRS) + Manager/Caretaker Isolation
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0502_dof_hc_tactics_and_formation"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v0502_dof_hc_tactics_and_formation");
+            printf("         v0.5.0.2 HC Tactics: form_enum=%.0f(4-2-3-1) ment=%.0f pass=%.0f press=%.0f mgr_isolated=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v0502_dof_hc_tactics_and_formation", rc);
+        }
+    }
+
+    // 104. v0.5.0.2 DoF Live CLUB_FINANCE (0x010EFE14) + Bosman 15%% Wage Cap + Accurate GK/D/DM/M/AM/ST Positions
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0502_dof_live_finance_bosman_cap_and_positions"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v0502_dof_live_finance_bosman_cap_and_positions");
+            printf("         v0.5.0.2 Fin+BosCap+Pos: bal=%.0f wbud=%.0f cur_w=%.0f bos=%.0f/6 max_w=%.0f(<=15%%) roles=%.0f/6\n",
+                   m[0], m[1], m[2], m[3], m[4], m[5]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v0502_dof_live_finance_bosman_cap_and_positions", rc);
+        }
+    }
+
+    // 105. v0.5.0.2 DoF Idempotent Match FT Commit (Form 2/2, Shield 6->4, Digest in Journal) + UTF-8 Safe Truncation
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0502_dof_ft_commit_idempotent_and_utf8_trunc"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v0502_dof_ft_commit_idempotent_and_utf8_trunc");
+            printf("         v0.5.0.2 FT+UTF8: form=%.0f/2 shield=%.0f(6->4) journal=%.0f dup_ignored=%.0f utf8_cuts=%.0f bad=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4], m[5]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v0502_dof_ft_commit_idempotent_and_utf8_trunc", rc);
+        }
+    }
+
+    // 106. v0.4.1.4 WC-48 & Euro-24: Podium (Final != 3rd), Neutral Host Venues, Dates >=4d & 0 CAF Collisions (100 seeds)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0414_wc48_podium_venues_dates_confed"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v0414_wc48_podium_venues_dates_confed");
+            printf("         v0.4.1.4 WC48/E24: wc_gs_gap=%.0fd e24_gs_gap=%.0fd confed_viol=%.0f/100 caf_viol=%.0f/100 neut_host=%.0f fin_host=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4], m[5]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v0414_wc48_podium_venues_dates_confed", rc);
+        }
+    }
+
+    // 107. v0.4.1.4 UEFA 2024/25: UCL Q3 Drop-Down Save/Load-Invariant Slots + Ranks #52..#55 / San Marino (792)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0414_uefa_q3_dropdown_and_ranks52_55"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v0414_uefa_q3_dropdown_and_ranks52_55");
+            printf("         v0.4.1.4 UEFA: bot4_ucl_q1=%.0f/4 bot4_uecl_q1=%.0f/8 q2_cp=%.0f q2_lp=%.0f (Save/Load-invariant)\n",
+                   m[0], m[1], m[2], m[3]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v0414_uefa_q3_dropdown_and_ranks52_55", rc);
+        }
+    }
+
+    // 108. v0.4.1.4 HD 2D++ Highlights: Net Wobble ~1.35s (No Re-Pin) + Post-1st-Goal Tick Interval Reset
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0414_hd2d_net_wobble_and_highlights_reset"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v0414_hd2d_net_wobble_and_highlights_reset");
+            printf("         v0.4.1.4 HD2D: net_settle=%.2fs max_stall_iv=%.3fs post_hl_iv=%.3fs\n",
+                   m[0], m[1], m[2]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v0414_hd2d_net_wobble_and_highlights_reset", rc);
+        }
+    }
+
+    // 109. v0.4.1.4 Russia FNL Relegation 5->3 (23 patches) + B-Team Late Relegation Popup Suppressor (0x00B0A519)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0414_russia_fnl_rel3_and_bteam_popup_guard"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v0414_russia_fnl_rel3_and_bteam_popup_guard");
+            printf("         v0.4.1.4 RUS+BT: rus_patches=%.0f fnl_rel=%.0f popup_guard_hits=%.0f\n",
+                   m[0], m[1], m[2]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v0414_russia_fnl_rel3_and_bteam_popup_guard", rc);
+        }
+    }
+
+    // 110. v0.4.1.4 UECL (1301398) History Screen Unlock (vtable slot[59] 0x01122E38 -> true) + LIE/SMR Gate
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0414_uecl_history_slot59"));
+        double m[8] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v0414_uecl_history_slot59");
+            printf("         v0.4.1.4 UECL_HIST: vt59_va=0x%08X unlocked=%.0f\n",
+                   static_cast<unsigned>(m[0]), m[1]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v0414_uecl_history_slot59", rc);
+        }
+    }
+
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }
     printf("=== RESULT: %d/%d PASS ===\n", pass, total);
     return (pass == total) ? 0 : 1;

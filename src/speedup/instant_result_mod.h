@@ -169,6 +169,8 @@ struct IrRuntimeState {
     int             autosub_diag_logged_mask;  // Compact per-checkpoint IR_AUTOSUB_DIAG dedup
     int             last_user_side;            // Verified user side (0=Home, 1=Away) for FT subs_made_real audit
     const void*     last_fx_ptr;               // MATCH_FIXTURE* for FT authoritative subs_made_real readout
+    int32_t         last_squad_pids[23];       // Cached person_id[0..22] from MATCH_TACTICS+0x60 for FT project mins!
+    int             last_squad_npl;
 
     // Pre-match panel tracking (for Pre-Match [Instant Result] & pre-kickoff Rotate!)
     void*           prematch_panel;
@@ -191,6 +193,8 @@ struct IrRuntimeState {
     uint32_t        saved_timer_delays[6];// [mc + kIrMcTimerOffsets[i] + 0x08]
     uint8_t         saved_tb_sliders[16]; // Raw snapshot of user MATCH_TACTICS instruction bytes
     bool            has_saved_mc;
+    bool            suppress_banner_click_abort; // Set ONLY by FM2006_DOF_AUTO_VERIFY=1 harness
+    bool            ht_tactics_synced_once;      // Avoid re-dirtying tactics at 45'/90'/105' during Instant Result!
     bool            has_saved_tb;
     int             last_adapted_minute;
     bool            in_reentrant_pump;
@@ -311,8 +315,10 @@ static bool ir_is_prematch_team_selection_active() {
     if (g_hd2d_pitch_visible.load(std::memory_order_acquire)) return false;
     int32_t scid = ir_get_active_scid();
     if (scid == IR_SCID_TEAM_SELECT) return true;
+    // Allow TEAM_SCREEN (scid=10) when prematch TEAM_SELECTION_PANEL is visibly mounted inside it!
+    if (scid == 10 && g_ir_rt.prematch_panel_visible.load(std::memory_order_acquire)) return true;
     // If scid is explicitly another known screen (e.g. Main Menu 2, Match 22, Club/Inbox), hide pill!
-    if (scid > 0 && scid != IR_SCID_TEAM_SELECT) {
+    if (scid > 0 && scid != IR_SCID_TEAM_SELECT && scid != 10) {
         g_ir_rt.prematch_panel_visible.store(false, std::memory_order_release);
         return false;
     }
@@ -463,6 +469,17 @@ static bool ir_should_stop_on_mpp_close() {
     return q.should_stop;
 }
 
+static inline bool dof_is_active();
+static void dof_on_live_mc_tick(void* mc);
+static inline void dof_end_match_rollback(const char* reason, int user_goals, int opp_goals, float user_xg,
+                                          int subs_made_override = -1, const void* fx_ptr = nullptr, int user_side = 0);
+static inline int dof_get_project_player_boost_live(int32_t person_uid, uint8_t condition_pct, bool injured, bool sent_off);
+static inline int dof_get_hc_use_of_subs_live();
+static void dof_on_team_selection_enter(void* panel, void* tact);
+static void dof_on_team_selection_submit(void* panel, void* tact);
+static bool dof_read_fixture_score_safe(const void* fx_ptr, int user_side, int* out_ug, int* out_og,
+                                        int* out_min, bool* out_official, uint32_t* out_match_id);
+
 static void ir_rollback_and_stop(bool aborted, const char* reason) {
     bool was_active = g_ir_rt.simulating.exchange(false, std::memory_order_acq_rel);
     g_ir_rt.pending_instant_result.store(false, std::memory_order_release);
@@ -513,6 +530,24 @@ static void ir_rollback_and_stop(bool aborted, const char* reason) {
                          static_cast<unsigned>(real_subs_made),
                          g_ir_rt.last_user_side,
                          g_ir_rt.total_rollbacks.load(std::memory_order_relaxed));
+    }
+    if (was_active && dof_is_active()) {
+        int side = g_ir_rt.last_user_side;
+        int ug = (side == 1) ? g_ana.score_away : g_ana.score_home;
+        int og = (side == 1) ? g_ana.score_home : g_ana.score_away;
+        int fx_ug = -1, fx_og = -1, fx_min = 0;
+        if (!aborted && g_ir_rt.last_fx_ptr &&
+            dof_read_fixture_score_safe(g_ir_rt.last_fx_ptr, side, &fx_ug, &fx_og, &fx_min, nullptr, nullptr) &&
+            fx_ug >= 0 && fx_og >= 0) {
+            ug = fx_ug;
+            og = fx_og;
+        }
+        float uxg = (side == 1) ? g_ana.xg_total[1] : g_ana.xg_total[0];
+        int sm_best = static_cast<int>(real_subs_made);
+        int req_s   = static_cast<int>(g_ir_rt.autosubs_made.load(std::memory_order_relaxed));
+        if (req_s > sm_best) sm_best = req_s;
+        dof_end_match_rollback(reason ? reason : "ir_stop", aborted ? -1 : ug, aborted ? -1 : og, uxg,
+                               sm_best, g_ir_rt.last_fx_ptr, side);
     }
     ir_sync_standalone_ui(true);
 }
@@ -784,12 +819,13 @@ static void ir_try_auto_advance_break(void* mc, int32_t mc_state, int32_t cur_sl
         IrAutoResumeArgs a{ mc, cmd };
         run_guarded_call(&ir_send_resume_inner, &a);
     }
-    // Safety net: if Team Talk UI keeps state==3 for >0.45s, post native Continue (Space) once!
+    // Safety net: if Team Talk UI keeps state==3, resend native Continue (Space) every 0.90s
+    // (handles HT Team Talk panels that finish opening ~0.8s after mc_state transitions to 3!)
     if (mc_state == 3) {
         if (g_ir_rt.state3_first_seen_qpc == 0) {
             g_ir_rt.state3_first_seen_qpc = now;
-        } else if (!g_ir_rt.state3_space_fallback_sent &&
-                   (static_cast<double>(now - g_ir_rt.state3_first_seen_qpc) / freq) > 0.45) {
+        } else if ((static_cast<double>(now - g_ir_rt.state3_first_seen_qpc) / freq) > 0.85) {
+            g_ir_rt.state3_first_seen_qpc = now;
             g_ir_rt.state3_space_fallback_sent = true;
             ir_trigger_native_continue_key();
         }
@@ -893,8 +929,30 @@ static inline int ir_sub_position_score(const IrLiveSlotInfo& out_p, const IrLiv
     return score;
 }
 
+// Head Coach Use of Subs (NON_PLAYER_DATA+0x27, 1..20) timing & fatigue modulation (pure, unit-testable!)
+static inline void ir_compute_sub_windows_pure(InstantResultPlan plan, int hc_use_of_subs,
+                                               int* out_t1, int* out_t2, int* out_t3, int* out_fatigue_thresh) {
+    int t1 = (plan == IR_PLAN_DEFEND) ? 62 : 60;
+    int t2 = (plan == IR_PLAN_DEFEND) ? 74 : ((plan == IR_PLAN_ROTATE) ? 70 : 72);
+    int t3 = (plan == IR_PLAN_DEFEND) ? 83 : ((plan == IR_PLAN_ROTATE) ? 78 : 82);
+    int fth = 76;
+    if (hc_use_of_subs >= 1 && hc_use_of_subs <= 20) {
+        if (hc_use_of_subs >= 15) {
+            t1 = 55; t2 = 67; t3 = 78; fth = 80;
+        } else if (hc_use_of_subs >= 10) {
+            t1 = 60; t2 = 71; t3 = 80; fth = 75;
+        } else {
+            t1 = 66; t2 = 75; t3 = 82; fth = 70;
+        }
+    }
+    if (out_t1) *out_t1 = t1;
+    if (out_t2) *out_t2 = t2;
+    if (out_t3) *out_t3 = t3;
+    if (out_fatigue_thresh) *out_fatigue_thresh = fth;
+}
+
 // Pure batched auto-sub planner (100% deterministic & unit-testable across all 3 plans,
-// injuries, HT free window, 5-in-3 rules, friendly up-to-12 subs, and ironclad GK isolation!)
+// injuries, HT free window, 5-in-3 rules, friendly up-to-12 subs, HC Use-of-Subs timing, and ironclad GK isolation!)
 static inline IrSubBatchPlan ir_plan_autosubs_pure(const IrLiveSlotInfo* slots, int slot_count,
                                                    InstantResultPlan plan,
                                                    int minute,
@@ -904,7 +962,8 @@ static inline IrSubBatchPlan ir_plan_autosubs_pure(const IrLiveSlotInfo* slots, 
                                                    int windows_used, int max_windows,
                                                    bool is_friendly,
                                                    bool ht_done, bool w1_done, bool w2_done,
-                                                   bool w3_done, bool et_done) {
+                                                   bool w3_done, bool et_done,
+                                                   int hc_use_of_subs = 0) {
     IrSubBatchPlan out{};
     if (!slots || slot_count < 12) return out;
     if (slot_count > 23) slot_count = 23;
@@ -914,6 +973,9 @@ static inline IrSubBatchPlan ir_plan_autosubs_pure(const IrLiveSlotInfo* slots, 
     bool is_ht = (period == MR_PERIOD_HALFTIME);
     bool win_ok = is_ht || is_friendly || (windows_used < max_windows);
     if (!win_ok) return out;
+
+    int t1 = 60, t2 = 72, t3 = 82, fatigue_th = 76;
+    ir_compute_sub_windows_pure(plan, hc_use_of_subs, &t1, &t2, &t3, &fatigue_th);
 
     // 1. Check for emergency injured on-pitch player (any slot 0..slot_count-1 currently on pitch!)
     int injured_cnt = 0;
@@ -930,8 +992,8 @@ static inline IrSubBatchPlan ir_plan_autosubs_pure(const IrLiveSlotInfo* slots, 
     if (injured_cnt > 0) {
         out.triggered_emergency = true;
         want_batch = injured_cnt;
-        // If we're already at/past 58' (or at HT), bundle 1 tired starter into the same window!
-        if ((minute >= 58 || is_ht) && rem_subs > want_batch) {
+        // If we're already at/past t1 (or at HT), bundle 1 tired starter into the same window!
+        if ((minute >= t1 || is_ht) && rem_subs > want_batch) {
             want_batch += 1;
         } else {
             emergency_only = true;
@@ -951,11 +1013,11 @@ static inline IrSubBatchPlan ir_plan_autosubs_pure(const IrLiveSlotInfo* slots, 
             }
             want_batch = (ht_cand > 2) ? 2 : ht_cand;
         } else {
-            // Official Play for Win / Defend: use HT if someone is <74% cond or booked+poor rating
+            // Official Play for Win / Defend: use HT if someone is <fatigue_th-2 or booked+poor rating
             int ht_urgent = 0;
             for (int i = 0; i < slot_count; ++i) {
                 if (!slots[i].is_on_pitch || slots[i].sent_off || slots[i].is_gk || slots[i].subbed_on) continue;
-                if (slots[i].condition_pct < 74u ||
+                if (static_cast<int>(slots[i].condition_pct) < (fatigue_th - 2) ||
                     (slots[i].yellow_cards > 0u && slots[i].rating <= 6.4f) ||
                     slots[i].rating <= 5.8f) {
                     ++ht_urgent;
@@ -964,9 +1026,6 @@ static inline IrSubBatchPlan ir_plan_autosubs_pure(const IrLiveSlotInfo* slots, 
             want_batch = (ht_urgent > 2) ? 2 : ht_urgent;
         }
     } else if (period == MR_PERIOD_SECOND_HALF) {
-        int t1 = (plan == IR_PLAN_DEFEND) ? 62 : 60;
-        int t2 = (plan == IR_PLAN_DEFEND) ? 74 : ((plan == IR_PLAN_ROTATE) ? 70 : 72);
-        int t3 = (plan == IR_PLAN_DEFEND) ? 83 : ((plan == IR_PLAN_ROTATE) ? 78 : 82);
         if (minute >= t1 && !w1_done) {
             want_batch = (is_friendly && plan == IR_PLAN_ROTATE) ? 3 : 2;
         } else if (minute >= t2 && !w2_done) {
@@ -1025,7 +1084,7 @@ static inline IrSubBatchPlan ir_plan_autosubs_pure(const IrLiveSlotInfo* slots, 
                     if (rat10 <= 64) prio += (68 - rat10) * 5;
                     if (slots[i].role_group >= IR_ROLE_MID) prio += 28;
                 } else {
-                    if (cond < 76) prio += 32;
+                    if (cond < fatigue_th) prio += 32;
                     if (slots[i].yellow_cards > 0u) prio += 30;
                 }
             } else if (plan == IR_PLAN_DEFEND) {
@@ -1035,13 +1094,13 @@ static inline IrSubBatchPlan ir_plan_autosubs_pure(const IrLiveSlotInfo* slots, 
                 }
                 if (rat10 <= 62) prio += 24;
             } else { // IR_PLAN_ROTATE
-                if (cond < 78) prio += 45;
+                if (cond < (fatigue_th + 2)) prio += 45;
                 if (slots[i].ca >= 150u) prio += 36;
                 if (slots[i].yellow_cards > 0u) prio += 20;
             }
 
-            if (plan != IR_PLAN_ROTATE && !is_friendly && cond >= 90 && rat10 >= 70 &&
-                slots[i].yellow_cards == 0u && minute < 72) {
+            if (plan != IR_PLAN_ROTATE && !is_friendly && cond >= (fatigue_th + 14) && rat10 >= 70 &&
+                slots[i].yellow_cards == 0u && minute < t2) {
                 continue;
             }
             if (prio > best_out_prio) {
@@ -1064,6 +1123,8 @@ static inline IrSubBatchPlan ir_plan_autosubs_pure(const IrLiveSlotInfo* slots, 
             if (plan == IR_PLAN_WIN && score_diff <= 0 && slots[b].role_group >= IR_ROLE_MID) total += 38;
             if (plan == IR_PLAN_DEFEND && score_diff >= 0 && slots[b].role_group <= IR_ROLE_MID) total += 42;
             if (plan == IR_PLAN_ROTATE) total += static_cast<int>(slots[b].condition_pct) / 2;
+            total += dof_get_project_player_boost_live(slots[b].person_id, slots[b].condition_pct,
+                                                       slots[b].injured != 0u, slots[b].sent_off != 0u);
             if (total > best_in_sc) {
                 best_in_sc  = total;
                 best_in     = b;
@@ -1243,6 +1304,22 @@ static inline const uint8_t* ir_person_to_player_veh(void* person_ptr) {
     return nullptr;
 }
 
+// Resolve real PERSON::uid (+0x14 of PERSON iface subobject) from PERSON* returned by VA_IR_TACT_GET_PERSON!
+// Note: MATCH_TACTICS+0x60 stores person->db_index (+0x04), NOT person->uid (+0x14)!
+static inline int32_t ir_person_to_uid_veh(void* person_ptr, int32_t fallback_pid) {
+    if (!is_plausible_ptr(person_ptr)) return fallback_pid;
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(person_ptr);
+    uintptr_t vt = *reinterpret_cast<const uintptr_t*>(p);
+    const uint8_t* iface = nullptr;
+    if (vt == 0x010F1034u || vt == 0x0110ABF4u || vt == 0x010DF614u) iface = p;
+    else if (vt == 0x010F12F4u) iface = p + 0xCCu;
+    else if (vt == 0x0110AFECu) iface = p + 0x114u;
+    else if (vt == 0x010DF8D4u) iface = p + 0x0Cu;
+    else iface = p;
+    int32_t uid = *reinterpret_cast<const int32_t*>(iface + 0x14u);
+    return (uid > 0) ? uid : fallback_pid;
+}
+
 // Helper to classify FM 2006 PERSON* -> ACTUAL_PLAYER* 25-position bytes via native getter 0x00A46A60 & PLAYER_DATA+0x1C!
 static void ir_fill_role_from_person_veh(void* person_ptr, IrLiveSlotInfo& info) {
     info.role_group   = (info.slot == 0u) ? IR_ROLE_GK : IR_ROLE_MID;
@@ -1309,6 +1386,11 @@ static void __cdecl ir_try_live_autosubs_inner(void* raw) {
     c->executed = 0;
     if (!ir_is_live_game_mc(c->mc) || !g_orig_ir_mc_tick) return;
 
+    // CRITICAL RAII PASS-THROUGH GUARD: must wrap the ENTIRE auto-sub pipeline (including
+    // VA_MR_CAN_MORE_SUBS 0x00623480, VA_MR_MAKE_SUB 0x006264D0, AND VA_MR_RECV_TACTICS 0x00648150!)
+    // so Director's Box lock NEVER rejects the Head Coach's own substitutions!
+    DofAiSubScope dof_ai_sub_guard;
+
     uint8_t* mcb = reinterpret_cast<uint8_t*>(c->mc);
     const uint8_t* mi = *reinterpret_cast<const uint8_t* const*>(mcb + 0x38u);
     if (!is_plausible_ptr(mi)) return;
@@ -1350,9 +1432,9 @@ static void __cdecl ir_try_live_autosubs_inner(void* raw) {
         if (likely_on_pitch && mps[0x1Eu] != 0u) { any_injured = true; break; }
     }
     InstantResultPlan plan = static_cast<InstantResultPlan>(g_ir_rt.selected_plan.load(std::memory_order_acquire));
-    int t1 = (plan == IR_PLAN_DEFEND) ? 62 : 60;
-    int t2 = (plan == IR_PLAN_DEFEND) ? 74 : ((plan == IR_PLAN_ROTATE) ? 70 : 72);
-    int t3 = (plan == IR_PLAN_DEFEND) ? 83 : ((plan == IR_PLAN_ROTATE) ? 78 : 82);
+    int hc_uos = dof_is_active() ? dof_get_hc_use_of_subs_live() : 0;
+    int t1 = 60, t2 = 72, t3 = 82, fatigue_th = 76;
+    ir_compute_sub_windows_pure(plan, hc_uos, &t1, &t2, &t3, &fatigue_th);
     bool cp_due = any_injured ||
                   (c->period == MR_PERIOD_HALFTIME && !g_ir_rt.autosub_ht_done) ||
                   (c->period == MR_PERIOD_SECOND_HALF && ((c->minute >= t1 && !g_ir_rt.autosub_w1_done) ||
@@ -1368,21 +1450,39 @@ static void __cdecl ir_try_live_autosubs_inner(void* raw) {
     //              tb = new(0x4570); ctor(0,0,-1,0,0,0); init_live(tact_src, mc);
     void* tb = nullptr;
     void* mtc_open = nullptr;
+    void* tsel_open = nullptr;
     bool tb_fresh_alloc = false;
     const char* tb_src = "none";
 
     const uint8_t* scr = *reinterpret_cast<const uint8_t* const*>(VA_IR_ACTIVE_SCREEN);
-    if (is_plausible_ptr(scr) && *reinterpret_cast<const int32_t*>(scr + 0x134u) == IR_SCID_MATCH) {
-        void* mtc = *reinterpret_cast<void* const*>(scr + 0x23Cu);
-        if (is_plausible_ptr(mtc)) {
-            using MtcGetTbFn = void* (__thiscall*)(void*);
-            void* cand = reinterpret_cast<MtcGetTbFn>(VA_IR_MTC_GET_TB)(mtc);
-            if (is_plausible_ptr(cand)) {
-                const uint8_t* cb = reinterpret_cast<const uint8_t*>(cand);
-                if (cb[0x26u] != 0u && static_cast<int8_t>(cb[0x14u]) == user_side) {
-                    tb = cand;
-                    mtc_open = mtc;
-                    tb_src = "mtc_ui";
+    if (is_plausible_ptr(scr)) {
+        int32_t cur_scid = *reinterpret_cast<const int32_t*>(scr + 0x134u);
+        if (cur_scid == IR_SCID_MATCH) {
+            void* mtc = *reinterpret_cast<void* const*>(scr + 0x23Cu);
+            if (is_plausible_ptr(mtc)) {
+                using MtcGetTbFn = void* (__thiscall*)(void*);
+                void* cand = reinterpret_cast<MtcGetTbFn>(VA_IR_MTC_GET_TB)(mtc);
+                if (is_plausible_ptr(cand)) {
+                    const uint8_t* cb = reinterpret_cast<const uint8_t*>(cand);
+                    if (cb[0x26u] != 0u && static_cast<int8_t>(cb[0x14u]) == user_side) {
+                        tb = cand;
+                        mtc_open = mtc;
+                        tb_src = "mtc_ui";
+                    }
+                }
+            }
+        } else if (cur_scid == IR_SCID_TEAM_SELECT) {
+            // Live in-match TACTIC_SCREEN (scid=25, e.g. forced injury sub!): [scr+0x208] = TEAM_SELECTION_PANEL* -> [+0x64] = MATCH_TACTICS*
+            void* tp = *reinterpret_cast<void* const*>(scr + 0x208u);
+            if (is_plausible_ptr(tp)) {
+                void* cand = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(tp) + 0x64u);
+                if (is_plausible_ptr(cand)) {
+                    const uint8_t* cb = reinterpret_cast<const uint8_t*>(cand);
+                    if (cb[0x26u] != 0u && static_cast<int8_t>(cb[0x14u]) == user_side) {
+                        tb = cand;
+                        tsel_open = tp;
+                        tb_src = "tsel_ui";
+                    }
                 }
             }
         }
@@ -1487,10 +1587,14 @@ static void __cdecl ir_try_live_autosubs_inner(void* raw) {
     int min_cond = 100;
     int bench_avail = 0;
     int bench_gk_cnt = 0;
+    g_ir_rt.last_squad_npl = npl;
     for (int i = 0; i < npl; ++i) {
         uint8_t u8i = static_cast<uint8_t>(i);
         const uint8_t* mps = mps_arr + static_cast<size_t>(i) * 0x50u;
         int32_t pid = *reinterpret_cast<const int32_t*>(tbb + 0x60u + static_cast<size_t>(i) * 4u);
+        void* person = reinterpret_cast<GetPersonFn>(VA_IR_TACT_GET_PERSON)(tb, u8i);
+        int32_t puid = ir_person_to_uid_veh(person, pid);
+        g_ir_rt.last_squad_pids[i] = puid;
 
         bool on_pitch = (reinterpret_cast<SlotBoolFn>(VA_IR_TACT_IS_ONPITCH)(tb, u8i) != 0u);
         bool sub_off  = (reinterpret_cast<SlotBoolFn>(VA_IR_TACT_IS_SUBOFF)(tb, u8i)  != 0u);
@@ -1501,7 +1605,7 @@ static void __cdecl ir_try_live_autosubs_inner(void* raw) {
 
         auto& sl = slots[i];
         sl.slot          = u8i;
-        sl.person_id     = pid;
+        sl.person_id     = puid;
         sl.is_on_pitch   = (on_pitch && !sub_off && !sent_off) ? 1u : 0u;
         sl.subbed_on     = sub_on ? 1u : 0u;
         sl.injured       = injured ? 1u : 0u;
@@ -1515,9 +1619,8 @@ static void __cdecl ir_try_live_autosubs_inner(void* raw) {
         uint8_t r8 = reinterpret_cast<GetRatingFn>(VA_IR_TACT_GET_RATING)(tb, u8i);
         sl.rating  = (r8 >= 1u && r8 <= 10u) ? static_cast<float>(r8) : 6.8f;
 
-        void* person = reinterpret_cast<GetPersonFn>(VA_IR_TACT_GET_PERSON)(tb, u8i);
         ir_fill_role_from_person_veh(person, sl);
-        ir_lookup_player_ascii_name(pid, u8i, sl.name);
+        ir_lookup_player_ascii_name(puid, u8i, sl.name);
 
         if (sl.is_on_pitch && !sl.is_gk && static_cast<int>(sl.condition_pct) < min_cond) {
             min_cond = static_cast<int>(sl.condition_pct);
@@ -1536,7 +1639,7 @@ static void __cdecl ir_try_live_autosubs_inner(void* raw) {
         subs_used, max_subs, win_used, max_win, is_friendly,
         g_ir_rt.autosub_ht_done, g_ir_rt.autosub_w1_done,
         g_ir_rt.autosub_w2_done, g_ir_rt.autosub_w3_done,
-        g_ir_rt.autosub_et_done);
+        g_ir_rt.autosub_et_done, hc_uos);
 
     if (batch.count <= 0) {
         if (g_ir_cfg.log_events) {
@@ -1589,6 +1692,10 @@ static void __cdecl ir_try_live_autosubs_inner(void* raw) {
         reinterpret_cast<MtcSubmitFn>(VA_IR_MTC_SUBMIT)(mtc_open);
         reinterpret_cast<MtcDetachFn>(VA_IR_MTC_DETACH)(mtc_open, nullptr, 0u);
         sent_pkt = true;
+    } else if (is_plausible_ptr(tsel_open)) {
+        using TselSubmitFn = void (__thiscall*)(void*, uint8_t);
+        reinterpret_cast<TselSubmitFn>(VA_IR_TSEL_SUBMIT_LIVE)(tsel_open, 0u);
+        sent_pkt = true;
     } else {
         void* sender = nullptr;
         void* mc_panel = *reinterpret_cast<void* const*>(mcb + 0x3118u);
@@ -1599,10 +1706,12 @@ static void __cdecl ir_try_live_autosubs_inner(void* raw) {
     }
 
     if (sent_pkt) {
-        using RecvTactFn = void (__thiscall*)(void* mc, void* tb);
-        reinterpret_cast<RecvTactFn>(VA_MR_RECV_TACTICS)(c->mc, tb);
+        if (!is_plausible_ptr(tsel_open)) {
+            using RecvTactFn = void (__thiscall*)(void* mc, void* tb);
+            reinterpret_cast<RecvTactFn>(VA_MR_RECV_TACTICS)(c->mc, tb);
+            tb_fresh_alloc = false; // Ownership transferred to MATCH_CONTROLLER!
+        }
         recv_ok = true;
-        tb_fresh_alloc = false; // Ownership transferred to MATCH_CONTROLLER!
     } else if (tb_fresh_alloc) {
         ir_destroy_fresh_tb(tb);
         tb_fresh_alloc = false;
@@ -1662,19 +1771,20 @@ static int ir_poll_live_autosubs(void* mc, int32_t mc_state, int32_t cur_slice, 
         return 0;
     }
     if (mc_state != 3 && mc_state != 4) return 0;
-    if (mc_state == 3 && minute < 40) return 0; // Skip pre-match state=3 (uses real minute!)
+    if (mc_state == 3 && minute < 1) return 0; // Skip pre-kickoff state=3; ALLOW 1st-half injury breaks (minute >= 1)!
     if (mc_state == 4 && minute == g_ir_rt.autosub_last_min_checked) return 0;
-    if (mc_state == 3 && g_ir_rt.autosub_ht_done) return 0;
+    if (mc_state == 3 && minute >= 40 && g_ir_rt.autosub_ht_done) return 0;
     if (mc_state == 4 && (cur_slice - g_ir_rt.autosub_last_commit_slice) < 240) return 0; // >=1m settle between commits
 
     if (mc_state == 4) g_ir_rt.autosub_last_min_checked = minute;
     const uint8_t* mcb = reinterpret_cast<const uint8_t*>(mc);
     const uint8_t* mi  = *reinterpret_cast<const uint8_t* const*>(mcb + 0x38u);
     uint32_t pflags    = is_plausible_ptr(mi) ? *reinterpret_cast<const uint32_t*>(mi + 0xA0Cu) : 0u;
-    MatchSubPeriod per = (mc_state == 3)
+    bool is_ht_break   = (mc_state == 3 && minute >= 40 && minute <= 52);
+    MatchSubPeriod per = is_ht_break
         ? MR_PERIOD_HALFTIME
         : ((minute < 45) ? MR_PERIOD_FIRST_HALF : mr_decode_period_pure(pflags, minute * 240));
-    IrLiveAutosubCtx ac{ mc, (mc_state == 3) ? 45 : minute, cur_slice, per, 0 };
+    IrLiveAutosubCtx ac{ mc, is_ht_break ? 45 : minute, cur_slice, per, 0 };
     if (!run_guarded_call(&ir_try_live_autosubs_inner, &ac)) {
         g_ir_rt.veh_faults.fetch_add(1u, std::memory_order_relaxed);
         log_newgame_diag("IR_AUTOSUB_DIAG: VEH_FAULT in ir_try_live_autosubs_inner (min=%d state=%d)", minute, mc_state);
@@ -1842,6 +1952,7 @@ static void ir_on_mc_tick_core(void* mc, void* edx, IrMcTickFn orig_tick,
 }
 
 static void __fastcall hook_ir_mc_tick(void* mc, void* edx) {
+    if (dof_is_active()) dof_on_live_mc_tick(mc);
     ir_on_mc_tick_core(mc, edx, g_orig_ir_mc_tick, true, nullptr);
 }
 
@@ -1889,7 +2000,8 @@ static void __cdecl ir_inspect_team_sel_inner(void* raw) {
     // Live match check (0x00622B60): [tact+0x38] != 0 && [tact+0x26] != 0
     bool is_live_match = (*reinterpret_cast<const uintptr_t*>(tb + 0x38u) != 0u) && (tb[0x26u] != 0u);
     bool pre_ready     = (tb[0x33u] != 0u) && (tb[0x3Cu] == 0u) && !is_live_match;
-    if (pre_ready || (ir_get_active_scid() == IR_SCID_TEAM_SELECT && !is_live_match)) {
+    int32_t scid       = ir_get_active_scid();
+    if (pre_ready || ((scid == IR_SCID_TEAM_SELECT || scid == 10) && !is_live_match)) {
         q->is_prematch = true;
         q->tact        = tact;
     }
@@ -1907,7 +2019,16 @@ static uint8_t __fastcall hook_ir_team_sel_event(void* panel, void* edx, uint32_
                 g_ir_rt.prematch_panel = panel;
                 g_ir_rt.prematch_tact  = ins.tact;
                 g_ir_rt.prematch_panel_visible.store(true, std::memory_order_release);
+                if (dof_is_active() && (!ir_is_simulating() || !g_ir_rt.ht_tactics_synced_once)) {
+                    if (ir_is_simulating()) g_ir_rt.ht_tactics_synced_once = true;
+                    dof_on_team_selection_enter(panel, ins.tact);
+                }
                 ir_sync_standalone_ui(true);
+            }
+        } else if (ev_id == 0x434F4E54u && dof_is_active()) { // 'CONT' — Submit Team / Proceed to Match!
+            IrTeamSelInspect ins{ panel, ev_id, false, nullptr };
+            if (run_guarded_call(&ir_inspect_team_sel_inner, &ins) && ins.is_prematch) {
+                dof_on_team_selection_submit(panel, ins.tact);
             }
         }
     }
@@ -2436,7 +2557,7 @@ static LRESULT CALLBACK ir_standalone_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
                 return 0;
             }
             if (g_ir_rt.ui_mode == 3u) {
-                if (ir_pt_in_rect(fx, fy, g_ir_rt.ui_abort_rect)) {
+                if (!g_ir_rt.suppress_banner_click_abort && ir_pt_in_rect(fx, fy, g_ir_rt.ui_abort_rect)) {
                     ir_rollback_and_stop(true, "banner_click_abort");
                 }
                 return 0;
@@ -2464,8 +2585,8 @@ static void ir_sync_standalone_ui(bool force_repaint) {
         want_mode = 3u; // Compact Turbo Progress Banner (Only Commentary mode where HD2D is hidden!)
     } else if (ir_is_modal_open() && !hd2d_vis) {
         want_mode = 2u; // Centered Pre-Match Plan Selector Modal
-    } else if (!hd2d_vis && ir_is_prematch_team_selection_active()) {
-        want_mode = 1u; // Compact [Instant Result] button in top-left menubar beside Continue!
+    } else if (!hd2d_vis && ir_is_prematch_team_selection_active() && !dof_is_active()) {
+        want_mode = 1u; // Compact [Instant Result] button in top-left menubar (Manager Mode ONLY; DoF has [Быстрый результат (ГТ)]!)
     }
 
     HWND ch = g_ir_rt.ui_hwnd.load(std::memory_order_acquire);

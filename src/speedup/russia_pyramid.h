@@ -181,7 +181,25 @@ static const RusBytePatch kRusCodePatches[] = {
         0x68,0xD0,0x07,0x00,0x00, 0x6A,0x06, 0x6A,0x01, 0x6A,0x00 },
       { 0x68,0xD0,0x07,0x00,0x00, 0x6A,0x08, 0x6A,0x0C, 0x6A,0x00,
         0x68,0xD0,0x07,0x00,0x00, 0x6A,0x05, 0x6A,0x19, 0x6A,0x00 } },
+
+    // 22. RUS_FIRST_slot71 (0x00BABC14): v0.4.1.4 modern 18-team FNL relegation 5 -> 3 ([lss+0x14]=3)
+    { 0x00BABC14u, 4,
+      { 0xC6,0x46,0x14,0x05 },
+      { 0xC6,0x46,0x14,0x03 } },
+
+    // 23. RUS_FIRST_slot71 (0x00BABC40): v0.4.1.4 LSS::set_relegation(RUS_SECOND, 5 -> 3, -1)
+    { 0x00BABC40u, 2,
+      { 0x6A,0x05 },
+      { 0x6A,0x03 } },
 };
+
+static constexpr int kRusCodePatchCount =
+    static_cast<int>(sizeof(kRusCodePatches) / sizeof(kRusCodePatches[0]));
+
+// Pure unit-testable helper: Russian FNL (130487) relegation spots (stock 22-team = 5, modern 18-team = 3)
+static inline int rus_fnl_relegation_spots_pure(int rpl_cnt, int fnl_cnt) {
+    return (rpl_cnt == 16 && fnl_cnt >= 16 && fnl_cnt <= 20) ? 3 : 5;
+}
 
 static inline bool rus_is_modern_db_counts(int rpl_cnt, int fnl_cnt) {
     // Stock FM 2006 Russia has RPL=16, FNL=22. Modern autumn-spring DB has RPL=16, FNL=18
@@ -388,8 +406,8 @@ static void install_russia_pyramid_hooks() {
     bool ok4 = (g_orig_cup_add_date != nullptr);
     bool ok5 = (g_orig_cup_add_draw != nullptr);
 
-    log_newgame_diag("RUS_PYRAMID v61 installed: settings=%d setup=%d min_teams=%d sc_date=%d sc_draw=%d (21 code patches ready)",
-                     ok1 ? 1 : 0, ok2 ? 1 : 0, ok3 ? 1 : 0, ok4 ? 1 : 0, ok5 ? 1 : 0);
+    log_newgame_diag("RUS_PYRAMID v61 installed: settings=%d setup=%d min_teams=%d sc_date=%d sc_draw=%d (%d code patches ready, FNL rel=3)",
+                     ok1 ? 1 : 0, ok2 ? 1 : 0, ok3 ? 1 : 0, ok4 ? 1 : 0, ok5 ? 1 : 0, kRusCodePatchCount);
 }
 
 static void rus_refresh_flags() {
@@ -397,9 +415,9 @@ static void rus_refresh_flags() {
     g_rus_active = rus_detect();
     bool patches_ok = rus_apply_code_patches(g_rus_active);
     rus_set_supercup_slot71(g_rus_active);
-    log_newgame_diag("RUS_PYRAMID rus_refresh_flags: active=%d (was=%d) code_patches=%d/21 (ok=%d)",
+    log_newgame_diag("RUS_PYRAMID rus_refresh_flags: active=%d (was=%d) code_patches=%d/%d (ok=%d)",
                      g_rus_active ? 1 : 0, was ? 1 : 0,
-                     g_rus_patches_applied ? static_cast<int>(sizeof(kRusCodePatches) / sizeof(kRusCodePatches[0])) : 0,
+                     g_rus_patches_applied ? kRusCodePatchCount : 0, kRusCodePatchCount,
                      patches_ok ? 1 : 0);
 }
 
@@ -435,12 +453,12 @@ static void rus_format_pyramid_audit(char* audit_out, size_t audit_cap,
         int pos = snprintf(
             audit_out, audit_cap,
             "[RUS_PYRAMID_AUDIT]\r\n"
-            "  Patches: active=%d | code_patches=%d/21 | supercup_vt=%d\r\n"
+            "  Patches: active=%d | code_patches=%d/%d (FNL rel=3) | supercup_vt=%d\r\n"
             "  RPL 130486 ('%s'): active=%d | db_teams=%d | stage0=%d | table_rows=%d/16 | rounds=%d | fixtures=%d | fin=%d | date=%s | status=%s\r\n"
             "  FNL 130487 ('%s'): active=%d | db_teams=%d | stage0=%d | table_rows=%d/18 | rounds=%d | fixtures=%d | fin=%d | date=%s | status=%s\r\n"
             "  RUS_SECOND zones (W/C/S/E/UV): %d/%d/%d/%d/%d | Cup(130694): active=%d stage0=%d fin=%d\r\n",
             g_rus_active ? 1 : 0,
-            g_rus_patches_applied ? static_cast<int>(sizeof(kRusCodePatches) / sizeof(kRusCodePatches[0])) : 0,
+            g_rus_patches_applied ? kRusCodePatchCount : 0, kRusCodePatchCount,
             (*reinterpret_cast<uintptr_t*>(RUS_SUPERCUP_VT_71) == reinterpret_cast<uintptr_t>(&hook_rus_supercup_lss)) ? 1 : 0,
             rpl.name[0] ? rpl.name : "Premier League", rpl.active ? 1 : 0, rpl.db_teams, rpl.has_stage0 ? 1 : 0,
             rpl.table_rows, rpl.mdays, rpl.unplayed_fixtures, rpl.stage_finished ? 1 : 0, d_rpl,
@@ -458,8 +476,8 @@ static void rus_format_pyramid_audit(char* audit_out, size_t audit_cap,
     }
     if (diag_out && diag_cap) {
         snprintf(diag_out, diag_cap,
-                 "RUS_PYRAMID_AUDIT: patches=%d/21 RPL(130486):act=%d rows=%d/16 rds=%d fix=%d %s | FNL(130487):act=%d rows=%d/18 rds=%d fix=%d %s | 2Div=%d/%d/%d/%d/%d | crit=%u",
-                 g_rus_patches_applied ? static_cast<int>(sizeof(kRusCodePatches) / sizeof(kRusCodePatches[0])) : 0,
+                 "RUS_PYRAMID_AUDIT: patches=%d/%d(rel=3) RPL(130486):act=%d rows=%d/16 rds=%d fix=%d %s | FNL(130487):act=%d rows=%d/18 rds=%d fix=%d %s | 2Div=%d/%d/%d/%d/%d | crit=%u",
+                 g_rus_patches_applied ? kRusCodePatchCount : 0, kRusCodePatchCount,
                  rpl.active ? 1 : 0, rpl.table_rows, rpl.mdays, rpl.unplayed_fixtures,
                  rpl.active ? (rpl.healthy ? "OK" : "FAIL") : "OFF",
                  fnl.active ? 1 : 0, fnl.table_rows, fnl.mdays, fnl.unplayed_fixtures,

@@ -32,8 +32,12 @@
 #include <string.h>
 #include <stdio.h>
 
-static constexpr uintptr_t VA_BT_TEAM_GET_PARENT = 0x00A1E0B0u; // 6B: 83 EC 08 56 8B F1
-static constexpr uintptr_t VA_BT_TEAM_GET_CHILD  = 0x00A1E140u; // 6B: 83 EC 08 56 8B F1
+static constexpr uintptr_t VA_BT_TEAM_GET_PARENT    = 0x00A1E0B0u; // 6B: 83 EC 08 56 8B F1
+static constexpr uintptr_t VA_BT_TEAM_GET_CHILD     = 0x00A1E140u; // 6B: 83 EC 08 56 8B F1
+// v0.4.1.4: LEAGUE_STAGE::set_team_flags (0x00B0A420) call to SI::display_warning (0x00C61F60)
+// showing legacy modal popup "B team relegated to actual division after league has finished"
+// right before cleanly calling stage->update_table(1) at 0x00B0A527.
+static constexpr uintptr_t VA_BT_LATE_RELEG_CALL    = 0x00B0A519u; // 5B: E8 42 7A 15 00 -> call 0x00C61F60
 
 struct BTeamsConfig {
     bool enabled;
@@ -46,9 +50,11 @@ struct BTeamsConfig {
 
 static BTeamsConfig g_bteams_cfg = { true, true, true, true, true, true };
 static bool g_bteams_cfg_loaded  = false;
-static volatile uint32_t g_bteams_parent_hits  = 0;
-static volatile uint32_t g_bteams_promo_blocks = 0;
-static volatile uint32_t g_bteams_euro_blocks  = 0;
+static volatile uint32_t g_bteams_parent_hits      = 0;
+static volatile uint32_t g_bteams_promo_blocks     = 0;
+static volatile uint32_t g_bteams_euro_blocks      = 0;
+static volatile uint32_t g_bteams_popup_suppressed = 0;
+static bool              g_bteams_popup_patched    = false;
 
 struct BTeamLinkEntry {
     int32_t b_club_uid;
@@ -396,6 +402,34 @@ static inline void bteams_enforce_stage_promo_blocks(void* stage) {
     run_guarded_call(&bteams_enforce_stage_promo_inner, stage);
 }
 
+// v0.4.1.4: Clean __cdecl replacement for call 0x00C61F60 at 0x00B0A519.
+// Suppresses the legacy developer warning modal ("B team relegated to actual division after league
+// has finished") while preserving 100% of native caller cleanup (add esp, 0xC) and stage->update_table(1)!
+static void __cdecl hook_bt_suppress_late_releg_popup(int /*sev*/, const char* msg, int /*arg3*/) {
+    uint32_t n = ++g_bteams_popup_suppressed;
+    if (g_bteams_cfg.log_events && n <= 32u) {
+        log_newgame_diag("BTEAMS_LATE_RELEG_POPUP_SUPPRESSED #%u: suppressed modal warning ('%s'); native stage->update_table(1) continues cleanly",
+                         static_cast<unsigned>(n),
+                         is_plausible_ptr(msg) ? msg : "B team relegated after league finished");
+    }
+}
+
+static inline bool bteams_patch_late_releg_popup_site() {
+    uint8_t* site = reinterpret_cast<uint8_t*>(VA_BT_LATE_RELEG_CALL);
+    static const uint8_t kExpect[5] = { 0xE8, 0x42, 0x7A, 0x15, 0x00 };
+    if (memcmp(site, kExpect, 5) != 0) return false;
+    int32_t rel = static_cast<int32_t>(
+        reinterpret_cast<uintptr_t>(&hook_bt_suppress_late_releg_popup) - (VA_BT_LATE_RELEG_CALL + 5u));
+    DWORD old = 0;
+    if (!VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &old)) return false;
+    site[0] = 0xE8u;
+    memcpy(site + 1, &rel, 4);
+    VirtualProtect(site, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), site, 5);
+    g_bteams_popup_patched = true;
+    return true;
+}
+
 static void install_bteams_global_hooks() {
     bteams_load_ini_config();
     if (!g_bteams_cfg.enabled) {
@@ -410,10 +444,12 @@ static void install_bteams_global_hooks() {
     g_orig_bt_get_child = reinterpret_cast<BtTeamRelFn>(
         install_hook(VA_BT_TEAM_GET_CHILD, exp_rel, sizeof(exp_rel),
                      reinterpret_cast<void*>(&hook_bt_team_get_child), true));
+    bool popup_ok = bteams_patch_late_releg_popup_site();
 
-    log_newgame_diag("BTeams Global (Module 29): installed (%d verified independent pairs | parent=%d child=%d promo=%d gap=%d euro=%d cup=%d)",
+    log_newgame_diag("BTeams Global (Module 29): installed (%d verified independent pairs | parent=%d child=%d popup_guard=%d promo=%d gap=%d euro=%d cup=%d)",
                      kGlobalBTeamLinkCount,
                      g_orig_bt_get_parent ? 1 : 0, g_orig_bt_get_child ? 1 : 0,
+                     popup_ok ? 1 : 0,
                      g_bteams_cfg.block_promotion ? 1 : 0, g_bteams_cfg.enforce_parent_gap ? 1 : 0,
                      g_bteams_cfg.block_euro_slots ? 1 : 0, g_bteams_cfg.block_cup_where_needed ? 1 : 0);
 }
