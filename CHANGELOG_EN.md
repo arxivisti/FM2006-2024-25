@@ -4,6 +4,55 @@ Back to [README.md](README.md) · Русский: [CHANGELOG_RU.md](CHANGELOG_RU
 
 Target: Football Manager 2006 `6.0.2f72973`. Addresses are virtual addresses in that build (`ImageBase 0x00400000`).
 
+## v0.4.1.4 (Latest — Community Hotfix + Shared Opt-In Director of Football Mode)
+
+> **Plug-and-Play All-in-One Package (`FM2006_2024-25_v0.4.1.4_HD2D.zip` — HD 2D++ Only, `3D_symbols=0`):** Fixes **6 critical live-playtest bugs** reported by **`BoldFatCat` (Reddit)** across the database, World Cup 2026 / Euro 2024+, UEFA 2024/25 qualifying & history, HD 2D++ highlights, and Russian First League relegation. Also includes the shared opt-in **Director of Football (DoF) Career Mode** (**disabled by default: `[CareerMode] Mode=manager`** -> 0 DoF hooks, 100% vanilla Manager parity). **Start a New Game** to restore Holland in selectable leagues and pick up the `server_db.dat` fix.
+
+### 1. Holland Restored in New Game League Selection *(CRITICAL — `server_db.dat`)*
+- **Root Cause:** Marking `AGOVV Apeldoorn` (`100936`) extinct left Dutch Tier 4 Group C (`862768`, Vierde Divisie C) with `13` clubs instead of the `14` minimum enforced by `HOL_get_minimum_division_teams` (`0x00BDEC60`), causing FM 2006 to hide the Netherlands on the New Game screen.
+- **Fix:** Reassigned `VV OJC Rosmalen` (`8161092`, active Dutch amateur club) from Lower Division (`1301432`, `113 -> 112 >= 100`) to `862768` (`13 -> 14`), verified `0 B` size delta & `0 UID drift` (`Holland=SELECTABLE`: Eredivisie=18, Eerste Divisie=20, 6×Hoofdklasse=14, Lower=112).
+
+### 2. World Cup 2026 (`WC-48`) & Euro 2024+ Podium, Venues, Dates & Confederation Draw
+- **Correct Winner vs 3rd Place Play-off:** Fixed `CS_BUILDER::set_round_finishing_pos` (`0x00B3BAD0`) and outcome registration so 3rd Place (`0x13`) assigns strictly 3rd/4th place and never overrides the World Cup / Euro Final (`0x14`) winner.
+- **Neutral Host Stadiums:** Fixed Stage 1 venue flags (`cb+0x22 = 6u`), neutral fixture flag (`fx[0x14] = 1u`), and single/multi-host stadium routing (`mh_stadium_pick_inner`, `total_hosts >= 1`) so WC-2026 plays strictly in USA/Mexico/Canada and Euro-2024 / WC-2034 in their host stadiums (no random home venues).
+- **Exact Group-Stage Dates:** Fixed `VA_MF_LS_ADD_MATCH_DATE` `arg5` weekday-snap bug (`arg5 = 0`) so MD2->MD3 no longer collapses into a 1–2 day gap (`wc_gs_gap = 5d`, `e24_gs_gap = 4d`).
+- **Confederation Separation in WC-48 Group Draw:** Enforced strict FIFA confederation separation (<= 1 per non-UEFA confed, <= 2 UEFA per group) — verified **`0/100`** confederation violations (`0/100` CAF violations) across 100 randomized seeds.
+
+### 3. UEFA 2024/25 Qualifying Drop-Down & Micro-Nation Slots (`UCL` / `UEL` / `UECL`)
+- **Save/Load-Invariant UCL Q3 Loser Drop-Down (Rangers Fix):** Replaced volatile global Q3 tracking with a deterministic 52-club UCL Stage 0 slot partition (`0..37` & `48..51` Champions Path, `38..47` League Path) plus tie-partner deduction and `UEL Direct <= 13` cap, guaranteeing UCL Q3 League Path losers drop cleanly into UEL League Phase even across Save/Load cycles.
+- **Bottom-4 UEFA Associations (Ranks 52–55 / San Marino):** Whitelisted San Marino (`nat_uid=792`, global Lower Division `0x64`) in UEFA eligibility checks and prioritized bottom-4 Q1 allocation so ranks `#52..#55` (Wales, Montenegro, Gibraltar, San Marino) always receive their `1 UCL Q1 + 2 UECL Q1` spots (`bot4_ucl_q1=4/4`, `bot4_uecl_q1=8/8`).
+
+### 4. UEFA Conference League (`1301398`) Past Winners / History Tab Restored
+- **Root Cause:** `server_db.dat` already stored all 3 real winners (`2022 Roma`, `2023 West Ham`, `2024 Olympiacos`), but `EUR_INTERTOTO_CUP` vtable `slot[59]` (`+0xEC`, `VA 0x01122E38`) pointed to `0x0084E950` (`return false`), causing `0x008ADB71` to strip `'cshi'` (Past Winners) from the competition menu.
+- **Fix:** Patched vtable `slot[59]` at `0x01122E38` to `0x0074EBE0` (`return true`, matching UCL and UEL), restoring the full Conference League History / Past Winners screen.
+
+### 5. HD 2D++ Highlights Smoothness & Realistic Goal Net Wobble
+- **Post-Goal Highlight Lag Fixed:** Clamped EMA `tick_interval_s` to `[0.016, 0.095]`s, added highlight transition reset on `HIDN`/`HIDP` & `dt > 0.25s`, cleared stale VAR phase between highlights, and reset per-match goal state cleanly (`max_stall_iv=0.050s`, `post_hl_iv=0.050s`).
+- **Realistic Goal Net Physics:** Switched net impact detection to rising-edge trigger with a 2.0s cooldown and `exp(-3.45 * t)` damping so the net settles naturally in `~1.35s` instead of vibrating endlessly while the ball rests inside the goal.
+
+### 6. Russian First League (FNL) Relegation `5 -> 3` & B-Team Popup Guard + Vanilla Crash Shield
+- **FNL Relegation Fixed (`5 -> 3`):** Added code patches #22 (`0x00BABC14`) & #23 (`0x00BABC40`) in `russia_pyramid.h` so 3 clubs (not 5) are relegated from the 18-team Russian First League.
+- **B-Team Modal Warning Suppressed:** Replaced the modal alert call at `0x00B0A519` (`"B team relegated to actual division after league has finished"`) with a clean log-only stub in `bteams_global_mod.h` while preserving native `stage->update_table(1)`.
+- **Vanilla Half-Time Screen-Transition Crash Shield (`0x00CF2270` -> `0x00CF2290`):** Guarded `POPUP_BUTTON::update_layout` against NULL `active_screen->window` during screen teardown.
+
+### 7. Shared Opt-In Director of Football (DoF) Career Mode *(Default OFF: `Mode=manager`)*
+- Includes the complete **Director of Football Mode** (`dof_mode_mod.h`, `dof_events_mod.h`, `data/dof_events.json` with 30 bilingual EN/RU dilemmas, Head Coach tactical delegation, Bosman Radar, Deal Grader, Project Players, Watch from Director's Box, atomic sidecar JSON) behind `[CareerMode] Mode=manager` (0 DoF hooks installed by default; switchable in Main Menu or via `Ctrl+Shift+M`).
+
+### 8. Verification Summary (100% PASS)
+- **DB Audit (`fm2006_diag.py`):** `31/31` tables PASS, `0 UID drift`, `0 B` delta on `server_db.dat` & `people_db.dat`, `Holland=SELECTABLE`, `UECL_HIST=3 [2022, 2023, 2024]`, `RUS_FNL=18`.
+- **x86 Regression Suite (`run_x86_tests.exe`):** **`110/110` PASS** (`0` GDI / USER / Kernel Handle leaks, `3D_symbols=0`).
+- **Dual Live Smoke Test (`Mode=manager` & `Mode=dof`) + L6 Auto-Soak (`verify_dof_live.py`):** **`8/8` PASS** (`77.8s`, `VEH_FAULTS=0`, `steady_dGDI=+0`, `steady_dUSER=+0`, both live matches `xi=11`, `subs=5`).
+- **Clean-Room CC0 1.0 Source (`src/speedup/`):** `55` source/build/manifest files + `README.md` (`local_path_leaks=0`, `third_party_hits=0`).
+- **Key Artifact SHA-256:**
+  - `fm2006_speedup.dll`: `B71AA3FAD3A6175B89B3F0906E827F0C577523E6B6B08CDA4FDA969ED407AE1F`
+  - `fm2006_2024.exe`: `B0D1597EC0D77726EBDFC3F6621C8FA16578955490F73EF65682BC2C5D67E5A9`
+  - `data/db/server_db.dat`: `CF4B98F23B01B2D9304682C6BAFEA3E939212007686BB2060A8DB60E02F55547`
+  - `data/db/people_db.dat`: `E4B22D98BE39BF50DD1CA56F186883B51C266000E5784181A68BE8FAD675286E`
+  - `data/db/client_db.dat`: `0B5368A1D43CB591ABF2922141FCAC10F516B31D6B17278FFEA5F33022DE2DF9`
+  - `data/db/lang_db.dat`: `52B055A0A8D984678ECBCF99CE7C016999E9EEF00847F64EF2990AC21A99CAEC`
+
+*Special thanks to **`BoldFatCat` (Reddit)** for the detailed live playtesting and bug reports that directly shaped every fix in `v0.4.1.4`!*
+
 ## v0.4.1.3 (Experimental / Pre-release — MatchAnalytics, Live UEFA Homegrown, Turbo Instant Result + Auto-Subs, Preferred Moves, HiDPI & Save Fortress, Skin v3.2 & Full CC0 Source) — pre-release
 
 > **Plug-and-Play All-in-One Package (`FM2006_2024-25_v0.4.1.3_HD2D.zip` — HD 2D++ Only, `3D_symbols=0`):** Major cumulative upgrade over `v0.3.0-beta.3`. **Start a New Game** to activate all 29,022 FM 2006 Preferred Moves (PPM) in `people_db.dat` along with all modern tournament formats. Stable `Beta 0.1.33` remains available for classic 2006 tournament structures.

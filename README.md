@@ -1,34 +1,33 @@
-# FM 2006 (2024/25) — Modern Conversion Mod (`v0.4.1.3` HD 2D++ & `Beta 0.1.33` Stable)
+# FM 2006 (2024/25) — Modern Conversion Mod (`v0.4.1.4` HD 2D++ & `Beta 0.1.33` Stable)
 
 > English · Русский: [README_RU.md](README_RU.md) · Install: [INSTALL_EN.md](INSTALL_EN.md) · Changelog: [CHANGELOG_EN.md](CHANGELOG_EN.md) · Open Source (CC0 1.0): [`src/speedup/`](src/speedup/)
 
-A total-conversion mod that brings **Football Manager 2006** into the **2024/25** era and beyond: a rebuilt modern world database (incl. **29,022** players with native FM 2006 Preferred Moves), a patched Large-Address-Aware executable (`fm2006_2024.exe`), a fully open-source **CC0 1.0** C++ runtime hook & speedup library (`fm2006_speedup.dll`), **Direct2D MatchAnalytics** (live xG, Shot Map, GPU Heatmaps, Pass Network, PPDA, `1600×960` PNG reports), **Turbo Instant Result** with smart native auto-subs, **live 5-in-3 subs & UEFA Homegrown registration**, **HiDPI scaling up to 4K/8K & Save Fortress**, **modern 2024/25+ tournament formats**, **Living World** inactive leagues/trophies, **HD 2D++ (`F9`)**, and **`fm2006_modern_wide v3.2`** (3 themes + WCAG header contrast).
+A total-conversion mod that brings **Football Manager 2006** into the **2024/25** era and beyond: a rebuilt modern world database (incl. **29,022** players with native FM 2006 Preferred Moves), a patched Large-Address-Aware executable (`fm2006_2024.exe`), a fully open-source **CC0 1.0** C++ runtime hook & speedup library (`fm2006_speedup.dll`), **Direct2D MatchAnalytics** (live xG, Shot Map, GPU Heatmaps, Pass Network, PPDA, `1600×960` PNG reports), **Turbo Instant Result** with smart native auto-subs, **live 5-in-3 subs & UEFA Homegrown registration**, **HiDPI scaling up to 4K/8K & Save Fortress**, **modern 2024/25+ tournament formats**, **Living World** inactive leagues/trophies, **HD 2D++ (`F9`)**, **`fm2006_modern_wide v3.2`** (3 themes + WCAG header contrast), and an opt-in **Director of Football Career Mode** (`Mode=manager` by default).
 
 ---
 
-## Choose Your Track: `v0.4.1.3` (Modern Formats + MatchAnalytics) vs `Beta 0.1.33` (Classic Formats)
+## Choose Your Track: `v0.4.1.4` (Latest Modern Suite) vs `Beta 0.1.33` (Classic Formats)
 
 | Release Track | Status | Format | Best For |
 |---|---|---|---|
-| **[`v0.4.1.3`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.4.1.3)** *(Plug-and-Play All-in-One ZIP — **HD 2D++ Only**)* | **Latest Pre-release** | **Full Modern Suite:** MatchAnalytics (xG, Heatmaps, Pass Net, PNG export), Turbo Instant Result + Smart Auto-Subs, Live 5-in-3 & UEFA Homegrown, 29,022 PPMs, HiDPI + Save Fortress, Skin v3.2 (3 themes + WCAG contrast), Optional `[MatchEngine]` presets (`Enabled=0`), Living World, UCL/UEL/UECL-36, WC-48, Euro-24, VAR v2, Full CC0 `src/speedup/` | Players who want the complete modern FM 2006 experience (**`89/89`** x86 tests PASS, **`19/19`** negative detectors, **`5,000/5,000`** Swiss stress, **`0`** GDI/User/Handle leaks, **`0 UID drift`**) |
+| **[`v0.4.1.4`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.4.1.4)** *(Plug-and-Play All-in-One ZIP — **HD 2D++ Only**)* | **Latest** | **Full Modern Suite + 6 Playtest Hotfixes:** Holland restored, WC-48/Euro-24 podium/venues/dates/confed draw fixed, UCL Q3 drop-down & San Marino UEFA slots fixed, UECL History restored, HD 2D++ highlight lag & net physics fixed, Russian FNL rel=3 & B-team popup suppressed, MatchAnalytics, Turbo Instant Result + Auto-Subs, Live 5-in-3 & UEFA Homegrown, 29,022 PPMs, HiDPI + Save Fortress, Skin v3.2, opt-in DoF Mode (`Mode=manager` default), Full CC0 `src/speedup/` | Players who want the complete, most stable modern FM 2006 experience (**`110/110`** x86 tests PASS, **`8/8`** L6 live auto-soak PASS, **`31/31`** DB audit PASS, **`0`** GDI/User/Handle leaks, **`0 UID drift`**) |
 | **[`Beta 0.1.33`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.33)** *(Update + Core Base)* | **Stable (Classic)** | **Classic FM 2006 Formats:** traditional UCL/UEL group stages, 32-team WC, 16-team Euro | Players who prefer classic 2006 tournament structures with the 2024/25 database, modern economy, HD 2D++ & speedups |
 
 ---
 
-## What's New in `v0.4.1.3` (HD 2D++ Only — Full CC0 Source)
+## What's New in `v0.4.1.4` (Community Hotfix — Thanks to `BoldFatCat` on Reddit!)
 
-- **Direct2D MatchAnalytics (`[MatchAnalytics]`):** live xG (`±2.72%` calibration across 500 matches), Shot Map, GPU Heatmaps (`Alt+LMB` per player), 11-node labeled Pass Network, auto VAR v2 offside lines, calibrated PPDA (median `10.51`), Momentum / Field Tilt, Tactical Compactness (`F7`), Live Table (`F8`), and **`1600×960` PNG + JSON** post-match report export (`Ctrl+Shift+S` / `[SAVE PNG]`).
-- **Native Turbo Instant Result + Smart Auto-Subs (`[InstantResult]`):** pre-match `[Instant Result]` button on Team Selection (`Ctrl+Shift+I`) + in-match `[Skip to FT]`, 3 tactical plans (`Play for Win`, `Defend`, `Rotate`), real native Match Engine playback acceleration (0 fake scores, 0 holiday hacks), auto-HT advance, and native auto-substitutions with ironclad GK isolation and 5-in-3 / Friendly compliance.
-- **Modern Match & UEFA Squad Rules (`[MatchRules]`):** live **5-subs-in-3-windows** enforcement (`23-man 11+12` native matchday squad) and **live UEFA Homegrown evaluator (`0x00A51080`)** with automatic B/C-team resolution (`CLUB->teams[]`) and UEFA Art. 45.03 birth-date rules.
-- **Preferred Moves (PPM) in `people_db.dat` *(New Game required)*:** **29,022** players mapped strictly to FM 2006's native 48-bit PPM table (`0` hooks, `0` invalid bits, `0 B` size delta).
-- **HiDPI UI Scaling & Save Fortress (`[Display]`, `[SaveGuard]`):** Per-Monitor DPI v2 up to 4K/8K (`tip`: set `sharp_filter=0` for maximum speed at 1440p/4K), 64-bit `>2 GB` save offsets, AV file-lock retry, and atomic `(Backup).fm` protection.
-- **Skin `fm2006_modern_wide v3.2` + WCAG Header Contrast (`[Skin]`, `[MatchUI]`):** clipping fixes across 6 screens, automatic WCAG 2.1 (`>= 4.5:1`) contrast for white/light clubs (Real Madrid, Tottenham, etc.), and **3 selectable themes** (`midnight`, `emerald`, `obsidian_crimson`) + 40 setup buttons + glass `background.png`.
-- **Optional `[MatchEngine]` Presets (`Enabled=0` by default):** `vanilla` (100% bit-identical default), `modern_balanced`, and `fm08` (real constants extracted from `fm.exe 8.0.2`, `2.82 goals/match`).
-- **Full CC0 1.0 Open-Source Release & Verification:** all **52** clean-room files of [`src/speedup/`](src/speedup/) released under CC0 1.0; verified with **`89/89`** x86 tests, **`19/19`** negative detectors, **`5,000/5,000`** Swiss stress tests, **`10,000/10,000`** MatchRules fuzzing, 5-season Reference CMD Harness parity, and **`0`** GDI/User/Handle leaks.
+- **Holland Restored in New Game League Selection (`server_db.dat`):** Fixed Tier 4 Group C (`862768`, `13 -> 14` teams via `VV OJC Rosmalen`) so Netherlands is selectable again (`0 B` size delta, `0 UID drift`).
+- **World Cup 2026 (`WC-48`) & Euro 2024+ Fixes:** Correct Final vs 3rd-place winner assignment, neutral host-nation stadiums (USA/MEX/CAN & single-host GER/KSA), exact group-stage dates (`MD2->MD3` gap `5d`/`4d`), and strict FIFA confederation separation (`0/100` violations across 100 seeds).
+- **UEFA 2024/25 Qualifying & History:** Save/Load-invariant UCL Q3 loser drop-down to UEL League Phase (Rangers fix), guaranteed `1 UCL Q1 + 2 UECL Q1` slots for ranks `#52..#55` (incl. San Marino `792`), and restored **UEFA Conference League Past Winners / History** tab (`EUR_INTERTOTO_CUP` vtable `slot[59]` `0x01122E38`).
+- **HD 2D++ Highlights & Goal Net Physics:** Eliminated post-1st-goal highlight lag (`EMA` interval clamp + `HIDN`/`HIDP` reset) and calibrated realistic `~1.35s` rising-edge damped goal net wobble.
+- **Russia FNL Relegation (`5 -> 3`), B-Team Popup Guard & HT Crash Shield:** Fixed 18-team FNL relegation from 5 to 3 clubs (`russia_pyramid.h` patches #22–#23), replaced the modal B-team relegation warning (`0x00B0A519`) with a clean log stub, and guarded `POPUP_BUTTON::update_layout` (`0x00CF2270`) against NULL screen-transition dereferences.
+- **Shared Opt-In Director of Football Mode (`[CareerMode] Mode=manager` default):** Zero DoF hooks active by default (`100%` vanilla Manager parity); optional switch in Main Menu or via `Ctrl+Shift+M` (`data/dof_events.json` bundled).
+- **Full Verification:** **`110/110`** x86 DLL tests PASS, **`8/8`** L6 live auto-soak PASS (`VEH_FAULTS=0`), **`31/31`** DB audit PASS, **`0`** GDI/User/Handle leaks, **`55`** CC0 clean-room files in [`src/speedup/`](src/speedup/).
 
 ---
 
-## Core Foundation (Included in `v0.4.1.3`, `v0.3.0-beta.3` & `Beta 0.1.33`)
+## Core Foundation (Included in `v0.4.1.4`, `v0.4.1.3`, `v0.3.0-beta.3` & `Beta 0.1.33`)
 
 - **Modern 2024/25 World Database:** Germany down to **D6 Verbandsliga** (`D1..D4` + `D5` Oberliga ×14 + `D6` Verbandsliga ×35 + native 2-leg playoffs), **Ukraine Druha Liha A/B** (`10 + 10` + amateur promotion lottery + FC Druzhba Myrivka), **Russia June 2024** autumn–spring start + Eurocups + Season 2+ rollover (`21` binary patches), Serbia rebuilt (`Prva liga Srbija 5776050`), 205 playable nations, **323** European clubs with official UEFA 5-year coefficients across 55/55 nations, bidirectional **Dynamic League Reputation** (`[DynamicLeagueRep]`).
 - **Modern Economy, `FinanceSync` & Universal `×2.80` Currency Scaling (`[CurrencyScale]`):** scales all **53** selectable UI currencies identically (GBP, EUR, USD, RUB, PLN, JPY, etc.) with exact rounded reverse input (`0x00C6C750`) and native internal cross-currency invariance (`Haaland ~€118M / ~£81M`, top wages `€270k–€320k/wk`, `0` insolvencies across 15-season multi-seed verification).
@@ -46,7 +45,8 @@ A total-conversion mod that brings **Football Manager 2006** into the **2024/25*
 
 | Package | Contents | Download |
 |---|---|---|
-| **`v0.4.1.3` (Latest Pre-release — Plug-and-Play All-in-One, HD 2D++ Only)** | **Everything in 1 archive:** `fm2006_2024.exe`, NO-3D `fm2006_speedup.dll` (`89/89` PASS), clean `fm2006_speedup.ini`, full DB `.dat` (incl. 29,022 PPMs), HD 2D++ MatchAnalytics & `fm2006_modern_wide v3.2` (3 themes) *(no 3D viewer)* | [`FM2006_2024-25_v0.4.1.3_HD2D.zip`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.4.1.3) in [v0.4.1.3 release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.4.1.3) |
+| **`v0.4.1.4` (Latest — Plug-and-Play All-in-One, HD 2D++ Only)** | **Everything in 1 archive:** `fm2006_2024.exe`, NO-3D `fm2006_speedup.dll` (`110/110` PASS, L6 `8/8` PASS), clean `fm2006_speedup.ini` (`Mode=manager` default), fixed DB `.dat` (Holland selectable, UECL history, 29,022 PPMs), HD 2D++ MatchAnalytics & `fm2006_modern_wide v3.2` *(no 3D viewer)* | [`FM2006_2024-25_v0.4.1.4_HD2D.zip`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.4.1.4) in [v0.4.1.4 release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.4.1.4) |
+| **`v0.4.1.3` (Previous Pre-release — Plug-and-Play All-in-One, HD 2D++ Only)** | **Everything in 1 archive:** `fm2006_2024.exe`, NO-3D `fm2006_speedup.dll` (`89/89` PASS), clean `fm2006_speedup.ini`, full DB `.dat` (incl. 29,022 PPMs), HD 2D++ MatchAnalytics & `fm2006_modern_wide v3.2` (3 themes) *(no 3D viewer)* | [`FM2006_2024-25_v0.4.1.3_HD2D.zip`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.4.1.3) in [v0.4.1.3 release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.4.1.3) |
 | **`v0.3.0-beta.3` (Experimental — Plug-and-Play All-in-One, HD 2D++ Only)** | **Everything in 1 archive:** `fm2006_2024.exe`, NO-3D `fm2006_speedup.dll` (`64/64` PASS), pre-configured `fm2006_speedup.ini`, full polished DB `.dat`/`.lnc`, HD 2D++ assets & `fm2006_modern_wide` skin *(no 3D viewer)* | [`FM2006_2024_25_v0.3.0-beta.3.zip`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.3.0-beta.3) in [v0.3.0-beta.3 pre-release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.3.0-beta.3) |
 | **`Beta 0.1.33` (Stable `Latest`, Classic Formats)** | Complete Beta 0.1.33 database (`data/db/*.dat` + `lnc/all/*.lnc`), `fm2006_speedup.dll` v62, `fm2006_speedup.ini`, 2D broadcast nets & Druzhba crests (`127.09 MB` zip) — install over Base Core | [`FM2006_2024_25_Beta_0.1.33.zip`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.33) in [v0.1.33 release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.33) |
 | **Base Core** *(only needed for first-time `Beta 0.1.33` install)* | Patched `fm2006_2024.exe`, `fm2006_modern_wide` skin, match events & German D1–D6 logos (`139.55 MB` zip) — *already bundled inside `v0.3.0-beta.3`!* | [`FM2006_2024_Beta0.1.31_Core.zip`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.31-beta) in [v0.1.31-beta release](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.31-beta) |
@@ -56,30 +56,31 @@ Installation guide: [INSTALL_EN.md](INSTALL_EN.md). Full changelog: [CHANGELOG_E
 
 ---
 
-## Match Controls & Hotkeys (`v0.4.1.3`)
+## Match Controls & Hotkeys (`v0.4.1.4`)
 
 | Key / Control | Action |
 |---|---|
-| **`F9`** | Toggle **HD 2D++** (Direct2D 60–144 FPS, 30 iconic + 50 regional stadiums, exact Yard×10 pitch) ↔ native FM 2006 2D pitch |
+| **`F9`** | Toggle **HD 2D++** (Direct2D 60–144 FPS, 30 iconic + 50 regional stadiums, exact Yard×10 pitch) ↔ native FM 2006 2D pitch *(outside match in DoF Mode: opens DoF Hub)* |
 | **`F6`** / **`Shift+F6`** | Cycle **MatchAnalytics** overlays (Off → Shot Map → xG Timeline → GPU Heatmap → Pass Network) / switch Heatmap or Pass Network team & mode |
 | **`Alt+LMB`** | Click any player on pitch for personal GPU Heatmap (`Alt+LMB` on empty pitch resets to User Team) |
 | **`F7`** / **`F8`** | Toggle Tactical Shape & Compactness lines (`F7`) / Live "As It Stands" Competition Table (`F8`) |
 | **`Ctrl+Shift+S`** or **`[SAVE PNG]`** | Export `1600×960` Dark Broadcast PNG + JSON Post-Match Report to `screenshots\match_reports\` |
 | **`Ctrl+Shift+I`** / **`[Instant Result]`** / **`[Skip to FT]`** | Open native Turbo **Instant Result** (`Play for Win` / `Defend` / `Rotate` + smart native auto-subs); press **`ESC`** to abort with 100% rollback |
+| **`Ctrl+Shift+M`** / **`Ctrl+Shift+D`** | Optional Career Mode switcher (`Manager` default ↔ `Director of Football`) / toggle DoF Hub when DoF Mode is enabled |
 | **`Ctrl+Alt+=`** / **`-`** / **`0`** | Adjust HiDPI UI scaling (set `sharp_filter=0` in `[Display]` for maximum speed at 1440p/4K) |
 | **`Enter`** or **LMB on VAR banner** | Skip active **VAR v2** check (`Space` stays dedicated to FM match pause) |
 
-### v0.4.1.3 Key Checksums (SHA-256)
+### v0.4.1.4 Key Checksums (SHA-256)
 
 | File | SHA-256 |
 |---|---|
-| `fm2006_speedup.dll` | `{dll_sha}` |
-| `fm2006_speedup.ini` | `{ini_sha}` |
-| `fm2006_2024.exe` | `{exe_sha}` |
-| `data/db/people_db.dat` | `{pdb_sha}` |
-| `data/db/server_db.dat` | `{sdb_sha}` |
+| `fm2006_speedup.dll` | `B71AA3FAD3A6175B89B3F0906E827F0C577523E6B6B08CDA4FDA969ED407AE1F` |
+| `fm2006_speedup.ini` | `35F6284B6F7F921C5401E487D8A9F0B9BB2CD6FCF6F6DE7B0142AD7760916FC8` |
+| `fm2006_2024.exe` | `B0D1597EC0D77726EBDFC3F6621C8FA16578955490F73EF65682BC2C5D67E5A9` |
+| `data/db/server_db.dat` | `CF4B98F23B01B2D9304682C6BAFEA3E939212007686BB2060A8DB60E02F55547` |
+| `data/db/people_db.dat` | `E4B22D98BE39BF50DD1CA56F186883B51C266000E5784181A68BE8FAD675286E` |
 
-### New in `v0.4.1.3` — MatchAnalytics, Live UEFA Homegrown & White-Club Contrast
+### Highlights in `v0.4.1.x` — MatchAnalytics, Live UEFA Homegrown & White-Club Contrast
 
 <p align="center">
 <img src="docs/screenshots/v0413/v0413_01_header_instant_result.png" alt="WCAG White-Club Header Contrast, MatchAnalytics Sidebar & Turbo Instant Result" width="49%">
@@ -90,7 +91,7 @@ Installation guide: [INSTALL_EN.md](INSTALL_EN.md). Full changelog: [CHANGELOG_E
 <img src="docs/screenshots/v0413/v0413_05_postmatch_report.png" alt="1600x960 Broadcast Post-Match Analytics PNG Export" width="49%">
 </p>
 
-Every runtime module (`[MatchAnalytics]`, `[InstantResult]`, `[MatchRules]`, `[Display]`, `[SaveGuard]`, `[Skin]`, `[MatchUI]`, `[MatchEngine]`, `[InactiveLeagueSim]`, `[ModernFormats]`, `[VAR]`, `[EuroPrizes]`, `[FifaRanking]`, `[BTeams]`, `[CurrencyScale]`, `[FinanceSync]`, `[HD2D]`, `[Speedup]`, `[CompAudit]`, `[DynamicLeagueRep]`, `[BalanceHooks]`) can be tuned or individually disabled in `fm2006_speedup.ini`. Full C++ source for `fm2006_speedup.dll` is open-source under **CC0 1.0** in [`src/speedup/`](src/speedup/).
+Every runtime module (`[CareerMode]`, `[MatchAnalytics]`, `[InstantResult]`, `[MatchRules]`, `[Display]`, `[SaveArmor]`, `[Skin]`, `[MatchUI]`, `[MatchEngine]`, `[InactiveLeagueSim]`, `[ModernFormats]`, `[VAR]`, `[EuroPrizes]`, `[FifaRanking]`, `[BTeams]`, `[CurrencyScale]`, `[FinanceSync]`, `[HD2D]`, `[Speedup]`, `[CompAudit]`, `[DynamicLeagueRep]`, `[BalanceHooks]`) can be tuned or individually disabled in `fm2006_speedup.ini`. Full C++ source for `fm2006_speedup.dll` is open-source under **CC0 1.0** in [`src/speedup/`](src/speedup/).
 ---
 
 ## Screenshots
