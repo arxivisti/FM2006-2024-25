@@ -69,10 +69,21 @@ enum MatchSubPeriod : uint8_t {
     MR_PERIOD_EXTRA_TIME  = 3,
 };
 
+// Pure deterministic stoppage key: encodes (period, minute, half-minute slice bucket)
+// so distinct in-play stoppages (e.g. 36', 72', 85', 89') NEVER collide even if raw
+// MATCH_INFO+0xC8 slice is stale or clamped in Only Commentary / Key Highlights mode!
+static inline int32_t mr_compute_stoppage_key_pure(MatchSubPeriod period, int real_min, int32_t cur_slice) {
+    int m = (real_min >= 0 && real_min <= 140) ? real_min : ((cur_slice > 0) ? (cur_slice / 240) : 0);
+    if (m < 0) m = 0;
+    if (m > 255) m = 255;
+    int sub_bucket = (cur_slice > 0 && cur_slice < 200000) ? ((cur_slice / 120) & 1) : 0;
+    return (static_cast<int32_t>(period) << 16) | (m << 1) | sub_bucket;
+}
+
 struct MatchSubWindowState {
     uint8_t subs_used[2];
     uint8_t windows_used[2];
-    int32_t last_batch_slice[2]; // >= 0: active stoppage slice (multiple subs in same stoppage = 1 window!)
+    int32_t last_batch_slice[2]; // >= 0: active stoppage key (multiple subs in same stoppage = 1 window!)
     bool    et_reached;
 
     void reset_kickoff() {
@@ -114,7 +125,7 @@ struct MatchSubWindowState {
         return static_cast<int>(windows_used[side]) < max_windows_now(cfg, in_et);
     }
 
-    // Confirm a batch of `count` substitutions (1..max) at a given period & stoppage slice.
+    // Confirm a batch of `count` substitutions (1..max) at a given period & stoppage key.
     // Returns true if allowed & applied; false if blocked by sub/window quota.
     bool apply_sub_batch(int side, int count, MatchSubPeriod period, int32_t stoppage_slice,
                          const MatchRulesConfig& cfg) {
@@ -126,7 +137,10 @@ struct MatchSubWindowState {
         if (static_cast<int>(subs_used[side]) + count > max_subs_now(cfg, in_et)) return false;
 
         bool consumes_window = !(period == MR_PERIOD_HALFTIME && cfg.halftime_free_window);
-        if (consumes_window && (stoppage_slice < 0 || last_batch_slice[side] != stoppage_slice)) {
+        if (!consumes_window) {
+            // Halftime closes any 1st-half stoppage so 2nd-half subs always open fresh windows!
+            last_batch_slice[side] = -1;
+        } else if (stoppage_slice < 0 || last_batch_slice[side] != stoppage_slice) {
             if (static_cast<int>(windows_used[side]) >= max_windows_now(cfg, in_et)) {
                 return false;
             }
@@ -712,6 +726,52 @@ static inline uint8_t mr_count_committed_subs_fx(const void* fx, int side) {
     return cnt;
 }
 
+// Unified reconciliation of executed subs on pitch from authoritative MATCH_PLAYER_STATS (+0x22).
+// NEVER swallows a sub window when called from mr_sync_fx_and_period in Only Commentary / Key Highlights!
+static inline void mr_reconcile_committed_subs_live(const void* fx, int side,
+                                                    MatchSubPeriod per, int real_min, int32_t csl,
+                                                    bool friendly_now) {
+    if (!is_plausible_ptr(fx) || side < 0 || side > 1) return;
+    uint8_t committed = mr_count_committed_subs_fx(fx, side);
+    if (committed <= g_mr_last_committed_subs[side] && committed <= g_mr_live_match_subs.subs_used[side]) {
+        return;
+    }
+    uint8_t prev_com = g_mr_last_committed_subs[side];
+    uint8_t delta = (committed > prev_com) ? static_cast<uint8_t>(committed - prev_com) : 0u;
+    if (committed > g_mr_last_committed_subs[side]) {
+        g_mr_last_committed_subs[side] = committed;
+    }
+    if (committed > 6u) {
+        friendly_now = true;
+        g_mr_live_is_friendly.store(true, std::memory_order_release);
+    }
+    if (committed > g_mr_live_match_subs.subs_used[side]) {
+        int32_t stop_key = mr_compute_stoppage_key_pure(per, real_min, csl);
+        bool free_ht = (per == MR_PERIOD_HALFTIME && g_mr_cfg.halftime_free_window);
+        if (free_ht) {
+            g_mr_live_match_subs.last_batch_slice[side] = -1;
+        } else if (!friendly_now && g_mr_live_match_subs.last_batch_slice[side] != stop_key) {
+            int max_w = g_mr_live_match_subs.max_windows_now(g_mr_cfg, per == MR_PERIOD_EXTRA_TIME);
+            if (static_cast<int>(g_mr_live_match_subs.windows_used[side]) < max_w) {
+                g_mr_live_match_subs.windows_used[side]++;
+            }
+            g_mr_live_match_subs.last_batch_slice[side] = stop_key;
+        }
+        g_mr_live_match_subs.subs_used[side] = committed;
+        if (g_mr_cfg.log_events && delta > 0u) {
+            int lim_s = friendly_now
+                ? static_cast<int>(g_mr_live_max_subs_side[side].load(std::memory_order_relaxed))
+                : g_mr_live_match_subs.max_subs_now(g_mr_cfg, per == MR_PERIOD_EXTRA_TIME);
+            log_newgame_diag("MATCH_RULES_5IN3_EXEC: side=%d +%u min=%d' period=%s friendly=%d subs=%u/%d win=%u/%d",
+                             side, static_cast<unsigned>(delta), real_min, mr_period_name(per),
+                             friendly_now ? 1 : 0,
+                             static_cast<unsigned>(g_mr_live_match_subs.subs_used[side]), lim_s,
+                             static_cast<unsigned>(g_mr_live_match_subs.windows_used[side]),
+                             g_mr_live_match_subs.max_windows_now(g_mr_cfg, per == MR_PERIOD_EXTRA_TIME));
+        }
+    }
+}
+
 // Called lazily from hd2d_read_snapshot_inner (under VEH!) on every live match tick:
 // keeps real MATCH_INFO* slice/period AND committed subs synchronized for BOTH Human & AI!
 static inline void mr_on_live_match_tick_veh(const void* mi, const void* fx) {
@@ -719,8 +779,12 @@ static inline void mr_on_live_match_tick_veh(const void* mi, const void* fx) {
     const uint8_t* mib = reinterpret_cast<const uint8_t*>(mi);
     int32_t csl = *reinterpret_cast<const int32_t*>(mib + 0xC8);
     uint32_t fl = *reinterpret_cast<const uint32_t*>(mib + 0xA0C);
-    if (csl < 0 || csl > 100000) csl = 0;
+    if (csl < 0 || csl > 200000) csl = 0;
     int real_min = mr_read_real_minute_veh(mi, csl);
+    if (real_min <= 0) {
+        int16_t fmin = *reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(fx) + 0x82);
+        if (fmin > 0 && fmin <= 140) real_min = static_cast<int>(fmin);
+    }
     bool is_fr = mr_is_friendly_match_live(fx, nullptr);
     uint8_t mi_max_subs[2] = { 0u, 0u };
     // Binary-verified at 0x00623F8F..0x00623F9C: [mi + side*4 + 0xA0] -> [+0x524] -> [+0xF78] = REMAINING subs allowed!
@@ -773,42 +837,9 @@ static inline void mr_on_live_match_tick_veh(const void* mi, const void* fx) {
     }
 
     // Track executed subs on pitch from authoritative MATCH_PLAYER_STATS (+0x22)
-    // (covers AI teams and reconciles human subs if a stoppage executes multiple queued subs at once)
-    int32_t slice_bucket = csl / 120; // 30-second stoppage grouping
     bool friendly_now = g_mr_live_is_friendly.load(std::memory_order_acquire);
     for (int side = 0; side < 2; ++side) {
-        uint8_t committed = mr_count_committed_subs_fx(fx, side);
-        if (committed > g_mr_last_committed_subs[side]) {
-            uint8_t delta = static_cast<uint8_t>(committed - g_mr_last_committed_subs[side]);
-            g_mr_last_committed_subs[side] = committed;
-            if (committed > 6u) {
-                friendly_now = true;
-                g_mr_live_is_friendly.store(true, std::memory_order_release);
-            }
-            if (committed > g_mr_live_match_subs.subs_used[side]) {
-                // Only add a window if not already counted by receive_human_tactics in this stoppage!
-                bool free_ht = (per == MR_PERIOD_HALFTIME && g_mr_cfg.halftime_free_window);
-                if (!free_ht && !friendly_now && g_mr_live_match_subs.last_batch_slice[side] != slice_bucket) {
-                    if (g_mr_live_match_subs.windows_used[side] <
-                        static_cast<uint8_t>(g_mr_live_match_subs.max_windows_now(g_mr_cfg, per == MR_PERIOD_EXTRA_TIME))) {
-                        g_mr_live_match_subs.windows_used[side]++;
-                    }
-                    g_mr_live_match_subs.last_batch_slice[side] = slice_bucket;
-                }
-                g_mr_live_match_subs.subs_used[side] = committed;
-                if (g_mr_cfg.log_events) {
-                    int lim_s = friendly_now
-                        ? static_cast<int>(g_mr_live_max_subs_side[side].load(std::memory_order_relaxed))
-                        : g_mr_live_match_subs.max_subs_now(g_mr_cfg, per == MR_PERIOD_EXTRA_TIME);
-                    log_newgame_diag("MATCH_RULES_5IN3_EXEC: side=%d +%u min=%d' period=%s friendly=%d subs=%u/%d win=%u/%d",
-                                     side, static_cast<unsigned>(delta), real_min, mr_period_name(per),
-                                     friendly_now ? 1 : 0,
-                                     static_cast<unsigned>(g_mr_live_match_subs.subs_used[side]), lim_s,
-                                     static_cast<unsigned>(g_mr_live_match_subs.windows_used[side]),
-                                     g_mr_live_match_subs.max_windows_now(g_mr_cfg, per == MR_PERIOD_EXTRA_TIME));
-                }
-            }
-        }
+        mr_reconcile_committed_subs_live(fx, side, per, real_min, csl, friendly_now);
     }
 }
 
@@ -829,8 +860,11 @@ static inline void mr_get_live_sub_hud(int side, int* out_subs, int* out_max_sub
 }
 
 // Helper to ensure match state tracks current MATCH_FIXTURE* without EVER resetting mid-match!
+// Always refreshes live minute/period from MATCH_INFO or MATCH_FIXTURE+0x82 and reconciles any
+// newly committed subs WITHOUT swallowing sub windows!
 static inline void mr_sync_fx_and_period(const void* fx, int side,
-                                         int32_t* out_slice, MatchSubPeriod* out_period) {
+                                         int32_t* out_slice, MatchSubPeriod* out_period,
+                                         int* out_real_min = nullptr) {
     if (is_plausible_ptr(fx) && fx != g_mr_last_fx_ptr) {
         g_mr_last_fx_ptr = fx;
         g_mr_live_match_subs.reset_kickoff();
@@ -838,21 +872,33 @@ static inline void mr_sync_fx_and_period(const void* fx, int side,
         g_mr_last_committed_subs[1] = 0u;
         g_mr_live_is_friendly.store(mr_is_friendly_match_live(fx, nullptr), std::memory_order_release);
     }
+    // Always re-read live MATCH_INFO* directly when available (prevents stale slice in Commentary/Highlights!)
+    const void* mi = g_mr_live_mi_ptr.load(std::memory_order_acquire);
     int32_t csl = g_mr_live_cur_slice.load(std::memory_order_acquire);
     int real_min = g_mr_live_real_minute.load(std::memory_order_acquire);
     uint32_t fl = g_mr_live_period_flags.load(std::memory_order_acquire);
-    // Fallback to MATCH_FIXTURE+0x82 (match minute) if MATCH_INFO wasn't ticked yet (e.g. text-only commentary!)
-    if (real_min <= 0 && is_plausible_ptr(fx)) {
-        int16_t fmin = *reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(fx) + 0x82);
-        if (fmin > 0 && fmin <= 130) {
-            real_min = static_cast<int>(fmin);
-            if (csl <= 0) csl = static_cast<int32_t>(fmin) * 240;
+    if (g_orig_mr_recv_tactics != nullptr && is_plausible_ptr(mi)) {
+        const uint8_t* mib = reinterpret_cast<const uint8_t*>(mi);
+        int32_t live_csl = *reinterpret_cast<const int32_t*>(mib + 0xC8);
+        if (live_csl >= 0 && live_csl <= 200000) {
+            csl = live_csl;
+            g_mr_live_cur_slice.store(csl, std::memory_order_release);
+        }
+        fl = *reinterpret_cast<const uint32_t*>(mib + 0xA0C);
+        g_mr_live_period_flags.store(fl, std::memory_order_release);
+        int live_min = mr_read_real_minute_veh(mi, csl);
+        if (live_min >= 0 && live_min <= 140) {
+            real_min = live_min;
+            g_mr_live_real_minute.store(real_min, std::memory_order_release);
         }
     }
-    if (side >= 0 && side <= 1 && is_plausible_ptr(fx)) {
-        uint8_t committed = mr_count_committed_subs_fx(fx, side);
-        if (committed > g_mr_live_match_subs.subs_used[side]) {
-            g_mr_live_match_subs.subs_used[side] = committed;
+    // Authoritative fallback to MATCH_FIXTURE+0x82 (match minute) — works in Commentary-only mode too!
+    if (is_plausible_ptr(fx)) {
+        int16_t fmin = *reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(fx) + 0x82);
+        if (fmin > 0 && fmin <= 140 && (real_min <= 0 || fmin > real_min + 1)) {
+            real_min = static_cast<int>(fmin);
+            g_mr_live_real_minute.store(real_min, std::memory_order_release);
+            if (csl <= 0) csl = static_cast<int32_t>(fmin) * 240;
         }
     }
     MatchSubPeriod per = mr_decode_period_pure(fl, real_min * 240);
@@ -861,8 +907,13 @@ static inline void mr_sync_fx_and_period(const void* fx, int side,
     } else if (real_min < 90 || (fl & 0x10u) != 0u) {
         g_mr_live_match_subs.et_reached = false;
     }
-    if (out_slice)  *out_slice  = csl;
-    if (out_period) *out_period = per;
+    if (side >= 0 && side <= 1 && is_plausible_ptr(fx)) {
+        bool friendly_now = g_mr_live_is_friendly.load(std::memory_order_acquire);
+        mr_reconcile_committed_subs_live(fx, side, per, real_min, csl, friendly_now);
+    }
+    if (out_slice)    *out_slice    = csl;
+    if (out_period)   *out_period   = per;
+    if (out_real_min) *out_real_min = real_min;
 }
 
 static inline bool dof_is_tactics_locked();
@@ -920,13 +971,13 @@ static void __fastcall hook_mr_recv_tactics(void* mc, void* /*edx*/, void* tb) {
             g_mr_live_max_subs_side[side].store(static_cast<uint8_t>(total_allowed), std::memory_order_relaxed);
         }
         int32_t csl = 0;
+        int rmin = 0;
         MatchSubPeriod per = MR_PERIOD_FIRST_HALF;
-        mr_sync_fx_and_period(fx, side, &csl, &per);
-        int rmin = g_mr_live_real_minute.load(std::memory_order_acquire);
+        mr_sync_fx_and_period(fx, side, &csl, &per, &rmin);
 
         int pending = mr_count_pending_subs_tb(tb);
         if (pending > 0) {
-            int32_t bucket = csl / 120; // 30s stoppage bucket
+            int32_t stop_key = mr_compute_stoppage_key_pure(per, rmin, csl);
             bool ok_win = true;
             if (is_friendly) {
                 // Friendly matches have NO 3-window cap & allow native limit (up to 12 subs)!
@@ -935,7 +986,7 @@ static void __fastcall hook_mr_recv_tactics(void* mc, void* /*edx*/, void* tb) {
                     g_mr_live_match_subs.subs_used[side] = static_cast<uint8_t>(ns > 25u ? 25u : ns);
                 }
             } else {
-                ok_win = g_mr_live_match_subs.apply_sub_batch(side, pending, per, bucket, g_mr_cfg);
+                ok_win = g_mr_live_match_subs.apply_sub_batch(side, pending, per, stop_key, g_mr_cfg);
             }
             if (!ok_win) {
                 // Hard block illegal 4th-window Confirm in official matches! Strip pending subs so tactical tweaks still apply safely.

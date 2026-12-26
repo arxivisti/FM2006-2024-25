@@ -993,6 +993,7 @@ static inline void ana_read_live_standings_from_fcore_inner(const uint8_t* fcore
 static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapshot& snap,
                                    float dt_s, int64_t now_qpc, double qpc_freq) {
     if (!g_ana_cfg.enabled) return;
+    if (snap.geom.is_replay != 0u) return; // v0.4.1.5: skip analytics mutation & CPU overhead during goal replays!
     if (dt_s <= 0.0f || dt_s > 0.25f) dt_s = 0.016f;
 
     // Detect new match transition cleanly
@@ -1797,6 +1798,14 @@ struct AnaCachedText {
 
 struct MatchAnalyticsRenderer {
     ID2D1Bitmap*          heatmap_bmp;
+    ID2D1Bitmap*          sb_cache_bmp;
+    uint64_t              sb_cache_key;
+    float                 sb_cache_w;
+    float                 sb_cache_h;
+    D2D1_RECT_F           sb_save_btn_rc;
+    uint8_t               sb_save_btn_ok;
+    ID2D1Bitmap*          stam_arc_bmp[11];
+    float                 stam_arc_r;
     ID2D1StrokeStyle*     stroke_dash;
     IDWriteTextFormat*    fmt_xg;
     IDWriteTextFormat*    fmt_hdr;
@@ -1820,7 +1829,14 @@ struct MatchAnalyticsRenderer {
     uint8_t               heat_px[ANA_HEAT_TEX_W * ANA_HEAT_TEX_H * 4];
 
     void release_target_resources() {
-        if (heatmap_bmp) { heatmap_bmp->Release(); heatmap_bmp = nullptr; }
+        if (heatmap_bmp)  { heatmap_bmp->Release();  heatmap_bmp  = nullptr; }
+        if (sb_cache_bmp) { sb_cache_bmp->Release(); sb_cache_bmp = nullptr; }
+        for (int i = 0; i < 11; ++i) {
+            if (stam_arc_bmp[i]) { stam_arc_bmp[i]->Release(); stam_arc_bmp[i] = nullptr; }
+        }
+        stam_arc_r     = 0.0f;
+        sb_cache_key   = 0u;
+        sb_save_btn_ok = 0u;
     }
 
     void release_all() {
@@ -2011,7 +2027,65 @@ struct MatchAnalyticsRenderer {
         }
     }
 
-    // Pass 2 (ON EACH PLAYER TOKEN): Optional subtle stamina arc + miniature yellow-card icon
+    // v0.4.1.5: Pre-baked 11-bucket GPU Stamina Arc Sprites (0%..100% in 10% steps)
+    // Replaces 110 per-frame AA DrawLine + 220 sinf/cosf calls with 22 single DrawBitmap blits!
+    ID2D1Bitmap* get_cached_stamina_arc(ID2D1RenderTarget* rt, int bucket, float r) {
+        if (!rt || bucket < 1 || bucket > 10) return nullptr;
+        float r_q = floorf(r * 2.0f + 0.5f) * 0.5f;
+        if (fabsf(stam_arc_r - r_q) > 0.25f) {
+            for (int i = 0; i < 11; ++i) {
+                if (stam_arc_bmp[i]) { stam_arc_bmp[i]->Release(); stam_arc_bmp[i] = nullptr; }
+            }
+            stam_arc_r = r_q;
+        }
+        if (stam_arc_bmp[bucket]) return stam_arc_bmp[bucket];
+
+        float ar = r_q + 2.3f;
+        float half_d = ceilf(ar + 3.0f);
+        float dip_w  = half_d * 2.0f;
+        uint32_t px_w = static_cast<uint32_t>(dip_w);
+        if (px_w < 16u) px_w = 16u;
+        D2D1_SIZE_F dip_sz{ dip_w, dip_w };
+        D2D1_SIZE_U px_sz{ px_w, px_w };
+        D2D1_PIXEL_FORMAT pf{ DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED };
+        ID2D1BitmapRenderTarget* brt = nullptr;
+        if (FAILED(rt->CreateCompatibleRenderTarget(&dip_sz, &px_sz, &pf,
+                                                    D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &brt)) || !brt) {
+            return nullptr;
+        }
+        ID2D1SolidColorBrush* sbr = nullptr;
+        D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f);
+        if (SUCCEEDED(brt->CreateSolidColorBrush(&white, nullptr, &sbr)) && sbr) {
+            brt->BeginDraw();
+            brt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            D2D1_COLOR_F clr = d2d_rgba(0.f, 0.f, 0.f, 0.f);
+            brt->Clear(&clr);
+
+            float frac = static_cast<float>(bucket) * 0.10f;
+            D2D1_COLOR_F scol = (frac > 0.65f) ? d2d_rgba(0.28f, 0.90f, 0.46f, 0.78f)
+                              : ((frac > 0.40f) ? d2d_rgba(0.98f, 0.78f, 0.18f, 0.82f)
+                                                : d2d_rgba(0.96f, 0.28f, 0.24f, 0.88f));
+            sbr->SetColor(&scol);
+            float a0 = 0.35f;
+            float a1 = a0 + (2.44f * frac);
+            const int segs = 12; // 12-segment ultra-smooth curved arc baked ONCE!
+            float step = (a1 - a0) / static_cast<float>(segs);
+            for (int k = 0; k < segs; ++k) {
+                float t0 = a0 + step * static_cast<float>(k);
+                float t1 = t0 + step;
+                brt->DrawLine(d2d_pt(half_d + cosf(t0) * ar, half_d + sinf(t0) * ar),
+                              d2d_pt(half_d + cosf(t1) * ar, half_d + sinf(t1) * ar), sbr, 1.55f, nullptr);
+            }
+            if (SUCCEEDED(brt->EndDraw(nullptr, nullptr))) {
+                brt->GetBitmap(&stam_arc_bmp[bucket]);
+            }
+            sbr->Release();
+        }
+        brt->Release();
+        return stam_arc_bmp[bucket];
+    }
+
+    // Pass 2 (ON EACH PLAYER TOKEN): Pre-baked GPU stamina arc + miniature yellow-card icon
     void draw_token_micro_indicators(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br,
                                      const MatchAnalyticsState& st, const HD2DPlayerSnap& pl,
                                      float px, float py, float r) {
@@ -2027,23 +2101,16 @@ struct MatchAnalyticsRenderer {
                 }
             }
         }
-        // Subtle segmented stamina arc below token (5 tiny chord segments -> zero PathGeometry alloc!)
-        float frac = stam * 0.01f;
-        if (frac < 0.0f) frac = 0.0f; else if (frac > 1.0f) frac = 1.0f;
-        D2D1_COLOR_F scol = (frac > 0.65f) ? d2d_rgba(0.28f, 0.90f, 0.46f, 0.78f)
-                          : ((frac > 0.40f) ? d2d_rgba(0.98f, 0.78f, 0.18f, 0.82f)
-                                            : d2d_rgba(0.96f, 0.28f, 0.24f, 0.88f));
-        br->SetColor(&scol);
-        float ar = r + 2.3f;
-        float a0 = 0.35f; // lower semicircle span
-        float a1 = a0 + (2.44f * frac);
-        const int segs = 5;
-        float step = (a1 - a0) / static_cast<float>(segs);
-        for (int k = 0; k < segs; ++k) {
-            float t0 = a0 + step * static_cast<float>(k);
-            float t1 = t0 + step;
-            rt->DrawLine(d2d_pt(px + cosf(t0) * ar, py + sinf(t0) * ar),
-                         d2d_pt(px + cosf(t1) * ar, py + sinf(t1) * ar), br, 1.55f, nullptr);
+        int bkt = static_cast<int>(stam * 0.1f + 0.5f);
+        if (bkt < 1) bkt = 1;
+        if (bkt > 10) bkt = 10;
+        ID2D1Bitmap* ab = get_cached_stamina_arc(rt, bkt, r);
+        if (ab) {
+            float half_d = ceilf((floorf(r * 2.0f + 0.5f) * 0.5f) + 5.3f);
+            float ox = floorf(px - half_d + 0.5f);
+            float oy = floorf(py - half_d + 0.5f);
+            D2D1_RECT_F dst = d2d_rc(ox, oy, ox + half_d * 2.0f, oy + half_d * 2.0f);
+            rt->DrawBitmap(ab, &dst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, nullptr);
         }
         // Miniature yellow card badge on top-right of token!
         if (has_yellow) {
@@ -2174,25 +2241,10 @@ struct MatchAnalyticsRenderer {
 
         // 3) Bug 5 + Bug 1 + Bug 3 Fix: Compact Separate Translucent Sidebar Cards along Left Edge!
         //    Leaves the pitch center & top-center 100% clean. Toggleable via Alt+F6 / Ctrl+F6!
+        //    v0.4.1.5: Dirty-keyed GPU bitmap cache (sb_cache_bmp) -> re-bakes ONLY when displayed
+        //    analytics metrics change; unchanged 60-120 FPS frames & goal replays blit in 1 DrawBitmap!
         st.btn_save_valid = 0u;
         if (st.show_sidebar && g_ana_cfg.show_xg_hud && rt_w >= 460 && rt_h >= 240) {
-            const float sx = 8.0f;
-            const float sw = 206.0f;
-            const float gap = 6.0f;
-            float cy = 8.0f;
-            D2D1_COLOR_F card_bg  = d2d_rgba(0.055f, 0.082f, 0.130f, 0.78f);
-            D2D1_COLOR_F card_brd = d2d_rgba(0.32f, 0.64f, 0.90f, 0.44f);
-            D2D1_COLOR_F col_hdr  = d2d_rgba(0.62f, 0.86f, 1.00f, 0.95f);
-            D2D1_COLOR_F col_txt  = d2d_rgba(0.95f, 0.97f, 1.00f, 0.96f);
-            D2D1_COLOR_F col_dim  = d2d_rgba(0.76f, 0.84f, 0.92f, 0.88f);
-            IDWriteTextFormat* f_row = fmt_small ? fmt_small : fmt_hdr;
-
-            auto draw_card_box = [&](float y0, float h) {
-                D2D1_ROUNDED_RECT rr{ d2d_rc(sx, y0, sx + sw, y0 + h), 6.5f, 6.5f };
-                br->SetColor(&card_bg);  rt->FillRoundedRectangle(&rr, br);
-                br->SetColor(&card_brd); rt->DrawRoundedRectangle(&rr, br, 1.0f, nullptr);
-            };
-
             // Count exact shots (native MATCH_TEAM_STATS when available, else recorded shots)
             int sh_h = st.native_stats_valid ? static_cast<int>(st.native_shots[0]) : 0;
             int sh_a = st.native_stats_valid ? static_cast<int>(st.native_shots[1]) : 0;
@@ -2207,105 +2259,188 @@ struct MatchAnalyticsRenderer {
                     }
                 }
             }
+            int su = 0, smax = 5, wu = 0, wmax = 3;
+            mr_get_live_sub_hud(static_cast<int>(st.user_team_side), &su, &smax, &wu, &wmax);
+            float ft_h  = ana_field_tilt_home_pct(st);
+            float ppda0 = ana_ppda_side(st, 0);
+            float ppda1 = ana_ppda_side(st, 1);
 
-            // Card 1: Match Stats (xG, Shots/On Target, Possession, 5-in-3 Sub Windows!)
-            float h1 = 86.0f;
-            draw_card_box(cy, h1);
-            if (fmt_hdr) {
-                br->SetColor(&col_hdr);
-                draw_cached_text(rt, dw, fmt_hdr, tx_sb_hdr[0], L"MATCH ANALYTICS",
-                                 d2d_rc(sx + 8.f, cy + 3.f, sx + sw - 8.f, cy + 19.f), br);
+            uint64_t sbk = 0x9E3779B97F4A7C15ULL;
+            auto mix_u = [&](uint64_t v) { sbk = (sbk ^ v) * 1099511628211ULL; };
+            mix_u(static_cast<uint64_t>(rt_h));
+            mix_u(static_cast<uint64_t>(st.active_view));
+            mix_u(static_cast<uint64_t>(g_ana_cfg.show_momentum ? 1u : 0u));
+            mix_u(static_cast<uint64_t>(static_cast<int>(st.xg_total[0] * 100.0f + 0.5f)));
+            mix_u(static_cast<uint64_t>(static_cast<int>(st.xg_total[1] * 100.0f + 0.5f)));
+            mix_u(static_cast<uint64_t>((sh_h << 16) ^ (on_h << 8) ^ sh_a ^ (on_a << 24)));
+            mix_u(static_cast<uint64_t>(static_cast<int>(st.native_poss_pct[0] + 0.5f)));
+            mix_u(static_cast<uint64_t>((su << 12) ^ (smax << 8) ^ (wu << 4) ^ wmax));
+            mix_u(static_cast<uint64_t>(static_cast<int>(ft_h + 0.5f)));
+            mix_u(static_cast<uint64_t>(static_cast<int>(ppda0 * 10.0f)));
+            mix_u(static_cast<uint64_t>(static_cast<int>(ppda1 * 10.0f)));
+            mix_u(static_cast<uint64_t>(st.cur_minute));
+            mix_u(static_cast<uint64_t>(st.shot_count));
+            int mm_idx = (st.cur_minute >= 0 && st.cur_minute < 130) ? st.cur_minute : 0;
+            mix_u(static_cast<uint64_t>(static_cast<int>((st.mom_home[mm_idx] + st.mom_away[mm_idx]) * 10.0f)));
+            if (sbk == 0u) sbk = 1u;
+
+            if (!sb_cache_bmp || sb_cache_key != sbk) {
+                if (sb_cache_bmp) { sb_cache_bmp->Release(); sb_cache_bmp = nullptr; }
+                sb_cache_key   = 0u;
+                sb_save_btn_ok = 0u;
+
+                const float sx = 8.0f;
+                const float sw = 206.0f;
+                const float gap = 6.0f;
+                float cy = 8.0f;
+                float cache_w = sw + 16.0f;
+                float cache_h = static_cast<float>(rt_h);
+                if (cache_h > 380.0f) cache_h = 380.0f;
+
+                D2D1_SIZE_F dip_sz{ cache_w, cache_h };
+                D2D1_SIZE_U px_sz{ static_cast<uint32_t>(ceilf(cache_w)), static_cast<uint32_t>(ceilf(cache_h)) };
+                D2D1_PIXEL_FORMAT pf{ DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED };
+                ID2D1BitmapRenderTarget* brt = nullptr;
+                if (SUCCEEDED(rt->CreateCompatibleRenderTarget(&dip_sz, &px_sz, &pf,
+                                                               D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &brt)) && brt) {
+                    ID2D1SolidColorBrush* sbr = nullptr;
+                    D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f);
+                    if (SUCCEEDED(brt->CreateSolidColorBrush(&white, nullptr, &sbr)) && sbr) {
+                        brt->BeginDraw();
+                        brt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                        brt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                        D2D1_COLOR_F clr = d2d_rgba(0.f, 0.f, 0.f, 0.f);
+                        brt->Clear(&clr);
+
+                        D2D1_COLOR_F card_bg  = d2d_rgba(0.055f, 0.082f, 0.130f, 0.78f);
+                        D2D1_COLOR_F card_brd = d2d_rgba(0.32f, 0.64f, 0.90f, 0.44f);
+                        D2D1_COLOR_F col_hdr  = d2d_rgba(0.62f, 0.86f, 1.00f, 0.95f);
+                        D2D1_COLOR_F col_txt  = d2d_rgba(0.95f, 0.97f, 1.00f, 0.96f);
+                        D2D1_COLOR_F col_dim  = d2d_rgba(0.76f, 0.84f, 0.92f, 0.88f);
+                        IDWriteTextFormat* f_row = fmt_small ? fmt_small : fmt_hdr;
+
+                        auto draw_card_box = [&](float y0, float h) {
+                            D2D1_ROUNDED_RECT rr{ d2d_rc(sx, y0, sx + sw, y0 + h), 6.5f, 6.5f };
+                            sbr->SetColor(&card_bg);  brt->FillRoundedRectangle(&rr, sbr);
+                            sbr->SetColor(&card_brd); brt->DrawRoundedRectangle(&rr, sbr, 1.0f, nullptr);
+                        };
+
+                        // Card 1: Match Stats (xG, Shots/On Target, Possession, 5-in-3 Sub Windows!)
+                        float h1 = 86.0f;
+                        draw_card_box(cy, h1);
+                        if (fmt_hdr) {
+                            sbr->SetColor(&col_hdr);
+                            draw_cached_text(brt, dw, fmt_hdr, tx_sb_hdr[0], L"MATCH ANALYTICS",
+                                             d2d_rc(sx + 8.f, cy + 3.f, sx + sw - 8.f, cy + 19.f), sbr);
+                        }
+                        if (f_row) {
+                            wchar_t l0[64], l1[64], l2[64], l3[64];
+                            swprintf(l0, 64, L"xG:  %.2f  -  %.2f", st.xg_total[0], st.xg_total[1]);
+                            swprintf(l1, 64, L"Shots (On):  %d(%d)  -  %d(%d)", sh_h, on_h, sh_a, on_a);
+                            swprintf(l2, 64, L"Possession:  %.0f%%  -  %.0f%%", st.native_poss_pct[0], st.native_poss_pct[1]);
+                            swprintf(l3, 64, L"Subs: %d/%d  |  Win: %d/%d", su, smax, wu, wmax);
+
+                            sbr->SetColor(&col_txt);
+                            draw_cached_text(brt, dw, f_row, tx_sb_line[0], l0, d2d_rc(sx + 8.f, cy + 19.f, sx + sw - 6.f, cy + 35.f), sbr);
+                            draw_cached_text(brt, dw, f_row, tx_sb_line[1], l1, d2d_rc(sx + 8.f, cy + 35.f, sx + sw - 6.f, cy + 51.f), sbr);
+                            sbr->SetColor(&col_dim);
+                            draw_cached_text(brt, dw, f_row, tx_sb_line[2], l2, d2d_rc(sx + 8.f, cy + 51.f, sx + sw - 6.f, cy + 67.f), sbr);
+                            D2D1_COLOR_F sub_col = (wu >= wmax || su >= smax) ? d2d_rgba(1.00f, 0.56f, 0.34f, 0.98f)
+                                                                              : d2d_rgba(0.46f, 0.94f, 0.66f, 0.96f);
+                            sbr->SetColor(&sub_col);
+                            draw_cached_text(brt, dw, f_row, tx_sb_line[3], l3, d2d_rc(sx + 8.f, cy + 67.f, sx + sw - 6.f, cy + 83.f), sbr);
+                        }
+                        cy += h1 + gap;
+
+                        // Card 2: Field Tilt & PPDA
+                        float h2 = 48.0f;
+                        if (cy + h2 < static_cast<float>(rt_h) - 8.f) {
+                            draw_card_box(cy, h2);
+                            if (fmt_hdr) {
+                                sbr->SetColor(&col_hdr);
+                                draw_cached_text(brt, dw, fmt_hdr, tx_sb_hdr[1], L"TERRITORY & PRESS",
+                                                 d2d_rc(sx + 8.f, cy + 3.f, sx + sw - 8.f, cy + 18.f), sbr);
+                            }
+                            if (f_row) {
+                                wchar_t l4[64], l5[64], p0[16], p1[16];
+                                ana_format_ppda_val(ppda0, p0, 16);
+                                ana_format_ppda_val(ppda1, p1, 16);
+                                swprintf(l4, 64, L"Field Tilt:  %.0f%%  -  %.0f%%", ft_h, 100.0f - ft_h);
+                                swprintf(l5, 64, L"PPDA:  %ls  -  %ls", p0, p1);
+                                sbr->SetColor(&col_txt);
+                                draw_cached_text(brt, dw, f_row, tx_sb_line[4], l4, d2d_rc(sx + 8.f, cy + 18.f, sx + sw - 6.f, cy + 33.f), sbr);
+                                sbr->SetColor(&col_dim);
+                                draw_cached_text(brt, dw, f_row, tx_sb_line[5], l5, d2d_rc(sx + 8.f, cy + 32.f, sx + sw - 6.f, cy + 46.f), sbr);
+                            }
+                            cy += h2 + gap;
+                        }
+
+                        // Card 3: Compact Attack Momentum Wave
+                        float h3 = 66.0f;
+                        if (g_ana_cfg.show_momentum && cy + h3 < static_cast<float>(rt_h) - 52.f) {
+                            draw_card_box(cy, h3);
+                            if (fmt_hdr) {
+                                sbr->SetColor(&col_hdr);
+                                draw_cached_text(brt, dw, fmt_hdr, tx_sb_hdr[2], L"MOMENTUM",
+                                                 d2d_rc(sx + 8.f, cy + 3.f, sx + sw - 8.f, cy + 18.f), sbr);
+                            }
+                            draw_momentum_chart(brt, sbr, st, d2d_rc(sx + 8.f, cy + 20.f, sx + sw - 8.f, cy + h3 - 6.f));
+                            cy += h3 + gap;
+                        }
+
+                        // Card 4: Pitch Overlay Switcher [F6] + [SAVE PNG] + Stepped xG Timeline (when Shot Map active!)
+                        bool show_tl = (st.active_view == ANA_VIEW_SHOT_MAP && cy + 114.f < static_cast<float>(rt_h) - 6.f);
+                        float h4 = show_tl ? 114.f : 44.f;
+                        if (cy + h4 < static_cast<float>(rt_h) - 4.f) {
+                            draw_card_box(cy, h4);
+                            static const wchar_t* kViewTag[ANA_VIEW_COUNT] = { L"Off", L"Shot Map", L"Heatmap", L"Pass Net" };
+                            wchar_t vbuf[64];
+                            swprintf(vbuf, 64, L"Overlay [F6]: %ls", kViewTag[st.active_view < ANA_VIEW_COUNT ? st.active_view : 0]);
+                            if (fmt_hdr) {
+                                sbr->SetColor(&col_txt);
+                                draw_cached_text(brt, dw, fmt_hdr, tx_sb_hdr[3], vbuf,
+                                                 d2d_rc(sx + 8.f, cy + 4.f, sx + sw - 74.f, cy + 22.f), sbr);
+                            }
+                            D2D1_ROUNDED_RECT sbtn{ d2d_rc(sx + sw - 68.f, cy + 4.f, sx + sw - 6.f, cy + 22.f), 4.5f, 4.5f };
+                            sb_save_btn_rc = sbtn.rect;
+                            sb_save_btn_ok = 1u;
+                            D2D1_COLOR_F sbg = d2d_rgba(0.10f, 0.26f, 0.18f, 0.88f);
+                            D2D1_COLOR_F sbd = d2d_rgba(0.30f, 0.86f, 0.54f, 0.72f);
+                            sbr->SetColor(&sbg); brt->FillRoundedRectangle(&sbtn, sbr);
+                            sbr->SetColor(&sbd); brt->DrawRoundedRectangle(&sbtn, sbr, 1.0f, nullptr);
+                            if (fmt_tiny) {
+                                sbr->SetColor(&col_txt);
+                                draw_cached_text(brt, dw, fmt_tiny, tx_save, L"SAVE PNG", sbtn.rect, sbr);
+                            }
+                            if (show_tl) {
+                                draw_xg_timeline_chart(brt, sbr, st, d2d_rc(sx + 8.f, cy + 28.f, sx + sw - 8.f, cy + h4 - 8.f));
+                            } else if (fmt_tiny) {
+                                sbr->SetColor(&col_dim);
+                                draw_cached_text(brt, dw, fmt_tiny, tx_drawer_sub,
+                                                 L"Alt+F6: Hide  |  Alt+LMB: Player",
+                                                 d2d_rc(sx + 6.f, cy + 24.f, sx + sw - 6.f, cy + 40.f), sbr);
+                            }
+                        }
+
+                        if (SUCCEEDED(brt->EndDraw(nullptr, nullptr))) {
+                            brt->GetBitmap(&sb_cache_bmp);
+                            if (sb_cache_bmp) {
+                                sb_cache_key = sbk;
+                                sb_cache_w   = cache_w;
+                                sb_cache_h   = cache_h;
+                            }
+                        }
+                        sbr->Release();
+                    }
+                    brt->Release();
+                }
             }
-            if (f_row) {
-                wchar_t l0[64], l1[64], l2[64], l3[64];
-                swprintf(l0, 64, L"xG:  %.2f  -  %.2f", st.xg_total[0], st.xg_total[1]);
-                swprintf(l1, 64, L"Shots (On):  %d(%d)  -  %d(%d)", sh_h, on_h, sh_a, on_a);
-                swprintf(l2, 64, L"Possession:  %.0f%%  -  %.0f%%", st.native_poss_pct[0], st.native_poss_pct[1]);
-                int su = 0, smax = 5, wu = 0, wmax = 3;
-                mr_get_live_sub_hud(static_cast<int>(st.user_team_side), &su, &smax, &wu, &wmax);
-                swprintf(l3, 64, L"Subs: %d/%d  |  Win: %d/%d", su, smax, wu, wmax);
-
-                br->SetColor(&col_txt);
-                draw_cached_text(rt, dw, f_row, tx_sb_line[0], l0, d2d_rc(sx + 8.f, cy + 19.f, sx + sw - 6.f, cy + 35.f), br);
-                draw_cached_text(rt, dw, f_row, tx_sb_line[1], l1, d2d_rc(sx + 8.f, cy + 35.f, sx + sw - 6.f, cy + 51.f), br);
-                br->SetColor(&col_dim);
-                draw_cached_text(rt, dw, f_row, tx_sb_line[2], l2, d2d_rc(sx + 8.f, cy + 51.f, sx + sw - 6.f, cy + 67.f), br);
-                D2D1_COLOR_F sub_col = (wu >= wmax || su >= smax) ? d2d_rgba(1.00f, 0.56f, 0.34f, 0.98f)
-                                                                  : d2d_rgba(0.46f, 0.94f, 0.66f, 0.96f);
-                br->SetColor(&sub_col);
-                draw_cached_text(rt, dw, f_row, tx_sb_line[3], l3, d2d_rc(sx + 8.f, cy + 67.f, sx + sw - 6.f, cy + 83.f), br);
-            }
-            cy += h1 + gap;
-
-            // Card 2: Field Tilt & PPDA
-            float h2 = 48.0f;
-            if (cy + h2 < static_cast<float>(rt_h) - 8.f) {
-                draw_card_box(cy, h2);
-                if (fmt_hdr) {
-                    br->SetColor(&col_hdr);
-                    draw_cached_text(rt, dw, fmt_hdr, tx_sb_hdr[1], L"TERRITORY & PRESS",
-                                     d2d_rc(sx + 8.f, cy + 3.f, sx + sw - 8.f, cy + 18.f), br);
-                }
-                if (f_row) {
-                    float ft_h = ana_field_tilt_home_pct(st);
-                    wchar_t l4[64], l5[64], p0[16], p1[16];
-                    ana_format_ppda_val(ana_ppda_side(st, 0), p0, 16);
-                    ana_format_ppda_val(ana_ppda_side(st, 1), p1, 16);
-                    swprintf(l4, 64, L"Field Tilt:  %.0f%%  -  %.0f%%", ft_h, 100.0f - ft_h);
-                    swprintf(l5, 64, L"PPDA:  %ls  -  %ls", p0, p1);
-                    br->SetColor(&col_txt);
-                    draw_cached_text(rt, dw, f_row, tx_sb_line[4], l4, d2d_rc(sx + 8.f, cy + 18.f, sx + sw - 6.f, cy + 33.f), br);
-                    br->SetColor(&col_dim);
-                    draw_cached_text(rt, dw, f_row, tx_sb_line[5], l5, d2d_rc(sx + 8.f, cy + 32.f, sx + sw - 6.f, cy + 46.f), br);
-                }
-                cy += h2 + gap;
-            }
-
-            // Card 3: Compact Attack Momentum Wave
-            float h3 = 66.0f;
-            if (g_ana_cfg.show_momentum && cy + h3 < static_cast<float>(rt_h) - 52.f) {
-                draw_card_box(cy, h3);
-                if (fmt_hdr) {
-                    br->SetColor(&col_hdr);
-                    draw_cached_text(rt, dw, fmt_hdr, tx_sb_hdr[2], L"MOMENTUM",
-                                     d2d_rc(sx + 8.f, cy + 3.f, sx + sw - 8.f, cy + 18.f), br);
-                }
-                draw_momentum_chart(rt, br, st, d2d_rc(sx + 8.f, cy + 20.f, sx + sw - 8.f, cy + h3 - 6.f));
-                cy += h3 + gap;
-            }
-
-            // Card 4: Pitch Overlay Switcher [F6] + [SAVE PNG] + Stepped xG Timeline (when Shot Map active!)
-            bool show_tl = (st.active_view == ANA_VIEW_SHOT_MAP && cy + 114.f < static_cast<float>(rt_h) - 6.f);
-            float h4 = show_tl ? 114.f : 44.f;
-            if (cy + h4 < static_cast<float>(rt_h) - 4.f) {
-                draw_card_box(cy, h4);
-                static const wchar_t* kViewTag[ANA_VIEW_COUNT] = { L"Off", L"Shot Map", L"Heatmap", L"Pass Net" };
-                wchar_t vbuf[64];
-                swprintf(vbuf, 64, L"Overlay [F6]: %ls", kViewTag[st.active_view < ANA_VIEW_COUNT ? st.active_view : 0]);
-                if (fmt_hdr) {
-                    br->SetColor(&col_txt);
-                    draw_cached_text(rt, dw, fmt_hdr, tx_sb_hdr[3], vbuf,
-                                     d2d_rc(sx + 8.f, cy + 4.f, sx + sw - 74.f, cy + 22.f), br);
-                }
-                // Clickable [SAVE PNG] pill in top-right of Card 4
-                D2D1_ROUNDED_RECT sbtn{ d2d_rc(sx + sw - 68.f, cy + 4.f, sx + sw - 6.f, cy + 22.f), 4.5f, 4.5f };
-                st.btn_save_rect  = sbtn.rect;
-                st.btn_save_valid = 1u;
-                D2D1_COLOR_F sbg = d2d_rgba(0.10f, 0.26f, 0.18f, 0.88f);
-                D2D1_COLOR_F sbd = d2d_rgba(0.30f, 0.86f, 0.54f, 0.72f);
-                br->SetColor(&sbg); rt->FillRoundedRectangle(&sbtn, br);
-                br->SetColor(&sbd); rt->DrawRoundedRectangle(&sbtn, br, 1.0f, nullptr);
-                if (fmt_tiny) {
-                    br->SetColor(&col_txt);
-                    draw_cached_text(rt, dw, fmt_tiny, tx_save, L"SAVE PNG", sbtn.rect, br);
-                }
-                if (show_tl) {
-                    draw_xg_timeline_chart(rt, br, st, d2d_rc(sx + 8.f, cy + 28.f, sx + sw - 8.f, cy + h4 - 8.f));
-                } else if (fmt_tiny) {
-                    br->SetColor(&col_dim);
-                    draw_cached_text(rt, dw, fmt_tiny, tx_drawer_sub,
-                                     L"Alt+F6: Hide  |  Alt+LMB: Player",
-                                     d2d_rc(sx + 6.f, cy + 24.f, sx + sw - 6.f, cy + 40.f), br);
+            if (sb_cache_bmp) {
+                D2D1_RECT_F sdst = d2d_rc(0.0f, 0.0f, sb_cache_w, sb_cache_h);
+                rt->DrawBitmap(sb_cache_bmp, &sdst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, nullptr);
+                if (sb_save_btn_ok) {
+                    st.btn_save_rect  = sb_save_btn_rc;
+                    st.btn_save_valid = 1u;
                 }
             }
         }

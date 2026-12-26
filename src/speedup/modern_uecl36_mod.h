@@ -943,8 +943,11 @@ static void __cdecl uecl36_post_set_nation_slots(void* raw) {
 
     UefaAccessList55 al = uefa_compute_access_list_55(uids, prev_pts, cnt);
     // Apply modern 3-tier slot constraints cleanly while preserving stock alloc_ucl/uel/itc bounds!
+    // v0.4.1.5 Fix: Also restore bottom-table nations (#51..#55 & San Marino 792) where vanilla 0x00B5ED50
+    // zeroed out UCL/UEL/UECL slots (`bp >= 50` / `uid == 792`) so the UEFA Coefficients UI table
+    // NEVER shows 0 clubs at the bottom for active UEFA associations!
     // Liechtenstein (778) strictly 0 UCL / 0 UEL / 1 UECL; suspended Russia (791) strictly 0 / 0 / 0!
-    int ue_po_rem = 8, ue_q2_rem = 11, ue_q1_rem = 42;
+    int ue_po_rem = 8, ue_q2_rem = 11, ue_q1_rem = 48;
     for (int i = 0; i < cnt; ++i) {
         uint8_t* rec = recs[i];
         if (!is_plausible_ptr(rec)) continue;
@@ -962,11 +965,22 @@ static void __cdecl uecl36_post_set_nation_slots(void* raw) {
             if (ue_q2_rem > 0) --ue_q2_rem;
             continue;
         }
-        // Assign UECL slots cleanly across all 55 nations within 8 + 11 + 42 = 61 budget!
+        // Bottom-table UEFA associations (#51..#55, incl. San Marino 792) get their real 1 UCL Q1 slot
+        // instead of vanilla FM06's hardcoded 0! (Preserves stock top-50 alloc_ucl/uel bounds 100%.)
+        uint8_t cur_ucl_sum = static_cast<uint8_t>(rec[0x04] + rec[0x05] + rec[0x06] + rec[0x07]);
+        if (cur_ucl_sum == 0u && a.ucl_q1 > 0u) {
+            rec[0x07] = a.ucl_q1;
+        }
+        // Assign UECL slots cleanly across ALL active nations (including bottom #51..#55 -> never 0!)
         uint8_t s_po = 0u, s_q2 = 0u, s_q1 = 0u;
         if (a.uecl_po > 0u && ue_po_rem > 0) { s_po = 1u; --ue_po_rem; }
         else if (a.uecl_q2 > 0u && ue_q2_rem > 0) { s_q2 = 1u; --ue_q2_rem; }
-        else if (ue_q1_rem > 0) { s_q1 = 1u; --ue_q1_rem; }
+        else if (a.uecl_q1 > 0u && ue_q1_rem > 0) {
+            s_q1 = (a.uecl_q1 >= 2u && ue_q1_rem >= 2 && i >= 48) ? 2u : 1u;
+            ue_q1_rem -= static_cast<int>(s_q1);
+        } else if (a.uecl_q1 > 0u) {
+            s_q1 = 1u;
+        }
         rec[0x0B] = s_po;
         rec[0x0C] = s_q2;
         rec[0x0D] = s_q1;

@@ -92,6 +92,26 @@ static constexpr uintptr_t VA_DOF_VARIANT_CTOR_U8      = 0x00C74B90u;
 static constexpr uintptr_t VA_DOF_VARIANT_ASSIGN       = 0x00C72670u;
 static constexpr uintptr_t VA_DOF_VARIANT_DTOR         = 0x00C72650u;
 static constexpr uintptr_t VA_DOF_SI_STR_CTOR_EMPTY    = 0x00C50A00u;
+// Binary-verified 1-Click Open Player Profile (PERSON_SCREEN scid=12, 0x004F6730/0x008BB155/0x00C816F0)
+static constexpr uintptr_t VA_DOF_SCREEN_GOTO          = 0x00C816F0u; // SCREEN_MANAGER::goto_screen(SI_EVENT*)
+static constexpr uintptr_t VA_DOF_SI_EVT_CTOR          = 0x00C80BC0u; // SI_EVENT::ctor(fourcc, flags)
+static constexpr uintptr_t VA_DOF_SI_EVT_DTOR          = 0x00C61AB0u; // SI_EVENT::~SI_EVENT()
+static constexpr uintptr_t VA_DOF_SI_EVT_SET_PROP      = 0x00C60EB0u; // SI_RECORD::set_property(key, const VARIANT*)
+static constexpr uintptr_t VA_DOF_VAR_CTOR_EMPTY       = 0x00C74A80u; // VARIANT::ctor_empty()
+static constexpr uintptr_t VA_DOF_VAR_CTOR_I32         = 0x00C74B10u; // VARIANT::ctor_i32(int32_t)
+static constexpr uintptr_t VA_DOF_VAR_CTOR_FOURCC      = 0x00C74C10u; // VARIANT::ctor_fourcc(uint32_t)
+static constexpr uintptr_t VA_DOF_DB_REF_CTOR          = 0x0049DDA0u; // DB_REF::ctor(int32_t -1, uint32_t type_id, VARIANT*)
+static constexpr uintptr_t VA_DOF_DB_REF_PERSON_TYPE   = 0x010F7D40u; // uint32_t DB_REF person type_id
+static constexpr uintptr_t VA_DOF_DB_REF_TO_VAR        = 0x00A626A0u; // DB_REF::to_variant(VARIANT* out)
+static constexpr int32_t   DOF_SCID_PERSON_SCREEN      = 12;          // PERSON_SCREEN scid
+// Binary-verified Native Board Confidence ([TEAM+0xF0] -> CLUB_MANAGER_CONFIDENCE vt 0x010A7404, +0x24 int16 0..10000)
+static constexpr uintptr_t VA_DOF_VT_CLUB_MGR_CONF     = 0x010A7404u;
+static constexpr int16_t   DOF_NATIVE_BOARD_SHIELD_FLOOR = 4200;      // Level 3 Acceptable (>3500; sacking zone <=3000)
+// Exact fm2006_modern_wide v3.2 skin chrome dimensions (PNG + global panels.xml verified)
+static constexpr int       DOF_SKIN_HEADER_H           = 97;          // Top titlebar (64px) + menubar (30px) + border
+static constexpr int       DOF_SKIN_SIDEBAR_W          = 172;         // Left navigation tree panel width
+static constexpr int       DOF_SKIN_FOOTER_H           = 59;          // Bottom breadcrumbs + ticker + Continue bar
+static constexpr int       DOF_SKIN_SCCA_PAD           = 4;           // Central content container (scca) inset
 
 // Stricter heap-pointer check (>= 0x00100000 in live fm.exe, < 0xF0000000 for LAA WoW64 & ARGB color rejection!)
 static inline bool dof_is_heap_ptr(const void* ptr) {
@@ -109,8 +129,15 @@ static constexpr uint8_t   DOF_FM06_JOB_DOF            = 0x0Au;
 static constexpr uint8_t   DOF_FM06_JOB_MANAGER        = 0x10u;
 static constexpr uint8_t   DOF_FM06_JOB_ASST_MGR       = 0x14u;
 // Positive even display-only sentinels (never sign-extend in VARIANT::ctor_u8, never collide with FM06 0x00..0x36!)
+static constexpr uint8_t   DOF_DISPLAY_SENTINEL_OWNER  = 0x7Au;
 static constexpr uint8_t   DOF_DISPLAY_SENTINEL_DOF    = 0x7Cu;
 static constexpr uint8_t   DOF_DISPLAY_SENTINEL_HC     = 0x7Eu;
+
+enum DofCareerMode : uint8_t {
+    DOF_CAREER_MANAGER = 0,
+    DOF_CAREER_DOF     = 1,
+    DOF_CAREER_OWNER   = 2,
+};
 
 enum DofClubProfile : uint8_t {
     DOF_PROFILE_STANDARD      = 0,
@@ -214,7 +241,8 @@ static inline const char* dof_formation_name(uint8_t f) {
 }
 
 struct DofConfig {
-    bool    active;                   // true ONLY when [CareerMode] Mode=dof (default false!)
+    bool    active;                   // true when Mode=dof OR Mode=owner (default false -> 0 hooks!)
+    uint8_t career_mode;              // DofCareerMode: 0=manager, 1=dof, 2=owner
     uint8_t club_profile;             // 0=standard, 1=selling_club, 2=youth_project
     uint8_t lang_mode;                // 0=auto, 1=ru, 2=en
     int     global_event_cd_days;     // 21..30 (default 24)
@@ -287,6 +315,7 @@ struct DofBosmanTarget {
     int16_t days_left;
     int16_t ca_est;
     bool    matches_wishlist;
+    void*   person_sub_ptr;           // runtime only (re-verified by UID before profile open!)
 };
 
 struct DofLoanWatchItem {
@@ -299,6 +328,7 @@ struct DofLoanWatchItem {
     int     goals;
     int     assists;
     bool    low_minutes_alert;        // true -> "Low minutes - consider recall"
+    void*   person_sub_ptr;           // runtime only
 };
 
 struct DofSquadCandidate {
@@ -321,6 +351,18 @@ struct DofCareerHallOfFame {
     int     decisions_logged;
     float   career_avg_grade_pts;     // 4.0=S, 3.0=A, 2.0=B, 1.0=C, 0.0=Flop
     char    best_club[64];
+    char    last_season_grade;        // 'S','A','B','C','F' or '\0'
+};
+
+struct DofSeasonReview {
+    bool    valid;
+    int16_t season_year;
+    char    grade_char;               // 'S', 'A', 'B', 'C', 'F'
+    int     score_0_100;
+    int     budget_bonus_pct;         // +12 (S), +8 (A), 0 (B/C/F)
+    int32_t budget_bonus_gbp;         // Clamped internal GBP reward
+    char    summary_ru[220];
+    char    summary_en[220];
 };
 
 static constexpr int DOF_MAX_TRANSFERS   = 32;
@@ -392,7 +434,14 @@ struct DofSaveState {
     int     board_shield_matches;     // "Щит спортдира" — 6-match Board Trust buffer after sacking HC!
     int     last_window_audit_key;    // Tracks Sep 1 / Feb 1 transfer window close wishlist check
     uint32_t last_committed_match_id; // Idempotent FT commit guard (prevents double-count or missed exits!)
-    DofMatchDigest last_digest;       // Post-Match DoF Digest shown on Tab 1
+    DofMatchDigest  last_digest;      // Post-Match DoF Digest shown on Tab 1
+    // v0.5.0.3 Upgrades: dynamic wishlist keys, star-sale conflict & June 1 Season Review
+    int32_t         wishlist_coach_uid;
+    uint8_t         wishlist_coach_form;
+    int             wishlist_window_key;
+    bool            star_sale_conflict_pending;
+    int16_t         last_season_review_year;
+    DofSeasonReview last_season_review;
 
     // Subsystems
     DofHeadCoachInfo  coach;
@@ -430,53 +479,53 @@ struct DofThemePalette {
 static inline DofThemePalette dof_palette_for_skin_theme(SkinThemeId id) {
     if (id == SKIN_THEME_EMERALD) {
         return {
-            d2d_rgba(0.047f, 0.106f, 0.082f, 0.98f), // bg_outer (#0C1B15)
-            d2d_rgba(0.071f, 0.149f, 0.118f, 1.00f), // bg_card  (#12261E)
-            d2d_rgba(0.090f, 0.196f, 0.153f, 1.00f), // bg_zebra (#173227)
-            d2d_rgba(0.094f, 0.220f, 0.165f, 1.00f), // bg_btn
-            d2d_rgba(0.130f, 0.340f, 0.240f, 1.00f), // bg_btn_hover
-            d2d_rgba(0.094f, 0.478f, 0.294f, 1.00f), // bg_btn_active (hilight 24,122,75)
-            d2d_rgba(0.240f, 0.690f, 0.470f, 0.92f), // border_main
-            d2d_rgba(0.180f, 0.360f, 0.280f, 0.85f), // border_subtle
-            d2d_rgba(0.431f, 0.910f, 0.659f, 1.00f), // accent (110,232,168)
-            d2d_rgba(1.000f, 0.871f, 0.349f, 1.00f), // gold_sel (255,222,89)
-            d2d_rgba(0.920f, 0.976f, 0.945f, 1.00f), // text_primary
-            d2d_rgba(0.740f, 0.880f, 0.800f, 1.00f), // text_secondary
-            d2d_rgba(0.550f, 0.700f, 0.620f, 1.00f), // text_muted
+            d2d_rgba(0.055f, 0.114f, 0.090f, 1.00f), // bg_outer (#0E1D17 — exact skin v3.2 emerald surface)
+            d2d_rgba(0.075f, 0.149f, 0.118f, 1.00f), // bg_card  (#13261E)
+            d2d_rgba(0.094f, 0.184f, 0.145f, 1.00f), // bg_zebra (#182F25)
+            d2d_rgba(0.098f, 0.196f, 0.153f, 1.00f), // bg_btn
+            d2d_rgba(0.129f, 0.275f, 0.212f, 1.00f), // bg_btn_hover
+            d2d_rgba(0.094f, 0.420f, 0.267f, 1.00f), // bg_btn_active
+            d2d_rgba(0.220f, 0.470f, 0.350f, 0.90f), // border_main (calm 1px)
+            d2d_rgba(0.157f, 0.282f, 0.227f, 0.85f), // border_subtle
+            d2d_rgba(0.470f, 0.840f, 0.650f, 1.00f), // accent
+            d2d_rgba(0.898f, 0.776f, 0.365f, 1.00f), // gold_sel (muted FM06 gold)
+            d2d_rgba(0.915f, 0.960f, 0.935f, 1.00f), // text_primary
+            d2d_rgba(0.710f, 0.825f, 0.765f, 1.00f), // text_secondary
+            d2d_rgba(0.510f, 0.635f, 0.575f, 1.00f), // text_muted
         };
     }
     if (id == SKIN_THEME_OBSIDIAN_CRIMSON) {
         return {
-            d2d_rgba(0.078f, 0.082f, 0.098f, 0.98f), // bg_outer (#141519)
-            d2d_rgba(0.114f, 0.122f, 0.145f, 1.00f), // bg_card  (#1D1F25)
-            d2d_rgba(0.145f, 0.153f, 0.188f, 1.00f), // bg_zebra (#252730)
-            d2d_rgba(0.175f, 0.140f, 0.165f, 1.00f), // bg_btn
-            d2d_rgba(0.320f, 0.160f, 0.195f, 1.00f), // bg_btn_hover
-            d2d_rgba(0.659f, 0.157f, 0.231f, 1.00f), // bg_btn_active (hilight 168,40,59)
-            d2d_rgba(0.820f, 0.300f, 0.380f, 0.92f), // border_main
-            d2d_rgba(0.320f, 0.240f, 0.270f, 0.85f), // border_subtle
-            d2d_rgba(0.949f, 0.525f, 0.580f, 1.00f), // accent (242,134,148)
-            d2d_rgba(0.961f, 0.769f, 0.318f, 1.00f), // gold_sel (245,196,81)
-            d2d_rgba(0.945f, 0.953f, 0.968f, 1.00f), // text_primary
-            d2d_rgba(0.840f, 0.800f, 0.820f, 1.00f), // text_secondary
-            d2d_rgba(0.630f, 0.610f, 0.640f, 1.00f), // text_muted
+            d2d_rgba(0.086f, 0.090f, 0.106f, 1.00f), // bg_outer (#16171B — exact obsidian surface)
+            d2d_rgba(0.114f, 0.118f, 0.141f, 1.00f), // bg_card  (#1D1E24)
+            d2d_rgba(0.141f, 0.149f, 0.176f, 1.00f), // bg_zebra (#24262D)
+            d2d_rgba(0.165f, 0.137f, 0.157f, 1.00f), // bg_btn
+            d2d_rgba(0.260f, 0.160f, 0.188f, 1.00f), // bg_btn_hover
+            d2d_rgba(0.560f, 0.165f, 0.227f, 1.00f), // bg_btn_active
+            d2d_rgba(0.580f, 0.270f, 0.320f, 0.90f), // border_main
+            d2d_rgba(0.245f, 0.215f, 0.240f, 0.85f), // border_subtle
+            d2d_rgba(0.880f, 0.540f, 0.580f, 1.00f), // accent
+            d2d_rgba(0.898f, 0.745f, 0.365f, 1.00f), // gold_sel (muted FM06 gold)
+            d2d_rgba(0.930f, 0.940f, 0.955f, 1.00f), // text_primary
+            d2d_rgba(0.770f, 0.745f, 0.765f, 1.00f), // text_secondary
+            d2d_rgba(0.560f, 0.545f, 0.575f, 1.00f), // text_muted
         };
     }
-    // Default: SKIN_THEME_MIDNIGHT (Modern Wide Dark Slate)
+    // Default: SKIN_THEME_MIDNIGHT (exact fm2006_modern_wide v3.2 flat dark slate)
     return {
-        d2d_rgba(0.055f, 0.086f, 0.137f, 0.98f), // bg_outer (#0E1623)
-        d2d_rgba(0.082f, 0.125f, 0.196f, 1.00f), // bg_card  (#152032)
-        d2d_rgba(0.106f, 0.157f, 0.243f, 1.00f), // bg_zebra (#1B283E)
-        d2d_rgba(0.110f, 0.184f, 0.298f, 1.00f), // bg_btn
-        d2d_rgba(0.165f, 0.290f, 0.455f, 1.00f), // bg_btn_hover
-        d2d_rgba(0.204f, 0.439f, 0.659f, 1.00f), // bg_btn_active (hilight 52,112,168)
-        d2d_rgba(0.320f, 0.620f, 0.920f, 0.92f), // border_main
-        d2d_rgba(0.200f, 0.300f, 0.430f, 0.85f), // border_subtle
-        d2d_rgba(0.451f, 0.824f, 1.000f, 1.00f), // accent (115,210,255)
-        d2d_rgba(1.000f, 0.863f, 0.294f, 1.00f), // gold_sel (255,220,75)
-        d2d_rgba(0.935f, 0.960f, 0.985f, 1.00f), // text_primary
-        d2d_rgba(0.760f, 0.850f, 0.940f, 1.00f), // text_secondary
-        d2d_rgba(0.560f, 0.650f, 0.760f, 1.00f), // text_muted
+        d2d_rgba(0.067f, 0.098f, 0.141f, 1.00f), // bg_outer (#111924 — matches scca main panel)
+        d2d_rgba(0.086f, 0.125f, 0.180f, 1.00f), // bg_card  (#16202E)
+        d2d_rgba(0.106f, 0.153f, 0.216f, 1.00f), // bg_zebra (#1B2737)
+        d2d_rgba(0.114f, 0.165f, 0.235f, 1.00f), // bg_btn
+        d2d_rgba(0.153f, 0.235f, 0.345f, 1.00f), // bg_btn_hover
+        d2d_rgba(0.180f, 0.345f, 0.525f, 1.00f), // bg_btn_active
+        d2d_rgba(0.255f, 0.415f, 0.600f, 0.90f), // border_main (calm 1px)
+        d2d_rgba(0.165f, 0.235f, 0.330f, 0.85f), // border_subtle
+        d2d_rgba(0.525f, 0.785f, 0.945f, 1.00f), // accent
+        d2d_rgba(0.906f, 0.776f, 0.353f, 1.00f), // gold_sel (muted FM06 gold #E7C65A)
+        d2d_rgba(0.915f, 0.940f, 0.968f, 1.00f), // text_primary
+        d2d_rgba(0.715f, 0.790f, 0.875f, 1.00f), // text_secondary
+        d2d_rgba(0.505f, 0.590f, 0.685f, 1.00f), // text_muted
     };
 }
 
@@ -527,6 +576,12 @@ struct DofRuntime {
     int32_t              known_squad_club_uid;
     int                  known_squad_count;
     int32_t              known_squad_uids[64];
+    int16_t              known_squad_cas[64];
+    uint8_t              known_squad_rgs[64];
+    char                 known_squad_names[64][48];
+    int32_t              hub_opened_scid;
+    const void*          hub_opened_scr_ptr;
+    int16_t              live_club_rep;
     DofBosmanDiag        last_bosman_diag;
 
     int                  u23_cand_count;
@@ -556,6 +611,8 @@ struct DofRuntime {
     D2D1_RECT_F rc_hdr_lang_toggle;
     D2D1_RECT_F rc_mm_mode_mgr;
     D2D1_RECT_F rc_mm_mode_dof;
+    D2D1_RECT_F rc_mm_mode_owner;
+    D2D1_RECT_F rc_mm_sub[3];
     D2D1_RECT_F rc_mm_prof[3];
     D2D1_RECT_F rc_tabs[4];
     D2D1_RECT_F rc_btn_back_coach;
@@ -564,6 +621,8 @@ struct DofRuntime {
     D2D1_RECT_F rc_btn_proj_toggle[6];
     D2D1_RECT_F rc_btn_refresh_radar;
     D2D1_RECT_F rc_btn_event_opt[DOF_MAX_EVENT_OPTIONS];
+    D2D1_RECT_F rc_bosman_rows[8];
+    D2D1_RECT_F rc_loan_rows[4];
 };
 
 static DofConfig           g_dof_cfg    = {};
@@ -579,6 +638,17 @@ static bool dof_save_career_hof();
 static void dof_apply_event_choice_live(int opt_idx);
 static void dof_ensure_role_hooks_installed();
 static bool dof_set_career_mode_live(bool enable_dof, uint8_t club_profile, bool persist_ini = true);
+static bool dof_set_career_mode_v055_live(uint8_t new_career_mode, uint8_t club_profile, bool persist_ini = true);
+static inline void eco_close_hub_from_outside_click();
+static inline void eco_get_submodules_flags(bool* out_campus, bool* out_life, bool* out_merch);
+static void eco_set_submodules_live(bool campus_en, bool pl_en, bool merch_en, bool persist_ini);
+static bool eco_update_ini_all_sections_file(const wchar_t* ini_wpath,
+                                             const char* mode_str, uint8_t club_profile,
+                                             bool campus_en, bool pl_en, bool merch_en);
+static void eco_sync_standalone_ui(bool force_repaint);
+static void dof_apply_native_board_shield_live();
+static bool dof_open_person_profile_by_uid(int32_t person_uid);
+static const void* dof_get_active_screen_ptr_safe();
 static inline bool dof_av_should_isolate_sidecar();
 static inline void dof_av_capture_tactics_before(const void* tact_mt);
 struct DofHcTacticsReport;
@@ -985,36 +1055,69 @@ static inline int dof_generate_coach_wishlist_pure(const DofHeadCoachInfo& coach
                                                    const DofSquadRoleMetrics& m,
                                                    DofWishlistItem out_items[DOF_MAX_WISHLIST]) {
     memset(out_items, 0, sizeof(DofWishlistItem) * DOF_MAX_WISHLIST);
-    int req[6] = { 2, 7, 2, 4, 3, 3 };
-    if (coach.preferred_formation == 2 || coach.preferred_formation == 6 || coach.preferred_formation == 1 || coach.preferred_formation == 13) {
-        req[1] = 8; req[3] = 5; req[4] = 2; req[5] = 4;
-    } else if (coach.preferred_formation == 4 || coach.preferred_formation == 18 || coach.preferred_formation == 21) {
-        req[1] = 7; req[2] = 3; req[3] = 4; req[4] = 4; req[5] = 2;
+    // Formation-driven depth targets & tactical role profiles (4-3-3 / 3-5-2 / 4-2-3-1 / 4-4-2)
+    uint8_t pf = coach.preferred_formation;
+    bool is_3back = (pf == 1 || pf == 2 || pf == 6 || pf == 9 || pf == 10 || pf == 11 || pf == 13 || pf == 15 || pf == 28 || pf == 29 || pf == 35);
+    bool is_433   = (pf == 4 || pf == 12 || pf == 34);
+    bool is_4231  = (pf == 18 || pf == 21 || pf == 8 || pf == 23);
+
+    int req[6]   = { 2, 7, 2, 5, 2, 4 }; // 4-4-2 baseline
+    int boost[6] = { 0, 4, 0, 8, 0, 10 };
+    if (is_3back) {
+        // 3-5-2 / 5-3-2: heavy need for Wing-Backs + 3 CBs, Central Midfielders, and 2 Strikers
+        req[1] = 9; req[2] = 2; req[3] = 5; req[4] = 1; req[5] = 4;
+        boost[1] = 18; boost[2] = 0; boost[3] = 10; boost[4] = -10; boost[5] = 14;
+    } else if (is_4231) {
+        // 4-2-3-1: Creative #10 (AMC), Double-Pivot DM, and Complete Lone Striker
+        req[1] = 7; req[2] = 4; req[3] = 3; req[4] = 5; req[5] = 2;
+        boost[1] = 2; boost[2] = 16; boost[3] = -4; boost[4] = 18; boost[5] = 8;
+    } else if (is_433) {
+        // 4-3-3: Wide Wingers/Inside Forwards, Anchor DM, Mobile Striker
+        req[1] = 7; req[2] = 3; req[3] = 4; req[4] = 4; req[5] = 3;
+        boost[1] = 2; boost[2] = 14; boost[3] = 4; boost[4] = 18; boost[5] = 10;
     }
 
     struct Cand { uint8_t rg; int score; const char* tag; const char* desc_en; const char* desc_ru; };
     Cand cands[5] = {
-        { 1, 0, "D L/R/C",
-          (coach.attacking >= 13) ? "Full-Back with Crossing & Pace" : "Composed Center-Back (Marking/Positioning)",
-          (coach.attacking >= 13) ? "Крайний защитник с навесами и скоростью" : "Надёжный ЦЗ (опека и выбор позиции)" },
+        { 1, 0,
+          is_3back ? "WB/DC" : "D L/R/C",
+          is_3back ? "Wing-Back / Ball-Playing Center-Back (3-5-2)"
+                   : ((coach.attacking >= 13) ? "Attacking Full-Back (Crossing/Pace)" : "Composed Center-Back (Marking/Positioning)"),
+          is_3back ? "Латераль / ЦЗ для тройки защитников (3-5-2)"
+                   : ((coach.attacking >= 13) ? "Атакующий крайний защитник (навесы и скорость)" : "Надёжный ЦЗ (опека и выбор позиции)") },
         { 2, 0, "DM",
-          (coach.pressing >= 13)  ? "Ball-Winning DM (Work Rate/Tackling)" : "Deep-Lying Anchor DM (Rotation)",
-          (coach.pressing >= 13)  ? "Опорник-разрушитель (отбор и работоспособность)" : "Глубокий опорник под ротацию" },
+          is_4231 ? "Double-Pivot Holding DM (4-2-3-1)"
+                  : (is_433 ? "Single-Pivot Anchor DM (4-3-3)"
+                            : ((coach.pressing >= 13) ? "Ball-Winning DM (Work Rate/Tackling)" : "Deep-Lying Anchor DM")),
+          is_4231 ? "Опорник в двойку перед защитой (4-2-3-1)"
+                  : (is_433 ? "Опорник-якорь под тройку центра (4-3-3)"
+                            : ((coach.pressing >= 13) ? "Опорник-разрушитель (отбор и прессинг)" : "Глубокий опорник под ротацию")) },
         { 3, 0, "MC",
-          (coach.directness >= 13)? "Box-to-Box Midfielder (Passing/Stamina)" : "Tempo-Controlling Central Midfielder",
-          (coach.directness >= 13)? "Центрхав box-to-box (пас и выносливость)" : "Центральный полузащитник контроля темпа" },
-        { 4, 0, "AM L/R/C",
-          (coach.attacking >= 13) ? "Creative Winger / Inside Forward" : "Versatile Attacking Midfielder",
-          (coach.attacking >= 13) ? "Креативный вингер / инсайд для взлома" : "Универсальный атакующий полузащитник" },
+          is_3back ? "Dynamic Box-to-Box Midfielder (3-5-2 Engine)"
+                   : ((coach.directness >= 13) ? "Box-to-Box Midfielder (Passing/Stamina)" : "Tempo-Controlling Central Midfielder"),
+          is_3back ? "Выносливый центрхав box-to-box для 3-5-2"
+                   : ((coach.directness >= 13) ? "Центрхав box-to-box (пас и выносливость)" : "Центральный полузащитник контроля темпа") },
+        { 4, 0,
+          is_433 ? "AM L/R" : (is_4231 ? "AMC" : "AM L/R/C"),
+          is_433 ? "Direct Winger / Inside Forward (4-3-3)"
+                 : (is_4231 ? "Creative #10 Playmaker (4-2-3-1)"
+                            : ((coach.attacking >= 13) ? "Creative Winger / Inside Forward" : "Versatile Attacking Midfielder")),
+          is_433 ? "Скоростной вингер / инсайд для 4-3-3"
+                 : (is_4231 ? "Креативный плеймейкер «десятка» (4-2-3-1)"
+                            : ((coach.attacking >= 13) ? "Креативный вингер / инсайд для взлома" : "Универсальный атакующий полузащитник")) },
         { 5, 0, "ST",
-          (coach.directness >= 13)? "Target Striker (Strength/Finishing)" : "Mobile Pressing Forward (Off the Ball)",
-          (coach.directness >= 13)? "Таргетмен в штрафную (сила и завершение)" : "Мобильный прессингующий форвард" },
+          is_3back ? "Twin-Striker Finisher (3-5-2 Partnership)"
+                   : (is_4231 ? "Complete Lone Striker (4-2-3-1 Focal Point)"
+                              : ((coach.directness >= 13) ? "Target Striker (Strength/Finishing)" : "Mobile Pressing Forward (Off the Ball)")),
+          is_3back ? "Форвард в пару нападающих (3-5-2)"
+                   : (is_4231 ? "Разносторонний центрфорвард на острие (4-2-3-1)"
+                              : ((coach.directness >= 13) ? "Таргетмен в штрафную (сила и завершение)" : "Мобильный прессингующий форвард")) },
     };
 
     for (int i = 0; i < 5; ++i) {
         int rg = cands[i].rg;
         int deficit = req[rg] - (m.fit_count[rg] - m.injured_count[rg]);
-        int sc = deficit * 25 + m.injured_count[rg] * 14;
+        int sc = deficit * 25 + m.injured_count[rg] * 14 + boost[rg];
         if (m.avg_rating[rg] > 0.1f && m.avg_rating[rg] < 6.75f) {
             sc += static_cast<int>((6.90f - m.avg_rating[rg]) * 45.0f);
         }
@@ -1031,13 +1134,225 @@ static inline int dof_generate_coach_wishlist_pure(const DofHeadCoachInfo& coach
         out_items[cnt].active     = true;
         out_items[cnt].fulfilled  = false;
         out_items[cnt].role_group = cands[i].rg;
-        out_items[cnt].urgency    = (cands[i].score >= 40) ? 3u : ((cands[i].score >= 20) ? 2u : 1u);
+        out_items[cnt].urgency    = (cands[i].score >= 45) ? 3u : ((cands[i].score >= 22) ? 2u : 1u);
         snprintf(out_items[cnt].position_tag,   sizeof(out_items[cnt].position_tag),   "%s", cands[i].tag);
         snprintf(out_items[cnt].description,    sizeof(out_items[cnt].description),    "%s", cands[i].desc_en);
         snprintf(out_items[cnt].description_ru, sizeof(out_items[cnt].description_ru), "%s", cands[i].desc_ru);
         ++cnt;
     }
     return cnt;
+}
+
+// -----------------------------------------------------------------------------
+// 1A. Docked UI Layout, Auto-Dismiss, Star-Sale Conflict, Season Review & Native Shield
+//     (100% Pure & L1 Unit-Testable!)
+// -----------------------------------------------------------------------------
+struct DofDockedLayout {
+    int hub_x, hub_y, hub_w, hub_h; // Central content pane (scca) — 0 overlap with FM06 chrome!
+    int sb_x,  sb_y,  sb_w,  sb_h;  // Organic Left Sidebar entry inside [0..172] rail
+};
+
+static inline DofDockedLayout dof_compute_docked_layout_pure(int lw, int lh, bool prematch) {
+    DofDockedLayout L{};
+    if (lw < 800) lw = 800;
+    if (lh < 560) lh = 560;
+    L.hub_x = DOF_SKIN_SIDEBAR_W + DOF_SKIN_SCCA_PAD;                   // 176 >= 172 (left sidebar clear)
+    L.hub_y = DOF_SKIN_HEADER_H  + DOF_SKIN_SCCA_PAD;                   // 101 >= 97  (top header clear)
+    L.hub_w = lw - L.hub_x - DOF_SKIN_SCCA_PAD;                         // right edge = lw - 4
+    L.hub_h = lh - L.hub_y - DOF_SKIN_FOOTER_H - DOF_SKIN_SCCA_PAD;     // bottom edge = lh - 63 <= lh - 59 (footer clear)
+    if (L.hub_w < 480) L.hub_w = 480;
+    if (L.hub_h < 380) L.hub_h = 380;
+
+    // Organic left-sidebar entry placed strictly inside the 172px left rail below the tree & above bottom actions!
+    L.sb_x = 8;
+    L.sb_w = DOF_SKIN_SIDEBAR_W - 16;                                   // 156px strictly inside [0..172]
+    L.sb_h = prematch ? 88 : 28;
+    int pref_y = lh - DOF_SKIN_FOOTER_H - (prematch ? 236 : 186);
+    int min_y  = 360;
+    int max_y  = lh - DOF_SKIN_FOOTER_H - L.sb_h - 10;
+    if (min_y > max_y) min_y = max_y;
+    L.sb_y = dof_clamp_i(pref_y, min_y, max_y);
+    return L;
+}
+
+static inline bool dof_should_autodismiss_on_screen_change_pure(bool hub_open,
+                                                                int32_t opened_scid, const void* opened_scr,
+                                                                int32_t cur_scid,    const void* cur_scr) {
+    if (!hub_open) return false;
+    if (opened_scid > 0 && cur_scid > 0 && cur_scid != opened_scid) return true;
+    if (opened_scr != nullptr && cur_scr != nullptr && cur_scr != opened_scr) return true;
+    return false;
+}
+
+// Upgrade 2.2: Detects when a Top-11 CA key starter leaves the squad without a replacement in that role_group!
+// Returns number of unreplaced key starter departures; lowers Coach Trust by -6 and flags `star_sale_conflict`!
+static inline int dof_detect_star_sale_conflict_pure(
+    const int32_t* prev_uids, const int16_t* prev_cas, const uint8_t* prev_rgs, const char (*prev_names)[48], int prev_cnt,
+    const int32_t* cur_uids,  const uint8_t* cur_rgs, int cur_cnt,
+    int* io_coach_trust, bool* io_conflict_pending,
+    char* out_player_name, size_t out_name_cap) {
+    if (out_player_name && out_name_cap > 0) out_player_name[0] = '\0';
+    if (!prev_uids || !prev_cas || !prev_rgs || !cur_uids || !cur_rgs) return 0;
+    if (prev_cnt < 12 || cur_cnt < 1) return 0;
+
+    // Compute 11th-highest CA threshold in previous squad
+    int16_t sorted_ca[64] = {};
+    int n_p = (prev_cnt > 64) ? 64 : prev_cnt;
+    for (int i = 0; i < n_p; ++i) sorted_ca[i] = prev_cas[i];
+    for (int i = 0; i < n_p; ++i) {
+        for (int j = i + 1; j < n_p; ++j) {
+            if (sorted_ca[j] > sorted_ca[i]) { int16_t t = sorted_ca[i]; sorted_ca[i] = sorted_ca[j]; sorted_ca[j] = t; }
+        }
+    }
+    int16_t top11_ca = sorted_ca[10];
+    if (top11_ca < 20) return 0;
+
+    // Collect newly arrived role groups
+    bool new_role_arrived[6] = {};
+    for (int ci = 0; ci < cur_cnt; ++ci) {
+        bool was_in_prev = false;
+        for (int pi = 0; pi < n_p; ++pi) {
+            if (prev_uids[pi] == cur_uids[ci]) { was_in_prev = true; break; }
+        }
+        if (!was_in_prev && cur_rgs[ci] < 6u) new_role_arrived[cur_rgs[ci]] = true;
+    }
+
+    int conflicts = 0;
+    for (int pi = 0; pi < n_p; ++pi) {
+        if (prev_uids[pi] <= 0 || prev_cas[pi] < top11_ca) continue;
+        bool still_here = false;
+        for (int ci = 0; ci < cur_cnt; ++ci) {
+            if (cur_uids[ci] == prev_uids[pi]) { still_here = true; break; }
+        }
+        if (still_here) continue;
+        uint8_t rg = prev_rgs[pi];
+        if (rg < 6u && new_role_arrived[rg]) continue; // Replaced cleanly!
+
+        ++conflicts;
+        if (conflicts == 1 && out_player_name && out_name_cap > 0 && prev_names) {
+            dof_utf8_copy_safe(out_player_name, out_name_cap, prev_names[pi]);
+        }
+        if (io_coach_trust) *io_coach_trust = dof_clamp_0_100(*io_coach_trust - 6);
+        if (io_conflict_pending) *io_conflict_pending = true;
+        break; // Cap penalty to 1 conflict per sync tick to avoid double-hits
+    }
+    return conflicts;
+}
+
+// Upgrade 2.3: End-of-Season Verdict & DoF Grade (S / A / B / C / F) on June 1!
+// Evaluates 4 objective metrics (Points/PPG, Net Balance vs ClubProfile, Deal Grader avg, Project Minutes),
+// updates Hall of Fame (`dof_career.json`), and calculates clamped next-window Transfer Budget Bonus (+12% S / +8% A).
+static inline DofSeasonReview dof_evaluate_season_grade_pure(
+    int16_t season_year, uint8_t club_profile, const char* club_name,
+    int matches_played, int points_earned, float squad_avg_age,
+    int64_t season_buys_gbp, int64_t season_sales_gbp,
+    const DofTransferRecord* transfers, int transfer_count,
+    const DofProjectPlayer projects[DOF_MAX_PROJECTS],
+    int32_t cur_rem_tb_gbp, int32_t cur_season_tb_gbp,
+    DofCareerHallOfFame* io_hof) {
+    DofSeasonReview rev{};
+    rev.valid       = true;
+    rev.season_year = season_year;
+
+    // Metric 1: Sporting / Table performance (0..35 pts)
+    float ppg = (matches_played > 0) ? (static_cast<float>(points_earned) / static_cast<float>(matches_played)) : 1.35f;
+    int m1 = (ppg >= 2.15f) ? 35 : (ppg >= 1.80f) ? 28 : (ppg >= 1.45f) ? 21 : (ppg >= 1.15f) ? 13 : 5;
+
+    // Metric 2: Net Transfer Balance vs ClubProfile (0..25 pts)
+    int64_t net_spend = season_buys_gbp - season_sales_gbp; // <= 0 is net profit
+    int m2 = 15;
+    if (club_profile == DOF_PROFILE_SELLING_CLUB) {
+        m2 = (net_spend <= -5000000LL) ? 25 : (net_spend <= 0LL) ? 20 : (net_spend <= 5000000LL) ? 10 : 2;
+    } else if (club_profile == DOF_PROFILE_YOUTH_PROJECT) {
+        m2 = (squad_avg_age <= 23.5f) ? 25 : (squad_avg_age <= 24.5f) ? 19 : (squad_avg_age <= 25.5f) ? 11 : 4;
+    } else {
+        m2 = (net_spend <= 0LL) ? 24 : (net_spend <= 15000000LL) ? 19 : (net_spend <= 35000000LL) ? 12 : 5;
+    }
+
+    // Metric 3: Deal Grader Average (0..20 pts)
+    int m3 = 13;
+    int s_deals = 0;
+    if (transfers && transfer_count > 0) {
+        int sum_g = 0;
+        for (int i = 0; i < transfer_count; ++i) {
+            switch (transfers[i].grade) {
+                case DOF_GRADE_S: sum_g += 20; ++s_deals; break;
+                case DOF_GRADE_A: sum_g += 16; break;
+                case DOF_GRADE_B: sum_g += 12; break;
+                case DOF_GRADE_C: sum_g += 7;  break;
+                default:          sum_g += 1;  break;
+            }
+        }
+        m3 = sum_g / transfer_count;
+    }
+
+    // Metric 4: Project Player Minutes (0..20 pts)
+    int m4 = 10;
+    int proj_act = 0, proj_mins = 0;
+    if (projects) {
+        for (int i = 0; i < DOF_MAX_PROJECTS; ++i) {
+            if (projects[i].active) { ++proj_act; proj_mins += projects[i].minutes_played; }
+        }
+    }
+    if (proj_act > 0) {
+        m4 = (proj_mins >= 1800) ? 20 : (proj_mins >= 1000) ? 15 : (proj_mins >= 450) ? 10 : (proj_mins > 0) ? 6 : 2;
+    }
+
+    int score = dof_clamp_0_100(m1 + m2 + m3 + m4);
+    rev.score_0_100 = score;
+    if      (score >= 85) { rev.grade_char = 'S'; rev.budget_bonus_pct = 12; }
+    else if (score >= 72) { rev.grade_char = 'A'; rev.budget_bonus_pct = 8;  }
+    else if (score >= 56) { rev.grade_char = 'B'; rev.budget_bonus_pct = 0;  }
+    else if (score >= 40) { rev.grade_char = 'C'; rev.budget_bonus_pct = 0;  }
+    else                  { rev.grade_char = 'F'; rev.budget_bonus_pct = 0;  }
+
+    // Clamped Next-Window Transfer Budget Bonus (+12% S, +8% A, capped strictly <= 15M internal GBP!)
+    if (rev.budget_bonus_pct > 0) {
+        int64_t base_tb = (cur_season_tb_gbp > cur_rem_tb_gbp) ? cur_season_tb_gbp : cur_rem_tb_gbp;
+        if (base_tb < 250000LL) base_tb = 250000LL;
+        int64_t bonus = (base_tb * static_cast<int64_t>(rev.budget_bonus_pct)) / 100LL;
+        if (bonus < 0) bonus = 0;
+        if (bonus > 15000000LL) bonus = 15000000LL;
+        rev.budget_bonus_gbp = static_cast<int32_t>(bonus);
+    }
+
+    if (io_hof) {
+        io_hof->seasons_completed++;
+        if (io_hof->clubs_managed <= 0) io_hof->clubs_managed = 1;
+        io_hof->total_net_profit_gbp += (season_sales_gbp - season_buys_gbp);
+        io_hof->s_grade_signings     += s_deals;
+        io_hof->last_season_grade     = rev.grade_char;
+        float gpts = (rev.grade_char == 'S') ? 4.0f : (rev.grade_char == 'A') ? 3.0f
+                   : (rev.grade_char == 'B') ? 2.0f : (rev.grade_char == 'C') ? 1.0f : 0.0f;
+        io_hof->career_avg_grade_pts = (io_hof->seasons_completed <= 1)
+            ? gpts
+            : ((io_hof->career_avg_grade_pts * static_cast<float>(io_hof->seasons_completed - 1) + gpts) /
+               static_cast<float>(io_hof->seasons_completed));
+        if (club_name && club_name[0] && (!io_hof->best_club[0] || rev.grade_char == 'S' || rev.grade_char == 'A')) {
+            dof_utf8_copy_safe(io_hof->best_club, sizeof(io_hof->best_club), club_name);
+        }
+    }
+
+    snprintf(rev.summary_ru, sizeof(rev.summary_ru),
+             "Итоги сезона %d: Оценка %c (%d/100) | Очков/игру %.2f | Проекты %d' | Бонус бюджета +%d%%",
+             static_cast<int>(season_year), rev.grade_char, score, ppg, proj_mins, rev.budget_bonus_pct);
+    dof_utf8_truncate_ellipsis(rev.summary_ru, sizeof(rev.summary_ru) - 1u);
+    snprintf(rev.summary_en, sizeof(rev.summary_en),
+             "Season %d Review: Grade %c (%d/100) | PPG %.2f | Projects %d' | Budget Bonus +%d%%",
+             static_cast<int>(season_year), rev.grade_char, score, ppg, proj_mins, rev.budget_bonus_pct);
+    dof_utf8_truncate_ellipsis(rev.summary_en, sizeof(rev.summary_en) - 1u);
+    return rev;
+}
+
+// Upgrade 2.4: Real Native "Щит спортдира" — protects FM 2006 native Board Confidence ([TEAM+0xF0]+0x24, 0..10000)
+// from falling below safe floor 4200 (Level 3 Acceptable; sacking threshold <= 3000) during 6-match rebuild!
+static inline bool dof_apply_native_board_shield_pure(int board_shield_matches, int16_t* io_native_board_conf_10k) {
+    if (!io_native_board_conf_10k || board_shield_matches <= 0) return false;
+    if (*io_native_board_conf_10k < DOF_NATIVE_BOARD_SHIELD_FLOOR) {
+        *io_native_board_conf_10k = DOF_NATIVE_BOARD_SHIELD_FLOOR;
+        return true;
+    }
+    return false;
 }
 
 struct DofBosmanInput {
@@ -1051,6 +1366,7 @@ struct DofBosmanInput {
     int16_t expiry_day;
     int16_t ca_est;
     int16_t rep_world;
+    void*   person_sub_ptr;
 };
 
 static inline int dof_filter_bosman_radar_pure(const DofBosmanInput* pool, int pool_cnt,
@@ -1112,6 +1428,7 @@ static inline int dof_filter_bosman_radar_pure(const DofBosmanInput* pool, int p
                 t.days_left        = static_cast<int16_t>(days_left);
                 t.ca_est           = p.ca_est;
                 t.matches_wishlist = wl_hit;
+                t.person_sub_ptr   = p.person_sub_ptr;
             }
         }
     };
@@ -1152,10 +1469,12 @@ enum DofRoleSubject : uint8_t {
     DOF_SUBJ_OTHER          = 0,
     DOF_SUBJ_HUMAN_DOF      = 1,
     DOF_SUBJ_CLUB_ASSISTANT = 2,
+    DOF_SUBJ_HUMAN_OWNER    = 3,
 };
 
 static inline uint8_t dof_map_display_job_byte_pure(bool dof_active, DofRoleSubject subj, uint8_t raw_job) {
     if (!dof_active) return raw_job;
+    if (subj == DOF_SUBJ_HUMAN_OWNER)    return DOF_DISPLAY_SENTINEL_OWNER;
     if (subj == DOF_SUBJ_HUMAN_DOF)      return DOF_DISPLAY_SENTINEL_DOF;
     if (subj == DOF_SUBJ_CLUB_ASSISTANT) return DOF_DISPLAY_SENTINEL_HC;
     return raw_job;
@@ -1164,6 +1483,10 @@ static inline uint8_t dof_map_display_job_byte_pure(bool dof_active, DofRoleSubj
 static inline const wchar_t* dof_format_display_role_wstr_pure(bool dof_active, uint8_t job_byte,
                                                                bool is_ru, bool short_flag) {
     if (!dof_active) return nullptr;
+    if (job_byte == DOF_DISPLAY_SENTINEL_OWNER) {
+        if (is_ru) return short_flag ? L"Президент" : L"Президент клуба";
+        return short_flag ? L"Owner" : L"Club Owner";
+    }
     if (job_byte == DOF_DISPLAY_SENTINEL_DOF) {
         if (is_ru) return short_flag ? L"Спортдир" : L"Спортивный директор";
         return short_flag ? L"Dir. of Football" : L"Director of Football";
@@ -1580,6 +1903,7 @@ static inline void dof_end_match_rollback(const char* reason, int user_goals, in
             g_dof_state, match_id, eff_ug, eff_og, user_xg, subs_made, is_official,
             pex.played_uids, pex.played_mins, pex.n_played, pex.fit_uids, pex.n_fit, dof_is_ru_active());
         if (committed) {
+            dof_apply_native_board_shield_live();
             dof_save_sidecar_state();
             if (g_dof_cfg.log_events) {
                 log_newgame_diag("DOF_MATCH_FT_COMMIT: match_id=0x%08X score=%d-%d official=%d shield_rem=%d form_cnt=%d proj_mins=%d,%d",
@@ -1771,12 +2095,14 @@ static void dof_init_default_state(DofSaveState& st, const char* save_id) {
 
 static bool dof_serialize_state_json(const DofSaveState& st, char* buf, size_t cap, size_t* out_len) {
     if (!buf || cap < 1024) return false;
-    char e_sid[128], e_club[160], e_hc[160], e_dru[320], e_den[320];
+    char e_sid[128], e_club[160], e_hc[160], e_dru[320], e_den[320], e_sru[320], e_sen[320];
     dof_json_escape(st.save_id, e_sid, sizeof(e_sid));
     dof_json_escape(st.club_name, e_club, sizeof(e_club));
     dof_json_escape(st.coach.name, e_hc, sizeof(e_hc));
     dof_json_escape(st.last_digest.summary_ru, e_dru, sizeof(e_dru));
     dof_json_escape(st.last_digest.summary_en, e_den, sizeof(e_den));
+    dof_json_escape(st.last_season_review.summary_ru, e_sru, sizeof(e_sru));
+    dof_json_escape(st.last_season_review.summary_en, e_sen, sizeof(e_sen));
     size_t pos = 0;
     auto app = [&](const char* fmt, ...) -> bool {
         if (pos + 4 >= cap) return false;
@@ -1812,6 +2138,13 @@ static bool dof_serialize_state_json(const DofSaveState& st, char* buf, size_t c
              "  \"board_shield_matches\": %d,\n"
              "  \"last_window_audit_key\": %d,\n"
              "  \"last_committed_match_id\": %u,\n"
+             "  \"last_season_review_year\": %d,\n"
+             "  \"season_review_grade\": %d,\n"
+             "  \"season_review_score\": %d,\n"
+             "  \"season_review_bonus_pct\": %d,\n"
+             "  \"season_review_bonus_gbp\": %d,\n"
+             "  \"season_review_ru\": \"%s\",\n"
+             "  \"season_review_en\": \"%s\",\n"
              "  \"digest_ru\": \"%s\",\n"
              "  \"digest_en\": \"%s\",\n"
              "  \"projects\": [",
@@ -1821,7 +2154,13 @@ static bool dof_serialize_state_json(const DofSaveState& st, char* buf, size_t c
              st.matches_played, st.points_earned, st.winless_streak, st.win_streak,
              st.form_last10, static_cast<long long>(st.season_buys_gbp), static_cast<long long>(st.season_sales_gbp),
              st.last_any_event_day, e_hc, st.coach.warn_matches_left, st.sacked_coach_uid,
-             st.board_shield_matches, st.last_window_audit_key, st.last_committed_match_id, e_dru, e_den)) return false;
+             st.board_shield_matches, st.last_window_audit_key, st.last_committed_match_id,
+             static_cast<int>(st.last_season_review_year),
+             static_cast<int>(st.last_season_review.grade_char),
+             st.last_season_review.score_0_100,
+             st.last_season_review.budget_bonus_pct,
+             st.last_season_review.budget_bonus_gbp,
+             e_sru, e_sen, e_dru, e_den)) return false;
 
     for (int i = 0; i < DOF_MAX_PROJECTS; ++i) {
         char en[128]; dof_json_escape(st.projects[i].name, en, sizeof(en));
@@ -1868,6 +2207,8 @@ static bool dof_parse_state_json(const char* buf, DofSaveState& st) {
         else if (strcmp(key, "coach_name") == 0) { if (!dof_json_read_string(p, tmp.coach.name, sizeof(tmp.coach.name))) return false; }
         else if (strcmp(key, "digest_ru") == 0) { if (!dof_json_read_string(p, tmp.last_digest.summary_ru, sizeof(tmp.last_digest.summary_ru))) return false; if (tmp.last_digest.summary_ru[0]) tmp.last_digest.valid = true; }
         else if (strcmp(key, "digest_en") == 0) { if (!dof_json_read_string(p, tmp.last_digest.summary_en, sizeof(tmp.last_digest.summary_en))) return false; if (tmp.last_digest.summary_en[0]) tmp.last_digest.valid = true; }
+        else if (strcmp(key, "season_review_ru") == 0) { if (!dof_json_read_string(p, tmp.last_season_review.summary_ru, sizeof(tmp.last_season_review.summary_ru))) return false; if (tmp.last_season_review.summary_ru[0]) tmp.last_season_review.valid = true; }
+        else if (strcmp(key, "season_review_en") == 0) { if (!dof_json_read_string(p, tmp.last_season_review.summary_en, sizeof(tmp.last_season_review.summary_en))) return false; if (tmp.last_season_review.summary_en[0]) tmp.last_season_review.valid = true; }
         else if (strcmp(key, "projects") == 0 && *p == '[') {
             ++p; int pi = 0;
             while (*p) {
@@ -1933,6 +2274,11 @@ static bool dof_parse_state_json(const char* buf, DofSaveState& st) {
             else if (strcmp(key, "board_shield_matches") == 0)  tmp.board_shield_matches    = dof_clamp_i(static_cast<int>(iv), 0, 12);
             else if (strcmp(key, "last_window_audit_key") == 0) tmp.last_window_audit_key   = static_cast<int>(iv);
             else if (strcmp(key, "last_committed_match_id") == 0) tmp.last_committed_match_id = static_cast<uint32_t>(iv);
+            else if (strcmp(key, "last_season_review_year") == 0) { tmp.last_season_review_year = static_cast<int16_t>(iv); tmp.last_season_review.season_year = static_cast<int16_t>(iv); }
+            else if (strcmp(key, "season_review_grade") == 0)     { tmp.last_season_review.grade_char = static_cast<char>(iv); if (iv) tmp.last_season_review.valid = true; }
+            else if (strcmp(key, "season_review_score") == 0)     tmp.last_season_review.score_0_100      = dof_clamp_0_100(static_cast<int>(iv));
+            else if (strcmp(key, "season_review_bonus_pct") == 0) tmp.last_season_review.budget_bonus_pct = dof_clamp_i(static_cast<int>(iv), 0, 20);
+            else if (strcmp(key, "season_review_bonus_gbp") == 0) tmp.last_season_review.budget_bonus_gbp = dof_clamp_money_gbp(iv);
         } else dof_json_skip_value(p);
         dof_json_skip_ws(p); if (*p == ',') ++p;
     }
@@ -1993,11 +2339,13 @@ static bool dof_save_career_hof_file_atomic(const wchar_t* path, const DofCareer
                      "  \"s_grade_signings\": %d,\n"
                      "  \"trophies_won\": %d,\n"
                      "  \"decisions_logged\": %d,\n"
+                     "  \"last_season_grade\": %d,\n"
                      "  \"best_club\": \"%s\"\n"
                      "}\n",
                      hof.seasons_completed, hof.clubs_managed,
                      static_cast<long long>(hof.total_net_profit_gbp),
-                     hof.s_grade_signings, hof.trophies_won, hof.decisions_logged, e_club);
+                     hof.s_grade_signings, hof.trophies_won, hof.decisions_logged,
+                     static_cast<int>(hof.last_season_grade), e_club);
     return (n > 0) && dof_atomic_write_file_w(path, buf, static_cast<size_t>(n));
 }
 
@@ -2028,6 +2376,7 @@ static bool dof_load_career_hof_file_safe(const wchar_t* path, DofCareerHallOfFa
             else if (strcmp(key, "s_grade_signings") == 0)      hof.s_grade_signings     = static_cast<int>(iv);
             else if (strcmp(key, "trophies_won") == 0)          hof.trophies_won         = static_cast<int>(iv);
             else if (strcmp(key, "decisions_logged") == 0)      hof.decisions_logged     = static_cast<int>(iv);
+            else if (strcmp(key, "last_season_grade") == 0)     hof.last_season_grade    = static_cast<char>(iv);
         } else dof_json_skip_value(p);
         dof_json_skip_ws(p); if (*p == ',') ++p;
     }
@@ -2239,6 +2588,21 @@ struct DofLiveScanResult {
     DofBosmanDiag bosman_diag;
 };
 
+static inline void* dof_find_person_iface_by_uid_pure(void* person_db, int32_t person_uid) {
+    if (!dof_is_heap_ptr(person_db) || person_uid <= 0) return nullptr;
+    StepArray* parr = *reinterpret_cast<StepArray* const*>(reinterpret_cast<const uint8_t*>(person_db) + 0x04u);
+    if (!dof_is_heap_ptr(parr) || parr->count <= 0 || parr->count > 950000) return nullptr;
+    for (int32_t i = 0; i < parr->count; ++i) {
+        const uint8_t* raw_obj = reinterpret_cast<const uint8_t*>(get_array_elem(parr, i));
+        const uint8_t *iface = nullptr, *p = nullptr, *pl = nullptr, *np = nullptr;
+        if (!dof_resolve_person_layout(raw_obj, &iface, &p, &pl, &np) || !dof_is_heap_ptr(iface)) continue;
+        if (*reinterpret_cast<const int32_t*>(iface + 0x14u) == person_uid) {
+            return const_cast<uint8_t*>(iface);
+        }
+    }
+    return nullptr;
+}
+
 static DofLiveScanResult dof_sync_live_club_core(const DofLiveScanEnv& env, DofSaveState& st, DofRuntime& rt) {
     DofLiveScanResult res{};
     int16_t cur_yr = 2024;
@@ -2296,9 +2660,30 @@ static DofLiveScanResult dof_sync_live_club_core(const DofLiveScanEnv& env, DofS
     rt.live_club_ptr       = const_cast<uint8_t*>(human_club);
     rt.live_human_team_ptr = const_cast<uint8_t*>(human_team);
     rt.live_human_ptr      = const_cast<uint8_t*>(human_mgr);
+    rt.live_club_rep       = club_rep;
     rt.live_human_person_ptr   = nullptr;
     rt.live_human_contract_ptr = nullptr;
     rt.live_human_uid          = 0;
+
+    // 1B. Native Board & Fan Confidence ([TEAM + 0xF0] -> CLUB_MANAGER_CONFIDENCE vt 0x010A7404)
+    //     + Real Native "Щит спортдира" clamping +0x24 >= 4200 during 6-match rebuild after sacking HC!
+    {
+        uint8_t* mconf = *reinterpret_cast<uint8_t* const*>(human_team + 0xF0u);
+        if (dof_is_heap_ptr(mconf) &&
+            *reinterpret_cast<const uintptr_t*>(mconf) == VA_DOF_VT_CLUB_MGR_CONF &&
+            *reinterpret_cast<const void* const*>(mconf + 0x1Cu) == human_team) {
+            int16_t* p_b10k = reinterpret_cast<int16_t*>(mconf + 0x24u);
+            int16_t* p_f10k = reinterpret_cast<int16_t*>(mconf + 0x3Cu);
+            int16_t b_before = *p_b10k;
+            if (dof_apply_native_board_shield_pure(st.board_shield_matches, p_b10k) && env.allow_sidecar_io && g_dof_cfg.log_events) {
+                log_newgame_diag("DOF_NATIVE_BOARD_SHIELD: conf=0x%08X board_10k=%d->%d shield_left=%d",
+                                 static_cast<unsigned>(reinterpret_cast<uintptr_t>(mconf)),
+                                 static_cast<int>(b_before), static_cast<int>(*p_b10k), st.board_shield_matches);
+            }
+            if (*p_b10k >= 0 && *p_b10k <= 10000) st.board_confidence = dof_clamp_0_100(*p_b10k / 100);
+            if (*p_f10k >= 0 && *p_f10k <= 10000) st.fan_confidence   = dof_clamp_0_100(*p_f10k / 100);
+        }
+    }
 
     if (dof_resolve_person_layout(human_mgr, &human_iface, &human_p, nullptr, nullptr) && dof_is_heap_ptr(human_iface)) {
         rt.live_human_person_ptr = const_cast<uint8_t*>(human_iface);
@@ -2375,6 +2760,7 @@ static DofLiveScanResult dof_sync_live_club_core(const DofLiveScanEnv& env, DofS
     int age_sum = 0, age_cnt = 0;
     int32_t seen_u23_uids[DOF_MAX_U23_CANDS] = {};
     int32_t cur_sq_uids[64] = {};
+    int16_t cur_sq_cas[64]  = {};
     uint8_t cur_sq_rgs[64]  = {};
     char    cur_sq_names[64][48] = {};
     int     cur_sq_n = 0;
@@ -2403,7 +2789,10 @@ static DofLiveScanResult dof_sync_live_club_core(const DofLiveScanEnv& env, DofS
             if (rg < 6u) sq_m.fit_count[rg]++;
 
             if (cur_sq_n < 64) {
+                int16_t sq_ca = *reinterpret_cast<const int16_t*>(pl + 0x14u);
+                if (sq_ca < 1 || sq_ca > 200) sq_ca = 80;
                 cur_sq_uids[cur_sq_n] = puid;
+                cur_sq_cas[cur_sq_n]  = sq_ca;
                 cur_sq_rgs[cur_sq_n]  = rg;
                 dof_read_person_name_from_p_utf8(p, puid, cur_sq_names[cur_sq_n], 48);
                 cur_sq_n++;
@@ -2569,7 +2958,8 @@ static DofLiveScanResult dof_sync_live_club_core(const DofLiveScanEnv& env, DofS
                         if (rt.loan_count < DOF_MAX_LOAN_WATCH) {
                             auto& lw = rt.loans[rt.loan_count++];
                             memset(&lw, 0, sizeof(lw));
-                            lw.person_uid = puid;
+                            lw.person_uid     = puid;
+                            lw.person_sub_ptr = const_cast<uint8_t*>(iface);
                             dof_read_person_name_from_p_utf8(p, puid, lw.name, sizeof(lw.name));
                             dof_read_club_name_utf8(loan_club_ptr, 0, lw.loan_club, sizeof(lw.loan_club));
                             lw.apps = 0; lw.minutes = 0; lw.avg_rating = 6.70f;
@@ -2581,7 +2971,10 @@ static DofLiveScanResult dof_sync_live_club_core(const DofLiveScanEnv& env, DofS
                             age_cnt += 1;
                             if (rg < 6u) sq_m.fit_count[rg]++;
                             if (cur_sq_n < 64) {
+                                int16_t sq_ca = *reinterpret_cast<const int16_t*>(pl + 0x14u);
+                                if (sq_ca < 1 || sq_ca > 200) sq_ca = 80;
                                 cur_sq_uids[cur_sq_n] = puid;
+                                cur_sq_cas[cur_sq_n]  = sq_ca;
                                 cur_sq_rgs[cur_sq_n]  = rg;
                                 dof_read_person_name_from_p_utf8(p, puid, cur_sq_names[cur_sq_n], 48);
                                 cur_sq_n++;
@@ -2649,6 +3042,7 @@ static DofLiveScanResult dof_sync_live_club_core(const DofLiveScanEnv& env, DofS
                                         bi.expiry_day      = exp_d;
                                         bi.ca_est          = ca16;
                                         bi.rep_world       = rw;
+                                        bi.person_sub_ptr  = const_cast<uint8_t*>(iface);
                                         int sc = static_cast<int>(ca16) * 3 - age * 2;
                                         if (pass_strict) insert_bos(s_bos_strict, s_bos_strict_sc, strict_n, 32, bi, sc);
                                         else             insert_bos(s_bos_soft,   s_bos_soft_sc,   soft_n,   32, bi, sc);
@@ -2667,17 +3061,32 @@ static DofLiveScanResult dof_sync_live_club_core(const DofLiveScanEnv& env, DofS
         st.squad_avg_age = static_cast<float>(age_sum) / static_cast<float>(age_cnt);
     }
 
-    // Generate Coach Wishlist automatically (re-generates if empty or missing RU descriptions)
-    if (st.wishlist_count == 0 || !st.wishlist[0].description_ru[0]) {
+    // Dynamic Formation-Driven Coach Wishlist (auto-rebuilds on HC hire/change OR transfer window start Jan/Jul!)
+    int cur_wl_win = (cur_mon == 1 || cur_mon == 7) ? (static_cast<int>(cur_yr) * 100 + cur_mon) : st.wishlist_window_key;
+    bool hc_changed = st.coach.present &&
+                      (st.wishlist_coach_uid != st.coach.person_uid || st.wishlist_coach_form != st.coach.preferred_formation);
+    bool win_opened = (cur_mon == 1 || cur_mon == 7) && (st.wishlist_window_key != cur_wl_win);
+    if (st.wishlist_count == 0 || !st.wishlist[0].description_ru[0] || hc_changed || win_opened) {
         DofHeadCoachInfo wl_hc = st.coach;
         if (!wl_hc.present) {
             wl_hc.preferred_formation = 18; // 4-2-3-1 sensible default (FM06 enum 18)
             wl_hc.attacking = 12; wl_hc.pressing = 12; wl_hc.directness = 11;
         }
         st.wishlist_count = dof_generate_coach_wishlist_pure(wl_hc, sq_m, st.wishlist);
+        if (st.coach.present) {
+            st.wishlist_coach_uid  = st.coach.person_uid;
+            st.wishlist_coach_form = st.coach.preferred_formation;
+        }
+        st.wishlist_window_key = cur_wl_win;
+        if ((hc_changed || win_opened) && env.allow_sidecar_io && g_dof_cfg.log_events) {
+            log_newgame_diag("DOF_WISHLIST_REBUILT: hc=%s form=%s(%u) win_key=%d items=%d",
+                             st.coach.present ? st.coach.name : "DEFAULT",
+                             dof_formation_name(wl_hc.preferred_formation),
+                             static_cast<unsigned>(wl_hc.preferred_formation), cur_wl_win, st.wishlist_count);
+        }
     }
 
-    // Live Coach Wishlist Fulfillment: detect newly signed players joining the squad!
+    // Live Coach Wishlist Fulfillment + Key Starter (Top-11 CA) Sale Conflict Check!
     if (cur_sq_n > 0) {
         if (rt.known_squad_club_uid == cuid && rt.known_squad_count > 0) {
             for (int si = 0; si < cur_sq_n; ++si) {
@@ -2701,10 +3110,71 @@ static DofLiveScanResult dof_sync_live_club_core(const DofLiveScanEnv& env, DofS
                     }
                 }
             }
+            // Upgrade 2.2: Detect unreplaced Top-11 CA key starter sale!
+            char sold_name[48] = {};
+            if (dof_detect_star_sale_conflict_pure(
+                    rt.known_squad_uids, rt.known_squad_cas, rt.known_squad_rgs, rt.known_squad_names, rt.known_squad_count,
+                    cur_sq_uids, cur_sq_rgs, cur_sq_n,
+                    &st.coach_trust, &st.star_sale_conflict_pending, sold_name, sizeof(sold_name)) > 0) {
+                bool ru = dof_is_ru_active();
+                if (st.journal_count >= DOF_MAX_JOURNAL) {
+                    memmove(st.journal, st.journal + 1, sizeof(DofJournalEntry) * (DOF_MAX_JOURNAL - 1));
+                    st.journal_count = DOF_MAX_JOURNAL - 1;
+                }
+                auto& je = st.journal[st.journal_count++];
+                memset(&je, 0, sizeof(je));
+                je.abs_game_day = abs_day; je.year = cur_yr; je.month = static_cast<int8_t>(cur_mon); je.day = static_cast<int8_t>(cur_dom);
+                snprintf(je.event_id, sizeof(je.event_id), "star_sale_conflict");
+                char jl_b[128], jo_b[220];
+                snprintf(jl_b, sizeof(jl_b), ru ? "Продажа лидера основы: %s" : "Key Starter Sold: %s", sold_name[0] ? sold_name : "Starter");
+                snprintf(jo_b, sizeof(jo_b), ru ? "Позиция не закрыта — Доверие ГТ -6 (конфликт)" : "Position unreplaced — HC Trust -6 (conflict)");
+                dof_utf8_copy_safe(je.choice_label, sizeof(je.choice_label), jl_b);
+                dof_utf8_copy_safe(je.outcome_line, sizeof(je.outcome_line), jo_b);
+                snprintf(rt.last_toast, sizeof(rt.last_toast), "%s — %s", jl_b, jo_b);
+                rt.last_toast_ms = GetTickCount();
+                if (env.allow_sidecar_io) {
+                    log_newgame_diag("DOF_STAR_SALE_CONFLICT: player=%s coach_trust=%d", sold_name, st.coach_trust);
+                    dof_save_sidecar_state();
+                }
+            }
         }
         rt.known_squad_club_uid = cuid;
         rt.known_squad_count    = cur_sq_n;
-        memcpy(rt.known_squad_uids, cur_sq_uids, sizeof(int32_t) * static_cast<size_t>(cur_sq_n));
+        memcpy(rt.known_squad_uids,  cur_sq_uids,  sizeof(int32_t) * static_cast<size_t>(cur_sq_n));
+        memcpy(rt.known_squad_cas,   cur_sq_cas,   sizeof(int16_t) * static_cast<size_t>(cur_sq_n));
+        memcpy(rt.known_squad_rgs,   cur_sq_rgs,   sizeof(uint8_t) * static_cast<size_t>(cur_sq_n));
+        memcpy(rt.known_squad_names, cur_sq_names, sizeof(cur_sq_names[0]) * static_cast<size_t>(cur_sq_n));
+    }
+
+    // Upgrade 2.3: End-of-Season Verdict & DoF Grade (S / A / B / C / F) on June 1 (idempotent per season!)
+    if (cur_mon == 6 && cur_dom >= 1 && st.last_season_review_year != cur_yr && st.matches_played >= 5) {
+        st.last_season_review_year = cur_yr;
+        st.last_season_review = dof_evaluate_season_grade_pure(
+            cur_yr, g_dof_cfg.club_profile, st.club_name,
+            st.matches_played, st.points_earned, st.squad_avg_age,
+            st.season_buys_gbp, st.season_sales_gbp,
+            st.transfers, st.transfer_count, st.projects,
+            st.rem_transfer_budget_gbp, st.season_transfer_budget_gbp,
+            env.allow_sidecar_io ? &g_dof_hof : nullptr);
+        if (st.last_season_review.budget_bonus_gbp > 0 &&
+            dof_is_heap_ptr(rt.live_cf_ptr) &&
+            dof_is_club_finance_vt(*reinterpret_cast<const uintptr_t*>(rt.live_cf_ptr))) {
+            uint8_t* cf_w = reinterpret_cast<uint8_t*>(rt.live_cf_ptr);
+            int32_t* p_rtb = reinterpret_cast<int32_t*>(cf_w + 0x1Cu);
+            int32_t* p_stb = reinterpret_cast<int32_t*>(cf_w + 0x20u);
+            *p_rtb = dof_clamp_money_gbp(static_cast<int64_t>(*p_rtb) + st.last_season_review.budget_bonus_gbp);
+            *p_stb = dof_clamp_money_gbp(static_cast<int64_t>(*p_stb) + st.last_season_review.budget_bonus_gbp);
+            st.rem_transfer_budget_gbp    = *p_rtb;
+            st.season_transfer_budget_gbp = *p_stb;
+        }
+        if (env.allow_sidecar_io) {
+            log_newgame_diag("DOF_SEASON_REVIEW: yr=%d grade=%c score=%d bonus_pct=+%d%% bonus_gbp=%d",
+                             static_cast<int>(cur_yr), st.last_season_review.grade_char,
+                             st.last_season_review.score_0_100, st.last_season_review.budget_bonus_pct,
+                             st.last_season_review.budget_bonus_gbp);
+            dof_save_sidecar_state();
+            dof_save_career_hof();
+        }
     }
 
     // Transfer Window Close Audit (Sep 1 / Feb 1): unfulfilled critical Wishlist requests lower Head Coach Trust!
@@ -2789,9 +3259,16 @@ static DofLiveScanResult dof_sync_live_club_core(const DofLiveScanEnv& env, DofS
         for (int i = 0; i < rt.loan_count; ++i) {
             if (rt.loans[i].low_minutes_alert) snap.low_min_loanees++;
         }
-        snap.net_spend_gbp        = st.season_buys_gbp - st.season_sales_gbp;
-        snap.transfer_surplus_gbp = st.rem_transfer_budget_gbp;
-        snap.has_head_coach       = st.coach.present;
+        snap.net_spend_gbp         = st.season_buys_gbp - st.season_sales_gbp;
+        snap.transfer_surplus_gbp  = st.rem_transfer_budget_gbp;
+        snap.has_head_coach        = st.coach.present;
+        snap.points_earned         = st.points_earned;
+        snap.club_rep              = club_rep;
+        snap.board_pressure        = st.board_pressure;
+        snap.dressing_room         = st.dressing_room;
+        snap.active_projects_count = (st.projects[0].active ? 1 : 0) + (st.projects[1].active ? 1 : 0);
+        snap.star_sale_conflict    = st.star_sale_conflict_pending;
+        snap.in_european_comp      = (club_rep >= 6200);
 
         int picked = dof_pick_eligible_event_pure(
             g_dof_evdb, snap, st.last_any_event_day,
@@ -2839,8 +3316,8 @@ static DofContractGetPropFn g_orig_dof_contract_get_prop = nullptr;
 static DofFormatJobTitleFn  g_orig_dof_format_job_title  = nullptr;
 static DofJobSortOrderFn    g_orig_dof_job_sort_order    = nullptr;
 
-static StaticSiStringData g_dof_role_sdata[4];
-static StaticSiString     g_dof_role_si_str[4];
+static StaticSiStringData g_dof_role_sdata[6];
+static StaticSiString     g_dof_role_si_str[6];
 static bool               g_dof_role_si_inited = false;
 static bool               g_dof_role_si_ru     = false;
 
@@ -2848,13 +3325,15 @@ static void dof_init_role_static_strings(bool is_ru) {
     if (g_dof_role_si_inited && g_dof_role_si_ru == is_ru) return;
     g_dof_role_si_inited = true;
     g_dof_role_si_ru     = is_ru;
-    const wchar_t* strs[4] = {
-        dof_format_display_role_wstr_pure(true, DOF_DISPLAY_SENTINEL_DOF, is_ru, false),
-        dof_format_display_role_wstr_pure(true, DOF_DISPLAY_SENTINEL_DOF, is_ru, true),
-        dof_format_display_role_wstr_pure(true, DOF_DISPLAY_SENTINEL_HC,  is_ru, false),
-        dof_format_display_role_wstr_pure(true, DOF_DISPLAY_SENTINEL_HC,  is_ru, true),
+    const wchar_t* strs[6] = {
+        dof_format_display_role_wstr_pure(true, DOF_DISPLAY_SENTINEL_DOF,   is_ru, false),
+        dof_format_display_role_wstr_pure(true, DOF_DISPLAY_SENTINEL_DOF,   is_ru, true),
+        dof_format_display_role_wstr_pure(true, DOF_DISPLAY_SENTINEL_HC,    is_ru, false),
+        dof_format_display_role_wstr_pure(true, DOF_DISPLAY_SENTINEL_HC,    is_ru, true),
+        dof_format_display_role_wstr_pure(true, DOF_DISPLAY_SENTINEL_OWNER, is_ru, false),
+        dof_format_display_role_wstr_pure(true, DOF_DISPLAY_SENTINEL_OWNER, is_ru, true),
     };
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 6; ++i) {
         const wchar_t* w = strs[i] ? strs[i] : L"";
         uint16_t len = static_cast<uint16_t>(wcslen(w));
         g_dof_role_sdata[i].ref_cnt  = 0xFFFFu;
@@ -2890,9 +3369,10 @@ static void __cdecl dof_apply_role_override_inner(void* raw) {
     if (!c || !is_plausible_ptr(c->obj) || !is_plausible_ptr(c->out_var)) return;
 
     DofRoleSubject subj = DOF_SUBJ_OTHER;
+    DofRoleSubject hum_subj = (g_dof_cfg.career_mode == DOF_CAREER_OWNER) ? DOF_SUBJ_HUMAN_OWNER : DOF_SUBJ_HUMAN_DOF;
     if (c->is_contract) {
         if (c->obj == g_dof_rt.live_human_contract_ptr && g_dof_rt.live_human_contract_ptr != nullptr) {
-            subj = DOF_SUBJ_HUMAN_DOF;
+            subj = hum_subj;
         } else if (g_dof_state.coach.present && c->obj == g_dof_rt.live_hc_contract_ptr && g_dof_rt.live_hc_contract_ptr != nullptr) {
             subj = DOF_SUBJ_CLUB_ASSISTANT;
         }
@@ -2903,7 +3383,7 @@ static void __cdecl dof_apply_role_override_inner(void* raw) {
         uintptr_t vt = *reinterpret_cast<const uintptr_t*>(iface);
         if (vt == VA_DOF_VT_HUMAN_NP_PERSON ||
             (g_dof_rt.live_human_person_ptr != nullptr && iface == g_dof_rt.live_human_person_ptr)) {
-            subj = DOF_SUBJ_HUMAN_DOF;
+            subj = hum_subj;
         } else if (g_dof_state.coach.present &&
                    ((g_dof_rt.live_hc_person_ptr != nullptr && iface == g_dof_rt.live_hc_person_ptr) ||
                     (g_dof_state.coach.person_uid > 0 && *reinterpret_cast<const int32_t*>(iface + 0x14u) == g_dof_state.coach.person_uid))) {
@@ -2913,7 +3393,7 @@ static void __cdecl dof_apply_role_override_inner(void* raw) {
 
     if (subj != DOF_SUBJ_OTHER) {
         uint8_t sentinel = dof_map_display_job_byte_pure(true, subj, 0u);
-        if (sentinel == DOF_DISPLAY_SENTINEL_DOF || sentinel == DOF_DISPLAY_SENTINEL_HC) {
+        if (sentinel == DOF_DISPLAY_SENTINEL_DOF || sentinel == DOF_DISPLAY_SENTINEL_HC || sentinel == DOF_DISPLAY_SENTINEL_OWNER) {
             dof_write_variant_u8_native(c->out_var, sentinel);
         }
     }
@@ -2940,13 +3420,15 @@ static uint8_t __fastcall hook_dof_contract_get_prop(void* ct_this, void* /*edx*
 static void* __cdecl hook_dof_format_job_title(void* out_si_str, uint32_t job_u32,
                                                uint8_t ignore_pl, uint8_t short_flag, void* team_ptr) {
     uint8_t job = static_cast<uint8_t>(job_u32 & 0xFFu);
-    if (g_dof_cfg.active && (job == DOF_DISPLAY_SENTINEL_DOF || job == DOF_DISPLAY_SENTINEL_HC) &&
+    if (g_dof_cfg.active &&
+        (job == DOF_DISPLAY_SENTINEL_DOF || job == DOF_DISPLAY_SENTINEL_HC || job == DOF_DISPLAY_SENTINEL_OWNER) &&
         is_plausible_ptr(out_si_str)) {
         using SiCtorEmptyFn = void* (__thiscall*)(void*);
         reinterpret_cast<SiCtorEmptyFn>(VA_DOF_SI_STR_CTOR_EMPTY)(out_si_str);
         bool is_ru = dof_is_ru_active();
         dof_init_role_static_strings(is_ru);
-        int slot = (job == DOF_DISPLAY_SENTINEL_DOF) ? (short_flag ? 1 : 0) : (short_flag ? 3 : 2);
+        int slot = (job == DOF_DISPLAY_SENTINEL_OWNER) ? (short_flag ? 5 : 4)
+                 : ((job == DOF_DISPLAY_SENTINEL_DOF)  ? (short_flag ? 1 : 0) : (short_flag ? 3 : 2));
         reinterpret_cast<FmStrAssignFn>(VA_FM_STR_ASSIGN)(out_si_str, &g_dof_role_si_str[slot]);
         return out_si_str;
     }
@@ -2958,8 +3440,9 @@ static void* __cdecl hook_dof_format_job_title(void* out_si_str, uint32_t job_u3
 static int32_t __cdecl hook_dof_job_sort_order(uint32_t job_u32) {
     uint8_t job = static_cast<uint8_t>(job_u32 & 0xFFu);
     if (g_dof_cfg.active) {
-        if (job == DOF_DISPLAY_SENTINEL_DOF) return 0x50; // Director of Football sort rank
-        if (job == DOF_DISPLAY_SENTINEL_HC)  return 0x32; // Manager / Head Coach sort rank
+        if (job == DOF_DISPLAY_SENTINEL_OWNER) return 0x58; // Club Owner / President sort rank
+        if (job == DOF_DISPLAY_SENTINEL_DOF)   return 0x50; // Director of Football sort rank
+        if (job == DOF_DISPLAY_SENTINEL_HC)    return 0x32; // Manager / Head Coach sort rank
     }
     return g_orig_dof_job_sort_order ? g_orig_dof_job_sort_order(job_u32) : 0;
 }
@@ -3042,6 +3525,7 @@ static void dof_apply_event_choice_inner(void* raw_idx) {
     dof_decode_fm_date(gdate, &yr, &mon, &dom, &abs_day);
     g_dof_state.last_any_event_day      = abs_day;
     g_dof_state.last_event_days[ev_idx] = abs_day;
+    if (strcmp(ev.trigger, "star_sale_conflict") == 0) g_dof_state.star_sale_conflict_pending = false;
     g_dof_state.active_event_idx        = -1;
 
     if (g_dof_state.journal_count >= DOF_MAX_JOURNAL) {
@@ -3613,14 +4097,18 @@ static void dof_on_team_selection_submit(void* panel, void* tact) {
 // -----------------------------------------------------------------------------
 // 4D. Live Mode Switcher (Manager <-> DoF + Club Profile, Atomic INI Persist!)
 // -----------------------------------------------------------------------------
-static bool dof_set_career_mode_live(bool enable_dof, uint8_t club_profile, bool persist_ini) {
+static bool dof_set_career_mode_v055_live(uint8_t new_career_mode, uint8_t club_profile, bool persist_ini) {
+    if (new_career_mode > DOF_CAREER_OWNER) new_career_mode = DOF_CAREER_MANAGER;
     if (club_profile > DOF_PROFILE_YOUTH_PROJECT) club_profile = DOF_PROFILE_STANDARD;
-    g_dof_cfg.active       = enable_dof;
+    bool enable_dof_or_owner = (new_career_mode != DOF_CAREER_MANAGER);
+    g_dof_cfg.career_mode  = new_career_mode;
+    g_dof_cfg.active       = enable_dof_or_owner;
     g_dof_cfg.club_profile = club_profile;
-    snprintf(g_dof_cfg.mode_str, sizeof(g_dof_cfg.mode_str), "%s", enable_dof ? "dof" : "manager");
+    const char* mstr = (new_career_mode == DOF_CAREER_OWNER) ? "owner"
+                     : ((new_career_mode == DOF_CAREER_DOF)  ? "dof" : "manager");
+    snprintf(g_dof_cfg.mode_str, sizeof(g_dof_cfg.mode_str), "%s", mstr);
 
-    if (enable_dof) {
-        // Lazily load bilingual dilemmas & Hall of Fame if transitioning from cold Manager start!
+    if (enable_dof_or_owner) {
         if (!g_dof_evdb.loaded && g_dof_cfg.base_dir[0]) {
             wchar_t ev_p[MAX_PATH] = {}, hof_p[MAX_PATH] = {};
             _snwprintf(ev_p,  MAX_PATH - 1, L"%ls\\data\\dof_events.json", g_dof_cfg.base_dir);
@@ -3633,7 +4121,6 @@ static bool dof_set_career_mode_live(bool enable_dof, uint8_t club_profile, bool
             run_guarded_call(&dof_sync_live_club_inner, nullptr);
         }
     } else {
-        // Instantly restore vanilla Manager Mode: close Hub, clear locks, role hooks pass-through!
         g_dof_rt.hub_open.store(false, std::memory_order_release);
         g_dof_rt.match_mode.store(DOF_MATCH_NONE, std::memory_order_release);
         g_dof_rt.tactics_locked.store(false, std::memory_order_release);
@@ -3645,26 +4132,165 @@ static bool dof_set_career_mode_live(bool enable_dof, uint8_t club_profile, bool
     if (persist_ini && g_dof_cfg.base_dir[0]) {
         wchar_t ini_w[MAX_PATH] = {};
         _snwprintf(ini_w, MAX_PATH - 1, L"%ls\\fm2006_speedup.ini", g_dof_cfg.base_dir);
-        saved = dof_update_ini_career_mode_file(ini_w, enable_dof, club_profile);
+        bool sc = false, sp = false, sm = false;
+        eco_get_submodules_flags(&sc, &sp, &sm);
+        saved = eco_update_ini_all_sections_file(ini_w, mstr, club_profile, sc, sp, sm);
     }
 
     bool ru = dof_is_ru_active();
+    const char* mlbl = (new_career_mode == DOF_CAREER_OWNER) ? (ru ? "Президент клуба" : "Club Owner")
+                     : ((new_career_mode == DOF_CAREER_DOF)  ? (ru ? "Спортивный директор" : "Director of Football")
+                                                             : (ru ? "Менеджер (ваниль)" : "Manager (Vanilla)"));
     snprintf(g_dof_rt.last_toast, sizeof(g_dof_rt.last_toast),
              ru ? "Режим: %s | Профиль: %s (сохранено в .ini)"
                 : "Career Mode: %s | Profile: %s (saved to .ini)",
-             enable_dof ? (ru ? "Спортивный директор" : "Director of Football")
-                        : (ru ? "Менеджер (ваниль)" : "Manager (Vanilla)"),
-             dof_profile_name(club_profile, ru));
+             mlbl, dof_profile_name(club_profile, ru));
     g_dof_rt.last_toast_ms = GetTickCount();
 
     log_newgame_diag("DOF_MODE_SWITCH: mode=%s profile=%s persisted=%d",
                      g_dof_cfg.mode_str, dof_profile_ini_name(club_profile), saved ? 1 : 0);
 
-    // Force parent repaint so FM 2006 redraws role labels immediately!
     HWND parent = g_disp_hwnd.load(std::memory_order_acquire);
     if (parent && IsWindow(parent)) InvalidateRect(parent, nullptr, FALSE);
     dof_sync_standalone_ui(true);
+    eco_sync_standalone_ui(true);
     return saved;
+}
+
+static bool dof_set_career_mode_live(bool enable_dof, uint8_t club_profile, bool persist_ini) {
+    return dof_set_career_mode_v055_live(enable_dof ? DOF_CAREER_DOF : DOF_CAREER_MANAGER, club_profile, persist_ini);
+}
+
+// -----------------------------------------------------------------------------
+// 4E. VEH-Guarded Native Helpers: Active Screen Ptr, Board Shield & 1-Click Player Profile
+// -----------------------------------------------------------------------------
+static void __cdecl dof_read_active_scr_ptr_inner(void* raw_out) {
+    const void** out = reinterpret_cast<const void**>(raw_out);
+    if (!out || g_orig_ir_mc_tick == nullptr) return;
+    *out = *reinterpret_cast<const void* const*>(VA_IR_ACTIVE_SCREEN);
+}
+
+static const void* dof_get_active_screen_ptr_safe() {
+    if (g_orig_ir_mc_tick == nullptr) return nullptr;
+    const void* scr = nullptr;
+    if (run_guarded_call(&dof_read_active_scr_ptr_inner, &scr) && dof_is_heap_ptr(scr)) return scr;
+    return nullptr;
+}
+
+static void __cdecl dof_apply_native_board_shield_inner(void* /*unused*/) {
+    if (!g_dof_cfg.active || g_dof_state.board_shield_matches <= 0) return;
+    if (!dof_is_heap_ptr(g_dof_rt.live_human_team_ptr)) return;
+    const uint8_t* hteam = reinterpret_cast<const uint8_t*>(g_dof_rt.live_human_team_ptr);
+    uint8_t* mconf = *reinterpret_cast<uint8_t* const*>(hteam + 0xF0u);
+    if (!dof_is_heap_ptr(mconf)) return;
+    if (*reinterpret_cast<const uintptr_t*>(mconf) != VA_DOF_VT_CLUB_MGR_CONF) return;
+    if (*reinterpret_cast<const void* const*>(mconf + 0x1Cu) != hteam) return;
+    int16_t* p_b10k = reinterpret_cast<int16_t*>(mconf + 0x24u);
+    int16_t before = *p_b10k;
+    if (dof_apply_native_board_shield_pure(g_dof_state.board_shield_matches, p_b10k) && g_dof_cfg.log_events) {
+        log_newgame_diag("DOF_NATIVE_BOARD_SHIELD: conf=0x%08X board_10k=%d->%d shield_left=%d",
+                         static_cast<unsigned>(reinterpret_cast<uintptr_t>(mconf)),
+                         static_cast<int>(before), static_cast<int>(*p_b10k), g_dof_state.board_shield_matches);
+    }
+    if (*p_b10k >= 0 && *p_b10k <= 10000) {
+        g_dof_state.board_confidence = dof_clamp_0_100(*p_b10k / 100);
+    }
+}
+
+static void dof_apply_native_board_shield_live() {
+    if (!g_dof_cfg.active || g_dof_state.board_shield_matches <= 0) return;
+    run_guarded_call(&dof_apply_native_board_shield_inner, nullptr);
+}
+
+struct DofOpenProfileCtx {
+    int32_t person_uid;
+    bool    ok;
+};
+
+static void __cdecl dof_open_person_profile_by_uid_inner(void* raw) {
+    auto* c = reinterpret_cast<DofOpenProfileCtx*>(raw);
+    c->ok = false;
+    if (!c || c->person_uid <= 0 || g_orig_ir_mc_tick == nullptr) return;
+
+    // Always re-verify PERSON* from g_PERSON_DB by UID so stale cached pointers can NEVER crash!
+    void* person_db    = *reinterpret_cast<void* const*>(VA_DOF_PERSON_DB_PTR);
+    void* person_iface = dof_find_person_iface_by_uid_pure(person_db, c->person_uid);
+    if (!dof_is_heap_ptr(person_iface)) return;
+
+    void* active_scr = *reinterpret_cast<void* const*>(VA_IR_ACTIVE_SCREEN);
+    if (!dof_is_heap_ptr(active_scr)) return;
+    void* scr_mgr = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(active_scr) + 0x6Cu);
+    if (!dof_is_heap_ptr(scr_mgr)) return;
+
+    const uintptr_t* pvt = *reinterpret_cast<const uintptr_t* const*>(person_iface);
+    if (!is_plausible_ptr(pvt) || pvt[9] < 0x00401000u || pvt[9] >= 0x00E00000u) return;
+
+    using EvCtorFn    = void*   (__thiscall*)(void*, uint32_t, uint32_t);
+    using EvDtorFn    = void    (__thiscall*)(void*);
+    using EvSetFn     = void    (__thiscall*)(void*, uint32_t, const void*);
+    using VarEmptyFn  = void*   (__thiscall*)(void*);
+    using VarI32Fn    = void*   (__thiscall*)(void*, int32_t);
+    using VarFourccFn = void*   (__thiscall*)(void*, uint32_t);
+    using VarDtorFn   = void    (__thiscall*)(void*);
+    using DbRefCtorFn = void*   (__thiscall*)(void*, int32_t, uint32_t, void*);
+    using GetDbRefFn  = void*   (__thiscall*)(void*, void*);
+    using DbRefToVFn  = void*   (__thiscall*)(void*, void*);
+    using GotoScrFn   = uint8_t (__thiscall*)(void*, void*);
+
+    alignas(8) uint8_t ev[0x60]      = {};
+    alignas(8) uint8_t v_scid[0x30]  = {};
+    alignas(8) uint8_t v_sect[0x30]  = {};
+    alignas(8) uint8_t v_empty[0x30] = {};
+    alignas(8) uint8_t v_pctx[0x30]  = {};
+    alignas(8) uint8_t db_ref[0x40]  = {};
+
+    reinterpret_cast<EvCtorFn>(VA_DOF_SI_EVT_CTOR)(ev, 0x474F544Fu /* 'GOTO' */, 0u);
+
+    // 1. 'scid' = 12 (PERSON_SCREEN)
+    reinterpret_cast<VarI32Fn>(VA_DOF_VAR_CTOR_I32)(v_scid, DOF_SCID_PERSON_SCREEN);
+    reinterpret_cast<EvSetFn>(VA_DOF_SI_EVT_SET_PROP)(ev, 0x73636964u /* 'scid' */, v_scid);
+    reinterpret_cast<VarDtorFn>(VA_DOF_VARIANT_DTOR)(v_scid);
+
+    // 2. Build DB_REF via exact binary-verified 0x004F6730..0x004F67B8 / 0x008BB1F0..0x008BB27B sequence!
+    uint32_t ptype = *reinterpret_cast<const uint32_t*>(VA_DOF_DB_REF_PERSON_TYPE);
+    reinterpret_cast<VarEmptyFn>(VA_DOF_VAR_CTOR_EMPTY)(v_empty);
+    reinterpret_cast<DbRefCtorFn>(VA_DOF_DB_REF_CTOR)(db_ref, -1, ptype, v_empty);
+    reinterpret_cast<VarDtorFn>(VA_DOF_VARIANT_DTOR)(v_empty);
+
+    void* ref_ret = reinterpret_cast<GetDbRefFn>(pvt[9])(person_iface, db_ref);
+    void* ref_ptr = dof_is_heap_ptr(ref_ret) ? ref_ret : static_cast<void*>(db_ref);
+    reinterpret_cast<DbRefToVFn>(VA_DOF_DB_REF_TO_VAR)(ref_ptr, v_pctx);
+    reinterpret_cast<EvSetFn>(VA_DOF_SI_EVT_SET_PROP)(ev, 0x50637478u /* 'Pctx' */, v_pctx);
+    reinterpret_cast<EvSetFn>(VA_DOF_SI_EVT_SET_PROP)(ev, 0x54746561u /* 'Ttea' */, v_pctx);
+    reinterpret_cast<VarDtorFn>(VA_DOF_VARIANT_DTOR)(v_pctx);
+    // Destroy embedded VARIANT inside DB_REF at +0x08 (verified at 0x004F67AC & 0x008BB270!)
+    reinterpret_cast<VarDtorFn>(VA_DOF_VARIANT_DTOR)(db_ref + 8u);
+
+    // 3. 'sect' = 'Pply' (Player Profile view)
+    reinterpret_cast<VarFourccFn>(VA_DOF_VAR_CTOR_FOURCC)(v_sect, 0x50706C79u /* 'Pply' */);
+    reinterpret_cast<EvSetFn>(VA_DOF_SI_EVT_SET_PROP)(ev, 0x73656374u /* 'sect' */, v_sect);
+    reinterpret_cast<VarDtorFn>(VA_DOF_VARIANT_DTOR)(v_sect);
+
+    uint8_t went = reinterpret_cast<GotoScrFn>(VA_DOF_SCREEN_GOTO)(scr_mgr, ev);
+    reinterpret_cast<EvDtorFn>(VA_DOF_SI_EVT_DTOR)(ev);
+    c->ok = (went != 0u);
+}
+
+static bool dof_open_person_profile_by_uid(int32_t person_uid) {
+    if (!g_dof_cfg.active || person_uid <= 0) return false;
+    DofOpenProfileCtx ctx{ person_uid, false };
+    bool ok = run_guarded_call(&dof_open_person_profile_by_uid_inner, &ctx) && ctx.ok;
+    if (ok) {
+        g_dof_rt.hub_open.store(false, std::memory_order_release);
+        g_dof_rt.sack_confirm_until_ms = 0u;
+        dof_sync_standalone_ui(true);
+        HWND parent = g_disp_hwnd.load(std::memory_order_acquire);
+        if (parent && IsWindow(parent)) InvalidateRect(parent, nullptr, FALSE);
+        if (g_dof_cfg.log_events) {
+            log_newgame_diag("DOF_OPEN_PROFILE: person_uid=%d scid=12 ok=1", person_uid);
+        }
+    }
+    return ok;
 }
 
 // -----------------------------------------------------------------------------
@@ -3780,23 +4406,25 @@ static void dof_draw_text_utf8(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, 
 
 static void dof_draw_card(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br,
                           D2D1_RECT_F rc, const DofThemePalette& pal) {
-    D2D1_ROUNDED_RECT rr{ rc, 6.f, 6.f };
+    // Exact fm2006_modern_wide v3.2 flat panel: crisp 2px corners + subtle 1px border (no modal glow!)
+    D2D1_ROUNDED_RECT rr{ rc, 2.f, 2.f };
     br->SetColor(&pal.bg_card);       rt->FillRoundedRectangle(&rr, br);
     br->SetColor(&pal.border_subtle); rt->DrawRoundedRectangle(&rr, br, 1.0f, nullptr);
 }
 
 static void dof_draw_pill(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, IDWriteTextFormat* fmt,
                           D2D1_RECT_F rc, D2D1_COLOR_F bg, D2D1_COLOR_F bd, const char* label,
-                          D2D1_COLOR_F txt_col = d2d_rgba(0.96f, 0.98f, 1.0f, 1.0f)) {
-    if (dof_is_hovered(rc)) {
-        bg.r = (bg.r + 0.08f > 1.f) ? 1.f : (bg.r + 0.08f);
-        bg.g = (bg.g + 0.08f > 1.f) ? 1.f : (bg.g + 0.08f);
-        bg.b = (bg.b + 0.08f > 1.f) ? 1.f : (bg.b + 0.08f);
-        bd.a = 1.0f;
+                          D2D1_COLOR_F txt_col = d2d_rgba(0.93f, 0.95f, 0.98f, 1.0f)) {
+    bool hov = dof_is_hovered(rc);
+    if (hov) {
+        bg.r = (bg.r + 0.055f > 1.f) ? 1.f : (bg.r + 0.055f);
+        bg.g = (bg.g + 0.055f > 1.f) ? 1.f : (bg.g + 0.055f);
+        bg.b = (bg.b + 0.055f > 1.f) ? 1.f : (bg.b + 0.055f);
+        bd.a = 0.95f;
     }
-    D2D1_ROUNDED_RECT rr{ rc, 5.f, 5.f };
+    D2D1_ROUNDED_RECT rr{ rc, 2.f, 2.f };
     br->SetColor(&bg); rt->FillRoundedRectangle(&rr, br);
-    br->SetColor(&bd); rt->DrawRoundedRectangle(&rr, br, dof_is_hovered(rc) ? 1.6f : 1.15f, nullptr);
+    br->SetColor(&bd); rt->DrawRoundedRectangle(&rr, br, 1.0f, nullptr);
     if (label && label[0]) {
         D2D1_RECT_F trc = d2d_rc(rc.left + 4.f, rc.top, rc.right - 4.f, rc.bottom);
         dof_draw_text_utf8(rt, br, fmt, label, trc, txt_col);
@@ -3807,14 +4435,14 @@ static void dof_draw_grade_badge(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br
                                  float x, float y, uint8_t grade, bool is_ru) {
     D2D1_COLOR_F bg, bd, fg;
     switch (grade) {
-        case DOF_GRADE_S:    bg = d2d_rgba(0.46f, 0.35f, 0.06f, 1.f); bd = d2d_rgba(1.00f, 0.84f, 0.25f, 1.f); fg = d2d_rgba(1.00f, 0.92f, 0.55f, 1.f); break;
-        case DOF_GRADE_A:    bg = d2d_rgba(0.08f, 0.34f, 0.20f, 1.f); bd = d2d_rgba(0.28f, 0.88f, 0.52f, 1.f); fg = d2d_rgba(0.75f, 1.00f, 0.85f, 1.f); break;
-        case DOF_GRADE_B:    bg = d2d_rgba(0.10f, 0.26f, 0.44f, 1.f); bd = d2d_rgba(0.38f, 0.76f, 1.00f, 1.f); fg = d2d_rgba(0.84f, 0.95f, 1.00f, 1.f); break;
-        case DOF_GRADE_C:    bg = d2d_rgba(0.38f, 0.24f, 0.08f, 1.f); bd = d2d_rgba(0.94f, 0.66f, 0.24f, 1.f); fg = d2d_rgba(1.00f, 0.90f, 0.70f, 1.f); break;
-        default:             bg = d2d_rgba(0.46f, 0.11f, 0.15f, 1.f); bd = d2d_rgba(0.95f, 0.32f, 0.36f, 1.f); fg = d2d_rgba(1.00f, 0.82f, 0.84f, 1.f); break;
+        case DOF_GRADE_S:    bg = d2d_rgba(0.40f, 0.31f, 0.07f, 1.f); bd = d2d_rgba(0.90f, 0.77f, 0.35f, 1.f); fg = d2d_rgba(0.98f, 0.90f, 0.56f, 1.f); break;
+        case DOF_GRADE_A:    bg = d2d_rgba(0.08f, 0.30f, 0.19f, 1.f); bd = d2d_rgba(0.32f, 0.76f, 0.52f, 1.f); fg = d2d_rgba(0.76f, 0.96f, 0.85f, 1.f); break;
+        case DOF_GRADE_B:    bg = d2d_rgba(0.11f, 0.24f, 0.38f, 1.f); bd = d2d_rgba(0.40f, 0.68f, 0.90f, 1.f); fg = d2d_rgba(0.84f, 0.93f, 0.98f, 1.f); break;
+        case DOF_GRADE_C:    bg = d2d_rgba(0.34f, 0.23f, 0.09f, 1.f); bd = d2d_rgba(0.84f, 0.62f, 0.28f, 1.f); fg = d2d_rgba(0.96f, 0.88f, 0.70f, 1.f); break;
+        default:             bg = d2d_rgba(0.40f, 0.12f, 0.15f, 1.f); bd = d2d_rgba(0.84f, 0.34f, 0.38f, 1.f); fg = d2d_rgba(0.96f, 0.82f, 0.84f, 1.f); break;
     }
     D2D1_RECT_F rc = d2d_rc(x, y, x + 52.f, y + 18.f);
-    D2D1_ROUNDED_RECT rr{ rc, 4.f, 4.f };
+    D2D1_ROUNDED_RECT rr{ rc, 2.f, 2.f };
     br->SetColor(&bg); rt->FillRoundedRectangle(&rr, br);
     br->SetColor(&bd); rt->DrawRoundedRectangle(&rr, br, 1.0f, nullptr);
     dof_draw_text_utf8(rt, br, fmt, dof_grade_str(grade, is_ru), rc, fg);
@@ -3825,17 +4453,16 @@ static void dof_draw_gauge(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, DofD
     val = dof_clamp_0_100(val);
     char hdr[96]; snprintf(hdr, sizeof(hdr), "%s: %d/100", label, val);
     dof_draw_text_utf8(rt, br, txt.f_sub, hdr, d2d_rc(x, y, x + w, y + 18.f), pal.text_primary);
-    D2D1_RECT_F bg_rc = d2d_rc(x, y + 21.f, x + w, y + 33.f);
-    D2D1_ROUNDED_RECT bg_rr{ bg_rc, 4.f, 4.f };
-    br->SetColor(&pal.bg_outer); rt->FillRoundedRectangle(&bg_rr, br);
-    br->SetColor(&pal.border_subtle); rt->DrawRoundedRectangle(&bg_rr, br, 0.9f, nullptr);
+    D2D1_RECT_F bg_rc = d2d_rc(x, y + 21.f, x + w, y + 31.f);
+    br->SetColor(&pal.bg_outer);      rt->FillRectangle(bg_rc, br);
+    br->SetColor(&pal.border_subtle); rt->DrawRectangle(bg_rc, br, 1.0f, nullptr);
     float fw = ((w - 2.f) * static_cast<float>(val)) / 100.0f;
     if (fw > 2.f) {
-        D2D1_ROUNDED_RECT fg_rr{ d2d_rc(x + 1.f, y + 22.f, x + 1.f + fw, y + 32.f), 3.f, 3.f };
-        D2D1_COLOR_F fg_c = (val >= 65) ? d2d_rgba(0.18f, 0.76f, 0.46f, 1.0f)
-                          : (val >= 40) ? d2d_rgba(0.90f, 0.68f, 0.18f, 1.0f)
-                                        : d2d_rgba(0.88f, 0.25f, 0.27f, 1.0f);
-        br->SetColor(&fg_c); rt->FillRoundedRectangle(&fg_rr, br);
+        D2D1_COLOR_F fg_c = (val >= 65) ? d2d_rgba(0.24f, 0.68f, 0.45f, 1.0f)
+                          : (val >= 40) ? d2d_rgba(0.84f, 0.65f, 0.24f, 1.0f)
+                                        : d2d_rgba(0.78f, 0.27f, 0.29f, 1.0f);
+        br->SetColor(&fg_c);
+        rt->FillRectangle(d2d_rc(x + 1.f, y + 22.f, x + 1.f + fw, y + 30.f), br);
     }
 }
 
@@ -3860,34 +4487,56 @@ static void dof_paint_standalone_ui(HWND hwnd) {
         rt->Clear(pal.bg_outer);
 
         if (g_dof_rt.ui_mode == 4u) {
-            // MODE 4: Sleek Main Menu Glass Mode Switcher (top-left open area, never overlaps buttons!)
+            // MODE 4: Sleek Main Menu Glass Mode Switcher (v0.5.5: Manager | DoF | Owner + 3 Opt-In Ecosystem Modules!)
             D2D1_ROUNDED_RECT frame{ d2d_rc(1.5f, 1.5f, fw - 1.5f, fh - 1.5f), 7.f, 7.f };
             br->SetColor(&pal.bg_card);     rt->FillRoundedRectangle(&frame, br);
             br->SetColor(&pal.border_main); rt->DrawRoundedRectangle(&frame, br, 1.3f, nullptr);
 
             dof_draw_text_utf8(rt, br, tx.f_sub,
-                               ru ? "Режим карьеры (Ctrl+Shift+M)" : "Career Mode (Ctrl+Shift+M)",
+                               ru ? "Режим карьеры и экосистема v0.5.5 (Ctrl+Shift+M)"
+                                  : "Career Mode & v0.5.5 Ecosystem (Ctrl+Shift+M)",
                                d2d_rc(12.f, 6.f, fw - 12.f, 24.f), pal.accent);
 
-            float bw = (fw - 32.f) * 0.5f;
-            g_dof_rt.rc_mm_mode_mgr = d2d_rc(12.f, 28.f, 12.f + bw, 58.f);
-            g_dof_rt.rc_mm_mode_dof = d2d_rc(20.f + bw, 28.f, fw - 12.f, 58.f);
-            bool is_dof = g_dof_cfg.active;
+            float bw3 = (fw - 36.f) / 3.0f;
+            g_dof_rt.rc_mm_mode_mgr   = d2d_rc(12.f,                 28.f, 12.f + bw3,              56.f);
+            g_dof_rt.rc_mm_mode_dof   = d2d_rc(18.f + bw3,           28.f, 18.f + bw3 * 2.f,        56.f);
+            g_dof_rt.rc_mm_mode_owner = d2d_rc(24.f + bw3 * 2.f,     28.f, fw - 12.f,               56.f);
+            uint8_t cm = g_dof_cfg.career_mode;
             dof_draw_pill(rt, br, tx.f_btn, g_dof_rt.rc_mm_mode_mgr,
-                          !is_dof ? pal.bg_btn_active : pal.bg_outer,
-                          !is_dof ? pal.gold_sel      : pal.border_subtle,
+                          (cm == DOF_CAREER_MANAGER) ? pal.bg_btn_active : pal.bg_outer,
+                          (cm == DOF_CAREER_MANAGER) ? pal.gold_sel      : pal.border_subtle,
                           ru ? "Менеджер" : "Manager",
-                          !is_dof ? pal.gold_sel : pal.text_secondary);
+                          (cm == DOF_CAREER_MANAGER) ? pal.gold_sel : pal.text_secondary);
             dof_draw_pill(rt, br, tx.f_btn, g_dof_rt.rc_mm_mode_dof,
-                          is_dof ? pal.bg_btn_active : pal.bg_outer,
-                          is_dof ? pal.gold_sel      : pal.border_subtle,
-                          ru ? "Спортивный директор" : "Director of Football",
-                          is_dof ? pal.gold_sel : pal.text_secondary);
+                          (cm == DOF_CAREER_DOF) ? pal.bg_btn_active : pal.bg_outer,
+                          (cm == DOF_CAREER_DOF) ? pal.gold_sel      : pal.border_subtle,
+                          ru ? "Спортдир" : "Dir. of Football",
+                          (cm == DOF_CAREER_DOF) ? pal.gold_sel : pal.text_secondary);
+            dof_draw_pill(rt, br, tx.f_btn, g_dof_rt.rc_mm_mode_owner,
+                          (cm == DOF_CAREER_OWNER) ? pal.bg_btn_active : pal.bg_outer,
+                          (cm == DOF_CAREER_OWNER) ? pal.gold_sel      : pal.border_subtle,
+                          ru ? "Владелец" : "Club Owner",
+                          (cm == DOF_CAREER_OWNER) ? pal.gold_sel : pal.text_secondary);
 
-            if (is_dof && fh >= 92.f) {
+            // Row 2: 3 Opt-In v0.5.5 Ecosystem Modules (work in ANY career mode; all OFF by default!)
+            bool s_en[3] = {};
+            eco_get_submodules_flags(&s_en[0], &s_en[1], &s_en[2]);
+            const char* s_lbl_ru[3] = { "Кампус", "Лич. жизнь", "Мерч" };
+            const char* s_lbl_en[3] = { "Campus", "Personal Life", "Merch" };
+            for (int k = 0; k < 3; ++k) {
+                g_dof_rt.rc_mm_sub[k] = d2d_rc(12.f + k * (bw3 + 6.f), 62.f, 12.f + k * (bw3 + 6.f) + bw3, 90.f);
+                char chk[48];
+                snprintf(chk, sizeof(chk), "%s %s", s_en[k] ? "[x]" : "[ ]", ru ? s_lbl_ru[k] : s_lbl_en[k]);
+                dof_draw_pill(rt, br, tx.f_small, g_dof_rt.rc_mm_sub[k],
+                              s_en[k] ? pal.bg_btn_active : pal.bg_outer,
+                              s_en[k] ? pal.accent        : pal.border_subtle,
+                              chk, s_en[k] ? pal.text_primary : pal.text_secondary);
+            }
+
+            if (g_dof_cfg.active && fh >= 126.f) {
                 float pw3 = (fw - 36.f) / 3.0f;
                 for (int p = 0; p < 3; ++p) {
-                    g_dof_rt.rc_mm_prof[p] = d2d_rc(12.f + p * (pw3 + 6.f), 66.f, 12.f + p * (pw3 + 6.f) + pw3, 94.f);
+                    g_dof_rt.rc_mm_prof[p] = d2d_rc(12.f + p * (pw3 + 6.f), 98.f, 12.f + p * (pw3 + 6.f) + pw3, 126.f);
                     bool sel = (g_dof_cfg.club_profile == static_cast<uint8_t>(p));
                     const char* lbl = (p == 0) ? (ru ? "Стандарт" : "Standard")
                                     : (p == 1) ? (ru ? "Клуб-донор" : "Selling Club")
@@ -3899,30 +4548,41 @@ static void dof_paint_standalone_ui(HWND hwnd) {
                 }
             }
         } else if (g_dof_rt.ui_mode == 1u) {
-            // MODE 1: Clean compact top-bar pill strip (ZERO overlap with "Менеджер" menu!)
-            // Status "Состав формирует: <ГТ>" lives inside DoF Hub Tab 1; standalone IR pill is hidden in DoF mode.
+            // MODE 1: Organic Skin-v3.2 Left Sidebar Entry ("Кабинет Спортдира" / "DoF Hub")
+            // Flush inside the 172px left rail with quiet amber (!) badge on active dilemma — NO floating top-bar popup!
             bool has_ev   = (g_dof_state.active_event_idx >= 0);
             bool prematch = ir_is_prematch_team_selection_active();
-            float hub_w   = prematch ? (ru ? 168.f : 124.f) : (fw - 2.f);
-            g_dof_rt.rc_pill_hub = d2d_rc(1.f, 1.f, hub_w, fh - 1.f);
-            dof_draw_pill(rt, br, tx.f_btn, g_dof_rt.rc_pill_hub,
-                          has_ev ? d2d_rgba(0.58f, 0.32f, 0.07f, 1.0f) : pal.bg_btn,
-                          has_ev ? pal.gold_sel : pal.border_main,
-                          has_ev ? (ru ? "Кабинет Спортдира [!]" : "DoF Hub [!]")
-                                 : (ru ? "Кабинет Спортдира (F9)" : "DoF Hub (F9)"));
-            if (prematch && fw > 300.f) {
-                float ir_x = hub_w + 6.f;
-                float ir_w = ru ? 192.f : 144.f;
-                float wb_x = ir_x + ir_w + 6.f;
-                float wb_w = fw - wb_x - 1.f;
-                if (wb_w > (ru ? 148.f : 126.f)) wb_w = (ru ? 148.f : 126.f);
-                g_dof_rt.rc_pill_ir_hc     = d2d_rc(ir_x, 1.f, ir_x + ir_w, fh - 1.f);
-                g_dof_rt.rc_pill_watch_box = d2d_rc(wb_x, 1.f, wb_x + wb_w, fh - 1.f);
-                dof_draw_pill(rt, br, tx.f_btn, g_dof_rt.rc_pill_ir_hc,
-                              d2d_rgba(0.08f, 0.34f, 0.24f, 1.0f), d2d_rgba(0.30f, 0.88f, 0.60f, 0.95f),
-                              ru ? "Быстрый результат (ГТ)" : "Instant Result (HC)");
-                dof_draw_pill(rt, br, tx.f_btn, g_dof_rt.rc_pill_watch_box,
-                              d2d_rgba(0.24f, 0.16f, 0.40f, 1.0f), d2d_rgba(0.72f, 0.58f, 0.98f, 0.95f),
+
+            // Subtle 1px divider separating DoF entry from native tree above
+            br->SetColor(&pal.border_subtle);
+            rt->DrawLine(D2D1::Point2F(2.f, 0.5f), D2D1::Point2F(fw - 2.f, 0.5f), br, 1.0f);
+
+            g_dof_rt.rc_pill_hub = d2d_rc(0.f, 2.f, fw, 26.f);
+            bool hov_hub = dof_is_hovered(g_dof_rt.rc_pill_hub);
+            D2D1_COLOR_F row_bg = hov_hub ? pal.bg_btn_hover : pal.bg_card;
+            br->SetColor(&row_bg);
+            rt->FillRectangle(g_dof_rt.rc_pill_hub, br);
+            // Quiet left indicator bar (gold on active dilemma, accent on hover)
+            D2D1_COLOR_F ind_c = has_ev ? pal.gold_sel : (hov_hub ? pal.accent : pal.border_main);
+            br->SetColor(&ind_c);
+            rt->FillRectangle(d2d_rc(0.f, 2.f, 3.f, 26.f), br);
+            dof_draw_text_utf8(rt, br, tx.f_sub,
+                               ru ? "Кабинет Спортдира" : "DoF Hub",
+                               d2d_rc(9.f, 2.f, has_ev ? (fw - 26.f) : (fw - 6.f), 26.f),
+                               hov_hub ? pal.gold_sel : pal.text_primary);
+            if (has_ev) {
+                dof_draw_text_utf8(rt, br, tx.f_small, "(!)",
+                                   d2d_rc(fw - 26.f, 2.f, fw - 4.f, 26.f), pal.gold_sel);
+            }
+
+            if (prematch && fh >= 80.f) {
+                g_dof_rt.rc_pill_ir_hc     = d2d_rc(0.f, 32.f, fw, 56.f);
+                g_dof_rt.rc_pill_watch_box = d2d_rc(0.f, 60.f, fw, 84.f);
+                dof_draw_pill(rt, br, tx.f_small, g_dof_rt.rc_pill_ir_hc,
+                              d2d_rgba(0.08f, 0.28f, 0.20f, 1.0f), d2d_rgba(0.28f, 0.72f, 0.50f, 0.90f),
+                              ru ? "Быстрый рез. (ГТ)" : "Instant Result (HC)");
+                dof_draw_pill(rt, br, tx.f_small, g_dof_rt.rc_pill_watch_box,
+                              d2d_rgba(0.18f, 0.14f, 0.30f, 1.0f), d2d_rgba(0.56f, 0.46f, 0.80f, 0.90f),
                               ru ? "Смотреть из ложи" : "Watch from Box");
             }
         } else if (g_dof_rt.ui_mode == 3u) {
@@ -3933,15 +4593,15 @@ static void dof_paint_standalone_ui(HWND hwnd) {
                         : "DIRECTOR'S BOX — Head Coach: %s (Tactics Locked)",
                      g_dof_state.coach.present ? g_dof_state.coach.name : (ru ? "И.о. тренера" : "Caretaker"));
             dof_draw_pill(rt, br, tx.f_btn, d2d_rc(1.f, 1.f, fw - 1.f, fh - 1.f),
-                          d2d_rgba(0.20f, 0.13f, 0.34f, 0.96f), d2d_rgba(0.76f, 0.60f, 1.00f, 0.95f), badge);
+                          d2d_rgba(0.16f, 0.12f, 0.28f, 0.96f), d2d_rgba(0.62f, 0.50f, 0.88f, 0.90f), badge);
         } else if (g_dof_rt.ui_mode == 2u) {
-            // MODE 2: Full Theme-Synced RU/EN Director of Football Hub Modal
-            D2D1_ROUNDED_RECT frame{ d2d_rc(2.f, 2.f, fw - 2.f, fh - 2.f), 8.f, 8.f };
-            br->SetColor(&pal.bg_outer);    rt->FillRoundedRectangle(&frame, br);
-            br->SetColor(&pal.border_main); rt->DrawRoundedRectangle(&frame, br, 1.6f, nullptr);
+            // MODE 2: Native Docked Central Content Screen (exact fm2006_modern_wide v3.2 scca container!)
+            // Top Header (0..97), Left Sidebar (0..172), Bottom Footer (lh-59..lh) stay 100% visible & clickable!
+            br->SetColor(&pal.bg_outer);      rt->FillRectangle(d2d_rc(0.f, 0.f, fw, fh), br);
+            br->SetColor(&pal.border_subtle); rt->DrawRectangle(d2d_rc(0.5f, 0.5f, fw - 0.5f, fh - 0.5f), br, 1.0f, nullptr);
 
-            // Header Banner Card
-            dof_draw_card(rt, br, d2d_rc(12.f, 10.f, fw - 12.f, 64.f), pal);
+            // Flat Native-Style Screen Header Bar
+            dof_draw_card(rt, br, d2d_rc(8.f, 6.f, fw - 8.f, 54.f), pal);
 
             uint32_t gdate = 0u;
             int16_t yr = g_dof_state.season_year; int mon = 8, dom = 1; int32_t aday = 0;
@@ -3949,32 +4609,32 @@ static void dof_paint_standalone_ui(HWND hwnd) {
             if (gdate) dof_decode_fm_date(gdate, &yr, &mon, &dom, &aday);
             DofSeasonPhaseInfo phase = dof_seasonal_focus_for_month(mon, ru);
 
-            // Header right controls: [RU/EN] [Profile] [-> Менеджер] [Закрыть]
-            g_dof_rt.rc_close             = d2d_rc(fw - 96.f,  16.f, fw - 20.f,  42.f);
-            g_dof_rt.rc_hdr_mode_toggle   = d2d_rc(fw - 234.f, 16.f, fw - 102.f, 42.f);
-            g_dof_rt.rc_hdr_profile_cycle = d2d_rc(fw - 386.f, 16.f, fw - 240.f, 42.f);
-            g_dof_rt.rc_hdr_lang_toggle   = d2d_rc(fw - 432.f, 16.f, fw - 392.f, 42.f);
+            // Compact flat header controls: [RU/EN] [Profile] [-> Менеджер] [Закрыть]
+            g_dof_rt.rc_close             = d2d_rc(fw - 88.f,  12.f, fw - 14.f,  36.f);
+            g_dof_rt.rc_hdr_mode_toggle   = d2d_rc(fw - 216.f, 12.f, fw - 94.f,  36.f);
+            g_dof_rt.rc_hdr_profile_cycle = d2d_rc(fw - 362.f, 12.f, fw - 222.f, 36.f);
+            g_dof_rt.rc_hdr_lang_toggle   = d2d_rc(fw - 404.f, 12.f, fw - 368.f, 36.f);
 
             char title[192];
             snprintf(title, sizeof(title), ru ? "КАБИНЕТ СПОРТДИРА  |  %s" : "DIRECTOR OF FOOTBALL  |  %s",
                      g_dof_state.club_name);
-            dof_draw_text_utf8(rt, br, tx.f_hdr, title, d2d_rc(22.f, 14.f, fw - 440.f, 38.f), pal.text_primary);
+            dof_draw_text_utf8(rt, br, tx.f_hdr, title, d2d_rc(18.f, 8.f, fw - 412.f, 31.f), pal.gold_sel);
 
             char sub[256];
             snprintf(sub, sizeof(sub), "%s — %s", phase.badge, phase.summary);
-            dof_draw_text_utf8(rt, br, tx.f_body, sub, d2d_rc(22.f, 38.f, fw - 24.f, 58.f), pal.accent);
+            dof_draw_text_utf8(rt, br, tx.f_body, sub, d2d_rc(18.f, 31.f, fw - 18.f, 50.f), pal.text_secondary);
 
             dof_draw_pill(rt, br, tx.f_small, g_dof_rt.rc_hdr_lang_toggle,
                           pal.bg_outer, pal.border_subtle, ru ? "RU" : "EN", pal.gold_sel);
             dof_draw_pill(rt, br, tx.f_small, g_dof_rt.rc_hdr_profile_cycle,
-                          pal.bg_btn, pal.border_main, dof_profile_name(g_dof_cfg.club_profile, ru), pal.text_primary);
+                          pal.bg_btn, pal.border_subtle, dof_profile_name(g_dof_cfg.club_profile, ru), pal.text_primary);
             dof_draw_pill(rt, br, tx.f_small, g_dof_rt.rc_hdr_mode_toggle,
-                          pal.bg_outer, pal.gold_sel, ru ? "⇄ Менеджер" : "⇄ Manager", pal.gold_sel);
+                          pal.bg_outer, pal.border_main, ru ? "⇄ Менеджер" : "⇄ Manager", pal.gold_sel);
             dof_draw_pill(rt, br, tx.f_btn, g_dof_rt.rc_close,
-                          d2d_rgba(0.40f, 0.14f, 0.16f, 1.0f), d2d_rgba(0.90f, 0.36f, 0.38f, 0.95f),
+                          d2d_rgba(0.32f, 0.13f, 0.15f, 1.0f), d2d_rgba(0.74f, 0.34f, 0.36f, 0.90f),
                           ru ? "Закрыть" : "Close");
 
-            // 4 Navigation Tabs
+            // 4 Flat Skin-v3.2 Navigation Tabs
             const char* kTabs[4] = {
                 ru ? "1. Тренер и давление"   : "1. Coach & Pressure",
                 ru ? "2. Финансы и сделки"    : "2. Finance & Deals",
@@ -3982,9 +4642,9 @@ static void dof_paint_standalone_ui(HWND hwnd) {
                 ru ? "4. Босман / Аренды / Зал" : "4. Bosman / Loans / HoF"
             };
             uint8_t tab = g_dof_rt.active_tab.load(std::memory_order_acquire);
-            float tw = (fw - 42.f) / 4.0f;
+            float tw = (fw - 34.f) / 4.0f;
             for (int t = 0; t < 4; ++t) {
-                g_dof_rt.rc_tabs[t] = d2d_rc(12.f + t * (tw + 6.f), 72.f, 12.f + t * (tw + 6.f) + tw, 102.f);
+                g_dof_rt.rc_tabs[t] = d2d_rc(8.f + t * (tw + 6.f), 60.f, 8.f + t * (tw + 6.f) + tw, 88.f);
                 bool sel = (tab == static_cast<uint8_t>(t));
                 dof_draw_pill(rt, br, tx.f_btn, g_dof_rt.rc_tabs[t],
                               sel ? pal.bg_btn_active : pal.bg_card,
@@ -3992,26 +4652,36 @@ static void dof_paint_standalone_ui(HWND hwnd) {
                               kTabs[t], sel ? pal.gold_sel : pal.text_secondary);
             }
 
-            float y0 = 112.f;
+            float y0 = 96.f;
             if (g_dof_state.active_event_idx >= 0 && g_dof_state.active_event_idx < g_dof_evdb.count) {
-                // Active Contextual Dilemma Card (Localized RU/EN!)
+                // Active Contextual Dilemma rendered in authentic FM 2006 News / Inbox style inside docked scca!
                 const auto& ev = g_dof_evdb.events[g_dof_state.active_event_idx];
-                D2D1_ROUNDED_RECT dbox{ d2d_rc(12.f, y0, fw - 12.f, fh - 40.f), 7.f, 7.f };
-                br->SetColor(&pal.bg_card);  rt->FillRoundedRectangle(&dbox, br);
-                br->SetColor(&pal.gold_sel); rt->DrawRoundedRectangle(&dbox, br, 1.6f, nullptr);
+                dof_draw_card(rt, br, d2d_rc(8.f, y0, fw - 8.f, fh - 34.f), pal);
 
-                char ehdr[256];
-                snprintf(ehdr, sizeof(ehdr), "[%s]  %s", dof_cat_name_loc(ev.category, ru), dof_ev_title(ev, ru));
-                dof_draw_text_utf8(rt, br, tx.f_hdr, ehdr, d2d_rc(26.f, y0 + 14.f, fw - 26.f, y0 + 42.f), pal.gold_sel);
-                dof_draw_text_utf8(rt, br, tx.f_body_wrap, dof_ev_body(ev, ru), d2d_rc(26.f, y0 + 48.f, fw - 26.f, y0 + 122.f), pal.text_primary);
+                // Inbox Meta Header Row (date + category)
+                br->SetColor(&pal.bg_zebra);
+                rt->FillRectangle(d2d_rc(9.f, y0 + 1.f, fw - 9.f, y0 + 28.f), br);
+                char meta[160];
+                snprintf(meta, sizeof(meta),
+                         ru ? "ВХОДЯЩЕЕ СООБЩЕНИЕ СПОРТДИРА  |  %02d.%02d.%d  |  %s"
+                            : "SPORTING DIRECTOR INBOX  |  %02d/%02d/%d  |  %s",
+                         dom, mon, static_cast<int>(yr), dof_cat_name_loc(ev.category, ru));
+                dof_draw_text_utf8(rt, br, tx.f_small, meta, d2d_rc(18.f, y0 + 2.f, fw - 18.f, y0 + 26.f), pal.accent);
+
+                dof_draw_text_utf8(rt, br, tx.f_hdr, dof_ev_title(ev, ru),
+                                   d2d_rc(18.f, y0 + 34.f, fw - 18.f, y0 + 62.f), pal.gold_sel);
+                br->SetColor(&pal.border_subtle);
+                rt->DrawLine(D2D1::Point2F(16.f, y0 + 66.f), D2D1::Point2F(fw - 16.f, y0 + 66.f), br, 1.0f);
+                dof_draw_text_utf8(rt, br, tx.f_body_wrap, dof_ev_body(ev, ru),
+                                   d2d_rc(18.f, y0 + 74.f, fw - 18.f, y0 + 150.f), pal.text_primary);
                 for (int o = 0; o < ev.option_count; ++o) {
-                    float oy = y0 + 132.f + o * 74.f;
-                    g_dof_rt.rc_btn_event_opt[o] = d2d_rc(26.f, oy, fw - 26.f, oy + 64.f);
+                    float oy = y0 + 158.f + o * 68.f;
+                    g_dof_rt.rc_btn_event_opt[o] = d2d_rc(18.f, oy, fw - 18.f, oy + 58.f);
                     dof_draw_pill(rt, br, tx.f_sub, g_dof_rt.rc_btn_event_opt[o], pal.bg_btn, pal.border_main, "");
                     dof_draw_text_utf8(rt, br, tx.f_sub, dof_opt_label(ev.options[o], ru),
-                                       d2d_rc(40.f, oy + 8.f, fw - 40.f, oy + 32.f), pal.text_primary);
+                                       d2d_rc(30.f, oy + 6.f, fw - 30.f, oy + 29.f), pal.text_primary);
                     dof_draw_text_utf8(rt, br, tx.f_body, dof_opt_summary(ev.options[o], ru),
-                                       d2d_rc(40.f, oy + 34.f, fw - 40.f, oy + 56.f), pal.accent);
+                                       d2d_rc(30.f, oy + 30.f, fw - 30.f, oy + 52.f), pal.accent);
                 }
             } else if (tab == 0u) {
                 // TAB 1: Head Coach Card (with Auto-Pick status + Board Shield badge) + Pressure Triangle + Post-Match Digest + Journal
@@ -4094,24 +4764,28 @@ static void dof_paint_standalone_ui(HWND hwnd) {
                               sack_armed ? (ru ? "Подтвердить увольнение?" : "Confirm Sack Coach?")
                                          : (ru ? "Уволить тренера" : "Sack Head Coach"));
 
-                // Post-Match DoF Digest + Decision Journal Card with Zebra rows
+                // Post-Match DoF Digest + Season Review Card + Decision Journal Card with Zebra rows
                 float jy0 = gy + 118.f;
                 dof_draw_card(rt, br, d2d_rc(12.f, jy0, fw - 12.f, fh - 40.f), pal);
-                float j_list_y = jy0 + 34.f;
+                float cur_jy = jy0 + 8.f;
+                if (g_dof_state.last_season_review.valid) {
+                    const char* stxt = (ru && g_dof_state.last_season_review.summary_ru[0])
+                        ? g_dof_state.last_season_review.summary_ru : g_dof_state.last_season_review.summary_en;
+                    dof_draw_pill(rt, br, tx.f_small, d2d_rc(20.f, cur_jy, fw - 20.f, cur_jy + 24.f),
+                                  d2d_rgba(0.24f, 0.20f, 0.08f, 1.0f), pal.gold_sel, stxt, pal.gold_sel);
+                    cur_jy += 28.f;
+                }
                 if (g_dof_state.last_digest.valid) {
                     const char* dtxt = (ru && g_dof_state.last_digest.summary_ru[0])
                         ? g_dof_state.last_digest.summary_ru : g_dof_state.last_digest.summary_en;
-                    dof_draw_pill(rt, br, tx.f_small, d2d_rc(20.f, jy0 + 8.f, fw - 20.f, jy0 + 32.f),
-                                  d2d_rgba(0.09f, 0.22f, 0.30f, 1.0f), pal.border_main, dtxt, pal.gold_sel);
-                    dof_draw_text_utf8(rt, br, tx.f_sub,
-                                       ru ? "Журнал решений и матчей:" : "Director Decision & Match Journal:",
-                                       d2d_rc(24.f, jy0 + 36.f, fw - 24.f, jy0 + 56.f), pal.accent);
-                    j_list_y = jy0 + 60.f;
-                } else {
-                    dof_draw_text_utf8(rt, br, tx.f_sub,
-                                       ru ? "Журнал решений и матчей:" : "Director Decision & Match Journal:",
-                                       d2d_rc(24.f, jy0 + 8.f, fw - 24.f, jy0 + 28.f), pal.accent);
+                    dof_draw_pill(rt, br, tx.f_small, d2d_rc(20.f, cur_jy, fw - 20.f, cur_jy + 24.f),
+                                  d2d_rgba(0.09f, 0.18f, 0.25f, 1.0f), pal.border_main, dtxt, pal.text_primary);
+                    cur_jy += 28.f;
                 }
+                dof_draw_text_utf8(rt, br, tx.f_sub,
+                                   ru ? "Журнал решений и матчей:" : "Director Decision & Match Journal:",
+                                   d2d_rc(24.f, cur_jy, fw - 24.f, cur_jy + 20.f), pal.accent);
+                float j_list_y = cur_jy + 24.f;
                 if (g_dof_state.journal_count == 0) {
                     dof_draw_text_utf8(rt, br, tx.f_body,
                                        ru ? "Решений пока нет — контекстные дилеммы и сводки матчей появляются по ходу сезона."
@@ -4304,10 +4978,19 @@ static void dof_paint_standalone_ui(HWND hwnd) {
                                           : "Click Refresh Radar — no expiring <=6mo targets matching wage & club tier.",
                                        d2d_rc(24.f, y0 + 44.f, fw - 24.f, y0 + 66.f), pal.text_muted);
                 }
+                for (int b = 0; b < 8; ++b) g_dof_rt.rc_bosman_rows[b] = d2d_rc(0.f, 0.f, 0.f, 0.f);
                 for (int b = 0; b < g_dof_rt.bosman_count && b < 8; ++b) {
                     const auto& bt = g_dof_rt.bosman[b];
                     float ry = y0 + 40.f + b * 23.f;
-                    if ((b & 1) == 1) { br->SetColor(&pal.bg_zebra); rt->FillRectangle(d2d_rc(18.f, ry, fw - 18.f, ry + 22.f), br); }
+                    D2D1_RECT_F rrc = d2d_rc(18.f, ry, fw - 18.f, ry + 22.f);
+                    g_dof_rt.rc_bosman_rows[b] = rrc;
+                    bool hov_b = dof_is_hovered(rrc);
+                    if (hov_b) {
+                        br->SetColor(&pal.bg_btn_hover); rt->FillRectangle(rrc, br);
+                        br->SetColor(&pal.accent);       rt->FillRectangle(d2d_rc(18.f, ry, 21.f, ry + 22.f), br);
+                    } else if ((b & 1) == 1) {
+                        br->SetColor(&pal.bg_zebra); rt->FillRectangle(rrc, br);
+                    }
                     char swg[24];
                     dof_format_money_scaled(bt.weekly_wage_gbp, mrate, msym, false, swg, sizeof(swg));
                     char bln[200];
@@ -4316,8 +4999,12 @@ static void dof_paint_standalone_ui(HWND hwnd) {
                                 : "%s (%s, %u)  |  Wage %s/wk  |  %dd left  |  CA ~%d%s",
                              bt.name, bt.pos_tag, bt.age, swg, bt.days_left, bt.ca_est,
                              bt.matches_wishlist ? (ru ? "  [ПОЖЕЛАНИЕ]" : "  [WISHLIST]") : "");
-                    dof_draw_text_utf8(rt, br, tx.f_body, bln, d2d_rc(24.f, ry, fw - 24.f, ry + 22.f),
-                                       bt.matches_wishlist ? pal.gold_sel : pal.text_primary);
+                    dof_draw_text_utf8(rt, br, tx.f_body, bln, d2d_rc(26.f, ry, fw - 175.f, ry + 22.f),
+                                       hov_b ? pal.gold_sel : (bt.matches_wishlist ? pal.gold_sel : pal.text_primary));
+                    dof_draw_text_utf8(rt, br, tx.f_small,
+                                       ru ? "Клик — профиль →" : "Click — profile →",
+                                       d2d_rc(fw - 172.f, ry, fw - 22.f, ry + 22.f),
+                                       hov_b ? pal.accent : pal.text_muted);
                 }
 
                 // Loan Watch + Hall of Fame Card
@@ -4325,8 +5012,8 @@ static void dof_paint_standalone_ui(HWND hwnd) {
                 dof_draw_card(rt, br, d2d_rc(12.f, ly, fw - 12.f, fh - 40.f), pal);
                 char lhdr[140];
                 snprintf(lhdr, sizeof(lhdr),
-                         ru ? "Монитор аренд (%d игроков клуба в аренде):"
-                            : "Loan Watch (%d club players out on loan):", g_dof_rt.loan_count);
+                         ru ? "Монитор аренд (%d игроков клуба в аренде — клик открывает профиль):"
+                            : "Loan Watch (%d club players out on loan — click to open profile):", g_dof_rt.loan_count);
                 dof_draw_text_utf8(rt, br, tx.f_sub, lhdr, d2d_rc(24.f, ly + 8.f, fw - 24.f, ly + 28.f), pal.gold_sel);
                 if (g_dof_rt.loan_count == 0) {
                     dof_draw_text_utf8(rt, br, tx.f_body,
@@ -4334,19 +5021,32 @@ static void dof_paint_standalone_ui(HWND hwnd) {
                                           : "No club players are currently out on loan.",
                                        d2d_rc(24.f, ly + 34.f, fw - 24.f, ly + 56.f), pal.text_muted);
                 }
+                for (int l = 0; l < 4; ++l) g_dof_rt.rc_loan_rows[l] = d2d_rc(0.f, 0.f, 0.f, 0.f);
                 for (int l = 0; l < g_dof_rt.loan_count && l < 4; ++l) {
                     const auto& lw = g_dof_rt.loans[l];
                     float ry = ly + 32.f + l * 22.f;
                     if (ry + 44.f > fh - 40.f) break;
-                    if ((l & 1) == 1) { br->SetColor(&pal.bg_zebra); rt->FillRectangle(d2d_rc(18.f, ry, fw - 18.f, ry + 21.f), br); }
+                    D2D1_RECT_F lrc = d2d_rc(18.f, ry, fw - 18.f, ry + 21.f);
+                    g_dof_rt.rc_loan_rows[l] = lrc;
+                    bool hov_l = dof_is_hovered(lrc);
+                    if (hov_l) {
+                        br->SetColor(&pal.bg_btn_hover); rt->FillRectangle(lrc, br);
+                        br->SetColor(&pal.accent);       rt->FillRectangle(d2d_rc(18.f, ry, 21.f, ry + 21.f), br);
+                    } else if ((l & 1) == 1) {
+                        br->SetColor(&pal.bg_zebra); rt->FillRectangle(lrc, br);
+                    }
                     char lln[220];
                     snprintf(lln, sizeof(lln),
                              ru ? "%s @ %s  |  Матчи %d (%d')  |  Ср. %.2f  |  Г%d П%d%s"
                                 : "%s @ %s  |  Apps %d (%d')  |  Avg %.2f  |  G%d A%d%s",
                              lw.name, lw.loan_club, lw.apps, lw.minutes, lw.avg_rating, lw.goals, lw.assists,
                              lw.low_minutes_alert ? (ru ? "  [МАЛО МИНУТ — ОТОЗВАТЬ?]" : "  [LOW MINS - CONSIDER RECALL]") : "");
-                    dof_draw_text_utf8(rt, br, tx.f_body, lln, d2d_rc(24.f, ry, fw - 24.f, ry + 21.f),
-                                       lw.low_minutes_alert ? d2d_rgba(0.98f, 0.64f, 0.28f, 1.0f) : pal.text_primary);
+                    dof_draw_text_utf8(rt, br, tx.f_body, lln, d2d_rc(26.f, ry, fw - 175.f, ry + 21.f),
+                                       hov_l ? pal.gold_sel : (lw.low_minutes_alert ? d2d_rgba(0.95f, 0.62f, 0.28f, 1.0f) : pal.text_primary));
+                    dof_draw_text_utf8(rt, br, tx.f_small,
+                                       ru ? "Клик — профиль →" : "Click — profile →",
+                                       d2d_rc(fw - 172.f, ry, fw - 22.f, ry + 21.f),
+                                       hov_l ? pal.accent : pal.text_muted);
                 }
 
                 char s_prof[32];
@@ -4402,16 +5102,34 @@ static LRESULT CALLBACK dof_standalone_wndproc(HWND hwnd, UINT msg, WPARAM wp, L
             bool ru = dof_is_ru_active();
 
             if (g_dof_rt.ui_mode == 4u) {
-                // Main Menu Mode Switcher
+                // Main Menu Mode & v0.5.5 Ecosystem Switcher
                 if (dof_pt_in_rc(fx, fy, g_dof_rt.rc_mm_mode_mgr)) {
-                    dof_set_career_mode_live(false, g_dof_cfg.club_profile, true);
+                    dof_set_career_mode_v055_live(DOF_CAREER_MANAGER, g_dof_cfg.club_profile, true);
                 } else if (dof_pt_in_rc(fx, fy, g_dof_rt.rc_mm_mode_dof)) {
-                    dof_set_career_mode_live(true, g_dof_cfg.club_profile, true);
-                } else if (g_dof_cfg.active) {
-                    for (int p = 0; p < 3; ++p) {
-                        if (dof_pt_in_rc(fx, fy, g_dof_rt.rc_mm_prof[p])) {
-                            dof_set_career_mode_live(true, static_cast<uint8_t>(p), true);
+                    dof_set_career_mode_v055_live(DOF_CAREER_DOF, g_dof_cfg.club_profile, true);
+                } else if (dof_pt_in_rc(fx, fy, g_dof_rt.rc_mm_mode_owner)) {
+                    dof_set_career_mode_v055_live(DOF_CAREER_OWNER, g_dof_cfg.club_profile, true);
+                } else {
+                    bool handled_sub = false;
+                    bool sc = false, sp = false, sm = false;
+                    eco_get_submodules_flags(&sc, &sp, &sm);
+                    for (int k = 0; k < 3; ++k) {
+                        if (dof_pt_in_rc(fx, fy, g_dof_rt.rc_mm_sub[k])) {
+                            if (k == 0) sc = !sc;
+                            else if (k == 1) sp = !sp;
+                            else sm = !sm;
+                            eco_set_submodules_live(sc, sp, sm, true);
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                            handled_sub = true;
                             break;
+                        }
+                    }
+                    if (!handled_sub && g_dof_cfg.active) {
+                        for (int p = 0; p < 3; ++p) {
+                            if (dof_pt_in_rc(fx, fy, g_dof_rt.rc_mm_prof[p])) {
+                                dof_set_career_mode_v055_live(g_dof_cfg.career_mode, static_cast<uint8_t>(p), true);
+                                break;
+                            }
                         }
                     }
                 }
@@ -4419,7 +5137,10 @@ static LRESULT CALLBACK dof_standalone_wndproc(HWND hwnd, UINT msg, WPARAM wp, L
             }
             if (g_dof_rt.ui_mode == 1u) {
                 if (dof_pt_in_rc(fx, fy, g_dof_rt.rc_pill_hub)) {
+                    eco_close_hub_from_outside_click();
                     run_guarded_call(&dof_sync_live_club_inner, nullptr);
+                    g_dof_rt.hub_opened_scid    = ir_get_active_scid();
+                    g_dof_rt.hub_opened_scr_ptr = dof_get_active_screen_ptr_safe();
                     g_dof_rt.hub_open.store(true, std::memory_order_release);
                     g_dof_rt.sack_confirm_until_ms = 0u;
                     dof_sync_standalone_ui(true);
@@ -4547,13 +5268,28 @@ static LRESULT CALLBACK dof_standalone_wndproc(HWND hwnd, UINT msg, WPARAM wp, L
                             break;
                         }
                     }
-                } else if (tab == 3u && dof_pt_in_rc(fx, fy, g_dof_rt.rc_btn_refresh_radar)) {
-                    g_dof_rt.force_bosman_diag_log = true;
-                    run_guarded_call(&dof_sync_live_club_inner, nullptr);
-                    snprintf(g_dof_rt.last_toast, sizeof(g_dof_rt.last_toast),
-                             ru ? "Сканер обновлён: Босман (%d), Аренды (%d)" : "Refreshed Bosman Radar (%d) & Loan Watch (%d)",
-                             g_dof_rt.bosman_count, g_dof_rt.loan_count);
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else if (tab == 3u) {
+                    if (dof_pt_in_rc(fx, fy, g_dof_rt.rc_btn_refresh_radar)) {
+                        g_dof_rt.force_bosman_diag_log = true;
+                        run_guarded_call(&dof_sync_live_club_inner, nullptr);
+                        snprintf(g_dof_rt.last_toast, sizeof(g_dof_rt.last_toast),
+                                 ru ? "Сканер обновлён: Босман (%d), Аренды (%d)" : "Refreshed Bosman Radar (%d) & Loan Watch (%d)",
+                                 g_dof_rt.bosman_count, g_dof_rt.loan_count);
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                    } else {
+                        for (int b = 0; b < g_dof_rt.bosman_count && b < 8; ++b) {
+                            if (dof_pt_in_rc(fx, fy, g_dof_rt.rc_bosman_rows[b])) {
+                                dof_open_person_profile_by_uid(g_dof_rt.bosman[b].person_uid);
+                                return 0;
+                            }
+                        }
+                        for (int l = 0; l < g_dof_rt.loan_count && l < 4; ++l) {
+                            if (dof_pt_in_rc(fx, fy, g_dof_rt.rc_loan_rows[l])) {
+                                dof_open_person_profile_by_uid(g_dof_rt.loans[l].person_uid);
+                                return 0;
+                            }
+                        }
+                    }
                 }
                 return 0;
             }
@@ -4606,28 +5342,28 @@ static void dof_sync_standalone_ui(bool force_repaint) {
     }
     if (lw < 640 || lh < 420) return;
 
-    bool ru = dof_is_ru_active();
-    int rx = 14, ry = 65, rw = 190, rh = 26;
+    bool prematch = ir_is_prematch_team_selection_active();
+    DofDockedLayout dlay = dof_compute_docked_layout_pure(lw, lh, prematch);
+    int rx = dlay.sb_x, ry = dlay.sb_y, rw = dlay.sb_w, rh = dlay.sb_h;
     if (want_mode == 4u) {
         // Top-left open space above compact HD 2D++ preview box (zero overlap with right 394px menu column!)
         rx = 24;
-        ry = 20;
-        rw = 416;
-        rh = g_dof_cfg.active ? 104 : 68;
-        if (rx + rw > lw - 410) rw = std::max(280, lw - 434);
+        ry = 18;
+        rw = 452;
+        rh = g_dof_cfg.active ? 136 : 102;
+        if (rx + rw > lw - 410) rw = std::max(300, lw - 434);
     } else if (want_mode == 1u) {
-        bool prematch = ir_is_prematch_team_selection_active();
-        // Standalone [Instant Result] is hidden in DoF mode -> anchor cleanly at x=14 with compact width!
-        rx = 14;
-        ry = 65;
-        rw = prematch ? (ru ? 522 : 408) : (ru ? 188 : 134);
-        if (rx + rw > lw - 14) rw = std::max(280, lw - rx - 14);
-        rh = 26;
+        // Organic Left Sidebar item strictly inside [0..172] rail (0 overlap with header/footer/content!)
+        rx = dlay.sb_x;
+        ry = dlay.sb_y;
+        rw = dlay.sb_w;
+        rh = dlay.sb_h;
     } else if (want_mode == 2u) {
-        rw = (lw >= 980) ? 920 : (lw - 48);
-        rh = (lh >= 660) ? 600 : (lh - 48);
-        rx = (lw - rw) / 2;
-        ry = (lh - rh) / 2;
+        // Native Docked Central Content Area (scca: x=176, y=101, w=lw-180, h=lh-164)
+        rx = dlay.hub_x;
+        ry = dlay.hub_y;
+        rw = dlay.hub_w;
+        rh = dlay.hub_h;
     } else if (want_mode == 3u) {
         rw = 480; rh = 26;
         rx = (lw - rw) / 2;
@@ -4675,9 +5411,10 @@ static bool dof_handle_keydown(WPARAM vk) {
     bool shift = (GetKeyState(VK_SHIFT)   & 0x8000) != 0;
     bool in_pitch = g_hd2d_pitch_visible.load(std::memory_order_acquire);
 
-    // Ctrl+Shift+M toggles Manager <-> Director of Football live anywhere (Main Menu or in-game)!
+    // Ctrl+Shift+M cycles Manager -> DoF -> Club Owner -> Manager live anywhere!
     if (ctrl && shift && vk == 'M') {
-        dof_set_career_mode_live(!g_dof_cfg.active, g_dof_cfg.club_profile, true);
+        uint8_t next_cm = static_cast<uint8_t>((g_dof_cfg.career_mode + 1u) % 3u);
+        dof_set_career_mode_v055_live(next_cm, g_dof_cfg.club_profile, true);
         return true;
     }
     if (!g_dof_cfg.active) return false;
@@ -4685,7 +5422,12 @@ static bool dof_handle_keydown(WPARAM vk) {
     // F9 outside live 2D pitch OR Ctrl+Shift+D anywhere toggles DoF Hub (preserves F9 = HD 2D++ in matches!)
     if ((vk == VK_F9 && !in_pitch) || (ctrl && shift && vk == 'D')) {
         bool next = !g_dof_rt.hub_open.load(std::memory_order_acquire);
-        if (next) run_guarded_call(&dof_sync_live_club_inner, nullptr);
+        if (next) {
+            eco_close_hub_from_outside_click();
+            run_guarded_call(&dof_sync_live_club_inner, nullptr);
+            g_dof_rt.hub_opened_scid    = ir_get_active_scid();
+            g_dof_rt.hub_opened_scr_ptr = dof_get_active_screen_ptr_safe();
+        }
         g_dof_rt.hub_open.store(next, std::memory_order_release);
         g_dof_rt.sack_confirm_until_ms = 0u;
         dof_sync_standalone_ui(true);
@@ -4719,6 +5461,17 @@ static void dof_poll_ui_from_wndproc(bool force) {
     if (!force && (now - g_dof_rt.last_poll_ms) < 160u) return;
     g_dof_rt.last_poll_ms = now;
     if (g_dof_cfg.active && !intro_vis && !g_hd2d_pitch_visible.load(std::memory_order_acquire)) {
+        // Docked UI Auto-Dismiss: if FM 2006 changed active screen (Continue / hotkey / navigation), auto-close Hub!
+        if (g_dof_rt.hub_open.load(std::memory_order_acquire)) {
+            int32_t cur_scid    = ir_get_active_scid();
+            const void* cur_scr = dof_get_active_screen_ptr_safe();
+            if (dof_should_autodismiss_on_screen_change_pure(true, g_dof_rt.hub_opened_scid, g_dof_rt.hub_opened_scr_ptr,
+                                                             cur_scid, cur_scr)) {
+                g_dof_rt.hub_open.store(false, std::memory_order_release);
+                g_dof_rt.sack_confirm_until_ms = 0u;
+                force = true;
+            }
+        }
         // Fallback Post-Match FT Commit when exiting match screen (guarantees FT commit even if mc_state==5 tick was skipped!)
         if (g_dof_rt.active_match_fx_ptr != nullptr && !ir_is_simulating() &&
             ir_get_active_scid() != IR_SCID_MATCH) {
@@ -4904,14 +5657,26 @@ static void init_dof_mode_mod() {
     if (GetEnvironmentVariableA("FM2006_DOF_MODE", env_buf, sizeof(env_buf)) > 0 && env_buf[0] == '1') {
         snprintf(g_dof_cfg.mode_str, sizeof(g_dof_cfg.mode_str), "dof");
     }
+    if (GetEnvironmentVariableA("FM2006_OWNER_MODE", env_buf, sizeof(env_buf)) > 0 && env_buf[0] == '1') {
+        snprintf(g_dof_cfg.mode_str, sizeof(g_dof_cfg.mode_str), "owner");
+    }
     if (GetEnvironmentVariableA("FM2006_NO_DOF", env_buf, sizeof(env_buf)) > 0 && env_buf[0] == '1') {
         snprintf(g_dof_cfg.mode_str, sizeof(g_dof_cfg.mode_str), "manager");
     }
 
-    g_dof_cfg.active = (_stricmp(g_dof_cfg.mode_str, "dof") == 0);
+    if (_stricmp(g_dof_cfg.mode_str, "owner") == 0) {
+        g_dof_cfg.career_mode = DOF_CAREER_OWNER;
+        g_dof_cfg.active      = true;
+    } else if (_stricmp(g_dof_cfg.mode_str, "dof") == 0) {
+        g_dof_cfg.career_mode = DOF_CAREER_DOF;
+        g_dof_cfg.active      = true;
+    } else {
+        g_dof_cfg.career_mode = DOF_CAREER_MANAGER;
+        g_dof_cfg.active      = false;
+    }
     if (!g_dof_cfg.active) {
-        // STRICT VANILLA ISOLATION: 0 DoF gameplay/role hooks installed at startup!
-        log_newgame_diag("CareerMode (Module 40 DoF): Mode=manager (0 DoF hooks installed, 100%% vanilla parity; Main Menu & Ctrl+Shift+M switcher ready)");
+        // STRICT VANILLA ISOLATION: 0 DoF/Owner gameplay/role hooks installed at startup!
+        log_newgame_diag("CareerMode (Module 40 DoF/Owner): Mode=manager (0 DoF hooks installed, 100%% vanilla parity; Main Menu & Ctrl+Shift+M switcher ready)");
         return;
     }
 
@@ -4923,7 +5688,8 @@ static void init_dof_mode_mod() {
         dof_load_career_hof_file_safe(hof_p, g_dof_hof);
     }
     dof_ensure_role_hooks_installed();
-    log_newgame_diag("CareerMode (Module 40 DoF): Mode=dof Profile=%s lang=%u events=%d/%d global_cd=%dd hof_seasons=%d hooks=%u (F9/Ctrl+Shift+D/Ctrl+Shift+M)",
+    log_newgame_diag("CareerMode (Module 40 DoF/Owner): Mode=%s Profile=%s lang=%u events=%d/%d global_cd=%dd hof_seasons=%d hooks=%u (F9/F10/Ctrl+Shift+M)",
+                     g_dof_cfg.mode_str,
                      dof_profile_ini_name(g_dof_cfg.club_profile),
                      static_cast<unsigned>(g_dof_cfg.lang_mode),
                      g_dof_evdb.count, DOF_MAX_EVENTS,

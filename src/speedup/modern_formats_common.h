@@ -94,6 +94,10 @@ static constexpr int32_t MF_CONT_CONMEBOL = 6;
 static constexpr uintptr_t VA_MF_EURO_WC_SLOT68     = 0x00C294E0u; // EURO_CH & WC :: slot[68] add hosts
 static constexpr uintptr_t VA_MF_HOSTS_CONTAINS     = 0x00C3E570u; // bool __thiscall(comp, TEAM*)
 static constexpr uintptr_t VA_MF_STADIUM_PICK_DB60  = 0x00B4DB60u; // void __thiscall(sched, FIXTURE*, NATION*, u32 rank)
+static constexpr uintptr_t VA_MF_ASSIGN_STADIUM     = 0x00B4E730u; // void __thiscall(sched, FIXTURE*, u32 venue_type)
+static constexpr uintptr_t VA_MF_STADIUM_DB_TABLE   = 0x014EAA78u; // DbTable** STADIUM table
+static constexpr uintptr_t VA_MF_STADIUM_VT         = 0x01108EFCu; // STADIUM primary vtable
+static constexpr uintptr_t VA_MF_CITY_VT            = 0x010E1794u; // CITY primary vtable
 static constexpr uintptr_t VA_MF_EURO_HOSTS_COUNT   = 0x00C23530u; // u8 __thiscall(euro_ch*)
 static constexpr uintptr_t VA_MF_WC_COUNT_HOSTS_CONT= 0x00C3E440u; // u8 __thiscall(wc*, i32 cont_uid, i32 region_uid) ret 8
 static constexpr uintptr_t VA_MF_CUP_CREATE_FIX     = 0x00B44BF0u; // u8 __thiscall(cs*, rnd*, i32 m_idx) ret 8
@@ -549,20 +553,91 @@ static inline int mh_count_auto_hosts_in_cont(const MultiHostCycle& c, int32_t c
     return n;
 }
 
+// Pure Gregorian day-of-week (Sakamoto): 0=Sunday, 1=Monday .. 6=Saturday
+static inline int mf_gregorian_dow_sun0(int y, int m1, int d) {
+    static const int kT[12] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+    if (m1 < 3) --y;
+    return (y + y / 4 - y / 100 + y / 400 + kT[m1 - 1] + d) % 7;
+}
+
+static inline bool mf_is_leap_year(int y) {
+    return ((y % 4 == 0) && (y % 100 != 0)) || (y % 400 == 0);
+}
+
+// 0-based day-of-year (matching FM 2006 SI_DATE +0x00: Jan 1 == 0)
+static inline uint16_t mf_gregorian_doy0(int y, int m1, int d) {
+    static const int kCum[12] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
+    int doy = kCum[(m1 >= 1 && m1 <= 12) ? (m1 - 1) : 0] + (d - 1);
+    if (m1 > 2 && mf_is_leap_year(y)) ++doy;
+    return static_cast<uint16_t>(doy);
+}
+
+// Unique Sunday in July 16..22 for FIFA World Cup Final (2026->Sun Jul 19, 2030->Sun Jul 21, 2034->Sun Jul 16, 2038->Sun Jul 18)
+static inline uint8_t mf_wc48_final_jul_day(uint16_t yr) {
+    for (int d = 16; d <= 22; ++d) {
+        if (mf_gregorian_dow_sun0(static_cast<int>(yr), 7, d) == 0) {
+            return static_cast<uint8_t>(d);
+        }
+    }
+    return 19u;
+}
+
+// Unique Sunday in July 9..15 for UEFA Euro Final (2024->Sun Jul 14, 2028->Sun Jul 9, 2032->Sun Jul 11)
+static inline uint8_t mf_euro24_final_jul_day(uint16_t yr) {
+    for (int d = 9; d <= 15; ++d) {
+        if (mf_gregorian_dow_sun0(static_cast<int>(yr), 7, d) == 0) {
+            return static_cast<uint8_t>(d);
+        }
+    }
+    return 14u;
+}
+
 // Pure stadium host selector for any match in a multi-host finals tournament:
 //   - Final match -> always primary host (host_uids[0])
+//   - 3rd Place Playoff -> secondary host if multi-host, else primary host (NEVER a foreign non-host!)
 //   - Match involving a co-host nation -> played on THAT host nation's soil
 //   - Neutral match -> balanced deterministic distribution across all total_hosts
 static inline int32_t mh_pick_stadium_host_uid(const MultiHostCycle& c,
                                                int32_t home_nat_uid,
                                                int32_t away_nat_uid,
                                                bool is_final,
-                                               uint32_t fixture_hash) {
+                                               uint32_t fixture_hash,
+                                               bool is_3rd_place = false) {
     if (c.total_hosts == 0u) return 0;
     if (is_final || c.total_hosts == 1u) return c.host_uids[0];
+    if (is_3rd_place) return (c.total_hosts >= 2u) ? c.host_uids[1] : c.host_uids[0];
     if (mh_is_any_stadium_host_uid(c, home_nat_uid)) return home_nat_uid;
     if (mh_is_any_stadium_host_uid(c, away_nat_uid)) return away_nat_uid;
     return c.host_uids[fixture_hash % c.total_hosts];
+}
+
+struct MhFixtureVenueDecision {
+    int32_t  host_nat_uid;
+    uint8_t  forced_venue_type; // Always in [6..15] so 0x00B4E730 bypasses home-stadium branch!
+    uint32_t stadium_rank;      // 0 for Final, 0/1 for 3rd Place, 0..5 deterministic spread for others
+    bool     force_neutral;     // Always true (fx[0x14]=1) across ALL WC-48 & Euro-24 stages!
+};
+
+static inline MhFixtureVenueDecision mh_resolve_fixture_venue_pure(const MultiHostCycle& c,
+                                                                   int32_t home_nat_uid,
+                                                                   int32_t away_nat_uid,
+                                                                   bool is_final,
+                                                                   bool is_3rd_place,
+                                                                   uint32_t fixture_hash) {
+    MhFixtureVenueDecision d{};
+    d.host_nat_uid      = mh_pick_stadium_host_uid(c, home_nat_uid, away_nat_uid, is_final, fixture_hash, is_3rd_place);
+    d.force_neutral     = true;
+    if (is_final) {
+        d.forced_venue_type = 6u;
+        d.stadium_rank      = 0u;
+    } else if (is_3rd_place) {
+        d.forced_venue_type = 7u;
+        d.stadium_rank      = (c.total_hosts >= 2u) ? 0u : 1u;
+    } else {
+        d.forced_venue_type = static_cast<uint8_t>(6u + (fixture_hash % 10u));
+        d.stadium_rank      = fixture_hash % 6u;
+    }
+    return d;
 }
 
 // =============================================================================
@@ -722,17 +797,21 @@ static bool mf_read_group_row(void* grp_stage, int g_idx, int rank, RankedGroupT
 }
 
 // --- Multi-Host Engine Detours ---
-using MhSlot68Fn       = void    (__thiscall*)(void* comp);
-using MhHostsHasFn     = uint8_t (__thiscall*)(void* comp, void* team);
-using MhStadiumPickFn  = void    (__thiscall*)(void* sched, void* fixture, void* nation, uint32_t rank);
-using MhEuroHcntFn     = uint8_t (__thiscall*)(void* comp);
-using MhWcCountContFn  = uint8_t (__thiscall*)(void* comp, int32_t cont_uid, int32_t region_uid);
+using MhSlot68Fn        = void    (__thiscall*)(void* comp);
+using MhHostsHasFn      = uint8_t (__thiscall*)(void* comp, void* team);
+using MhStadiumPickFn   = void    (__thiscall*)(void* sched, void* fixture, void* nation, uint32_t rank);
+using MhAssignStadiumFn = void    (__thiscall*)(void* sched, void* fixture, uint32_t venue_type);
+using MhEuroHcntFn      = uint8_t (__thiscall*)(void* comp);
+using MhWcCountContFn   = uint8_t (__thiscall*)(void* comp, int32_t cont_uid, int32_t region_uid);
 
-static MhSlot68Fn      g_orig_mh_slot68      = nullptr;
-static MhHostsHasFn    g_orig_mh_hosts_has   = nullptr;
-static MhStadiumPickFn g_orig_mh_stadium     = nullptr;
-static MhEuroHcntFn    g_orig_mh_euro_hcnt   = nullptr;
-static MhWcCountContFn g_orig_mh_wc_cont_cnt = nullptr;
+static MhSlot68Fn        g_orig_mh_slot68         = nullptr;
+static MhHostsHasFn      g_orig_mh_hosts_has      = nullptr;
+static MhStadiumPickFn   g_orig_mh_stadium        = nullptr;
+static MhAssignStadiumFn g_orig_mh_assign_stadium = nullptr;
+static MhEuroHcntFn      g_orig_mh_euro_hcnt      = nullptr;
+static MhWcCountContFn   g_orig_mh_wc_cont_cnt    = nullptr;
+static volatile uint32_t g_mh_assign_forced_cnt   = 0u;
+static volatile uint32_t g_mh_foreign_repaired_cnt= 0u;
 
 struct MhSlot68Ctx {
     void* comp;
@@ -831,6 +910,74 @@ static uint8_t __fastcall hook_mh_hosts_contains(void* comp, void* /*edx*/, void
     return g_orig_mh_hosts_has ? g_orig_mh_hosts_has(comp, team) : 0u;
 }
 
+static inline int32_t mf_get_stadium_nation_uid(const void* stadium) {
+    if (!is_plausible_ptr(stadium)) return 0;
+    if (*reinterpret_cast<const uintptr_t*>(stadium) != VA_MF_STADIUM_VT) return 0;
+    const void* city = *reinterpret_cast<const void* const*>(reinterpret_cast<const uint8_t*>(stadium) + 0x48u);
+    if (!is_plausible_ptr(city)) return 0;
+    if (*reinterpret_cast<const uintptr_t*>(city) != VA_MF_CITY_VT) return 0;
+    const void* nat = *reinterpret_cast<const void* const*>(reinterpret_cast<const uint8_t*>(city) + 0x2Cu);
+    if (!is_plausible_ptr(nat)) return 0;
+    if (*reinterpret_cast<const uintptr_t*>(nat) != VA_MF_NATION_VT) return 0;
+    return safe_get_uid(const_cast<void*>(nat));
+}
+
+// Fallback direct STADIUM DB scanner when native 0x00B4DB60 returns NULL or a non-host venue:
+// picks the rank-th largest-capacity stadium belonging to target_nat_uid (zero foreign stadiums possible!).
+static void* mf_find_host_stadium_in_db(int32_t target_nat_uid, uint32_t rank) {
+    if (target_nat_uid <= 0) return nullptr;
+    DbTable* st_db = *reinterpret_cast<DbTable**>(VA_MF_STADIUM_DB_TABLE);
+    if (!is_plausible_ptr(st_db) || !is_plausible_ptr(st_db->arr)) return nullptr;
+    int32_t total = st_db->arr->count;
+    if (total <= 0 || total > 65536) return nullptr;
+    void** arr_vt = st_db->arr->vtable;
+    if (!is_plausible_ptr(arr_vt)) return nullptr;
+    using GetIdxFn = void* (__thiscall*)(void*, int32_t);
+    auto arr_at = reinterpret_cast<GetIdxFn>(arr_vt[10]);
+
+    struct Cand { void* st; int32_t cap; };
+    Cand top[12]{};
+    int nt = 0;
+    for (int32_t i = 0; i < total; ++i) {
+        void* st = arr_at(st_db->arr, i);
+        if (!is_plausible_ptr(st)) continue;
+        if (*reinterpret_cast<const uintptr_t*>(st) != VA_MF_STADIUM_VT) continue;
+        if (mf_get_stadium_nation_uid(st) != target_nat_uid) continue;
+        int32_t cap = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(st) + 0x34u);
+        if (cap < 5000 || cap > 250000) continue;
+        // Insert into top-12 descending by capacity
+        int pos = nt;
+        if (nt < 12) {
+            ++nt;
+        } else if (cap <= top[11].cap) {
+            continue;
+        } else {
+            pos = 11;
+        }
+        while (pos > 0 && cap > top[pos - 1].cap) {
+            top[pos] = top[pos - 1];
+            --pos;
+        }
+        top[pos] = { st, cap };
+    }
+    if (nt <= 0) return nullptr;
+    return top[rank % static_cast<uint32_t>(nt)].st;
+}
+
+static inline void mh_classify_finals_date(int32_t cuid, uint16_t yr, uint16_t f_doy,
+                                           bool& out_is_final, bool& out_is_3rd) {
+    out_is_final = false;
+    out_is_3rd   = false;
+    if (cuid == MF_UID_WORLD_CUP) {
+        uint16_t fin_doy = mf_gregorian_doy0(static_cast<int>(yr), 7, static_cast<int>(mf_wc48_final_jul_day(yr)));
+        if (f_doy == fin_doy)      out_is_final = true;
+        else if (f_doy + 1u == fin_doy) out_is_3rd = true;
+    } else if (cuid == MF_UID_EURO_CHAMP) {
+        uint16_t fin_doy = mf_gregorian_doy0(static_cast<int>(yr), 7, static_cast<int>(mf_euro24_final_jul_day(yr)));
+        if (f_doy == fin_doy) out_is_final = true;
+    }
+}
+
 struct MhStadiumCtx {
     void*    fixture;
     void*    orig_nation;
@@ -859,24 +1006,24 @@ static void __cdecl mh_stadium_pick_inner(void* raw) {
     void* away_tm = *reinterpret_cast<void* const*>(fx + 0x28); // binary-verified via FIXTURE::get_team (0x00AD6240)
     int32_t h_nat = mf_get_team_nation_uid(home_tm);
     int32_t a_nat = mf_get_team_nation_uid(away_tm);
-    // Final match check: rank == 0 on July 13..20
     uint16_t f_doy = *reinterpret_cast<const uint16_t*>(fx + 0x38);
-    bool is_final = (c->orig_rank == 0u && f_doy >= 193u && f_doy <= 205u);
+    uint16_t f_yr  = *reinterpret_cast<const uint16_t*>(fx + 0x3A);
+    uint16_t eff_yr = (f_yr >= 2024u && f_yr <= 2200u) ? f_yr : yr;
+    bool is_final = false, is_3rd = false;
+    mh_classify_finals_date(cuid, eff_yr, f_doy, is_final, is_3rd);
+
     uint32_t fhash = static_cast<uint32_t>(h_nat * 2654435761u) ^
                      static_cast<uint32_t>(a_nat * 2246822519u) ^
                      static_cast<uint32_t>(f_doy * 40503u) ^
                      static_cast<uint32_t>(c->orig_rank * 7919u);
 
-    int32_t picked_uid = mh_pick_stadium_host_uid(cyc, h_nat, a_nat, is_final, fhash);
-    void* picked_nat = mf_find_nation_by_uid(picked_uid);
+    MhFixtureVenueDecision dec = mh_resolve_fixture_venue_pure(cyc, h_nat, a_nat, is_final, is_3rd, fhash);
+    void* picked_nat = mf_find_nation_by_uid(dec.host_nat_uid);
     if (picked_nat) {
         c->new_nation = picked_nat;
-        // Mark fixture as neutral venue unless home team itself is playing in its own host country!
-        if (h_nat != picked_uid) {
-            fx[0x14] = 1u;
-        }
-        // Final uses premier host stadium (rank 0); all other matches spread across top 6 host stadiums!
-        c->new_rank = is_final ? 0u : ((c->orig_rank > 0u && c->orig_rank <= 5u) ? c->orig_rank : (fhash % 6u));
+        // v0.4.1.5: UNCONDITIONALLY mark ALL WC-48 / Euro-24 finals fixtures as neutral host venues!
+        fx[0x14] = 1u;
+        c->new_rank = dec.stadium_rank;
     }
 }
 
@@ -892,6 +1039,128 @@ static void __fastcall hook_mh_stadium_select(void* sched, void* /*edx*/,
         }
     }
     if (g_orig_mh_stadium) g_orig_mh_stadium(sched, fixture, eff_nat, eff_rank);
+}
+
+// v0.4.1.5 Fix (Task [2]): Hook FIXTURE_SCHEDULER::assign_stadium (0x00B4E730) directly!
+// Intercepts ALL 15 fixture creation sites (including LEAGUE_STAGE 0x00B5B709 pushing venue_type=1
+// and CUP_STAGE 0x00B44C36) for WC-48 (1301385) and Euro-24 (1301388) so EVERY single stage
+// (Group Stage, R32, R16, QF, SF, 3rd Place Playoff, Final) uses neutral=1 + a real host-nation stadium!
+struct MhAssignPreCtx {
+    void*    fixture;
+    uint32_t orig_vtype;
+    uint32_t new_vtype;
+    bool     is_target;
+    int32_t  picked_nat_uid;
+    uint32_t picked_rank;
+    MultiHostCycle cyc;
+};
+
+static void __cdecl mh_assign_pre_inner(void* raw) {
+    auto* c = reinterpret_cast<MhAssignPreCtx*>(raw);
+    c->new_vtype = c->orig_vtype;
+    c->is_target = false;
+    if (!is_plausible_ptr(c->fixture)) return;
+    uint8_t* fx = reinterpret_cast<uint8_t*>(c->fixture);
+    void* comp = *reinterpret_cast<void* const*>(fx + 0x08);
+    if (!is_plausible_ptr(comp)) return;
+    int32_t cuid = safe_get_uid(comp);
+    if (!mf_comp_uses_multihost(cuid)) return;
+    uint16_t yr = mf_comp_year(comp);
+    if (yr < 2024u) return;
+
+    MultiHostCycle cyc = mh_resolve_cycle(cuid, yr);
+    if (cyc.total_hosts < 1u) return;
+
+    void* home_tm = *reinterpret_cast<void* const*>(fx + 0x1C);
+    void* away_tm = *reinterpret_cast<void* const*>(fx + 0x28);
+    int32_t h_nat = mf_get_team_nation_uid(home_tm);
+    int32_t a_nat = mf_get_team_nation_uid(away_tm);
+    uint16_t f_doy = *reinterpret_cast<const uint16_t*>(fx + 0x38);
+    uint16_t f_yr  = *reinterpret_cast<const uint16_t*>(fx + 0x3A);
+    uint16_t eff_yr = (f_yr >= 2024u && f_yr <= 2200u) ? f_yr : yr;
+    bool is_final = false, is_3rd = false;
+    mh_classify_finals_date(cuid, eff_yr, f_doy, is_final, is_3rd);
+
+    uint32_t fhash = static_cast<uint32_t>(h_nat * 2654435761u) ^
+                     static_cast<uint32_t>(a_nat * 2246822519u) ^
+                     static_cast<uint32_t>(f_doy * 40503u) ^
+                     static_cast<uint32_t>(c->orig_vtype * 131u);
+    MhFixtureVenueDecision dec = mh_resolve_fixture_venue_pure(cyc, h_nat, a_nat, is_final, is_3rd, fhash);
+
+    c->is_target      = true;
+    c->new_vtype      = dec.forced_venue_type;
+    c->picked_nat_uid = dec.host_nat_uid;
+    c->picked_rank    = dec.stadium_rank;
+    c->cyc            = cyc;
+    fx[0x14]          = 1u;
+    ++g_mh_assign_forced_cnt;
+}
+
+struct MhAssignPostCtx {
+    void*          sched;
+    void*          fixture;
+    int32_t        picked_nat_uid;
+    uint32_t       picked_rank;
+    MultiHostCycle cyc;
+};
+
+static void __cdecl mh_assign_post_inner(void* raw) {
+    auto* c = reinterpret_cast<MhAssignPostCtx*>(raw);
+    if (!is_plausible_ptr(c->fixture)) return;
+    uint8_t* fx = reinterpret_cast<uint8_t*>(c->fixture);
+    // Unconditionally preserve neutral=1 across ALL WC-48 & Euro-24 finals fixtures
+    fx[0x14] = 1u;
+    void* cur_st = *reinterpret_cast<void* const*>(fx + 0x10);
+    int32_t cur_snat = mf_get_stadium_nation_uid(cur_st);
+    if (is_plausible_ptr(cur_st) && mh_is_any_stadium_host_uid(c->cyc, cur_snat)) {
+        return; // Already assigned a valid host-nation stadium!
+    }
+    // Repair: call native stadium picker directly for picked_nat_uid, then primary host, then direct DB scan!
+    if (g_orig_mh_stadium && is_plausible_ptr(c->sched)) {
+        void* pnat = mf_find_nation_by_uid(c->picked_nat_uid);
+        if (pnat) {
+            g_orig_mh_stadium(c->sched, c->fixture, pnat, c->picked_rank);
+            cur_st   = *reinterpret_cast<void* const*>(fx + 0x10);
+            cur_snat = mf_get_stadium_nation_uid(cur_st);
+        }
+        if (!is_plausible_ptr(cur_st) || !mh_is_any_stadium_host_uid(c->cyc, cur_snat)) {
+            void* h0 = mf_find_nation_by_uid(c->cyc.host_uids[0]);
+            if (h0) {
+                g_orig_mh_stadium(c->sched, c->fixture, h0, 0u);
+                cur_st   = *reinterpret_cast<void* const*>(fx + 0x10);
+                cur_snat = mf_get_stadium_nation_uid(cur_st);
+            }
+        }
+    }
+    if (!is_plausible_ptr(cur_st) || !mh_is_any_stadium_host_uid(c->cyc, cur_snat)) {
+        void* db_st = mf_find_host_stadium_in_db(c->picked_nat_uid, c->picked_rank);
+        if (!db_st && c->cyc.total_hosts > 0u) {
+            db_st = mf_find_host_stadium_in_db(c->cyc.host_uids[0], c->picked_rank);
+        }
+        if (db_st) {
+            *reinterpret_cast<void**>(fx + 0x10) = db_st;
+        }
+    }
+    fx[0x14] = 1u;
+    ++g_mh_foreign_repaired_cnt;
+}
+
+static void __fastcall hook_mh_assign_stadium(void* sched, void* /*edx*/,
+                                              void* fixture, uint32_t venue_type) {
+    uint32_t eff_vtype = venue_type;
+    MhAssignPreCtx pre{ fixture, venue_type, venue_type, false, 0, 0u, {} };
+    if (mf_multihost_active() && is_plausible_ptr(fixture)) {
+        if (run_guarded_call(&mh_assign_pre_inner, &pre) && pre.is_target) {
+            eff_vtype = pre.new_vtype;
+        }
+    }
+    if (g_orig_mh_assign_stadium) {
+        g_orig_mh_assign_stadium(sched, fixture, eff_vtype);
+    }
+    if (pre.is_target) {
+        MhAssignPostCtx post{ sched, fixture, pre.picked_nat_uid, pre.picked_rank, pre.cyc };
+        run_guarded_call(&mh_assign_post_inner, &post);
+    }
 }
 
 struct MhEuroHcntCtx {
@@ -1642,6 +1911,7 @@ static void install_modern_formats_common_hooks() {
     static const uint8_t exp_s68[5]  = { 0x56, 0x6A, 0x00, 0x8B, 0xF1 };
     static const uint8_t exp_hc[6]   = { 0x56, 0x57, 0x6A, 0x00, 0x8B, 0xF1 };
     static const uint8_t exp_stad[7] = { 0x6A, 0xFF, 0x68, 0xA8, 0xF6, 0xDE, 0x00 };
+    static const uint8_t exp_asgn[9] = { 0x83, 0xEC, 0x0C, 0x55, 0x56, 0x8B, 0x74, 0x24, 0x18 };
     static const uint8_t exp_ecnt[6] = { 0x53, 0x56, 0x6A, 0x00, 0x8B, 0xF1 };
     static const uint8_t exp_ccnt[6] = { 0x53, 0x56, 0x6A, 0x00, 0x8B, 0xF1 };
 
@@ -1654,6 +1924,9 @@ static void install_modern_formats_common_hooks() {
     g_orig_mh_stadium = reinterpret_cast<MhStadiumPickFn>(
         install_hook(VA_MF_STADIUM_PICK_DB60, exp_stad, sizeof(exp_stad),
                      reinterpret_cast<void*>(&hook_mh_stadium_select), true));
+    g_orig_mh_assign_stadium = reinterpret_cast<MhAssignStadiumFn>(
+        install_hook(VA_MF_ASSIGN_STADIUM, exp_asgn, sizeof(exp_asgn),
+                     reinterpret_cast<void*>(&hook_mh_assign_stadium), true));
     g_orig_mh_euro_hcnt = reinterpret_cast<MhEuroHcntFn>(
         install_hook(VA_MF_EURO_HOSTS_COUNT, exp_ecnt, sizeof(exp_ecnt),
                      reinterpret_cast<void*>(&hook_mh_euro_hosts_count), true));
@@ -1661,9 +1934,10 @@ static void install_modern_formats_common_hooks() {
         install_hook(VA_MF_WC_COUNT_HOSTS_CONT, exp_ccnt, sizeof(exp_ccnt),
                      reinterpret_cast<void*>(&hook_mh_wc_count_hosts_cont), true));
 
-    log_newgame_diag("ModernFormats Common (Multi-Host + CrashShields + HistFix): installed (s68=%d contains=%d stad=%d hcnt=%d ccnt=%d cfix=%d fwat=%d cs98=%d dbwt=%d cdn=%d nst=%d thm=%d cfnd=%d pbl=%d hist=%d euro28_auto=%d | EuroPrizes: en=%d ucl=%.2f uel=%.2f uecl=%.2f rank=%d tv=%d/%.2f)",
+    log_newgame_diag("ModernFormats Common (Multi-Host + CrashShields + HistFix): installed (s68=%d contains=%d stad=%d asgn=%d hcnt=%d ccnt=%d cfix=%d fwat=%d cs98=%d dbwt=%d cdn=%d nst=%d thm=%d cfnd=%d pbl=%d hist=%d euro28_auto=%d | EuroPrizes: en=%d ucl=%.2f uel=%.2f uecl=%.2f rank=%d tv=%d/%.2f)",
                      g_orig_mh_slot68 ? 1 : 0, g_orig_mh_hosts_has ? 1 : 0,
-                     g_orig_mh_stadium ? 1 : 0, g_orig_mh_euro_hcnt ? 1 : 0,
+                     g_orig_mh_stadium ? 1 : 0, g_orig_mh_assign_stadium ? 1 : 0,
+                     g_orig_mh_euro_hcnt ? 1 : 0,
                      g_orig_mh_wc_cont_cnt ? 1 : 0,
                      g_orig_cup_create_fix ? 1 : 0, g_orig_fixture_watch ? 1 : 0,
                      g_orig_cup_slot98 ? 1 : 0, g_orig_db_write_team ? 1 : 0,

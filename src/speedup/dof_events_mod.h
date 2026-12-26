@@ -16,7 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static constexpr int DOF_MAX_EVENTS         = 64;
+static constexpr int DOF_MAX_EVENTS         = 256;
 static constexpr int DOF_MAX_EVENT_OPTIONS  = 3;
 static constexpr int DOF_MAX_JOURNAL        = 64;
 static constexpr int DOF_MIN_GLOBAL_CD_DAYS = 21;
@@ -122,20 +122,29 @@ static inline void dof_utf8_copy_safe(char* dst, size_t dst_cap, const char* src
 
 enum DofEventCategory : uint8_t {
     DOF_CAT_COACH_STAFF      = 0,
+    DOF_CAT_DRESSING_ROOM    = 1,
+    DOF_CAT_AGENTS_CONTRACTS = 2,
+    DOF_CAT_BOARD_FINANCE    = 3,
+    DOF_CAT_MARKET_DEADLINE  = 4,
+    DOF_CAT_ACADEMY_SCOUTING = 5,
+    DOF_CAT_PRESS_FANS_DERBY = 6,
+    DOF_CAT_SEASON_EURO      = 7,
+    DOF_CAT_COUNT            = 8,
+    // Legacy aliases preserved for backward compatibility
     DOF_CAT_SQUAD_AGENTS     = 1,
-    DOF_CAT_BOARD_FINANCE    = 2,
-    DOF_CAT_PRESS_MARKET     = 3,
-    DOF_CAT_ACADEMY_SCOUTING = 4,
-    DOF_CAT_COUNT            = 5
+    DOF_CAT_PRESS_MARKET     = 4
 };
 
 static inline const char* dof_cat_name(uint8_t c) {
     switch (c) {
         case DOF_CAT_COACH_STAFF:      return "Coach & Staff";
-        case DOF_CAT_SQUAD_AGENTS:     return "Squad & Agents";
+        case DOF_CAT_DRESSING_ROOM:    return "Dressing Room";
+        case DOF_CAT_AGENTS_CONTRACTS: return "Agents & Contracts";
         case DOF_CAT_BOARD_FINANCE:    return "Board & Finance";
-        case DOF_CAT_PRESS_MARKET:     return "Press & Market";
+        case DOF_CAT_MARKET_DEADLINE:  return "Market & Deadline";
         case DOF_CAT_ACADEMY_SCOUTING: return "Academy & Scouting";
+        case DOF_CAT_PRESS_FANS_DERBY: return "Press, Fans & Derby";
+        case DOF_CAT_SEASON_EURO:      return "Season & Europe";
         default:                       return "Club";
     }
 }
@@ -144,29 +153,37 @@ static inline const char* dof_cat_name_loc(uint8_t c, bool is_ru) {
     if (!is_ru) return dof_cat_name(c);
     switch (c) {
         case DOF_CAT_COACH_STAFF:      return "Тренер и штаб";
-        case DOF_CAT_SQUAD_AGENTS:     return "Состав и агенты";
+        case DOF_CAT_DRESSING_ROOM:    return "Раздевалка и состав";
+        case DOF_CAT_AGENTS_CONTRACTS: return "Агенты и контракты";
         case DOF_CAT_BOARD_FINANCE:    return "Совет и финансы";
-        case DOF_CAT_PRESS_MARKET:     return "Пресса и рынок";
+        case DOF_CAT_MARKET_DEADLINE:  return "Рынок и дедлайн";
         case DOF_CAT_ACADEMY_SCOUTING: return "Академия и скаутинг";
+        case DOF_CAT_PRESS_FANS_DERBY: return "Пресса, фанаты и дерби";
+        case DOF_CAT_SEASON_EURO:      return "Сезон и еврокубки";
         default:                       return "Клуб";
     }
 }
 
 static inline uint8_t dof_parse_category(const char* s) {
     if (!s) return DOF_CAT_COACH_STAFF;
-    if (strcmp(s, "coach_staff") == 0)      return DOF_CAT_COACH_STAFF;
-    if (strcmp(s, "squad_agents") == 0)     return DOF_CAT_SQUAD_AGENTS;
-    if (strcmp(s, "board_finance") == 0)    return DOF_CAT_BOARD_FINANCE;
-    if (strcmp(s, "press_market") == 0)     return DOF_CAT_PRESS_MARKET;
-    if (strcmp(s, "academy_scouting") == 0) return DOF_CAT_ACADEMY_SCOUTING;
+    if (strcmp(s, "coach_staff") == 0)         return DOF_CAT_COACH_STAFF;
+    if (strcmp(s, "dressing_room") == 0)       return DOF_CAT_DRESSING_ROOM;
+    if (strcmp(s, "squad_agents") == 0)        return DOF_CAT_DRESSING_ROOM;
+    if (strcmp(s, "agents_contracts") == 0)    return DOF_CAT_AGENTS_CONTRACTS;
+    if (strcmp(s, "board_finance") == 0)       return DOF_CAT_BOARD_FINANCE;
+    if (strcmp(s, "market_deadline") == 0)     return DOF_CAT_MARKET_DEADLINE;
+    if (strcmp(s, "press_market") == 0)        return DOF_CAT_MARKET_DEADLINE;
+    if (strcmp(s, "academy_scouting") == 0)    return DOF_CAT_ACADEMY_SCOUTING;
+    if (strcmp(s, "press_fans_derby") == 0)    return DOF_CAT_PRESS_FANS_DERBY;
+    if (strcmp(s, "season_euro_profile") == 0) return DOF_CAT_SEASON_EURO;
     return DOF_CAT_COACH_STAFF;
 }
 
 struct DofEventOption {
-    char   label[128];
-    char   summary[160];
-    char   label_ru[192];
-    char   outcome_ru[224];
+    char   label[104];
+    char   summary[136];
+    char   label_ru[168];
+    char   outcome_ru[192];
     int8_t board_delta;
     int8_t coach_delta;
     int8_t dressing_room_delta;
@@ -188,10 +205,10 @@ struct DofEventOption {
 struct DofEventDef {
     char           id[48];
     uint8_t        category;
-    char           title[112];
-    char           body[280];
-    char           title_ru[192];
-    char           text_ru[480];
+    char           title[96];
+    char           body[240];
+    char           title_ru[160];
+    char           text_ru[400];
     char           trigger[36];
     int32_t        cooldown_days; // 365..730
     int            option_count;  // 2..3
@@ -239,6 +256,14 @@ struct DofTriggerSnapshot {
     int64_t net_spend_gbp;         // Season buys - sales (negative = net profit)
     int64_t transfer_surplus_gbp;  // Remaining transfer budget / surplus indicator
     bool    has_head_coach;
+    // Extended v0.5.0.3 contextual trigger signals (all genuine save-state flags!)
+    int     points_earned;         // Season points earned
+    int     club_rep;              // Club reputation (0..10000)
+    int     board_pressure;        // Current board trust/pressure (0..100)
+    int     dressing_room;         // Current dressing room atmosphere (0..100)
+    int     active_projects_count; // 0..2 active U23 Project Players
+    bool    star_sale_conflict;    // Set when a top-11 CA starter is sold without replacement
+    bool    in_european_comp;      // True when club is competing in UEFA / continental football
 };
 
 // Native targets bundle for clamped memory mutations (pure testable AND live VEH!)
@@ -605,7 +630,126 @@ static inline bool dof_trigger_matches_pure(const char* trig, const DofTriggerSn
         return (s.club_profile == 2 && s.matches_played >= 2) ||
                ((s.month == 10 || s.month == 3 || s.month == 4) && s.matches_played >= 5);
     }
+    // Extended 10 contextual v0.5.0.3 triggers (strictly real save-state conditions!)
+    if (strcmp(trig, "derby_or_title") == 0) {
+        float ppg = (s.matches_played > 0) ? (static_cast<float>(s.points_earned) / static_cast<float>(s.matches_played)) : 0.0f;
+        return s.matches_played >= 8 && (ppg >= 1.95f || s.win_streak >= 3);
+    }
+    if (strcmp(trig, "relegation_fight") == 0) {
+        float ppg = (s.matches_played > 0) ? (static_cast<float>(s.points_earned) / static_cast<float>(s.matches_played)) : 2.0f;
+        return s.matches_played >= 8 && (ppg <= 1.05f || s.winless_streak >= 4);
+    }
+    if (strcmp(trig, "european_campaign") == 0) {
+        bool euro_mo = (s.month == 9 || s.month == 10 || s.month == 11 || s.month == 2 || s.month == 3 || s.month == 4);
+        return s.in_european_comp || (euro_mo && s.club_rep >= 5500 && s.matches_played >= 4);
+    }
+    if (strcmp(trig, "youth_project_focus") == 0) {
+        return (s.club_profile == 2 || s.active_projects_count >= 1) && s.matches_played >= 2;
+    }
+    if (strcmp(trig, "contract_renewal") == 0) {
+        return ((s.month >= 1 && s.month <= 4) || s.month >= 10) && s.matches_played >= 3;
+    }
+    if (strcmp(trig, "dressing_room_low") == 0) {
+        return s.dressing_room > 0 && s.dressing_room <= 55 && s.matches_played >= 3;
+    }
+    if (strcmp(trig, "board_pressure_high") == 0) {
+        return s.board_pressure > 0 && s.board_pressure <= 52 && s.matches_played >= 3;
+    }
+    if (strcmp(trig, "summer_preseason") == 0) {
+        return (s.month == 6 || s.month == 7 || (s.month == 8 && s.day_of_month < 18));
+    }
+    if (strcmp(trig, "winter_window") == 0) {
+        return (s.month == 1 || (s.month == 12 && s.day_of_month >= 20));
+    }
+    if (strcmp(trig, "star_sale_conflict") == 0) {
+        return s.star_sale_conflict;
+    }
     return false;
+}
+
+// -----------------------------------------------------------------------------
+// Full 234-Event Database Integrity & Balance Audit (L1 Unit-Testable!)
+// -----------------------------------------------------------------------------
+struct DofEventAuditReport {
+    int total_events;
+    int unique_ids;
+    int total_options;
+    int empty_en;
+    int empty_ru;
+    int free_lunch_violations;
+    int out_of_bounds_deltas;
+    int cat_counts[DOF_CAT_COUNT];
+};
+
+static inline bool dof_str_has_valid_cyrillic_utf8(const char* s) {
+    if (!s || !s[0]) return false;
+    wchar_t wb[512] = {};
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, wb, 511);
+    if (n <= 1) return false;
+    for (int i = 0; i < n - 1; ++i) {
+        if (wb[i] >= 0x0400 && wb[i] <= 0x04FF) return true;
+    }
+    return false;
+}
+
+static inline void dof_audit_event_db_pure(const DofEventDb& db, DofEventAuditReport* out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->total_events = db.count;
+    for (int i = 0; i < db.count; ++i) {
+        const auto& ev = db.events[i];
+        bool dup = false;
+        for (int j = 0; j < i; ++j) {
+            if (strcmp(db.events[j].id, ev.id) == 0) { dup = true; break; }
+        }
+        if (!dup && ev.id[0]) out->unique_ids++;
+        if (ev.category < DOF_CAT_COUNT) out->cat_counts[ev.category]++;
+        if (!ev.title[0] || !ev.body[0]) out->empty_en++;
+        if (!dof_str_has_valid_cyrillic_utf8(ev.title_ru) || !dof_str_has_valid_cyrillic_utf8(ev.text_ru)) out->empty_ru++;
+        if (ev.cooldown_days < 365 || ev.cooldown_days > 730) out->out_of_bounds_deltas++;
+
+        for (int o = 0; o < ev.option_count; ++o) {
+            const auto& op = ev.options[o];
+            out->total_options++;
+            if (!op.label[0] || !op.summary[0]) out->empty_en++;
+            if (!dof_str_has_valid_cyrillic_utf8(op.label_ru) || !dof_str_has_valid_cyrillic_utf8(op.outcome_ru)) out->empty_ru++;
+
+            auto chk_bnd = [&](int v, int lo, int hi) {
+                if (v < lo || v > hi) out->out_of_bounds_deltas++;
+            };
+            chk_bnd(op.board_delta,            -15, 12);
+            chk_bnd(op.coach_delta,            -15, 12);
+            chk_bnd(op.dressing_room_delta,    -15, 12);
+            chk_bnd(op.board_conf_delta,       -15, 12);
+            chk_bnd(op.fan_conf_delta,         -15, 12);
+            chk_bnd(op.player_morale_delta,    -3,  3);
+            chk_bnd(op.player_loyalty_delta,   -2,  2);
+            chk_bnd(op.player_prof_delta,      -2,  2);
+            chk_bnd(op.player_pressure_delta,  -2,  2);
+            chk_bnd(op.player_temp_delta,      -2,  2);
+            chk_bnd(op.coach_attacking_delta,  -2,  2);
+            chk_bnd(op.coach_pressing_delta,   -2,  2);
+            chk_bnd(op.coach_directness_delta, -2,  2);
+            chk_bnd(op.coach_use_subs_delta,   -2,  2);
+            chk_bnd(op.transfer_budget_pct,    -6,  5);
+            chk_bnd(op.wage_budget_pct,        -6,  5);
+
+            const int vals[16] = {
+                op.board_delta, op.coach_delta, op.dressing_room_delta,
+                op.board_conf_delta, op.fan_conf_delta, op.player_morale_delta,
+                op.player_loyalty_delta, op.player_prof_delta, op.player_pressure_delta,
+                op.player_temp_delta, op.coach_attacking_delta, op.coach_pressing_delta,
+                op.coach_directness_delta, op.coach_use_subs_delta,
+                op.transfer_budget_pct, op.wage_budget_pct
+            };
+            bool has_pos = false, has_neg = false;
+            for (int k = 0; k < 16; ++k) {
+                if (vals[k] > 0) has_pos = true;
+                if (vals[k] < 0) has_neg = true;
+            }
+            if (has_pos && !has_neg) out->free_lunch_violations++;
+        }
+    }
 }
 
 // Pick at most ONE eligible event respecting BOTH global cooldown (21-30d) AND per-event cooldown (365-730d)!
@@ -636,15 +780,23 @@ static inline int dof_pick_eligible_event_pure(const DofEventDb& db,
         if (!dof_trigger_matches_pure(ev.trigger, snap)) continue;
 
         int prio = 10;
-        if (strcmp(ev.trigger, "project_snub_5") == 0)        prio = 100;
-        else if (strcmp(ev.trigger, "xg_underperf") == 0)     prio = 95;
-        else if (strcmp(ev.trigger, "deadline_window") == 0)  prio = 90;
-        else if (strcmp(ev.trigger, "flop_signing") == 0)     prio = 85;
-        else if (strcmp(ev.trigger, "selling_club_pressure") == 0) prio = 82;
-        else if (strcmp(ev.trigger, "loanee_low_mins") == 0)  prio = 78;
-        else if (strcmp(ev.trigger, "fatigue_or_injury") == 0)prio = 74;
-        else if (strcmp(ev.trigger, "coach_hot_form") == 0)   prio = 70;
-        else if (strcmp(ev.trigger, "wishlist_unfilled") == 0)prio = 65;
+        if (strcmp(ev.trigger, "star_sale_conflict") == 0)        prio = 105;
+        else if (strcmp(ev.trigger, "project_snub_5") == 0)       prio = 100;
+        else if (strcmp(ev.trigger, "xg_underperf") == 0)         prio = 95;
+        else if (strcmp(ev.trigger, "deadline_window") == 0)      prio = 90;
+        else if (strcmp(ev.trigger, "flop_signing") == 0)         prio = 85;
+        else if (strcmp(ev.trigger, "selling_club_pressure") == 0)prio = 82;
+        else if (strcmp(ev.trigger, "board_pressure_high") == 0)  prio = 80;
+        else if (strcmp(ev.trigger, "loanee_low_mins") == 0)      prio = 78;
+        else if (strcmp(ev.trigger, "dressing_room_low") == 0)    prio = 76;
+        else if (strcmp(ev.trigger, "fatigue_or_injury") == 0)    prio = 74;
+        else if (strcmp(ev.trigger, "relegation_fight") == 0)     prio = 72;
+        else if (strcmp(ev.trigger, "coach_hot_form") == 0)       prio = 70;
+        else if (strcmp(ev.trigger, "derby_or_title") == 0)       prio = 68;
+        else if (strcmp(ev.trigger, "wishlist_unfilled") == 0)    prio = 65;
+        else if (strcmp(ev.trigger, "european_campaign") == 0)    prio = 62;
+        else if (strcmp(ev.trigger, "winter_window") == 0)        prio = 58;
+        else if (strcmp(ev.trigger, "summer_preseason") == 0)     prio = 55;
         // Deterministic rotation tie-break using abs_game_day
         int rot = static_cast<int>((static_cast<uint32_t>(snap.abs_game_day) + static_cast<uint32_t>(i) * 7u) % 13u);
         int total_prio = prio * 16 + rot;

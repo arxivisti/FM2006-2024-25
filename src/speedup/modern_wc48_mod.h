@@ -313,6 +313,9 @@ static inline int wc48_draw_groups_12x4_pure(const Wc48FinalistEntry in48[48],
 }
 
 // Pure WC-48 schedule metadata (shared by runtime slot71, season_audit & unit tests!)
+// v0.4.1.5 Fix (Task [3]): Dynamic per-cycle Gregorian calendar anchored on Sunday Final
+// (July 16..22), Saturday 3rd Place Playoff, >= 3-day gap between Group Stage MD3 end and R32,
+// and exact 5-day spacing between group matchdays & KO rounds across ALL cycles (2026, 2030, 2034, 2038+)!
 struct Wc48KoRoundSpec {
     uint8_t  rid;
     uint8_t  prev_rid;
@@ -324,13 +327,15 @@ struct Wc48KoRoundSpec {
     uint8_t  month0; // 5=Jun, 6=Jul
     uint16_t hhmm;
 };
+
+// 2026 baseline table (Sun Jul 19 Final, Sat Jul 18 3rd Place, Fri Jun 26 MD3 end -> Mon Jun 29 R32 = 3d gap!)
 static const Wc48KoRoundSpec kWc48KoRounds[6] = {
-    { 0x06u,           0x00u,           0u, 32u, 16u, 32u, 28u, 5u, 1900u }, // R32 (Jun 28)
-    { MF_STAGE_ID_R16, 0x06u,           0u, 16u,  8u,  0u,  4u, 6u, 1900u }, // R16 (Jul 4, +6d)
-    { 0x11u,           MF_STAGE_ID_R16, 0u,  8u,  4u,  0u,  9u, 6u, 1900u }, // QF  (Jul 9, +5d)
-    { 0x12u,           0x11u,           0u,  4u,  2u,  0u, 14u, 6u, 2000u }, // SF  (Jul 14, +5d)
-    { 0x13u,           0x12u,           1u,  2u,  1u,  0u, 18u, 6u, 1800u }, // 3rd Place (Jul 18, +4d)
-    { 0x14u,           0x12u,           0u,  2u,  1u,  0u, 19u, 6u, 2000u }, // Final (Jul 19, +5d after SF!)
+    { 0x06u,           0x00u,           0u, 32u, 16u, 32u, 29u, 5u, 1900u }, // R32 (Mon Jun 29, +3d after GS end!)
+    { MF_STAGE_ID_R16, 0x06u,           0u, 16u,  8u,  0u,  4u, 6u, 1900u }, // R16 (Sat Jul 4, +5d)
+    { 0x11u,           MF_STAGE_ID_R16, 0u,  8u,  4u,  0u,  9u, 6u, 1900u }, // QF  (Thu Jul 9, +5d)
+    { 0x12u,           0x11u,           0u,  4u,  2u,  0u, 14u, 6u, 2000u }, // SF  (Tue Jul 14, +5d)
+    { 0x13u,           0x12u,           1u,  2u,  1u,  0u, 18u, 6u, 1800u }, // 3rd Place (Sat Jul 18, +4d)
+    { 0x14u,           0x12u,           0u,  2u,  1u,  0u, 19u, 6u, 2000u }, // Final (Sun Jul 19, +5d after SF!)
 };
 
 static inline int wc48_date_to_day_num(uint8_t month0, uint8_t day) {
@@ -338,11 +343,102 @@ static inline int wc48_date_to_day_num(uint8_t month0, uint8_t day) {
     return (month0 == 5u) ? static_cast<int>(day) : (30 + static_cast<int>(day));
 }
 
+static inline void wc48_day_num_to_date(int dnum, uint8_t& out_mon0, uint8_t& out_day) {
+    if (dnum <= 30) {
+        out_mon0 = 5u; // June
+        out_day  = static_cast<uint8_t>(dnum < 1 ? 1 : dnum);
+    } else {
+        out_mon0 = 6u; // July
+        int jd = dnum - 30;
+        out_day = static_cast<uint8_t>(jd > 31 ? 31 : jd);
+    }
+}
+
+// 2026 baseline Group Stage matchdays (Thu Jun 11 .. Fri Jun 26, exact 5d rest per group!)
 static const uint8_t kWc48GsMdDays[12][3] = {
-    { 11, 17, 23 }, { 11, 17, 23 }, { 12, 18, 24 }, { 12, 18, 24 },
-    { 13, 19, 25 }, { 13, 19, 25 }, { 14, 20, 26 }, { 14, 20, 26 },
-    { 15, 21, 27 }, { 15, 21, 27 }, { 16, 22, 27 }, { 16, 22, 27 },
+    { 11, 16, 21 }, { 11, 16, 21 }, { 12, 17, 22 }, { 12, 17, 22 },
+    { 13, 18, 23 }, { 13, 18, 23 }, { 14, 19, 24 }, { 14, 19, 24 },
+    { 15, 20, 25 }, { 15, 20, 25 }, { 16, 21, 26 }, { 16, 21, 26 },
 };
+
+struct Wc48CycleCalendar {
+    uint16_t        year;
+    uint8_t         gs_day[12][3];
+    uint8_t         gs_mon0[12][3];
+    Wc48KoRoundSpec ko[6];
+    int             gs_md3_end_dnum;
+    int             r32_dnum;
+    int             gap_md3_to_r32;
+    int             third_dow_sun0; // MUST be 6 (Saturday)
+    int             final_dow_sun0; // MUST be 0 (Sunday)
+};
+
+// Pure dynamic Gregorian WC-48 calendar generator for ANY tournament year (2026, 2030, 2034, 2038+):
+//   * Final          = unique Sunday in July 16..22 (F)
+//   * 3rd Place      = Saturday (F - 1)
+//   * Semi-Finals    = Tuesday  (F - 5)  [+4d to 3rd Place, +5d to Final]
+//   * Quarter-Finals = Thursday (F - 10) [+5d to SF]
+//   * Round of 16    = Saturday (F - 15) [+5d to QF]
+//   * Round of 32    = Monday   (F - 20) [+5d to R16]
+//   * GS MD3 end     = Friday   (F - 23) [+3d rest gap before R32!]
+//   * 12 Groups MD1/2/3 spread cleanly across [F-38 .. F-23] with exact 5-day gaps per group!
+static inline void wc48_build_cycle_calendar_pure(uint16_t yr, Wc48CycleCalendar* out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->year = yr;
+    uint8_t fin_jul = mf_wc48_final_jul_day(yr);
+    int f_num = 30 + static_cast<int>(fin_jul); // e.g., 2026->49(Jul 19), 2030->51(Jul 21), 2034->46(Jul 16)
+
+    static const int kKoOffsets[6] = { -20, -15, -10, -5, -1, 0 };
+    for (int r = 0; r < 6; ++r) {
+        out->ko[r] = kWc48KoRounds[r];
+        wc48_day_num_to_date(f_num + kKoOffsets[r], out->ko[r].month0, out->ko[r].day);
+    }
+
+    int gs_end = f_num - 23; // Friday, exact 3 days before Monday R32!
+    for (int g = 0; g < 12; ++g) {
+        int pair = g / 2; // 0..5 -> groups A/B finish at gs_end-5, K/L finish at gs_end
+        int md3 = gs_end - (5 - pair);
+        int md2 = md3 - 5;
+        int md1 = md2 - 5;
+        wc48_day_num_to_date(md1, out->gs_mon0[g][0], out->gs_day[g][0]);
+        wc48_day_num_to_date(md2, out->gs_mon0[g][1], out->gs_day[g][1]);
+        wc48_day_num_to_date(md3, out->gs_mon0[g][2], out->gs_day[g][2]);
+    }
+
+    out->gs_md3_end_dnum = gs_end;
+    out->r32_dnum        = f_num - 20;
+    out->gap_md3_to_r32  = out->r32_dnum - out->gs_md3_end_dnum; // exact 3 days!
+    out->third_dow_sun0  = mf_gregorian_dow_sun0(static_cast<int>(yr), static_cast<int>(out->ko[4].month0) + 1, static_cast<int>(out->ko[4].day));
+    out->final_dow_sun0  = mf_gregorian_dow_sun0(static_cast<int>(yr), static_cast<int>(out->ko[5].month0) + 1, static_cast<int>(out->ko[5].day));
+}
+
+static inline bool wc48_verify_cycle_calendar_pure(uint16_t yr, Wc48CycleCalendar* out_cal = nullptr) {
+    Wc48CycleCalendar cal{};
+    wc48_build_cycle_calendar_pure(yr, &cal);
+    if (out_cal) *out_cal = cal;
+    if (cal.gap_md3_to_r32 < 2 || cal.gap_md3_to_r32 > 4) return false;
+    if (cal.third_dow_sun0 != 6) return false; // 3rd Place MUST be Saturday!
+    if (cal.final_dow_sun0 != 0) return false; // Final MUST be Sunday!
+    for (int g = 0; g < 12; ++g) {
+        int d1 = wc48_date_to_day_num(cal.gs_mon0[g][0], cal.gs_day[g][0]);
+        int d2 = wc48_date_to_day_num(cal.gs_mon0[g][1], cal.gs_day[g][1]);
+        int d3 = wc48_date_to_day_num(cal.gs_mon0[g][2], cal.gs_day[g][2]);
+        if (d2 - d1 < 4 || d3 - d2 < 4 || d3 > cal.gs_md3_end_dnum) return false;
+    }
+    int prev = cal.gs_md3_end_dnum;
+    for (int r = 0; r < 6; ++r) {
+        int cur = wc48_date_to_day_num(cal.ko[r].month0, cal.ko[r].day);
+        if (cur <= prev) return false;
+        if (r == 0 && (cur - prev) < 2) return false;
+        if (r >= 1 && r <= 4 && (cur - prev) < 4) return false;
+        prev = cur;
+    }
+    int sf_d = wc48_date_to_day_num(cal.ko[3].month0, cal.ko[3].day);
+    int p3_d = wc48_date_to_day_num(cal.ko[4].month0, cal.ko[4].day);
+    int fn_d = wc48_date_to_day_num(cal.ko[5].month0, cal.ko[5].day);
+    return (sf_d + 4 <= p3_d && p3_d + 1 == fn_d && sf_d + 5 <= fn_d);
+}
 
 static inline bool wc48_verify_gs_dates_pure(int* out_min_gap = nullptr) {
     int min_g = 999;
@@ -358,12 +454,13 @@ static inline bool wc48_verify_gs_dates_pure(int* out_min_gap = nullptr) {
 }
 
 static inline bool wc48_verify_ko_chronology_pure(int* out_min_gap = nullptr) {
-    int prev = wc48_date_to_day_num(5u, 27u); // Group Stage ends Jun 27
+    int prev = wc48_date_to_day_num(5u, 26u); // Group Stage ends Fri Jun 26 (2026 baseline)
     int min_gap = 999;
     for (int r = 0; r < 6; ++r) {
         int cur = wc48_date_to_day_num(kWc48KoRounds[r].month0, kWc48KoRounds[r].day);
         if (cur <= prev) return false;
         int gap = cur - prev;
+        if (r == 0 && gap < 2) return false;
         // 3rd Place (Jul 18) vs Final (Jul 19) are 1d apart (different teams!), all same-team gaps >= 4d!
         if (r != 5 && r != 0 && gap < min_gap) min_gap = gap;
         prev = cur;
@@ -1038,7 +1135,11 @@ static void __cdecl wc48_slot71_inner(void* raw) {
     c->out_settings = nullptr;
     void* wc = c->wc;
     if (!is_plausible_ptr(wc) || safe_get_uid(wc) != MF_UID_WORLD_CUP) return;
-    if (mf_comp_year(wc) < 2026u) return;
+    uint16_t yr = mf_comp_year(wc);
+    if (yr < 2026u) return;
+
+    Wc48CycleCalendar cal{};
+    wc48_build_cycle_calendar_pure(yr, &cal);
 
     using GameNewFn       = void* (__cdecl*)(uint32_t);
     using GsSettingsCtor  = void* (__thiscall*)(void*);
@@ -1084,7 +1185,8 @@ static void __cdecl wc48_slot71_inner(void* raw) {
             if (!lss_mem) break;
             uint8_t* lss = reinterpret_cast<uint8_t*>(reinterpret_cast<LssCtorFn>(VA_LSS_CTOR)(lss_mem));
             uint8_t builder[0x60] = {};
-            reinterpret_cast<LsBuilderCtor>(VA_LS_CTOR)(builder, 2000u, wc, lss);
+            // v0.4.1.5 Fix: pass exact tournament year `yr` (NOT 2000u!) so 0x00AF5280(yr) - 0x00AF5280(yr) == 0 -> ZERO weekday/leap-year shift!
+            reinterpret_cast<LsBuilderCtor>(VA_LS_CTOR)(builder, yr, wc, lss);
 
             *reinterpret_cast<uint32_t*>(lss + 0x04) = 0u;
             *reinterpret_cast<uint16_t*>(lss + 0x08) = 0u;
@@ -1113,14 +1215,13 @@ static void __cdecl wc48_slot71_inner(void* raw) {
             uint32_t qcond[4] = { 0x01117604u, 0x011175F8u, 0x06u /* R32 */, 0xFFFFFFFFu };
             reinterpret_cast<LsAddCondFn>(VA_MF_LS_ADD_RULE_COND)(lss, 5u, qcond);
 
-            // v0.4.1.4 Fix: arg5 = 0u -> EXACT calendar dates (NO weekday snap -> guaranteed 5-6d rest between MD1/MD2/MD3!);
-            // arg6 = 6..15 -> host-nation neutral venue (triggers 0x00B4E86E -> STADIUM_PICK -> USA/MEX/CAN stadiums!).
+            // v0.4.1.5 Fix: exact per-cycle Gregorian dates (`yr`, arg5=0u) + host-nation neutral venues (6..15)!
             reinterpret_cast<LsSetDrawFn>(VA_MF_LS_SET_DRAW_RULE)(builder, 0u, 1900u, 8u);
             for (int md = 0; md < 3; ++md) {
                 uint16_t hhmm = (g & 1) ? 2000u : 1700u;
                 uint8_t venue_type = static_cast<uint8_t>(6u + ((g * 3 + md) % 10));
                 reinterpret_cast<LsAddDateFn>(VA_MF_LS_ADD_MATCH_DATE)(
-                    builder, kWc48GsMdDays[g][md], 5u /* June */, 2000u, hhmm,
+                    builder, cal.gs_day[g][md], cal.gs_mon0[g][md], yr, hhmm,
                     0u /* exact date, NO weekday snap! */, venue_type);
             }
             reinterpret_cast<GsAddGroupFn>(VA_MF_GS_ADD_GROUP)(gss, g, lss);
@@ -1140,14 +1241,16 @@ static void __cdecl wc48_slot71_inner(void* raw) {
         *reinterpret_cast<uint16_t*>(css + 0x08) = 32u;
 
         uint8_t cb[0x98] = {};
-        reinterpret_cast<CsBuilderCtor>(VA_CS_CTOR)(cb, 2000u, wc, css);
+        // v0.4.1.5 Fix: pass exact `yr` (NOT 2000u!) -> exact Saturday 3rd Place & Sunday Final for 2026/2030/2034+!
+        reinterpret_cast<CsBuilderCtor>(VA_CS_CTOR)(cb, yr, wc, css);
 
-        // Exact binary-verified CUP_ROUND_SETTINGS offsets from 0x00C31FF8!
+        // Exact binary-verified CUP_ROUND_SETTINGS offsets (0x00B49B85: cb[0x32] IS venue_type! Default=1=Home!)
         *reinterpret_cast<uint16_t*>(cb + 0x20) = 4u;
-        *reinterpret_cast<uint16_t*>(cb + 0x22) = 6u; // host-nation neutral venue (routes through comp->get_hosts -> hook_mh_stadium_select!)
+        *reinterpret_cast<uint16_t*>(cb + 0x22) = 6u;
         cb[0x25] = 9u;
         *reinterpret_cast<uint16_t*>(cb + 0x2E) = 0u;
         *reinterpret_cast<uint16_t*>(cb + 0x30) = 0u;
+        cb[0x32] = 6u; // v0.4.1.5 CRITICAL: host-nation neutral venue for ALL KO rounds (R32..Final)!
         cb[0x33] = 0u;
         cb[0x34] = 1u;
         cb[0x3E] = 8u;
@@ -1155,7 +1258,7 @@ static void __cdecl wc48_slot71_inner(void* raw) {
         cb[0x4E] = 0xFEu;
 
         for (int r = 0; r < 6; ++r) {
-            const auto& kr = kWc48KoRounds[r];
+            const auto& kr = cal.ko[r];
             reinterpret_cast<CsSetRoundFn>(VA_CS_SET_ROUND)(cb, kr.rid);
             if (r == 0) {
                 reinterpret_cast<CsSetDrawFn>(VA_MF_CS_SET_DRAW_DATE)(cb, reinterpret_cast<void*>(0x014EAB34u));
@@ -1163,15 +1266,16 @@ static void __cdecl wc48_slot71_inner(void* raw) {
                 // arg3 = 0u days after prev round for draw (SF losers route to 3rd Place via cb[0x4E]=4u!)
                 reinterpret_cast<CsLinkPrevFn>(VA_CS_LINK_PREV_ROUND)(cb, 2100u, kr.prev_rid, 0u);
             }
-            // arg5 = 0u -> EXACT calendar date (fixes weekday-snap bug where SF landed AFTER Final!)
-            reinterpret_cast<CsSetDateFn>(VA_CS_SET_ROUND_DATE)(cb, kr.hhmm, kr.day, kr.month0, 2000u, 0u, 0u);
+            // Exact per-cycle Gregorian date (`yr`, arg5=0u) -> guaranteed Sat 3rd Place & Sun Final!
+            reinterpret_cast<CsSetDateFn>(VA_CS_SET_ROUND_DATE)(cb, kr.hhmm, kr.day, kr.month0, yr, 0u, 0u);
             *reinterpret_cast<uint16_t*>(cb + 0x26) = kr.n_teams;
             *reinterpret_cast<uint16_t*>(cb + 0x28) = kr.n_matches;
             *reinterpret_cast<uint16_t*>(cb + 0x2A) = kr.new_teams;
-            cb[0x34] = 1u;
             bool is_final = (kr.rid == 0x14u);
             bool is_3rd   = (kr.rid == 0x13u);
             bool is_sf    = (kr.rid == 0x12u);
+            cb[0x32] = is_final ? 6u : (is_3rd ? 7u : static_cast<uint8_t>(6u + r));
+            cb[0x34] = 1u;
             // SF winners -> Final (round 5), SF losers -> 3rd Place (round 4)!
             cb[0x4D] = is_sf ? 5u : ((is_final || is_3rd) ? 0xFEu : 0xFFu);
             cb[0x4E] = is_sf ? 4u : 0xFEu;

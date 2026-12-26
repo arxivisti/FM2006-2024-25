@@ -257,6 +257,9 @@ struct HD2DPitchGeom {
     int32_t  native_poss_raw[2]; // [ts + 0x30] 'm_ps' (exact FM 2006 Possession ticks)
     uint8_t  user_team_valid;    // 1 if human MATCH_TACTICS* found at [mc+0x304C] or [mc+0x3050]
     uint8_t  user_team_side;     // 0 = Home, 1 = Away (strictly user's managed team!)
+    // v0.4.1.5 Goal Replay & Timecode Jump Telemetry (read-only!)
+    int32_t  cur_slice;          // [mi + 0xC8] raw match timecode slice (4 slices/sec; -1 if unavailable)
+    uint8_t  is_replay;          // 1 if [mc + 0xDBC] replay cursor is active (goal replay / rewind viewer!)
 };
 
 // Binary-verified FM 2006 Match Engine native Imperial Yard x 10 pitch constants
@@ -325,6 +328,20 @@ static inline float hd2d_compute_alpha(int64_t now_qpc, int64_t tick_qpc,
     double a = dt / tick_interval_s;
     if (a > 1.0) a = 1.0;
     return static_cast<float>(a);
+}
+
+// Pure math helper 2b (v0.4.1.5): Replay entry/exit & rewind/timecode jump detector!
+// Returns true when entering/exiting a goal replay OR when match slice jumps backward
+// or leaps forward > 16 slices (>4s) — forces immediate tick_interval_s & interpolation reset
+// so goal replays have ZERO dt spikes, ZERO backward rubber-banding ("тянучка") and ZERO stale FX!
+static inline bool hd2d_detect_timecode_jump_pure(int32_t prev_slice, int32_t cur_slice,
+                                                  uint8_t prev_replay, uint8_t cur_replay) {
+    if (prev_replay != cur_replay) return true;
+    if (prev_slice >= 0 && cur_slice >= 0) {
+        if (cur_slice < prev_slice) return true;          // Rewind / goal replay start!
+        if ((cur_slice - prev_slice) > 16) return true;   // Forward highlight / goal jump!
+    }
+    return false;
 }
 
 // Pure math helper 2: Replay / scene-switch / kickoff teleport guard
@@ -1887,6 +1904,8 @@ static void __cdecl hd2d_read_snapshot_inner(void* varg) {
     s->geom.city_lon      = 0.0f;
     s->geom.city_alt      = 0;
     s->geom.geo_valid     = 0u;
+    s->geom.cur_slice     = -1;
+    s->geom.is_replay     = 0u;
 
     if (s->geom.ww < 180 || s->geom.wh < 120 || s->geom.ww > 7680 || s->geom.wh > 4320) return;
     if (!(s->geom.world_len > 200.0 && s->geom.world_len < 3000.0)) s->geom.world_len = 1100.0;
@@ -1902,11 +1921,17 @@ static void __cdecl hd2d_read_snapshot_inner(void* varg) {
     //       [+0x74]=attendance, [+0x88]=score_home, [+0x8E]=score_away
     if (hd2d_ptr_plausible(a->mc)) {
         const uint8_t* mc = reinterpret_cast<const uint8_t*>(a->mc);
+        // v0.4.1.5: Read-only replay cursor detection ([mc + 0xDBC] >= 0 during goal replays!)
+        int32_t rep_cur = *reinterpret_cast<const int32_t*>(mc + 0xDBC);
+        if (rep_cur >= 0 && rep_cur < 1000000) {
+            s->geom.is_replay = 1u;
+        }
         const uint8_t* mi = *reinterpret_cast<const uint8_t* const*>(mc + 0x38);
         if (hd2d_ptr_plausible(mi)) {
             // v0.4.1-beta: verified [mi + 0xC8] = cur_slice (4 slices/sec -> minute = slice / 240)
             int32_t csl = *reinterpret_cast<const int32_t*>(mi + 0xC8);
             if (csl >= 0 && csl < 40000) {
+                s->geom.cur_slice    = csl;
                 s->geom.match_minute = static_cast<int16_t>(csl / 240);
             }
             const uint8_t* fx = *reinterpret_cast<const uint8_t* const*>(mi + 0xA8);
@@ -2005,7 +2030,7 @@ static void __cdecl hd2d_read_snapshot_inner(void* varg) {
                             }
                         }
                         static uint32_t s_ana_tbl_tick = 0u;
-                        if ((++s_ana_tbl_tick % 45u) == 1u) {
+                        if (s->geom.is_replay == 0u && (++s_ana_tbl_tick % 45u) == 1u) {
                             ana_read_live_standings_from_fcore_inner(fcore);
                         }
                     }
@@ -2193,6 +2218,23 @@ static void __cdecl hd2d_read_snapshot_inner(void* varg) {
             s->player_count++;
         }
     }
+    // v0.4.1.5 Goal Replay Optimization: latch bench_side per (pwp, stadium_uid) so temporary
+    // absence of bench icons during goal replays / camera cuts NEVER flips bench_side 1->0
+    // and NEVER triggers a 40-120ms CPU/GPU static_bg_bmp rebuild!
+    {
+        static const void* s_latch_pwp  = nullptr;
+        static uint32_t    s_latch_stad = 0u;
+        static uint8_t     s_latch_side = 0u;
+        if (a->pwp != s_latch_pwp || (s->geom.stadium_uid != 0u && s->geom.stadium_uid != s_latch_stad)) {
+            s_latch_pwp  = a->pwp;
+            s_latch_stad = s->geom.stadium_uid;
+            s_latch_side = s->geom.bench_side;
+        } else if (s->geom.bench_side != 0u) {
+            s_latch_side = 1u;
+        } else {
+            s->geom.bench_side = s_latch_side;
+        }
+    }
     a->ok = (s->player_count > 0 || s->ball.valid != 0u);
 }
 
@@ -2233,6 +2275,15 @@ static void hd2d_publish_snapshot(const HD2DTickSnapshot& snap) {
         g_hd2d_shared.has_prev = false;
         g_hd2d_shared.tick_interval_s = 0.050;
         g_hd2d_shared.tick_count = 1u;
+    } else if (hd2d_detect_timecode_jump_pure(g_hd2d_shared.curr.geom.cur_slice, snap.geom.cur_slice,
+                                              g_hd2d_shared.curr.geom.is_replay, snap.geom.is_replay)) {
+        // v0.4.1.5: Clean reset on replay entry/exit or rewind/timecode skip -> ZERO dt spikes or rubber-banding!
+        g_hd2d_shared.prev = snap;
+        g_hd2d_shared.curr = snap;
+        g_hd2d_shared.has_prev = false;
+        g_hd2d_shared.tick_interval_s = 0.050;
+        g_hd2d_highlight_gen.fetch_add(1u, std::memory_order_release);
+        g_hd2d_shared.tick_count++;
     } else if (hd2d_positions_changed(g_hd2d_shared.curr, snap)) {
         double dt = (g_hd2d_qpc_freq > 0)
             ? static_cast<double>(snap.qpc - g_hd2d_shared.curr.qpc) / static_cast<double>(g_hd2d_qpc_freq)
@@ -2380,6 +2431,8 @@ static inline D2D1_COLOR_F d2d_mix_kit_muted(uint32_t kit_rgb, float br, float b
 #include "match_analytics_mod.h"
 
 static void ir_release_d2d_resources();
+static void ir_release_target_resources();
+static void ir_reset_transient_ui_for_bench();
 static bool ir_should_stop_on_mpp_close();
 static void ir_draw_d2d_overlay(IDWriteFactory* dw,
                                 ID2D1RenderTarget* rt,
@@ -2420,12 +2473,40 @@ struct HD2DRenderer {
     uint8_t                    lay_shirt_bench[HD2D_MAX_PLAYERS];
     IDWriteTextLayout*         lay_name[HD2D_MAX_PLAYERS];
     wchar_t                    lay_name_str[HD2D_MAX_PLAYERS][28];
+    IDWriteTextLayout*         lay_crowd;
+    wchar_t                    lay_crowd_str[64];
+
+    // v0.4.1.5 GPU Sprite Caches (key-addressed 64-entry pools -> ZERO mid-replay rebuilds when
+    // bench subs hide/reappear, ZERO RadialGradientBrush switches, ZERO per-frame DirectWrite shaping!)
+    static constexpr int       HD2D_SPRITE_POOL = 64;
+    ID2D1Bitmap*               bmp_shadow_sprite;
+    ID2D1Bitmap*               tok_pool_bmp[HD2D_SPRITE_POOL];
+    uint64_t                   tok_pool_key[HD2D_SPRITE_POOL];
+    int                        tok_pool_next;
+    ID2D1Bitmap*               name_pool_bmp[HD2D_SPRITE_POOL];
+    uint64_t                   name_pool_key[HD2D_SPRITE_POOL];
+    int                        name_pool_next;
+    ID2D1Bitmap*               lay_crowd_bmp;
+    uint64_t                   lay_crowd_key;
+    float                      lay_crowd_w;
+    float                      lay_crowd_h;
+    ID2D1Bitmap*               wx_tile_bmp;
+    ID2D1BitmapBrush*          wx_tile_brush;
+    uint8_t                    wx_tile_mode;
+    ID2D1Bitmap*               ptr_bead_bmp[8];
+    uint32_t                   ptr_bead_key[8];
+    int                        ptr_bead_next;
+    ID2D1Bitmap*               goal_over_bmp[2];
+    uint64_t                   goal_over_key[2];
+    D2D1_RECT_F                goal_over_rc[2];
 
     // v59 Unified offscreen static cache (turf + surroundings + stadium + markings)
     ID2D1Bitmap*               static_bg_bmp;
     HD2DStaticCacheKey         static_key;
     bool                       static_key_valid;
     uint32_t                   static_cache_rebuilds;
+    uint8_t*                   turf_scratch_buf;
+    size_t                     turf_scratch_cap;
 
     // Dynamic FX state (zero heap allocations!)
     HD2DBallTrailNode          trail[HD2D_BALL_TRAIL_LEN];
@@ -2455,11 +2536,35 @@ struct HD2DRenderer {
 
     void release_target_resources() {
         g_ana_renderer.release_target_resources();
-        if (static_bg_bmp)   { static_bg_bmp->Release();   static_bg_bmp = nullptr; }
-        if (brush_highlight) { brush_highlight->Release(); brush_highlight = nullptr; }
-        if (brush_shadow)    { brush_shadow->Release();    brush_shadow = nullptr; }
-        if (brush_solid)     { brush_solid->Release();     brush_solid = nullptr; }
-        if (rt)              { rt->Release();              rt = nullptr; }
+        ir_release_target_resources();
+        for (int i = 0; i < HD2D_SPRITE_POOL; ++i) {
+            if (tok_pool_bmp[i])  { tok_pool_bmp[i]->Release();  tok_pool_bmp[i]  = nullptr; }
+            tok_pool_key[i] = 0u;
+            if (name_pool_bmp[i]) { name_pool_bmp[i]->Release(); name_pool_bmp[i] = nullptr; }
+            name_pool_key[i] = 0u;
+        }
+        tok_pool_next  = 0;
+        name_pool_next = 0;
+        if (lay_crowd_bmp)     { lay_crowd_bmp->Release();     lay_crowd_bmp     = nullptr; }
+        lay_crowd_key = 0u;
+        if (wx_tile_brush)     { wx_tile_brush->Release();     wx_tile_brush     = nullptr; }
+        if (wx_tile_bmp)       { wx_tile_bmp->Release();       wx_tile_bmp       = nullptr; }
+        wx_tile_mode = 0u;
+        for (int i = 0; i < 8; ++i) {
+            if (ptr_bead_bmp[i]) { ptr_bead_bmp[i]->Release(); ptr_bead_bmp[i] = nullptr; }
+            ptr_bead_key[i] = 0u;
+        }
+        ptr_bead_next = 0;
+        for (int i = 0; i < 2; ++i) {
+            if (goal_over_bmp[i]) { goal_over_bmp[i]->Release(); goal_over_bmp[i] = nullptr; }
+            goal_over_key[i] = 0u;
+        }
+        if (bmp_shadow_sprite) { bmp_shadow_sprite->Release(); bmp_shadow_sprite = nullptr; }
+        if (static_bg_bmp)     { static_bg_bmp->Release();     static_bg_bmp     = nullptr; }
+        if (brush_highlight)   { brush_highlight->Release();   brush_highlight   = nullptr; }
+        if (brush_shadow)      { brush_shadow->Release();      brush_shadow      = nullptr; }
+        if (brush_solid)       { brush_solid->Release();       brush_solid       = nullptr; }
+        if (rt)                { rt->Release();                rt                = nullptr; }
         bound_hwnd = nullptr;
         rt_w = rt_h = 0;
         static_key_valid = false;
@@ -2473,6 +2578,8 @@ struct HD2DRenderer {
             lay_shirt_bench[i]  = 0u;
             lay_name_str[i][0]  = L'\0';
         }
+        if (lay_crowd) { lay_crowd->Release(); lay_crowd = nullptr; }
+        lay_crowd_str[0] = L'\0';
     }
 
     void release_all() {
@@ -2480,6 +2587,11 @@ struct HD2DRenderer {
         ir_release_d2d_resources();
         release_target_resources();
         release_text_layouts();
+        if (turf_scratch_buf) {
+            HeapFree(GetProcessHeap(), 0, turf_scratch_buf);
+            turf_scratch_buf = nullptr;
+            turf_scratch_cap = 0u;
+        }
         if (geom_pointer)  { geom_pointer->Release();  geom_pointer = nullptr; }
         if (stroke_round)  { stroke_round->Release();  stroke_round = nullptr; }
         if (fmt_var_hint)  { fmt_var_hint->Release();  fmt_var_hint   = nullptr; }
@@ -2721,6 +2833,41 @@ struct HD2DRenderer {
                 gsc->Release();
             }
         }
+        // v0.4.1.5: Pre-bake 48x48 soft radial shadow sprite ONCE so 39+ shadows batch in 1 GPU texture pass!
+        {
+            static constexpr uint32_t SW = 48u;
+            uint8_t spx[SW * SW * 4u];
+            float half = static_cast<float>(SW) * 0.5f;
+            for (uint32_t y = 0; y < SW; ++y) {
+                float dy = (static_cast<float>(y) + 0.5f - half) / half;
+                for (uint32_t x = 0; x < SW; ++x) {
+                    float dx = (static_cast<float>(x) + 0.5f - half) / half;
+                    float dist = sqrtf(dx * dx + dy * dy);
+                    float a = 0.0f;
+                    if (dist < 0.56f) {
+                        float t = dist / 0.56f;
+                        a = 0.46f + (0.18f - 0.46f) * t;
+                    } else if (dist < 1.0f) {
+                        float t = (dist - 0.56f) / 0.44f;
+                        a = 0.18f * (1.0f - t);
+                    }
+                    uint8_t au = hd2d_clamp_u8(static_cast<int>(a * 255.0f + 0.5f));
+                    uint8_t r0 = hd2d_clamp_u8(static_cast<int>(0.02f * a * 255.0f + 0.5f));
+                    uint8_t g0 = hd2d_clamp_u8(static_cast<int>(0.04f * a * 255.0f + 0.5f));
+                    size_t idx = (static_cast<size_t>(y) * SW + x) * 4u;
+                    spx[idx + 0] = r0;
+                    spx[idx + 1] = g0;
+                    spx[idx + 2] = r0;
+                    spx[idx + 3] = au;
+                }
+            }
+            D2D1_BITMAP_PROPERTIES bp{};
+            bp.pixelFormat.format    = DXGI_FORMAT_B8G8R8A8_UNORM;
+            bp.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+            bp.dpiX = 96.0f; bp.dpiY = 96.0f;
+            D2D1_SIZE_U bsz{ SW, SW };
+            rt->CreateBitmap(bsz, spx, SW * 4u, &bp, &bmp_shadow_sprite);
+        }
         return true;
     }
 
@@ -2737,8 +2884,17 @@ struct HD2DRenderer {
         if (bh > 1600u) bh = 1600u;
 
         size_t bytes = static_cast<size_t>(bw) * static_cast<size_t>(bh) * 4u;
-        uint8_t* pixels = static_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), 0, bytes));
-        if (!pixels) return nullptr;
+        if (bytes > turf_scratch_cap || !turf_scratch_buf) {
+            if (turf_scratch_buf) {
+                HeapFree(GetProcessHeap(), 0, turf_scratch_buf);
+                turf_scratch_buf = nullptr;
+                turf_scratch_cap = 0u;
+            }
+            turf_scratch_buf = static_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), 0, bytes));
+            if (!turf_scratch_buf) return nullptr;
+            turf_scratch_cap = bytes;
+        }
+        uint8_t* pixels = turf_scratch_buf;
 
         // Reference-grade natural broadcast olive-emerald grass modulated by pitch quality (0=Elite..3=Rough)
         int r_a = 80, g_a = 114, b_a = 40;
@@ -2998,7 +3154,6 @@ struct HD2DRenderer {
         D2D1_SIZE_U bsz{ bw, bh };
         ID2D1Bitmap* out_bmp = nullptr;
         target->CreateBitmap(bsz, pixels, bw * 4u, &bp, &out_bmp);
-        HeapFree(GetProcessHeap(), 0, pixels);
         return out_bmp;
     }
 
@@ -4139,6 +4294,7 @@ struct HD2DRenderer {
     // Pass 2 (OVER ground/inside-goal ball, UNDER lofted ball above crossbar):
     // Pixel-symmetric taut trapezoidal perspective canopy, elevated-contrast fine diamond mesh,
     // crisp side-net framing & steel stanchions, bold shadowed white crossbar & round goalposts!
+    // v0.4.1.5: Static non-waving goals are pre-baked ONCE into goal_over_bmp[0/1] -> 1 DrawBitmap/frame!
     void draw_goals_over_layer(const HD2DPitchGeom& g, float pl, float pt, float pr, float pb, float sym_depth) {
         if (g.hide_goals) return;
         HD2DGoalGeom gg = hd2d_compute_goal_geom(g.scale, g.goal_depth_w);
@@ -4148,13 +4304,15 @@ struct HD2DRenderer {
         float cx = floorf((pls + prs) * 0.5f) + 0.5f;
         float cy = floorf((pts + pbs) * 0.5f) + 0.5f;
 
-        auto draw_over_one = [&](bool first_end, float hit_t, float wave_amp) {
+        auto draw_goal_geom_to = [&](ID2D1RenderTarget* dst_rt, ID2D1SolidColorBrush* br,
+                                     bool first_end, float hit_t, float wave_amp, float ox, float oy) {
             bool waving = (wave_amp > 0.008f);
             int ma = gg.mesh_along;
             int md = gg.mesh_depth;
+            auto off_pt = [&](D2D1_POINT_2F p) { return d2d_pt(p.x - ox, p.y - oy); };
 
-            // 1) Airy semi-transparent broadcast net veil (crisp over dark apron, never opaque!)
-            int v_strips = 4;
+            // 1) Airy semi-transparent broadcast net veil
+            int v_strips = waving ? 2 : 4;
             for (int s = 0; s < v_strips; ++s) {
                 float v0 = static_cast<float>(s) / static_cast<float>(v_strips);
                 float v1 = static_cast<float>(s + 1) / static_cast<float>(v_strips);
@@ -4163,127 +4321,200 @@ struct HD2DRenderer {
                 float hw = gg.mouth_half_w + (back_hw - gg.mouth_half_w) * vm;
                 float va = 0.135f - vm * 0.065f;
                 D2D1_COLOR_F veil = d2d_rgba(0.95f, 0.98f, 0.96f, va);
-                brush_solid->SetColor(&veil);
+                br->SetColor(&veil);
                 if (!g.is_vertical) {
                     float d0 = sym_depth * v0, d1 = sym_depth * v1;
                     float x0 = first_end ? (pls - d1) : (prs + d0);
                     float x1 = first_end ? (pls - d0) : (prs + d1);
-                    D2D1_RECT_F vr = d2d_rc(x0, cy - hw, x1, cy + hw);
-                    rt->FillRectangle(&vr, brush_solid);
+                    D2D1_RECT_F vr = d2d_rc(x0 - ox, cy - hw - oy, x1 - ox, cy + hw - oy);
+                    dst_rt->FillRectangle(&vr, br);
                 } else {
                     float d0 = sym_depth * v0, d1 = sym_depth * v1;
                     float y0 = first_end ? (pts - d1) : (pbs + d0);
                     float y1 = first_end ? (pts - d0) : (pbs + d1);
-                    D2D1_RECT_F vr = d2d_rc(cx - hw, y0, cx + hw, y1);
-                    rt->FillRectangle(&vr, brush_solid);
+                    D2D1_RECT_F vr = d2d_rc(cx - hw - ox, y0 - oy, cx + hw - ox, y1 - oy);
+                    dst_rt->FillRectangle(&vr, br);
                 }
             }
 
-            // 2) Crisp taut longitudinal mesh strands (mouth -> rear)
+            // 2) Crisp taut longitudinal mesh strands
+            dst_rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
             D2D1_COLOR_F mesh_col = d2d_rgba(0.95f, 0.98f, 0.96f, enh ? 0.56f : 0.44f);
-            brush_solid->SetColor(&mesh_col);
-            for (int i = 1; i < ma; ++i) {
-                float u = static_cast<float>(i) / static_cast<float>(ma);
+            br->SetColor(&mesh_col);
+            int eff_ma = waving ? ((ma > 8) ? 8 : ma) : ma;
+            for (int i = 1; i < eff_ma; ++i) {
+                float u = static_cast<float>(i) / static_cast<float>(eff_ma);
                 if (!waving) {
-                    D2D1_POINT_2F p0 = eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, 0.0f, hit_t, 0.0f, anim_time_s, enh, sym_depth);
-                    D2D1_POINT_2F p1 = eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, 1.0f, hit_t, 0.0f, anim_time_s, enh, sym_depth);
-                    rt->DrawLine(p0, p1, brush_solid, 0.78f, nullptr);
+                    D2D1_POINT_2F p0 = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, 0.0f, hit_t, 0.0f, anim_time_s, enh, sym_depth));
+                    D2D1_POINT_2F p1 = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, 1.0f, hit_t, 0.0f, anim_time_s, enh, sym_depth));
+                    dst_rt->DrawLine(p0, p1, br, 0.78f, nullptr);
                 } else {
-                    D2D1_POINT_2F prev_p = eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, 0.0f, hit_t, wave_amp, anim_time_s, enh, sym_depth);
-                    for (int k = 1; k <= 3; ++k) {
-                        float vk = static_cast<float>(k) / 3.0f;
-                        D2D1_POINT_2F cur_p = eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, vk, hit_t, wave_amp, anim_time_s, enh, sym_depth);
-                        rt->DrawLine(prev_p, cur_p, brush_solid, 0.78f, nullptr);
-                        prev_p = cur_p;
-                    }
+                    D2D1_POINT_2F p0 = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, 0.0f, hit_t, wave_amp, anim_time_s, enh, sym_depth));
+                    D2D1_POINT_2F pm = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, 0.5f, hit_t, wave_amp, anim_time_s, enh, sym_depth));
+                    D2D1_POINT_2F p1 = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, 1.0f, hit_t, wave_amp, anim_time_s, enh, sym_depth));
+                    dst_rt->DrawLine(p0, pm, br, 0.78f, nullptr);
+                    dst_rt->DrawLine(pm, p1, br, 0.78f, nullptr);
                 }
             }
 
-            // 3) Crisp transverse depth strands with gentle depth fade (curved when waving!)
-            for (int j = 1; j < md; ++j) {
-                float v = static_cast<float>(j) / static_cast<float>(md);
+            // 3) Crisp transverse depth strands
+            int eff_md = waving ? ((md > 3) ? 3 : md) : md;
+            int wave_steps = 6;
+            for (int j = 1; j < eff_md; ++j) {
+                float v = static_cast<float>(j) / static_cast<float>(eff_md);
                 D2D1_COLOR_F t_col = d2d_rgba(0.95f, 0.98f, 0.96f, (enh ? 0.56f : 0.44f) - v * 0.18f);
-                brush_solid->SetColor(&t_col);
+                br->SetColor(&t_col);
                 if (!waving) {
-                    D2D1_POINT_2F p0 = eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 0.0f, v, hit_t, 0.0f, anim_time_s, enh, sym_depth);
-                    D2D1_POINT_2F p1 = eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 1.0f, v, hit_t, 0.0f, anim_time_s, enh, sym_depth);
-                    rt->DrawLine(p0, p1, brush_solid, 0.72f, nullptr);
+                    D2D1_POINT_2F p0 = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 0.0f, v, hit_t, 0.0f, anim_time_s, enh, sym_depth));
+                    D2D1_POINT_2F p1 = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 1.0f, v, hit_t, 0.0f, anim_time_s, enh, sym_depth));
+                    dst_rt->DrawLine(p0, p1, br, 0.72f, nullptr);
                 } else {
-                    D2D1_POINT_2F prev_p = eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 0.0f, v, hit_t, wave_amp, anim_time_s, enh, sym_depth);
-                    for (int i = 1; i <= ma; ++i) {
-                        float u = static_cast<float>(i) / static_cast<float>(ma);
-                        D2D1_POINT_2F cur_p = eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, v, hit_t, wave_amp, anim_time_s, enh, sym_depth);
-                        rt->DrawLine(prev_p, cur_p, brush_solid, 0.72f, nullptr);
+                    D2D1_POINT_2F prev_p = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 0.0f, v, hit_t, wave_amp, anim_time_s, enh, sym_depth));
+                    for (int i = 1; i <= wave_steps; ++i) {
+                        float u = static_cast<float>(i) / static_cast<float>(wave_steps);
+                        D2D1_POINT_2F cur_p = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, v, hit_t, wave_amp, anim_time_s, enh, sym_depth));
+                        dst_rt->DrawLine(prev_p, cur_p, br, 0.72f, nullptr);
                         prev_p = cur_p;
                     }
                 }
             }
 
-            // 4) High-readability symmetric diagonal braided diamond weave in enhanced mode!
+            // 4) Symmetric diagonal braided diamond weave
             if (enh) {
-                D2D1_COLOR_F diag_shd = d2d_rgba(0.06f, 0.10f, 0.08f, 0.16f);
-                D2D1_COLOR_F diag_col = d2d_rgba(0.95f, 0.99f, 0.97f, 0.33f);
-                int diag_n = (ma >= 12) ? 6 : 5;
+                int diag_n = waving ? 4 : ((ma >= 12) ? 6 : 5);
+                D2D1_POINT_2F da0[6], db1[6], da1[6], db0[6];
                 for (int i = 0; i < diag_n; ++i) {
                     float u0 = static_cast<float>(i) / static_cast<float>(diag_n);
                     float u1 = static_cast<float>(i + 1) / static_cast<float>(diag_n);
-                    D2D1_POINT_2F a0 = eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u0, 0.0f, hit_t, wave_amp, anim_time_s, enh, sym_depth);
-                    D2D1_POINT_2F b1 = eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u1, 1.0f, hit_t, wave_amp, anim_time_s, enh, sym_depth);
-                    D2D1_POINT_2F a1 = eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u1, 0.0f, hit_t, wave_amp, anim_time_s, enh, sym_depth);
-                    D2D1_POINT_2F b0 = eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u0, 1.0f, hit_t, wave_amp, anim_time_s, enh, sym_depth);
-                    brush_solid->SetColor(&diag_shd);
-                    rt->DrawLine(d2d_pt(a0.x + 0.6f, a0.y + 0.6f), d2d_pt(b1.x + 0.6f, b1.y + 0.6f), brush_solid, 0.65f, nullptr);
-                    brush_solid->SetColor(&diag_col);
-                    rt->DrawLine(a0, b1, brush_solid, 0.68f, nullptr);
-                    rt->DrawLine(a1, b0, brush_solid, 0.68f, nullptr);
+                    da0[i] = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u0, 0.0f, hit_t, wave_amp, anim_time_s, enh, sym_depth));
+                    db1[i] = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u1, 1.0f, hit_t, wave_amp, anim_time_s, enh, sym_depth));
+                    da1[i] = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u1, 0.0f, hit_t, wave_amp, anim_time_s, enh, sym_depth));
+                    db0[i] = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u0, 1.0f, hit_t, wave_amp, anim_time_s, enh, sym_depth));
+                }
+                D2D1_COLOR_F diag_shd = d2d_rgba(0.06f, 0.10f, 0.08f, 0.16f);
+                br->SetColor(&diag_shd);
+                for (int i = 0; i < diag_n; ++i) {
+                    dst_rt->DrawLine(d2d_pt(da0[i].x + 0.6f, da0[i].y + 0.6f),
+                                     d2d_pt(db1[i].x + 0.6f, db1[i].y + 0.6f), br, 0.65f, nullptr);
+                }
+                D2D1_COLOR_F diag_col = d2d_rgba(0.95f, 0.99f, 0.97f, 0.33f);
+                br->SetColor(&diag_col);
+                for (int i = 0; i < diag_n; ++i) {
+                    dst_rt->DrawLine(da0[i], db1[i], br, 0.68f, nullptr);
+                    dst_rt->DrawLine(da1[i], db0[i], br, 0.68f, nullptr);
                 }
             }
+            dst_rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-            // 5) Crisp volumetric side net edges & cool-steel structural rear stanchions (~1.05 px)
-            D2D1_POINT_2F f0 = eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 0.0f, 0.0f, hit_t, 0.0f, anim_time_s, enh, sym_depth);
-            D2D1_POINT_2F f1 = eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 1.0f, 0.0f, hit_t, 0.0f, anim_time_s, enh, sym_depth);
-            D2D1_POINT_2F r0 = eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 0.0f, 1.0f, hit_t, 0.0f, anim_time_s, enh, sym_depth);
-            D2D1_POINT_2F r1 = eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 1.0f, 1.0f, hit_t, 0.0f, anim_time_s, enh, sym_depth);
+            // 5) Crisp volumetric side net edges & cool-steel structural rear stanchions
+            D2D1_POINT_2F f0 = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 0.0f, 0.0f, hit_t, 0.0f, anim_time_s, enh, sym_depth));
+            D2D1_POINT_2F f1 = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 1.0f, 0.0f, hit_t, 0.0f, anim_time_s, enh, sym_depth));
+            D2D1_POINT_2F r0 = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 0.0f, 1.0f, hit_t, 0.0f, anim_time_s, enh, sym_depth));
+            D2D1_POINT_2F r1 = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 1.0f, 1.0f, hit_t, 0.0f, anim_time_s, enh, sym_depth));
 
-            // Bright crisp side-net border highlight + cool-steel stanchion underneath
             D2D1_COLOR_F side_hi  = d2d_rgba(0.86f, 0.90f, 0.89f, 0.84f);
             D2D1_COLOR_F rear_col = d2d_rgba(0.66f, 0.72f, 0.74f, 0.88f);
-            brush_solid->SetColor(&side_hi);
-            rt->DrawLine(f0, r0, brush_solid, gg.rear_w + 0.35f, stroke_round);
-            rt->DrawLine(f1, r1, brush_solid, gg.rear_w + 0.35f, stroke_round);
-            brush_solid->SetColor(&rear_col);
+            br->SetColor(&side_hi);
+            dst_rt->DrawLine(f0, r0, br, gg.rear_w + 0.35f, stroke_round);
+            dst_rt->DrawLine(f1, r1, br, gg.rear_w + 0.35f, stroke_round);
+            br->SetColor(&rear_col);
             if (!waving) {
-                rt->DrawLine(r0, r1, brush_solid, gg.rear_w + 0.20f, stroke_round);
+                dst_rt->DrawLine(r0, r1, br, gg.rear_w + 0.20f, nullptr);
             } else {
                 D2D1_POINT_2F prev_p = r0;
-                for (int i = 1; i <= ma; ++i) {
-                    float u = static_cast<float>(i) / static_cast<float>(ma);
-                    D2D1_POINT_2F cur_p = eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, 1.0f, hit_t, wave_amp, anim_time_s, enh, sym_depth);
-                    rt->DrawLine(prev_p, cur_p, brush_solid, gg.rear_w + 0.25f, stroke_round);
+                for (int i = 1; i <= wave_steps; ++i) {
+                    float u = static_cast<float>(i) / static_cast<float>(wave_steps);
+                    D2D1_POINT_2F cur_p = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, 1.0f, hit_t, wave_amp, anim_time_s, enh, sym_depth));
+                    dst_rt->DrawLine(prev_p, cur_p, br, gg.rear_w + 0.25f, nullptr);
                     prev_p = cur_p;
                 }
             }
 
-            // 6) Bold bright white front crossbar & round goalposts (~2.60 px) with crisp turf shadow!
+            // 6) Bold bright white front crossbar & round goalposts with crisp turf shadow
             D2D1_COLOR_F xbar_shd = d2d_rgba(0.03f, 0.06f, 0.03f, 0.50f);
             D2D1_COLOR_F xbar_col = d2d_rgba(0.99f, 1.00f, 0.99f, 0.99f);
             D2D1_COLOR_F post_rim = d2d_rgba(0.14f, 0.18f, 0.16f, 0.52f);
 
-            brush_solid->SetColor(&xbar_shd);
-            rt->DrawLine(d2d_pt(f0.x + 1.5f, f0.y + 1.7f), d2d_pt(f1.x + 1.5f, f1.y + 1.7f),
-                         brush_solid, gg.post_w + 0.95f, stroke_round);
+            br->SetColor(&xbar_shd);
+            dst_rt->DrawLine(d2d_pt(f0.x + 1.5f, f0.y + 1.7f), d2d_pt(f1.x + 1.5f, f1.y + 1.7f),
+                             br, gg.post_w + 0.95f, stroke_round);
 
-            brush_solid->SetColor(&xbar_col);
-            rt->DrawLine(f0, f1, brush_solid, gg.post_w, stroke_round);
+            br->SetColor(&xbar_col);
+            dst_rt->DrawLine(f0, f1, br, gg.post_w, stroke_round);
 
             float pr_cap = gg.post_w * 0.72f;
             D2D1_ELLIPSE cap0 = d2d_el(f0.x, f0.y, pr_cap, pr_cap);
             D2D1_ELLIPSE cap1 = d2d_el(f1.x, f1.y, pr_cap, pr_cap);
-            rt->FillEllipse(&cap0, brush_solid);
-            rt->FillEllipse(&cap1, brush_solid);
-            brush_solid->SetColor(&post_rim);
-            rt->DrawEllipse(&cap0, brush_solid, 0.65f, nullptr);
-            rt->DrawEllipse(&cap1, brush_solid, 0.65f, nullptr);
+            dst_rt->FillEllipse(&cap0, br);
+            dst_rt->FillEllipse(&cap1, br);
+            br->SetColor(&post_rim);
+            dst_rt->DrawEllipse(&cap0, br, 0.65f, nullptr);
+            dst_rt->DrawEllipse(&cap1, br, 0.65f, nullptr);
+        };
+
+        auto draw_over_one = [&](bool first_end, float hit_t, float wave_amp) {
+            bool waving = (wave_amp > 0.008f);
+            if (waving) {
+                draw_goal_geom_to(rt, brush_solid, first_end, hit_t, wave_amp, 0.0f, 0.0f);
+                return;
+            }
+            int gi = first_end ? 0 : 1;
+            float max_hw = (gg.mouth_half_w > gg.back_half_w ? gg.mouth_half_w : gg.back_half_w) + 8.0f;
+            float rx0, ry0, rx1, ry1;
+            if (!g.is_vertical) {
+                rx0 = floorf(first_end ? (pls - sym_depth - 6.0f) : (prs - 6.0f));
+                rx1 = ceilf(first_end  ? (pls + 6.0f) : (prs + sym_depth + 6.0f));
+                ry0 = floorf(cy - max_hw);
+                ry1 = ceilf(cy + max_hw);
+            } else {
+                rx0 = floorf(cx - max_hw);
+                rx1 = ceilf(cx + max_hw);
+                ry0 = floorf(first_end ? (pts - sym_depth - 6.0f) : (pbs - 6.0f));
+                ry1 = ceilf(first_end  ? (pts + 6.0f) : (pbs + sym_depth + 6.0f));
+            }
+            uint64_t gkey = (static_cast<uint64_t>(static_cast<int>(rx0)) << 48) ^
+                            (static_cast<uint64_t>(static_cast<int>(ry0)) << 32) ^
+                            (static_cast<uint64_t>(static_cast<int>(rx1 - rx0)) << 16) ^
+                            (static_cast<uint64_t>(static_cast<int>(ry1 - ry0)) << 4) ^
+                            (static_cast<uint64_t>(enh ? 1u : 0u) << 2) ^
+                            (static_cast<uint64_t>(g.is_vertical ? 1u : 0u) << 1) ^ 1u;
+            if (!goal_over_bmp[gi] || goal_over_key[gi] != gkey) {
+                if (goal_over_bmp[gi]) { goal_over_bmp[gi]->Release(); goal_over_bmp[gi] = nullptr; }
+                goal_over_key[gi] = 0u;
+                float gw = rx1 - rx0, gh = ry1 - ry0;
+                if (gw >= 8.f && gh >= 8.f && gw <= 512.f && gh <= 512.f) {
+                    D2D1_SIZE_F dip_sz{ gw, gh };
+                    D2D1_SIZE_U px_sz{ static_cast<uint32_t>(gw), static_cast<uint32_t>(gh) };
+                    D2D1_PIXEL_FORMAT pf{ DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED };
+                    ID2D1BitmapRenderTarget* brt = nullptr;
+                    if (SUCCEEDED(rt->CreateCompatibleRenderTarget(&dip_sz, &px_sz, &pf,
+                                                                   D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &brt)) && brt) {
+                        ID2D1SolidColorBrush* sbr = nullptr;
+                        D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f);
+                        if (SUCCEEDED(brt->CreateSolidColorBrush(&white, nullptr, &sbr)) && sbr) {
+                            brt->BeginDraw();
+                            brt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                            D2D1_COLOR_F clr = d2d_rgba(0.f, 0.f, 0.f, 0.f);
+                            brt->Clear(&clr);
+                            draw_goal_geom_to(brt, sbr, first_end, hit_t, 0.0f, rx0, ry0);
+                            if (SUCCEEDED(brt->EndDraw(nullptr, nullptr))) {
+                                brt->GetBitmap(&goal_over_bmp[gi]);
+                                if (goal_over_bmp[gi]) {
+                                    goal_over_key[gi] = gkey;
+                                    goal_over_rc[gi]  = d2d_rc(rx0, ry0, rx1, ry1);
+                                }
+                            }
+                            sbr->Release();
+                        }
+                        brt->Release();
+                    }
+                }
+            }
+            if (goal_over_bmp[gi]) {
+                rt->DrawBitmap(goal_over_bmp[gi], &goal_over_rc[gi], 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, nullptr);
+            } else {
+                draw_goal_geom_to(rt, brush_solid, first_end, hit_t, 0.0f, 0.0f, 0.0f);
+            }
         };
 
         draw_over_one(true,  net_hit_t_l, net_wave_l);
@@ -4353,14 +4584,14 @@ struct HD2DRenderer {
         return r;
     }
 
-    // Matte broadcast circular token + subtle ball-carrier halo + rim facing pointer (ZERO plastic glare!)
-    void draw_player_disc(const HD2DPlayerSnap& pl, float px, float py,
-                          float angle_deg, float base_r, bool is_carrier) {
+    // v0.4.1.5: Key-addressed 64-entry GPU Token Sprite Pool!
+    // Pre-bakes matte depth disc + trim ring + outer rim + BT.601 shirt number ONCE per unique key ->
+    // ZERO mid-replay GPU rebuilds even when bench subs disappear/reappear and entity slot indices shift!
+    ID2D1Bitmap* get_cached_token_bitmap(int slot, const HD2DPlayerSnap& pl, float r) {
+        if (!rt) return nullptr;
         bool is_ref  = (pl.kind == HD2D_ENT_REFEREE);
         bool is_lman = (pl.kind == HD2D_ENT_LINESMAN);
         bool is_med  = (pl.kind == HD2D_ENT_MEDICAL);
-        float r = entity_radius(pl, base_r);
-
         uint32_t pri_u32 = is_ref  ? 0xFF1F2228u
                          : is_lman ? 0xFF232730u
                          : is_med  ? 0xFFF2F5F8u
@@ -4372,11 +4603,177 @@ struct HD2DRenderer {
         uint32_t trim_u32 = (is_ref || is_lman || is_med)
             ? sec_u32
             : hd2d_pick_trim_color(pri_u32, sec_u32);
+        uint32_t r_q = static_cast<uint32_t>(floorf(r * 2.0f + 0.5f));
+        uint64_t key = (static_cast<uint64_t>(pri_u32 & 0xFFFFFFu) << 40) ^
+                       (static_cast<uint64_t>(trim_u32 & 0xFFFFFFu) << 16) ^
+                       (static_cast<uint64_t>(pl.kind) << 12) ^
+                       (static_cast<uint64_t>(pl.is_bench) << 10) ^
+                       (static_cast<uint64_t>(r_q & 0x3FFu)) ^ 0xA5A55A5Au;
+        if (pl.kind == HD2D_ENT_PLAYER) {
+            for (int c = 0; c < 6 && pl.shirt[c]; ++c) {
+                key = (key * 1099511628211ULL) ^ static_cast<uint64_t>(pl.shirt[c]);
+            }
+            key ^= static_cast<uint64_t>(pl.text_argb & 0xFFFFFFu) * 2654435761ULL;
+        }
+        if (key == 0u) key = 1u;
 
-        D2D1_COLOR_F col_pri  = d2d_argb(pri_u32,  1.0f);
-        D2D1_COLOR_F col_trim = d2d_argb(trim_u32, 0.97f);
+        // O(1) pool lookup (never invalidates when bench subs hide/show and shift entity indices!)
+        int empty_idx = -1;
+        for (int i = 0; i < HD2D_SPRITE_POOL; ++i) {
+            if (tok_pool_key[i] == key && tok_pool_bmp[i]) return tok_pool_bmp[i];
+            if (empty_idx < 0 && !tok_pool_bmp[i]) empty_idx = i;
+        }
+        int dst_idx = (empty_idx >= 0) ? empty_idx : (tok_pool_next++ % HD2D_SPRITE_POOL);
+        if (tok_pool_bmp[dst_idx]) { tok_pool_bmp[dst_idx]->Release(); tok_pool_bmp[dst_idx] = nullptr; }
+        tok_pool_key[dst_idx] = 0u;
 
-        // 1) Ultra-delicate ball-carrier halo (reference style: calm translucent ring, zero arcade glow!)
+        // Bake at crisp 2x supersampled resolution so bitmap looks razor-sharp!
+        float half_dip = r + 2.0f;
+        float dip_w    = half_dip * 2.0f;
+        uint32_t px_w  = static_cast<uint32_t>(ceilf(dip_w * 2.0f));
+        if (px_w < 24u) px_w = 24u;
+        if (px_w > 96u) px_w = 96u;
+        D2D1_SIZE_F dip_sz{ dip_w, dip_w };
+        D2D1_SIZE_U px_sz{ px_w, px_w };
+        D2D1_PIXEL_FORMAT pf{ DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED };
+
+        ID2D1BitmapRenderTarget* brt = nullptr;
+        if (FAILED(rt->CreateCompatibleRenderTarget(&dip_sz, &px_sz, &pf,
+                                                    D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &brt)) || !brt) {
+            return nullptr;
+        }
+        ID2D1SolidColorBrush* br = nullptr;
+        D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f);
+        if (SUCCEEDED(brt->CreateSolidColorBrush(&white, nullptr, &br)) && br) {
+            ID2D1RadialGradientBrush* hi = nullptr;
+            if (!is_med) {
+                D2D1_GRADIENT_STOP stops[3] = {
+                    { 0.00f, d2d_rgba(1.0f, 1.0f, 1.0f, 0.11f) },
+                    { 0.55f, d2d_rgba(1.0f, 1.0f, 1.0f, 0.00f) },
+                    { 1.00f, d2d_rgba(0.0f, 0.0f, 0.0f, 0.12f) }
+                };
+                ID2D1GradientStopCollection* gsc = nullptr;
+                if (SUCCEEDED(brt->CreateGradientStopCollection(stops, 3, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &gsc)) && gsc) {
+                    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES rp{ { half_dip, half_dip }, { -r * 0.28f, -r * 0.32f }, r, r };
+                    brt->CreateRadialGradientBrush(&rp, nullptr, gsc, &hi);
+                    gsc->Release();
+                }
+            }
+
+            brt->BeginDraw();
+            brt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            brt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            D2D1_COLOR_F clr = d2d_rgba(0.f, 0.f, 0.f, 0.f);
+            brt->Clear(&clr);
+
+            D2D1_COLOR_F col_pri  = d2d_argb(pri_u32,  1.0f);
+            D2D1_COLOR_F col_trim = d2d_argb(trim_u32, 0.97f);
+            D2D1_ELLIPSE body     = d2d_el(half_dip, half_dip, r, r);
+            br->SetColor(&col_pri);
+            brt->FillEllipse(&body, br);
+
+            if (is_med) {
+                br->SetColor(&col_trim);
+                brt->DrawLine(d2d_pt(half_dip - r * 0.48f, half_dip), d2d_pt(half_dip + r * 0.48f, half_dip), br, 1.9f, nullptr);
+                brt->DrawLine(d2d_pt(half_dip, half_dip - r * 0.48f), d2d_pt(half_dip, half_dip + r * 0.48f), br, 1.9f, nullptr);
+            } else if (hi) {
+                brt->FillEllipse(&body, hi);
+            }
+            if (!is_med) {
+                D2D1_ELLIPSE trim_el = d2d_el(half_dip, half_dip, r - 1.15f, r - 1.15f);
+                br->SetColor(&col_trim);
+                brt->DrawEllipse(&trim_el, br, pl.is_bench ? 1.05f : 1.50f, nullptr);
+            }
+            D2D1_COLOR_F rim_dark = d2d_rgba(0.05f, 0.07f, 0.08f, 0.90f);
+            br->SetColor(&rim_dark);
+            brt->DrawEllipse(&body, br, pl.is_bench ? 1.05f : 1.25f, nullptr);
+
+            if (is_ref) {
+                br->SetColor(&col_trim);
+                D2D1_ELLIPSE rdot = d2d_el(half_dip, half_dip, r * 0.24f, r * 0.24f);
+                brt->FillEllipse(&rdot, br);
+            } else if (pl.kind == HD2D_ENT_PLAYER && pl.shirt[0] != L'\0') {
+                bool bench = (pl.is_bench != 0u);
+                IDWriteTextLayout* sl = get_shirt_layout((slot >= 0 && slot < HD2D_MAX_PLAYERS) ? slot : 0, pl.shirt, bench);
+                if (sl) {
+                    uint32_t fill_u32 = 0xFFFFFFFFu, out_u32 = 0xA8060A0Du;
+                    hd2d_pick_number_colors(pl.primary_argb, pl.text_argb, &fill_u32, &out_u32);
+                    D2D1_COLOR_F col_txt = d2d_argb(fill_u32, 1.0f);
+                    float out_a = static_cast<float>((out_u32 >> 24) & 0xFFu) / 255.0f;
+                    D2D1_COLOR_F col_out = d2d_argb(out_u32, out_a);
+                    float half_b = bench ? 9.0f : 12.0f;
+                    float ox = half_dip - half_b;
+                    float oy = half_dip - half_b - (bench ? 0.25f : 0.45f);
+                    if (!bench) {
+                        br->SetColor(&col_out);
+                        brt->DrawTextLayout(d2d_pt(ox + 0.65f, oy + 0.65f), sl, br, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+                    }
+                    br->SetColor(&col_txt);
+                    brt->DrawTextLayout(d2d_pt(ox, oy), sl, br, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+                }
+            }
+
+            if (SUCCEEDED(brt->EndDraw(nullptr, nullptr))) {
+                brt->GetBitmap(&tok_pool_bmp[dst_idx]);
+                if (tok_pool_bmp[dst_idx]) tok_pool_key[dst_idx] = key;
+            }
+            if (hi) hi->Release();
+            br->Release();
+        }
+        brt->Release();
+        return tok_pool_bmp[dst_idx];
+    }
+
+    // v0.4.1.5: Pre-baked 12x12 anti-aliased rim facing pointer bead (8-entry trim-color pool)
+    // Eliminates 44 per-frame PER_PRIMITIVE AA DrawLine tessellations for on-pitch player facing pointers!
+    ID2D1Bitmap* get_cached_ptr_bead(uint32_t trim_u32) {
+        if (!rt) return nullptr;
+        uint32_t key = (trim_u32 & 0xFFFFFFu) | 0x01000000u;
+        int empty_i = -1;
+        for (int i = 0; i < 8; ++i) {
+            if (ptr_bead_key[i] == key && ptr_bead_bmp[i]) return ptr_bead_bmp[i];
+            if (empty_i < 0 && !ptr_bead_bmp[i]) empty_i = i;
+        }
+        int dst = (empty_i >= 0) ? empty_i : (ptr_bead_next++ & 7);
+        if (ptr_bead_bmp[dst]) { ptr_bead_bmp[dst]->Release(); ptr_bead_bmp[dst] = nullptr; }
+        ptr_bead_key[dst] = 0u;
+        D2D1_SIZE_F dip_sz{ 8.0f, 8.0f };
+        D2D1_SIZE_U px_sz{ 16u, 16u };
+        D2D1_PIXEL_FORMAT pf{ DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED };
+        ID2D1BitmapRenderTarget* brt = nullptr;
+        if (FAILED(rt->CreateCompatibleRenderTarget(&dip_sz, &px_sz, &pf,
+                                                    D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &brt)) || !brt) {
+            return nullptr;
+        }
+        ID2D1SolidColorBrush* sbr = nullptr;
+        D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f);
+        if (SUCCEEDED(brt->CreateSolidColorBrush(&white, nullptr, &sbr)) && sbr) {
+            brt->BeginDraw();
+            brt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            D2D1_COLOR_F clr = d2d_rgba(0.f, 0.f, 0.f, 0.f);
+            brt->Clear(&clr);
+            D2D1_COLOR_F p_edge = d2d_rgba(0.04f, 0.06f, 0.07f, 0.90f);
+            D2D1_COLOR_F p_trim = d2d_argb(trim_u32, 0.98f);
+            D2D1_ELLIPSE eo = d2d_el(4.0f, 4.0f, 2.75f, 2.75f);
+            D2D1_ELLIPSE ei = d2d_el(4.0f, 4.0f, 1.75f, 1.75f);
+            sbr->SetColor(&p_edge); brt->FillEllipse(&eo, sbr);
+            sbr->SetColor(&p_trim); brt->FillEllipse(&ei, sbr);
+            if (SUCCEEDED(brt->EndDraw(nullptr, nullptr))) {
+                brt->GetBitmap(&ptr_bead_bmp[dst]);
+                if (ptr_bead_bmp[dst]) ptr_bead_key[dst] = key;
+            }
+            sbr->Release();
+        }
+        brt->Release();
+        return ptr_bead_bmp[dst];
+    }
+
+    // Pass B1: Matte broadcast halos, status rings & linesman flags (solid-brush batch; ZERO DrawLine per player!)
+    void draw_player_decor_pre(const HD2DPlayerSnap& pl, float px, float py,
+                               float angle_deg, float base_r, bool is_carrier) {
+        bool is_lman = (pl.kind == HD2D_ENT_LINESMAN);
+        float r = entity_radius(pl, base_r);
+
         if (is_carrier && !pl.is_bench && pl.kind == HD2D_ENT_PLAYER) {
             float hr = r * 1.48f;
             D2D1_ELLIPSE he = d2d_el(px, py, hr, hr);
@@ -4388,7 +4785,6 @@ struct HD2DRenderer {
             rt->DrawEllipse(&he, brush_solid, 1.0f, nullptr);
         }
 
-        // 2) Subtle status rings (selected / yellow card / red card)
         if (!pl.is_bench && pl.kind == HD2D_ENT_PLAYER) {
             if (pl.flags & 0x80u) {
                 D2D1_COLOR_F sel = d2d_rgba(0.32f, 0.86f, 0.98f, 0.72f);
@@ -4408,63 +4804,49 @@ struct HD2DRenderer {
             }
         }
 
-        float rad = angle_deg * (3.14159265f / 180.0f);
-
-        // 3) Sleek triangular rim facing pointer (pre-cached PathGeometry — 0 per-frame allocs!)
-        if (g_hd2d_cfg.dir_indicator && !pl.is_bench && !is_med && geom_pointer) {
-            D2D1_MATRIX_3X2_F srt = d2d_srt(r, rad, px, py);
-            rt->SetTransform(&srt);
-            D2D1_COLOR_F p_edge = d2d_rgba(0.04f, 0.06f, 0.07f, 0.85f);
-            brush_solid->SetColor(&p_edge);
-            rt->DrawGeometry(geom_pointer, brush_solid, 1.25f / r, stroke_round);
-            brush_solid->SetColor(&col_trim);
-            rt->FillGeometry(geom_pointer, brush_solid);
-            D2D1_MATRIX_3X2_F id = d2d_identity();
-            rt->SetTransform(&id);
-        }
-
-        // 4) Linesman flag (oriented cleanly)
         if (is_lman) {
+            float rad = angle_deg * (3.14159265f / 180.0f);
             float fx0 = px + cosf(rad) * (r * 0.65f);
             float fy0 = py + sinf(rad) * (r * 0.65f);
             float fx1 = px + cosf(rad - 0.28f) * (r * 1.72f);
             float fy1 = py + sinf(rad - 0.28f) * (r * 1.72f);
             D2D1_COLOR_F flg = d2d_rgba(0.96f, 0.36f, 0.14f, 0.94f);
             brush_solid->SetColor(&flg);
-            rt->DrawLine(d2d_pt(fx0, fy0), d2d_pt(fx1, fy1), brush_solid, 1.85f, stroke_round);
+            rt->DrawLine(d2d_pt(fx0, fy0), d2d_pt(fx1, fy1), brush_solid, 1.85f, nullptr);
         }
+    }
 
-        // 5) Pure circular matte disc + subtle depth gradient + crisp trim ring + dark outer border
-        D2D1_ELLIPSE body = d2d_el(px, py, r, r);
-        brush_solid->SetColor(&col_pri);
-        rt->FillEllipse(&body, brush_solid);
-
-        if (is_med) {
-            brush_solid->SetColor(&col_trim);
-            rt->DrawLine(d2d_pt(px - r * 0.48f, py), d2d_pt(px + r * 0.48f, py), brush_solid, 1.9f, nullptr);
-            rt->DrawLine(d2d_pt(px, py - r * 0.48f), d2d_pt(px, py + r * 0.48f), brush_solid, 1.9f, nullptr);
-        } else if (brush_highlight) {
-            brush_highlight->SetCenter(d2d_pt(px, py));
-            brush_highlight->SetGradientOriginOffset(d2d_pt(-r * 0.28f, -r * 0.32f));
-            brush_highlight->SetRadiusX(r);
-            brush_highlight->SetRadiusY(r);
-            rt->FillEllipse(&body, brush_highlight);
+    // Pass B2: Single GPU DrawBitmap batch of rim facing bead + pre-baked matte disc & shirt number!
+    void draw_player_disc_sprite(int slot, const HD2DPlayerSnap& pl, float px, float py, float angle_deg, float base_r) {
+        float r = entity_radius(pl, base_r);
+        bool is_ref  = (pl.kind == HD2D_ENT_REFEREE);
+        bool is_lman = (pl.kind == HD2D_ENT_LINESMAN);
+        bool is_med  = (pl.kind == HD2D_ENT_MEDICAL);
+        if (g_hd2d_cfg.dir_indicator && !pl.is_bench && !is_med) {
+            uint32_t pri_u32 = is_ref ? 0xFF1F2228u : is_lman ? 0xFF232730u : pl.primary_argb;
+            uint32_t sec_u32 = is_ref ? 0xFFC4EE38u : is_lman ? 0xFFF5D224u : pl.secondary_argb;
+            uint32_t trim_u32 = (is_ref || is_lman) ? sec_u32 : hd2d_pick_trim_color(pri_u32, sec_u32);
+            ID2D1Bitmap* pb = get_cached_ptr_bead(trim_u32);
+            if (pb) {
+                float rad = angle_deg * (3.14159265f / 180.0f);
+                float tx = px + sinf(rad) * (r * 1.12f);
+                float ty = py - cosf(rad) * (r * 1.12f);
+                D2D1_RECT_F pdst = d2d_rc(tx - 4.0f, ty - 4.0f, tx + 4.0f, ty + 4.0f);
+                rt->DrawBitmap(pb, &pdst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+            }
         }
-
-        if (!is_med) {
-            D2D1_ELLIPSE trim_el = d2d_el(px, py, r - 1.15f, r - 1.15f);
-            brush_solid->SetColor(&col_trim);
-            rt->DrawEllipse(&trim_el, brush_solid, pl.is_bench ? 1.05f : 1.50f, nullptr);
-        }
-
-        D2D1_COLOR_F rim_dark = d2d_rgba(0.05f, 0.07f, 0.08f, 0.90f);
-        brush_solid->SetColor(&rim_dark);
-        rt->DrawEllipse(&body, brush_solid, pl.is_bench ? 1.05f : 1.25f, nullptr);
-
-        if (is_ref) {
-            brush_solid->SetColor(&col_trim);
-            D2D1_ELLIPSE rdot = d2d_el(px, py, r * 0.24f, r * 0.24f);
-            rt->FillEllipse(&rdot, brush_solid);
+        ID2D1Bitmap* tok = get_cached_token_bitmap(slot, pl, r);
+        if (tok) {
+            float hd = r + 2.0f;
+            D2D1_RECT_F dst = d2d_rc(px - hd, py - hd, px + hd, py + hd);
+            rt->DrawBitmap(tok, &dst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+        } else {
+            uint32_t pri_u32 = is_ref ? 0xFF1F2228u : is_lman ? 0xFF232730u : is_med ? 0xFFF2F5F8u : pl.primary_argb;
+            D2D1_COLOR_F col_pri = d2d_argb(pri_u32, 1.0f);
+            D2D1_ELLIPSE body = d2d_el(px, py, r, r);
+            brush_solid->SetColor(&col_pri);
+            rt->FillEllipse(&body, brush_solid);
+            draw_player_shirt_number(slot, pl, px, py);
         }
     }
 
@@ -4492,19 +4874,82 @@ struct HD2DRenderer {
         rt->DrawTextLayout(d2d_pt(ox, oy), sl, brush_solid, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
     }
 
+    // v0.4.1.5: Pre-bake player surname + dark drop-shadow ONCE into a key-addressed 64-entry GPU sprite pool
+    // -> replaces 44 per-frame DirectWrite DrawTextLayout calls with 22 single-blit DrawBitmap calls!
+    ID2D1Bitmap* get_cached_name_bitmap(int slot, const wchar_t* s, bool highlighted) {
+        if (!rt || !dw_factory || !fmt_name || !s || !s[0]) return nullptr;
+        uint64_t key = highlighted ? 0xCBF29CE484222325ULL : 0x84222325CBF29CE4ULL;
+        for (int c = 0; c < 27 && s[c]; ++c) {
+            key = (key ^ static_cast<uint64_t>(s[c])) * 1099511628211ULL;
+        }
+        if (key == 0u) key = 1u;
+
+        int empty_idx = -1;
+        for (int i = 0; i < HD2D_SPRITE_POOL; ++i) {
+            if (name_pool_key[i] == key && name_pool_bmp[i]) return name_pool_bmp[i];
+            if (empty_idx < 0 && !name_pool_bmp[i]) empty_idx = i;
+        }
+        int dst_idx = (empty_idx >= 0) ? empty_idx : (name_pool_next++ % HD2D_SPRITE_POOL);
+        if (name_pool_bmp[dst_idx]) { name_pool_bmp[dst_idx]->Release(); name_pool_bmp[dst_idx] = nullptr; }
+        name_pool_key[dst_idx] = 0u;
+
+        IDWriteTextLayout* nl = get_name_layout((slot >= 0 && slot < HD2D_MAX_PLAYERS) ? slot : 0, s);
+        if (!nl) return nullptr;
+
+        D2D1_SIZE_F dip_sz{ 118.0f, 18.0f };
+        D2D1_SIZE_U px_sz{ 118u, 18u };
+        D2D1_PIXEL_FORMAT pf{ DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED };
+        ID2D1BitmapRenderTarget* brt = nullptr;
+        if (FAILED(rt->CreateCompatibleRenderTarget(&dip_sz, &px_sz, &pf,
+                                                    D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &brt)) || !brt) {
+            return nullptr;
+        }
+        ID2D1SolidColorBrush* br = nullptr;
+        D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f);
+        if (SUCCEEDED(brt->CreateSolidColorBrush(&white, nullptr, &br)) && br) {
+            brt->BeginDraw();
+            brt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            D2D1_COLOR_F clr = d2d_rgba(0.f, 0.f, 0.f, 0.f);
+            brt->Clear(&clr);
+
+            D2D1_COLOR_F sh_col = d2d_rgba(0.02f, 0.04f, 0.05f, 0.88f);
+            br->SetColor(&sh_col);
+            brt->DrawTextLayout(d2d_pt(1.9f, 1.9f), nl, br, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+
+            D2D1_COLOR_F nm_col = highlighted ? d2d_rgba(0.99f, 0.97f, 0.84f, 0.98f)
+                                              : d2d_rgba(0.94f, 0.97f, 0.95f, 0.91f);
+            br->SetColor(&nm_col);
+            brt->DrawTextLayout(d2d_pt(1.0f, 1.0f), nl, br, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+
+            if (SUCCEEDED(brt->EndDraw(nullptr, nullptr))) {
+                brt->GetBitmap(&name_pool_bmp[dst_idx]);
+                if (name_pool_bmp[dst_idx]) name_pool_key[dst_idx] = key;
+            }
+            br->Release();
+        }
+        brt->Release();
+        return name_pool_bmp[dst_idx];
+    }
+
     // Floating crisp DirectWrite surname with tight dark drop-shadow (ZERO rectangular boxes!)
     void draw_player_surname(int slot, const HD2DPlayerSnap& pl, float px, float py, float base_r, bool highlighted) {
         if (pl.kind != HD2D_ENT_PLAYER || pl.is_bench || pl.surname[0] == L'\0') return;
-        IDWriteTextLayout* nl = get_name_layout(slot, pl.surname);
-        if (!nl) return;
-
         float r = entity_radius(pl, base_r);
         float ny = py + r + 1.8f;
 
+        ID2D1Bitmap* nb = get_cached_name_bitmap(slot, pl.surname, highlighted);
+        if (nb) {
+            float ox = floorf(px - 59.0f + 0.5f);
+            float oy = floorf(ny - 1.0f + 0.5f);
+            D2D1_RECT_F dst = d2d_rc(ox, oy, ox + 118.0f, oy + 18.0f);
+            rt->DrawBitmap(nb, &dst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, nullptr);
+            return;
+        }
+        IDWriteTextLayout* nl = get_name_layout(slot, pl.surname);
+        if (!nl) return;
         D2D1_COLOR_F sh_col = d2d_rgba(0.02f, 0.04f, 0.05f, 0.88f);
         brush_solid->SetColor(&sh_col);
         rt->DrawTextLayout(d2d_pt(px - 57.1f, ny + 0.9f), nl, brush_solid, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
-
         D2D1_COLOR_F nm_col = highlighted ? d2d_rgba(0.99f, 0.97f, 0.84f, 0.98f)
                                           : d2d_rgba(0.94f, 0.97f, 0.95f, 0.91f);
         brush_solid->SetColor(&nm_col);
@@ -4533,15 +4978,24 @@ struct HD2DRenderer {
             }
         }
 
-        // Ground shadow proportional to ball height Z
-        if (g_hd2d_cfg.shadows && brush_shadow) {
+        // Ground shadow proportional to ball height Z (batched GPU shadow sprite!)
+        if (g_hd2d_cfg.shadows) {
             float sr = base_r * (1.05f + bz * 0.24f);
-            brush_shadow->SetCenter(d2d_pt(bx + sdx, by + sdy));
-            brush_shadow->SetRadiusX(sr * 1.24f);
-            brush_shadow->SetRadiusY(sr * 1.04f);
-            brush_shadow->SetOpacity(salpha * 1.85f);
-            D2D1_ELLIPSE se = d2d_el(bx + sdx, by + sdy, sr * 1.24f, sr * 1.04f);
-            rt->FillEllipse(&se, brush_shadow);
+            float rx = sr * 1.24f, ry = sr * 1.04f;
+            float scx = bx + sdx, scy = by + sdy;
+            if (bmp_shadow_sprite) {
+                D2D1_RECT_F sdst = d2d_rc(scx - rx, scy - ry, scx + rx, scy + ry);
+                float op = salpha * 1.85f;
+                if (op > 1.0f) op = 1.0f;
+                rt->DrawBitmap(bmp_shadow_sprite, &sdst, op, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+            } else if (brush_shadow) {
+                brush_shadow->SetCenter(d2d_pt(scx, scy));
+                brush_shadow->SetRadiusX(rx);
+                brush_shadow->SetRadiusY(ry);
+                brush_shadow->SetOpacity(salpha * 1.85f);
+                D2D1_ELLIPSE se = d2d_el(scx, scy, rx, ry);
+                rt->FillEllipse(&se, brush_shadow);
+            }
         }
 
         bool is_snow = (g.wx_mode == HD2D_WX_SNOW_LIGHT || g.wx_mode == HD2D_WX_SNOW_HEAVY);
@@ -4577,7 +5031,89 @@ struct HD2DRenderer {
         (void)ball;
     }
 
+    // v0.4.1.5: Pre-baked seamless 256x256 GPU weather tile + wrapped ID2D1BitmapBrush!
+    // Replaces 65-115 per-frame DrawLine / FillEllipse calls with 1 SINGLE GPU FillRectangle!
+    void ensure_weather_tile(uint8_t mode) {
+        if (wx_tile_brush && wx_tile_mode == mode) return;
+        if (wx_tile_brush) { wx_tile_brush->Release(); wx_tile_brush = nullptr; }
+        if (wx_tile_bmp)   { wx_tile_bmp->Release();   wx_tile_bmp   = nullptr; }
+        wx_tile_mode = 0u;
+        if (!rt) return;
+
+        bool is_rain_l = (mode == HD2D_WX_RAIN_LIGHT);
+        bool is_rain_h = (mode == HD2D_WX_RAIN_HEAVY);
+        bool is_snow_h = (mode == HD2D_WX_SNOW_HEAVY);
+        constexpr float T = 256.0f;
+        D2D1_SIZE_F dip_sz{ T, T };
+        D2D1_SIZE_U px_sz{ 256u, 256u };
+        D2D1_PIXEL_FORMAT pf{ DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED };
+        ID2D1BitmapRenderTarget* brt = nullptr;
+        if (FAILED(rt->CreateCompatibleRenderTarget(&dip_sz, &px_sz, &pf,
+                                                    D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &brt)) || !brt) {
+            return;
+        }
+        ID2D1SolidColorBrush* sbr = nullptr;
+        D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f);
+        if (SUCCEEDED(brt->CreateSolidColorBrush(&white, nullptr, &sbr)) && sbr) {
+            brt->BeginDraw();
+            D2D1_COLOR_F clr = d2d_rgba(0.f, 0.f, 0.f, 0.f);
+            brt->Clear(&clr);
+            if (is_rain_l || is_rain_h) {
+                brt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+                D2D1_COLOR_F rcol = d2d_rgba(0.80f, 0.90f, 0.98f, is_rain_h ? 0.22f : 0.14f);
+                sbr->SetColor(&rcol);
+                int cnt = is_rain_h ? 34 : 20;
+                for (int i = 0; i < cnt; ++i) {
+                    uint32_t h1 = hd2d_hash32(0x13579BDFu + static_cast<uint32_t>(i) * 2654435761u);
+                    uint32_t h2 = hd2d_hash32(0x2468ACE0u + static_cast<uint32_t>(i) * 2246822519u);
+                    float x = static_cast<float>(h1 & 0xFFu);
+                    float y = static_cast<float>(h2 & 0xFFu);
+                    float len = 10.0f + static_cast<float>((h1 >> 8) & 7u);
+                    float dx = len * 0.26f, dy = len;
+                    for (int ox = -1; ox <= 0; ++ox) {
+                        for (int oy = -1; oy <= 0; ++oy) {
+                            float px = x + static_cast<float>(ox) * T;
+                            float py = y + static_cast<float>(oy) * T;
+                            if (px + dx >= 0.f && px <= T && py + dy >= 0.f && py <= T) {
+                                brt->DrawLine(d2d_pt(px, py), d2d_pt(px + dx, py + dy), sbr, 1.0f, nullptr);
+                            }
+                        }
+                    }
+                }
+            } else {
+                brt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                D2D1_COLOR_F scol = d2d_rgba(0.96f, 0.98f, 1.00f, is_snow_h ? 0.44f : 0.34f);
+                sbr->SetColor(&scol);
+                int cnt = is_snow_h ? 26 : 15;
+                for (int i = 0; i < cnt; ++i) {
+                    uint32_t h1 = hd2d_hash32(0x517CC1B7u + static_cast<uint32_t>(i) * 2654435761u);
+                    uint32_t h2 = hd2d_hash32(0x9E3779B9u + static_cast<uint32_t>(i) * 2246822519u);
+                    float x = static_cast<float>(h1 & 0xFFu);
+                    float y = static_cast<float>(h2 & 0xFFu);
+                    float rad = 1.3f + static_cast<float>((h1 >> 8) & 3u) * 0.32f;
+                    D2D1_ELLIPSE fe = d2d_el(x, y, rad, rad);
+                    brt->FillEllipse(&fe, sbr);
+                }
+            }
+            if (SUCCEEDED(brt->EndDraw(nullptr, nullptr))) {
+                brt->GetBitmap(&wx_tile_bmp);
+                if (wx_tile_bmp) {
+                    D2D1_BITMAP_BRUSH_PROPERTIES bbp{};
+                    bbp.extendModeX       = D2D1_EXTEND_MODE_WRAP;
+                    bbp.extendModeY       = D2D1_EXTEND_MODE_WRAP;
+                    bbp.interpolationMode = D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+                    if (SUCCEEDED(rt->CreateBitmapBrush(wx_tile_bmp, &bbp, nullptr, &wx_tile_brush)) && wx_tile_brush) {
+                        wx_tile_mode = mode;
+                    }
+                }
+            }
+            sbr->Release();
+        }
+        brt->Release();
+    }
+
     void draw_weather_overlay(const HD2DPitchGeom& g, float dt_s) {
+        (void)dt_s;
         if (!g_hd2d_cfg.weather) return;
         bool is_rain_l = (g.wx_mode == HD2D_WX_RAIN_LIGHT);
         bool is_rain_h = (g.wx_mode == HD2D_WX_RAIN_HEAVY);
@@ -4585,120 +5121,125 @@ struct HD2DRenderer {
         bool is_snow_h = (g.wx_mode == HD2D_WX_SNOW_HEAVY);
         if (!is_rain_l && !is_rain_h && !is_snow_l && !is_snow_h) return;
 
-        float fw = static_cast<float>(rt_w);
-        float fh = static_cast<float>(rt_h);
+        ensure_weather_tile(g.wx_mode);
+        if (!wx_tile_brush) return;
 
-        if (is_rain_l || is_rain_h) {
-            int cnt = is_rain_h ? 115 : 65;
-            if (cnt > HD2D_MAX_WEATHER_PART) cnt = HD2D_MAX_WEATHER_PART;
-            D2D1_COLOR_F rcol = d2d_rgba(0.80f, 0.90f, 0.98f, is_rain_h ? 0.22f : 0.14f);
-            brush_solid->SetColor(&rcol);
-            for (int i = 0; i < cnt; ++i) {
-                auto& pt = particles[i];
-                pt.v += dt_s * pt.speed * (is_rain_h ? 1.50f : 1.10f);
-                pt.u += dt_s * pt.speed * 0.34f;
-                if (pt.v > 1.05f) { pt.v -= 1.10f; }
-                if (pt.u > 1.05f) { pt.u -= 1.10f; }
-                float x = pt.u * fw;
-                float y = pt.v * fh;
-                rt->DrawLine(d2d_pt(x, y), d2d_pt(x + pt.length * 0.26f, y + pt.length), brush_solid, 1.0f, nullptr);
-            }
-        } else {
-            int cnt = is_snow_h ? 82 : 46;
-            if (cnt > HD2D_MAX_WEATHER_PART) cnt = HD2D_MAX_WEATHER_PART;
-            D2D1_COLOR_F scol = d2d_rgba(0.96f, 0.98f, 1.00f, is_snow_h ? 0.44f : 0.34f);
-            brush_solid->SetColor(&scol);
-            for (int i = 0; i < cnt; ++i) {
-                auto& pt = particles[i];
-                pt.v += dt_s * pt.speed * 0.15f;
-                pt.u += sinf(anim_time_s * 1.8f + pt.phase) * dt_s * 0.028f;
-                if (pt.v > 1.04f) { pt.v -= 1.08f; }
-                if (pt.u < -0.02f) pt.u += 1.04f;
-                if (pt.u > 1.02f)  pt.u -= 1.04f;
-                float rad = 1.3f + (pt.length - 9.0f) * 0.12f;
-                D2D1_ELLIPSE fe = d2d_el(pt.u * fw, pt.v * fh, rad, rad);
-                rt->FillEllipse(&fe, brush_solid);
-            }
-        }
+        float vx = (is_rain_l || is_rain_h) ? (is_rain_h ? 118.0f : 86.0f) : (sinf(anim_time_s * 1.4f) * 18.0f);
+        float vy = (is_rain_l || is_rain_h) ? (is_rain_h ? 440.0f : 320.0f) : (is_snow_h ? 48.0f : 34.0f);
+        float ox = fmodf(anim_time_s * vx, 256.0f);
+        float oy = fmodf(anim_time_s * vy, 256.0f);
+        D2D1_MATRIX_3X2_F m{ 1.f, 0.f, 0.f, 1.f, ox, oy };
+        wx_tile_brush->SetTransform(&m);
+        D2D1_RECT_F full_rc = d2d_rc(0.f, 0.f, static_cast<float>(rt_w), static_cast<float>(rt_h));
+        rt->FillRectangle(&full_rc, wx_tile_brush);
     }
 
     // Compact decorative-informational stadium occupancy & arena-scale micro-dots indicator
-    // Subtle dark pill backdrop keeps crisp contrast over Mode 2 stadium corners (zero pitch overlap!)
+    // v0.4.1.5: Baked ONCE per match into lay_crowd_bmp -> 1 GPU DrawBitmap call/frame instead of 42 ellipses + text!
     void draw_crowd_dots(const HD2DPitchGeom& g) {
         if (!g_hd2d_cfg.crowd_dots || !g.crowd_valid) return;
         int total_dots = 0, filled_dots = 0, pct = 0;
         if (!hd2d_compute_crowd_dots(g.attendance, g.stadium_cap, &total_dots, &filled_dots, &pct)) return;
         if (total_dots <= 0 || rt_w < 340u || rt_h < 180u) return;
 
-        float dot_r   = 2.45f;
-        float step_x  = 7.2f;
-        float right_x = static_cast<float>(rt_w) - 12.0f;
-        float cy      = static_cast<float>(rt_h) - 11.0f;
-        float start_x = right_x - static_cast<float>(total_dots - 1) * step_x - dot_r;
+        uint64_t ckey = (static_cast<uint64_t>(static_cast<uint32_t>(g.attendance)) << 32) ^
+                        (static_cast<uint64_t>(static_cast<uint32_t>(g.stadium_cap)) << 4) ^
+                        static_cast<uint64_t>(g_hd2d_cfg.surroundings_mode & 0xFu);
+        if (!lay_crowd_bmp || lay_crowd_key != ckey) {
+            if (lay_crowd_bmp) { lay_crowd_bmp->Release(); lay_crowd_bmp = nullptr; }
+            lay_crowd_key = 0u;
 
-        wchar_t txt[64] = {};
-        bool has_txt = false;
-        if (fmt_crowd) {
-            auto fmt_num = [](int32_t v, wchar_t* dst, size_t n) {
-                if (v >= 1000) swprintf(dst, n, L"%d %03d", v / 1000, v % 1000);
-                else           swprintf(dst, n, L"%d", v);
-            };
-            wchar_t s_att[20], s_cap[20];
-            fmt_num(g.stadium_cap, s_cap, 20);
-            if (g.attendance > 0) {
-                fmt_num(g.attendance, s_att, 20);
-                swprintf(txt, 64, L"%ls / %ls (%d%%)", s_att, s_cap, pct);
-            } else {
-                swprintf(txt, 64, L"%ls", s_cap);
+            wchar_t txt[64] = {};
+            bool has_txt = false;
+            if (fmt_crowd) {
+                auto fmt_num = [](int32_t v, wchar_t* dst, size_t n) {
+                    if (v >= 1000) swprintf(dst, n, L"%d %03d", v / 1000, v % 1000);
+                    else           swprintf(dst, n, L"%d", v);
+                };
+                wchar_t s_att[20], s_cap[20];
+                fmt_num(g.stadium_cap, s_cap, 20);
+                if (g.attendance > 0) {
+                    fmt_num(g.attendance, s_att, 20);
+                    swprintf(txt, 64, L"%ls / %ls (%d%%)", s_att, s_cap, pct);
+                } else {
+                    swprintf(txt, 64, L"%ls", s_cap);
+                }
+                has_txt = true;
             }
-            has_txt = true;
+            float dot_r  = 2.45f;
+            float step_x = 7.2f;
+            float txt_w  = has_txt ? (static_cast<float>(wcslen(txt)) * 5.6f + 10.0f) : 0.0f;
+            float dots_w = static_cast<float>(total_dots - 1) * step_x + dot_r * 2.0f;
+            float pw     = txt_w + dots_w + 22.0f;
+            float ph     = 20.0f;
+            D2D1_SIZE_F dip_sz{ pw, ph };
+            D2D1_SIZE_U px_sz{ static_cast<uint32_t>(ceilf(pw)), static_cast<uint32_t>(ceilf(ph)) };
+            D2D1_PIXEL_FORMAT pf{ DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED };
+            ID2D1BitmapRenderTarget* brt = nullptr;
+            if (SUCCEEDED(rt->CreateCompatibleRenderTarget(&dip_sz, &px_sz, &pf,
+                                                           D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &brt)) && brt) {
+                ID2D1SolidColorBrush* br = nullptr;
+                D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f);
+                if (SUCCEEDED(brt->CreateSolidColorBrush(&white, nullptr, &br)) && br) {
+                    brt->BeginDraw();
+                    brt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    brt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                    D2D1_COLOR_F clr = d2d_rgba(0.f, 0.f, 0.f, 0.f);
+                    brt->Clear(&clr);
+
+                    float cy = ph * 0.5f;
+                    D2D1_ROUNDED_RECT pill{ d2d_rc(1.0f, cy - 8.0f, pw - 1.0f, cy + 8.0f), 4.0f, 4.0f };
+                    D2D1_COLOR_F pbg  = d2d_rgba(0.05f, 0.07f, 0.08f, (g_hd2d_cfg.surroundings_mode >= 2) ? 0.64f : 0.42f);
+                    D2D1_COLOR_F pbrd = d2d_rgba(0.75f, 0.80f, 0.82f, 0.16f);
+                    br->SetColor(&pbg);
+                    brt->FillRoundedRectangle(&pill, br);
+                    br->SetColor(&pbrd);
+                    brt->DrawRoundedRectangle(&pill, br, 0.75f, nullptr);
+
+                    float start_x = pw - 7.0f - static_cast<float>(total_dots - 1) * step_x - dot_r;
+                    D2D1_COLOR_F col_fill = (pct >= 85) ? d2d_rgba(0.94f, 0.78f, 0.34f, 0.92f)
+                                          : (pct >= 50) ? d2d_rgba(0.46f, 0.86f, 0.56f, 0.90f)
+                                                        : d2d_rgba(0.74f, 0.84f, 0.90f, 0.84f);
+                    D2D1_COLOR_F col_edge = d2d_rgba(0.04f, 0.07f, 0.05f, 0.78f);
+                    D2D1_COLOR_F col_empf = d2d_rgba(0.08f, 0.11f, 0.10f, 0.36f);
+                    D2D1_COLOR_F col_empe = d2d_rgba(0.84f, 0.90f, 0.86f, 0.34f);
+
+                    for (int i = 0; i < total_dots; ++i) {
+                        float cx = start_x + static_cast<float>(i) * step_x;
+                        D2D1_ELLIPSE e = d2d_el(cx, cy, dot_r, dot_r);
+                        if (i < filled_dots) {
+                            br->SetColor(&col_fill); brt->FillEllipse(&e, br);
+                            br->SetColor(&col_edge); brt->DrawEllipse(&e, br, 0.80f, nullptr);
+                        } else {
+                            br->SetColor(&col_empf); brt->FillEllipse(&e, br);
+                            br->SetColor(&col_empe); brt->DrawEllipse(&e, br, 0.80f, nullptr);
+                        }
+                    }
+                    if (has_txt && fmt_crowd) {
+                        D2D1_COLOR_F fg = d2d_rgba(0.90f, 0.94f, 0.91f, 0.88f);
+                        br->SetColor(&fg);
+                        brt->DrawText(txt, static_cast<UINT32>(wcslen(txt)), fmt_crowd,
+                                      d2d_rc(4.0f, cy - 8.0f, start_x - 6.0f, cy + 7.2f),
+                                      br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    }
+                    if (SUCCEEDED(brt->EndDraw(nullptr, nullptr))) {
+                        brt->GetBitmap(&lay_crowd_bmp);
+                        if (lay_crowd_bmp) {
+                            lay_crowd_key = ckey;
+                            lay_crowd_w   = pw;
+                            lay_crowd_h   = ph;
+                        }
+                    }
+                    br->Release();
+                }
+                brt->Release();
+            }
         }
-
-        // Subtle dark translucent pill backdrop (cleanly readable over dark stadium stands)
-        float txt_w = has_txt ? (static_cast<float>(wcslen(txt)) * 5.6f + 10.0f) : 0.0f;
-        float pill_l = start_x - txt_w - 8.0f;
-        if (pill_l < 8.0f) pill_l = 8.0f;
-        D2D1_ROUNDED_RECT pill{ d2d_rc(pill_l, cy - 8.0f, right_x + 6.0f, cy + 8.0f), 4.0f, 4.0f };
-        D2D1_COLOR_F pbg  = d2d_rgba(0.05f, 0.07f, 0.08f, (g_hd2d_cfg.surroundings_mode >= 2) ? 0.64f : 0.42f);
-        D2D1_COLOR_F pbrd = d2d_rgba(0.75f, 0.80f, 0.82f, 0.16f);
-        brush_solid->SetColor(&pbg);
-        rt->FillRoundedRectangle(&pill, brush_solid);
-        brush_solid->SetColor(&pbrd);
-        rt->DrawRoundedRectangle(&pill, brush_solid, 0.75f, nullptr);
-
-        D2D1_COLOR_F col_fill = (pct >= 85) ? d2d_rgba(0.94f, 0.78f, 0.34f, 0.92f)
-                              : (pct >= 50) ? d2d_rgba(0.46f, 0.86f, 0.56f, 0.90f)
-                                            : d2d_rgba(0.74f, 0.84f, 0.90f, 0.84f);
-        D2D1_COLOR_F col_edge = d2d_rgba(0.04f, 0.07f, 0.05f, 0.78f);
-        D2D1_COLOR_F col_empf = d2d_rgba(0.08f, 0.11f, 0.10f, 0.36f);
-        D2D1_COLOR_F col_empe = d2d_rgba(0.84f, 0.90f, 0.86f, 0.34f);
-
-        for (int i = 0; i < total_dots; ++i) {
-            float cx = start_x + static_cast<float>(i) * step_x;
-            D2D1_ELLIPSE e = d2d_el(cx, cy, dot_r, dot_r);
-            if (i < filled_dots) {
-                brush_solid->SetColor(&col_fill);
-                rt->FillEllipse(&e, brush_solid);
-                brush_solid->SetColor(&col_edge);
-                rt->DrawEllipse(&e, brush_solid, 0.80f, nullptr);
-            } else {
-                brush_solid->SetColor(&col_empf);
-                rt->FillEllipse(&e, brush_solid);
-                brush_solid->SetColor(&col_empe);
-                rt->DrawEllipse(&e, brush_solid, 0.80f, nullptr);
-            }
-        }
-
-        if (has_txt) {
-            float tx1 = start_x - 7.0f;
-            float tx0 = tx1 - 185.0f;
-            if (tx0 > 10.0f) {
-                UINT32 tlen = static_cast<UINT32>(wcslen(txt));
-                D2D1_COLOR_F fg = d2d_rgba(0.90f, 0.94f, 0.91f, 0.88f);
-                brush_solid->SetColor(&fg);
-                rt->DrawText(txt, tlen, fmt_crowd, d2d_rc(tx0, cy - 8.0f, tx1, cy + 7.2f),
-                             brush_solid, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
-            }
+        if (lay_crowd_bmp) {
+            float x1 = static_cast<float>(rt_w) - 6.0f;
+            float y1 = static_cast<float>(rt_h) - 1.0f;
+            D2D1_RECT_F dst = d2d_rc(x1 - lay_crowd_w, y1 - lay_crowd_h, x1, y1);
+            rt->DrawBitmap(lay_crowd_bmp, &dst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, nullptr);
         }
     }
 
@@ -5243,9 +5784,9 @@ struct HD2DRenderer {
         D2D1_RECT_F full = d2d_rc(0.f, 0.f, static_cast<float>(rt_w), static_cast<float>(rt_h));
         rt->PushAxisAlignedClip(&full, D2D1_ANTIALIAS_MODE_ALIASED);
 
-        // 1) Unified offscreen static cache blit (1 GPU draw call: grass + surround + stadium + dugouts + markings!)
+        // 1) Unified offscreen static cache blit (1:1 exact rt_w x rt_h nearest-neighbor GPU copy!)
         if (static_bg_bmp) {
-            rt->DrawBitmap(static_bg_bmp, &full, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+            rt->DrawBitmap(static_bg_bmp, &full, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, nullptr);
         } else {
             D2D1_COLOR_F fb = d2d_rgba(0.25f, 0.40f, 0.16f, 1.0f);
             rt->Clear(&fb);
@@ -5263,34 +5804,50 @@ struct HD2DRenderer {
         g_ana_renderer.draw_pitch_under_layer(d2d_factory, dw_factory, rt, brush_solid,
                                               g_ana, g, pl, pt, pr, pb, static_cast<double>(anim_time_s));
 
-        // 3) Pass A: Batched soft radial ground shadows under players
-        if (g_hd2d_cfg.shadows && brush_shadow) {
-            brush_shadow->SetOpacity(0.84f);
-            for (int i = 0; i < curr.player_count; ++i) {
-                if (!p_ok[i]) continue;
-                float r = entity_radius(curr.players[i], base_r);
-                float sh_dx = r * 0.20f, sh_dy = r * 0.26f, sh_r = r * 1.12f;
-                brush_shadow->SetCenter(d2d_pt(p_sx[i] + sh_dx, p_sy[i] + sh_dy));
-                brush_shadow->SetRadiusX(sh_r);
-                brush_shadow->SetRadiusY(sh_r * 0.88f);
-                D2D1_ELLIPSE se = d2d_el(p_sx[i] + sh_dx, p_sy[i] + sh_dy, sh_r, sh_r * 0.88f);
-                rt->FillEllipse(&se, brush_shadow);
+        // 3) Pass A: Single-texture GPU batched ground shadows (ZERO RadialGradientBrush switches!)
+        if (g_hd2d_cfg.shadows) {
+            if (bmp_shadow_sprite) {
+                for (int i = 0; i < curr.player_count; ++i) {
+                    if (!p_ok[i]) continue;
+                    float r = entity_radius(curr.players[i], base_r);
+                    float sh_dx = r * 0.20f, sh_dy = r * 0.26f, sh_r = r * 1.12f, sh_ry = sh_r * 0.88f;
+                    float cx = p_sx[i] + sh_dx, cy = p_sy[i] + sh_dy;
+                    D2D1_RECT_F sdst = d2d_rc(cx - sh_r, cy - sh_ry, cx + sh_r, cy + sh_ry);
+                    rt->DrawBitmap(bmp_shadow_sprite, &sdst, 0.84f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+                }
+            } else if (brush_shadow) {
+                brush_shadow->SetOpacity(0.84f);
+                for (int i = 0; i < curr.player_count; ++i) {
+                    if (!p_ok[i]) continue;
+                    float r = entity_radius(curr.players[i], base_r);
+                    float sh_dx = r * 0.20f, sh_dy = r * 0.26f, sh_r = r * 1.12f;
+                    brush_shadow->SetCenter(d2d_pt(p_sx[i] + sh_dx, p_sy[i] + sh_dy));
+                    brush_shadow->SetRadiusX(sh_r);
+                    brush_shadow->SetRadiusY(sh_r * 0.88f);
+                    D2D1_ELLIPSE se = d2d_el(p_sx[i] + sh_dx, p_sy[i] + sh_dy, sh_r, sh_r * 0.88f);
+                    rt->FillEllipse(&se, brush_shadow);
+                }
             }
         }
 
-        // 4) Pass B: Matte broadcast circular discs (players, bench subs, ref, linesmen, physios) + micro-indicators
+        // 4) Pass B (Batched — ZERO shader state thrashing!):
+        //    B1: All solid-brush halos, status rings, facing pointers & linesman flags
         for (int i = 0; i < curr.player_count; ++i) {
             if (!p_ok[i]) continue;
-            draw_player_disc(curr.players[i], p_sx[i], p_sy[i], p_ang[i], base_r, (i == carrier_idx));
-            g_ana_renderer.draw_token_micro_indicators(
-                rt, brush_solid, g_ana, curr.players[i], p_sx[i], p_sy[i], entity_radius(curr.players[i], base_r));
+            draw_player_decor_pre(curr.players[i], p_sx[i], p_sy[i], p_ang[i], base_r, (i == carrier_idx));
         }
-        rt->SetTransform(&id);
-
-        // 5) Pass C1: Optically centered, auto-contrasted DirectWrite shirt numbers
+        //    B2: All pre-baked GPU facing beads & token bitmaps in one consecutive DrawBitmap batch!
         for (int i = 0; i < curr.player_count; ++i) {
             if (!p_ok[i]) continue;
-            draw_player_shirt_number(i, curr.players[i], p_sx[i], p_sy[i]);
+            draw_player_disc_sprite(i, curr.players[i], p_sx[i], p_sy[i], p_ang[i], base_r);
+        }
+        //    B3: Token micro-indicators in one solid-brush batch
+        if (g_ana_cfg.enabled && g_ana_cfg.token_micro_indicators) {
+            for (int i = 0; i < curr.player_count; ++i) {
+                if (!p_ok[i]) continue;
+                g_ana_renderer.draw_token_micro_indicators(
+                    rt, brush_solid, g_ana, curr.players[i], p_sx[i], p_sy[i], entity_radius(curr.players[i], base_r));
+            }
         }
 
         // 6) Pass C2: Floating anti-overlapped DirectWrite surnames (ZERO rectangular boxes!)
@@ -5520,7 +6077,7 @@ static DWORD WINAPI hd2d_render_thread_proc(LPVOID) {
             }
             int64_t deadline = t0.QuadPart + static_cast<int64_t>(
                 (target_ms * 0.001) * static_cast<double>(g_hd2d_qpc_freq));
-            for (int spin = 0; spin < 4000; ++spin) {
+            for (int spin = 0; spin < 200; ++spin) {
                 LARGE_INTEGER cur{};
                 QueryPerformanceCounter(&cur);
                 if (cur.QuadPart >= deadline) break;
@@ -5800,4 +6357,209 @@ static void shutdown_hd2d_overlay() {
     if (ov && g_hd2d_api.DestroyWindow) {
         g_hd2d_api.DestroyWindow(ov);
     }
+}
+
+// =============================================================================
+// 9. GPU Direct2D Goal-Replay Benchmark (v0.4.1.5 — x86 unit test & live harness)
+//    Measures REAL Direct2D HwndRenderTarget goal-replay frames (120 frames with
+//    active exp(-3.45*t) net wobble, 22 players + 14 subs + officials, weather,
+//    mid-replay rewind at frame 60, bench hide test at frame 30 -> 0 rebuilds,
+//    dGDI=+0, dUSER=+0!). Also measures unoptimized-rebuild reference ms/frame.
+// =============================================================================
+struct HD2DGoalReplayBenchResult {
+    double   p50_ms;
+    double   p95_ms;
+    double   max_spike_ms;
+    double   avg_ms;
+    double   legacy_rebuild_spike_ms; // Measured cost of an unlatched bench_side static_bg_bmp rebuild
+    uint32_t static_rebuilds;         // MUST be 0 during the 120 replay frames!
+    int32_t  delta_gdi;
+    int32_t  delta_user;
+    int      frames_measured;
+    bool     rewind_reset_ok;
+    bool     passed;
+};
+
+static bool hd2d_run_goal_replay_benchmark(HD2DGoalReplayBenchResult* out) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    hd2d_resolve_user32();
+    if (!hd2d_resolve_d2d_dwrite()) return false;
+
+    LARGE_INTEGER fq{};
+    QueryPerformanceFrequency(&fq);
+    if (fq.QuadPart <= 0) return false;
+    if (g_hd2d_qpc_freq <= 0) g_hd2d_qpc_freq = fq.QuadPart;
+
+    const uint32_t W = 960u, H = 560u;
+    WNDCLASSW wc{};
+    wc.lpfnWndProc   = DefWindowProcW;
+    wc.hInstance     = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"FM2006_HD2D_Bench_Wnd";
+    RegisterClassW(&wc);
+
+    HWND hw = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"",
+                              WS_POPUP, -3000, -3000, static_cast<int>(W), static_cast<int>(H),
+                              nullptr, nullptr, wc.hInstance, nullptr);
+    if (!hw) return false;
+
+    HD2DRenderer r{};
+    HD2DConfig saved_cfg = g_hd2d_cfg;
+    MatchAnalyticsConfig saved_ana_cfg = g_ana_cfg;
+    MatchAnalyticsState  saved_ana     = g_ana;
+    g_ana_renderer.release_all();
+    ir_reset_transient_ui_for_bench();
+    var_clear_overlay();
+    g_hd2d_toast_qpc.store(0, std::memory_order_release);
+    g_hd2d_cfg = { true, 120, true, true, true, false, true, true, true, 2, true, true, true, true, false };
+    g_ana_cfg.enabled      = true;
+    g_ana_cfg.show_xg_hud  = true;
+    g_ana_cfg.show_sidebar = true;
+    match_analytics_reset_state(g_ana);
+    g_ana.show_sidebar = 1u;
+    g_ana.active_view  = 0u;
+    bool ok = false;
+    if (r.ensure_render_target(hw, W, H)) {
+        // Build realistic UCL Knockout Play-offs goal replay snapshot (22 players + 14 bench subs + 3 officials)
+        HD2DTickSnapshot prev{}, curr{};
+        auto init_snap = [&](HD2DTickSnapshot& s, int32_t slice, bool show_bench) {
+            memset(&s, 0, sizeof(s));
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            s.qpc = now.QuadPart;
+            s.geom.wx = 0; s.geom.wy = 0; s.geom.ww = static_cast<int16_t>(W); s.geom.wh = static_cast<int16_t>(H);
+            s.geom.x_off = 48; s.geom.y_off_horiz = 38; s.geom.y_off_vert = 522;
+            s.geom.margin_aa = 4; s.geom.runoff_px = 14; s.geom.icon_px = 18; s.geom.ball_px = 8;
+            s.geom.world_len = 1100.0; s.geom.world_wid = 750.0; s.geom.goal_depth_w = 18.0;
+            s.geom.scale = 0.72;
+            s.geom.wx_valid = 1u; s.geom.wx_precip = 2; s.geom.temp_c = 9; s.geom.wx_mode = HD2D_WX_RAIN_LIGHT;
+            s.geom.crowd_valid = 1u; s.geom.attendance = 76200; s.geom.stadium_cap = 81044;
+            s.geom.stadium_uid = 2002u; s.geom.home_club_rep = 9500u; s.geom.time_valid = 1u; s.geom.kickoff_hour = 20u;
+            s.geom.score_valid = 1u; s.geom.score_home = 2u; s.geom.score_away = 1u;
+            s.geom.bench_side = 1u; // latched!
+            s.geom.match_minute = 74;
+            s.geom.cur_slice = slice;
+            s.geom.is_replay = 1u;
+            s.kits[0] = { 0xFFFFFFFFu, 0xFF1C2D5Au, 0xFF1C2D5Au, 0xFF000000u, 0u };
+            s.kits[1] = { 0xFF22AA44u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFF000000u, 0u };
+            s.kits[2] = { 0xFFD01C28u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFF000000u, 0u };
+            s.kits[3] = { 0xFFE6C220u, 0xFF111111u, 0xFF111111u, 0xFF000000u, 0u };
+            s.ball.valid = 1u; s.ball.x = 375.0; s.ball.y = 1110.0; s.ball.z = 0.25;
+            int pc = 0;
+            for (int i = 0; i < 22; ++i) {
+                auto& pl = s.players[pc++];
+                pl.valid = 1u; pl.kind = HD2D_ENT_PLAYER; pl.team_idx = (i < 11) ? ((i == 0) ? 1 : 0) : ((i == 11) ? 3 : 2);
+                pl.person_id = 100000 + i;
+                pl.x = 120.0 + (i % 5) * 125.0; pl.y = 140.0 + (i / 5) * 210.0; pl.angle_deg = static_cast<float>((i * 33) % 360);
+                pl.primary_argb = s.kits[pl.team_idx].primary_argb; pl.secondary_argb = s.kits[pl.team_idx].secondary_argb;
+                pl.text_argb = s.kits[pl.team_idx].text_argb; pl.show_name = (i < 6) ? 1u : 0u;
+                swprintf(pl.shirt, 6, L"%d", (i % 11) + 1);
+                swprintf(pl.surname, 28, L"Player%d", i + 1);
+            }
+            if (show_bench) {
+                for (int i = 0; i < 14; ++i) {
+                    auto& pl = s.players[pc++];
+                    pl.valid = 1u; pl.kind = HD2D_ENT_PLAYER; pl.is_bench = 1u; pl.team_idx = (i < 7) ? 0 : 2;
+                    pl.person_id = 200000 + i; pl.x = -35.0; pl.y = 420.0 + i * 20.0;
+                    pl.primary_argb = s.kits[pl.team_idx].primary_argb; pl.secondary_argb = s.kits[pl.team_idx].secondary_argb;
+                    pl.text_argb = s.kits[pl.team_idx].text_argb;
+                    swprintf(pl.shirt, 6, L"%d", 12 + (i % 7));
+                }
+            }
+            for (int i = 0; i < 3; ++i) {
+                auto& pl = s.players[pc++];
+                pl.valid = 1u; pl.kind = (i == 0) ? HD2D_ENT_REFEREE : HD2D_ENT_LINESMAN;
+                pl.team_idx = 4; pl.x = 350.0 + i * 50.0; pl.y = 550.0;
+            }
+            s.player_count = pc;
+        };
+
+        // Measure 1 unlatched static_bg_bmp rebuild spike (what legacy code hit on bench_side flip during replays!)
+        init_snap(prev, 17700, true);
+        init_snap(curr, 17701, true);
+        LARGE_INTEGER rb0{}, rb1{};
+        QueryPerformanceCounter(&rb0);
+        r.render_frame(prev, curr, 0.050, true, rb0.QuadPart, 0.016f);
+        QueryPerformanceCounter(&rb1);
+        out->legacy_rebuild_spike_ms = static_cast<double>(rb1.QuadPart - rb0.QuadPart) * 1000.0 / static_cast<double>(fq.QuadPart);
+
+        // Warm up 10 frames (text layouts + shader/pipeline caches hot)
+        for (int w = 0; w < 10; ++w) {
+            LARGE_INTEGER nw{}; QueryPerformanceCounter(&nw);
+            r.net_wave_r = 0.85f;
+            r.render_frame(prev, curr, 0.050, true, nw.QuadPart, 0.016f);
+        }
+
+        // Snapshot GDI/USER handles & rebuild counter BEFORE the 120-frame goal-replay window
+        HANDLE proc = GetCurrentProcess();
+        DWORD gdi0 = GetGuiResources(proc, GR_GDIOBJECTS);
+        DWORD usr0 = GetGuiResources(proc, GR_USEROBJECTS);
+        uint32_t rb_before = r.static_cache_rebuilds;
+
+        // Verify pure timecode jump / rewind detector
+        bool jmp_rewind = hd2d_detect_timecode_jump_pure(17820, 17740, 1u, 1u);
+        bool jmp_enter  = hd2d_detect_timecode_jump_pure(17820, 17821, 0u, 1u);
+        bool jmp_normal = hd2d_detect_timecode_jump_pure(17740, 17741, 1u, 1u);
+        out->rewind_reset_ok = (jmp_rewind && jmp_enter && !jmp_normal);
+
+        constexpr int N_FRAMES = 120;
+        double times[N_FRAMES]{};
+        double sum_ms = 0.0, max_ms = 0.0;
+        for (int f = 0; f < N_FRAMES; ++f) {
+            int32_t sl = (f < 60) ? (17740 + f) : (17740 + (f - 60)); // Mid-replay rewind at frame 60!
+            bool show_b = (f < 30 || f >= 60);                        // Bench icons disappear during frames 30..59!
+            prev = curr;
+            init_snap(curr, sl, show_b);
+            // Simulate active goal impact & exp(-3.45*t) net wobble across replay
+            curr.ball.x = 375.0 + sinf(static_cast<float>(f) * 0.15f) * 18.0;
+            curr.ball.y = (f % 60 < 20) ? (960.0 + (f % 60) * 7.8) : 1112.0;
+            curr.ball.z = (f % 60 < 20) ? 0.35 : 0.08;
+            if (f == 0 || f == 20 || f == 60 || f == 80) r.net_wave_r = 0.95f;
+            bool has_p = !hd2d_detect_timecode_jump_pure(prev.geom.cur_slice, curr.geom.cur_slice,
+                                                         prev.geom.is_replay, curr.geom.is_replay);
+            LARGE_INTEGER t0{}, t1{};
+            QueryPerformanceCounter(&t0);
+            HRESULT hr = r.render_frame(prev, curr, 0.050, has_p, t0.QuadPart, 0.016f);
+            QueryPerformanceCounter(&t1);
+            if (FAILED(hr)) break;
+            double ms = static_cast<double>(t1.QuadPart - t0.QuadPart) * 1000.0 / static_cast<double>(fq.QuadPart);
+            times[f] = ms;
+            sum_ms += ms;
+            if (ms > max_ms) max_ms = ms;
+            out->frames_measured = f + 1;
+        }
+
+        DWORD gdi1 = GetGuiResources(proc, GR_GDIOBJECTS);
+        DWORD usr1 = GetGuiResources(proc, GR_USEROBJECTS);
+        out->static_rebuilds = r.static_cache_rebuilds - rb_before;
+        out->delta_gdi       = static_cast<int32_t>(gdi1) - static_cast<int32_t>(gdi0);
+        out->delta_user      = static_cast<int32_t>(usr1) - static_cast<int32_t>(usr0);
+
+        // Sort frame timings to compute exact p50 & p95
+        if (out->frames_measured == N_FRAMES) {
+            for (int a = 0; a < N_FRAMES; ++a) {
+                for (int b = a + 1; b < N_FRAMES; ++b) {
+                    if (times[b] < times[a]) { double tmp = times[a]; times[a] = times[b]; times[b] = tmp; }
+                }
+            }
+            out->p50_ms       = times[N_FRAMES / 2];
+            out->p95_ms       = times[(N_FRAMES * 95) / 100];
+            out->max_spike_ms = max_ms;
+            out->avg_ms       = sum_ms / static_cast<double>(N_FRAMES);
+            out->passed       = (out->p95_ms <= 2.0 &&
+                                 out->max_spike_ms <= 6.0 &&
+                                 out->static_rebuilds == 0u &&
+                                 out->delta_gdi == 0 &&
+                                 out->delta_user == 0 &&
+                                 out->rewind_reset_ok);
+            ok = true;
+        }
+    }
+
+    r.release_all();
+    g_ana      = saved_ana;
+    g_ana_cfg  = saved_ana_cfg;
+    g_hd2d_cfg = saved_cfg;
+    DestroyWindow(hw);
+    return ok;
 }

@@ -2128,8 +2128,16 @@ struct IrD2DTextCache {
     IDWriteTextFormat* f_hdr;
     IDWriteTextFormat* f_sub;
     IDWriteTextFormat* f_big;
+    ID2D1Bitmap*       skip_pill_bmp;
+    ID2D1RenderTarget* skip_pill_rt;
+
+    void release_target() {
+        if (skip_pill_bmp) { skip_pill_bmp->Release(); skip_pill_bmp = nullptr; }
+        skip_pill_rt = nullptr;
+    }
 
     void release() {
+        release_target();
         if (f_btn) { f_btn->Release(); f_btn = nullptr; }
         if (f_hdr) { f_hdr->Release(); f_hdr = nullptr; }
         if (f_sub) { f_sub->Release(); f_sub = nullptr; }
@@ -2180,6 +2188,18 @@ static IrD2DTextCache g_ir_d2d_cache = {};
 
 static void ir_release_d2d_resources() {
     g_ir_d2d_cache.release();
+}
+
+static void ir_release_target_resources() {
+    g_ir_d2d_cache.release_target();
+}
+
+static void ir_reset_transient_ui_for_bench() {
+    g_ir_d2d_cache.release();
+    g_ir_rt.modal_open.store(false, std::memory_order_release);
+    g_ir_rt.simulating.store(false, std::memory_order_release);
+    g_ir_rt.toast_qpc = 0;
+    g_ir_rt.toast_msg[0] = L'\0';
 }
 
 // Compact centered Turbo Progress Banner (drawn in <0.05ms when skipping heavy 2D pitch!)
@@ -2370,19 +2390,62 @@ static void ir_draw_d2d_overlay(IDWriteFactory* dw,
         return;
     }
 
-    // 1. Top-Right clickable [Skip to FT] pill inside live 2D match
+    // 1. Top-Right clickable [Skip to FT] pill inside live 2D match (cached GPU bitmap -> 0 per-frame DrawText!)
     float bw = 104.0f, bh = 26.0f;
     D2D1_RECT_F pill_rc = d2d_rc(static_cast<float>(rt_w) - bw - 14.0f, 10.0f,
                                  static_cast<float>(rt_w) - 14.0f, 10.0f + bh);
     g_ir_rt.btn_trigger_rect  = pill_rc;
     g_ir_rt.btn_trigger_valid = true;
 
-    D2D1_ROUNDED_RECT pill_rr{ pill_rc, 6.0f, 6.0f };
-    D2D1_COLOR_F pbg = d2d_rgba(0.08f, 0.16f, 0.28f, 0.90f);
-    D2D1_COLOR_F pbd = d2d_rgba(0.32f, 0.72f, 0.98f, 0.85f);
-    br->SetColor(&pbg); rt->FillRoundedRectangle(&pill_rr, br);
-    br->SetColor(&pbd); rt->DrawRoundedRectangle(&pill_rr, br, 1.2f, nullptr);
-    draw_t(f_btn, ir_trigger_button_label(true), pill_rc, d2d_rgba(0.97f, 0.99f, 1.0f, 0.98f));
+    if (!g_ir_d2d_cache.skip_pill_bmp || g_ir_d2d_cache.skip_pill_rt != rt) {
+        g_ir_d2d_cache.release_target();
+        D2D1_SIZE_F dip_sz{ bw + 2.f, bh + 2.f };
+        D2D1_SIZE_U px_sz{ static_cast<uint32_t>(bw + 2.f), static_cast<uint32_t>(bh + 2.f) };
+        D2D1_PIXEL_FORMAT pf{ DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED };
+        ID2D1BitmapRenderTarget* brt = nullptr;
+        if (SUCCEEDED(rt->CreateCompatibleRenderTarget(&dip_sz, &px_sz, &pf,
+                                                       D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &brt)) && brt) {
+            ID2D1SolidColorBrush* sbr = nullptr;
+            D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f);
+            if (SUCCEEDED(brt->CreateSolidColorBrush(&white, nullptr, &sbr)) && sbr) {
+                brt->BeginDraw();
+                brt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                brt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                D2D1_COLOR_F clr = d2d_rgba(0.f, 0.f, 0.f, 0.f);
+                brt->Clear(&clr);
+                D2D1_RECT_F loc_rc = d2d_rc(1.f, 1.f, 1.f + bw, 1.f + bh);
+                D2D1_ROUNDED_RECT pill_rr{ loc_rc, 6.0f, 6.0f };
+                D2D1_COLOR_F pbg = d2d_rgba(0.08f, 0.16f, 0.28f, 0.90f);
+                D2D1_COLOR_F pbd = d2d_rgba(0.32f, 0.72f, 0.98f, 0.85f);
+                D2D1_COLOR_F ptx = d2d_rgba(0.97f, 0.99f, 1.0f, 0.98f);
+                sbr->SetColor(&pbg); brt->FillRoundedRectangle(&pill_rr, sbr);
+                sbr->SetColor(&pbd); brt->DrawRoundedRectangle(&pill_rr, sbr, 1.2f, nullptr);
+                sbr->SetColor(&ptx);
+                const wchar_t* lbl = ir_trigger_button_label(true);
+                if (f_btn && lbl) {
+                    brt->DrawText(lbl, static_cast<UINT32>(wcslen(lbl)), f_btn, loc_rc, sbr,
+                                  D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                }
+                if (SUCCEEDED(brt->EndDraw(nullptr, nullptr))) {
+                    brt->GetBitmap(&g_ir_d2d_cache.skip_pill_bmp);
+                    if (g_ir_d2d_cache.skip_pill_bmp) g_ir_d2d_cache.skip_pill_rt = rt;
+                }
+                sbr->Release();
+            }
+            brt->Release();
+        }
+    }
+    if (g_ir_d2d_cache.skip_pill_bmp) {
+        D2D1_RECT_F dst = d2d_rc(pill_rc.left - 1.f, pill_rc.top - 1.f, pill_rc.right + 1.f, pill_rc.bottom + 1.f);
+        rt->DrawBitmap(g_ir_d2d_cache.skip_pill_bmp, &dst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, nullptr);
+    } else {
+        D2D1_ROUNDED_RECT pill_rr{ pill_rc, 6.0f, 6.0f };
+        D2D1_COLOR_F pbg = d2d_rgba(0.08f, 0.16f, 0.28f, 0.90f);
+        D2D1_COLOR_F pbd = d2d_rgba(0.32f, 0.72f, 0.98f, 0.85f);
+        br->SetColor(&pbg); rt->FillRoundedRectangle(&pill_rr, br);
+        br->SetColor(&pbd); rt->DrawRoundedRectangle(&pill_rr, br, 1.2f, nullptr);
+        draw_t(f_btn, ir_trigger_button_label(true), pill_rc, d2d_rgba(0.97f, 0.99f, 1.0f, 0.98f));
+    }
 
     // 2. Plan Selection & Confirmation Modal (in-match)
     if (ir_is_modal_open()) {

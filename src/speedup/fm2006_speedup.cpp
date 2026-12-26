@@ -4924,6 +4924,7 @@ static inline void shutdown_match3d_telemetry() {}
 #include "instant_result_mod.h"
 #include "dof_mode_mod.h"
 #include "dof_autoverify_mod.h"
+#include "ecosystem_ui_mod.h"
 #include "si_legacy_fixes_mod.h"
 #include "ui_multipos_mod.h"
 #include "exe_integrity_mod.h"
@@ -5558,6 +5559,7 @@ static void install_all_hooks() {
     init_instant_result_mod();
     init_dof_mode_mod();
     init_dof_autoverify_mod();
+    init_ecosystem_v055_mod();
     install_si_legacy_fixes_hooks();
     install_ui_multipos_hooks();
     install_menu_bg_anim_hooks();
@@ -21763,7 +21765,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v050_dof_subsystems(dou
 }
 
 extern "C" __declspec(dllexport) int __cdecl fm2006_test_v050_dof_events_30_and_neg(const wchar_t* json_path, double* out_m) {
-    DofEventDb db{};
+    static DofEventDb db{};
     if (!dof_load_events_json_file(json_path, db)) return 1;
     if (!db.loaded || db.count < 30) return 2;
 
@@ -22248,7 +22250,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v050_dof_ru_localizatio
     DWORD hnd0 = 0, hnd1 = 0;
     GetProcessHandleCount(GetCurrentProcess(), &hnd0);
 
-    DofEventDb db{};
+    static DofEventDb db{};
     if (!dof_load_events_json_file(json_path, db) || db.count < 30) return 1;
 
     auto is_valid_ru_utf8 = [](const char* s) -> bool {
@@ -23242,6 +23244,1182 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0414_uecl_history_slot
     return 0;
 }
 
+// =============================================================================
+// v0.5.0.3 Docked UI, 4 Gameplay Upgrades & 234-Event Catalog Tests (#111..#114)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0503_dof_docked_ui_and_autodismiss(double* out_m) {
+    // 1. Verify zero chrome overlap across 1024x768, 1920x1080 (1080p), 2560x1440 (1440p), 3840x2160 (4K)
+    const int kRes[4][2] = { { 1024, 768 }, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 } };
+    int passed_res = 0;
+    for (int i = 0; i < 4; ++i) {
+        int lw = kRes[i][0], lh = kRes[i][1];
+        for (int pm = 0; pm < 2; ++pm) {
+            DofDockedLayout L = dof_compute_docked_layout_pure(lw, lh, pm != 0);
+            // Central docked Hub MUST NEVER touch Top Header (0..97), Left Sidebar (0..172), or Bottom Footer (lh-59..lh)!
+            if (L.hub_x < DOF_SKIN_SIDEBAR_W) return 1;
+            if (L.hub_y < DOF_SKIN_HEADER_H) return 2;
+            if (L.hub_x + L.hub_w > lw) return 3;
+            if (L.hub_y + L.hub_h > lh - DOF_SKIN_FOOTER_H) return 4;
+            if (L.hub_w < 480 || L.hub_h < 380) return 5;
+            // Left Sidebar item MUST sit strictly inside [0..172] x [360..lh-59]!
+            if (L.sb_x < 0 || L.sb_x + L.sb_w > DOF_SKIN_SIDEBAR_W) return 6;
+            if (L.sb_y < 360 || L.sb_y + L.sb_h > lh - DOF_SKIN_FOOTER_H) return 7;
+        }
+        ++passed_res;
+    }
+
+    // 2. Verify auto-dismiss triggers on screen ID OR screen pointer change (and stays open while on same screen)
+    int scr_a = 1, scr_b = 2;
+    if (dof_should_autodismiss_on_screen_change_pure(false, 10, &scr_a, 12, &scr_b)) return 8;
+    if (dof_should_autodismiss_on_screen_change_pure(true,  10, &scr_a, 10, &scr_a)) return 9;
+    if (!dof_should_autodismiss_on_screen_change_pure(true, 10, &scr_a, 12, &scr_a)) return 10;
+    if (!dof_should_autodismiss_on_screen_change_pure(true, 10, &scr_a, 10, &scr_b)) return 11;
+
+    // 3. Verify all 3 skin v3.2 flat theme palettes are fully opaque (alpha=1.0) & distinct
+    DofThemePalette p0 = dof_palette_for_skin_theme(SKIN_THEME_MIDNIGHT);
+    DofThemePalette p1 = dof_palette_for_skin_theme(SKIN_THEME_EMERALD);
+    DofThemePalette p2 = dof_palette_for_skin_theme(SKIN_THEME_OBSIDIAN_CRIMSON);
+    if (p0.bg_outer.a < 0.99f || p1.bg_outer.a < 0.99f || p2.bg_outer.a < 0.99f) return 12;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(passed_res);
+        out_m[1] = static_cast<double>(DOF_SKIN_HEADER_H);
+        out_m[2] = static_cast<double>(DOF_SKIN_SIDEBAR_W);
+        out_m[3] = static_cast<double>(DOF_SKIN_FOOTER_H);
+        out_m[4] = 1.0; // auto-dismiss OK
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0503_dof_bosman_profile_wishlist_sale(double* out_m) {
+    // 1. Bosman / Loan Watch 1-Click to Player Profile UID -> PERSON* resolver verification
+    if (VA_DOF_SCREEN_GOTO != 0x00C816F0u || DOF_SCID_PERSON_SCREEN != 12) return 1;
+    static void* s_fast_vt[12] = {};
+    s_fast_vt[10] = reinterpret_cast<void*>(VA_STEP_ARR_AT_FAST);
+    alignas(16) uint8_t pl_buf[0x340] = {};
+    uint8_t* pl_iface = pl_buf + 0x140;
+    *reinterpret_cast<int32_t*>(pl_iface - 4)    = 0;
+    *reinterpret_cast<uintptr_t*>(pl_iface)      = VA_DOF_VT_ACTUAL_PL_PERSON;
+    *reinterpret_cast<int32_t*>(pl_iface + 0x14) = 774422;
+    void* p_ptrs[1] = { pl_iface };
+    StepArray p_sarr{}; p_sarr.vtable = s_fast_vt; p_sarr.data = p_ptrs; p_sarr.count = 1;
+    DbTable   p_db{};   p_db.arr = &p_sarr;
+    if (dof_find_person_iface_by_uid_pure(&p_db, 774422) != pl_iface) return 2;
+    if (dof_find_person_iface_by_uid_pure(&p_db, 999999) != nullptr)  return 3;
+
+    // 2. Dynamic Formation-Driven Coach Wishlist (4-3-3 vs 3-5-2 vs 4-2-3-1 on identical balanced squad!)
+    DofSquadRoleMetrics bal{};
+    bal.fit_count[0] = 2; bal.fit_count[1] = 6; bal.fit_count[2] = 2;
+    bal.fit_count[3] = 4; bal.fit_count[4] = 3; bal.fit_count[5] = 2;
+    for (int r = 1; r <= 5; ++r) bal.avg_rating[r] = 6.95f;
+
+    DofHeadCoachInfo hc_433{};  hc_433.present  = true; hc_433.preferred_formation  = 4u;  hc_433.attacking = 14; hc_433.pressing = 14;
+    DofHeadCoachInfo hc_352{};  hc_352.present  = true; hc_352.preferred_formation  = 6u;  hc_352.attacking = 12; hc_352.directness = 14;
+    DofHeadCoachInfo hc_4231{}; hc_4231.present = true; hc_4231.preferred_formation = 18u; hc_4231.attacking = 14; hc_4231.pressing = 15;
+
+    DofWishlistItem wl_433[DOF_MAX_WISHLIST] = {};
+    DofWishlistItem wl_352[DOF_MAX_WISHLIST] = {};
+    DofWishlistItem wl_4231[DOF_MAX_WISHLIST] = {};
+    int n433  = dof_generate_coach_wishlist_pure(hc_433,  bal, wl_433);
+    int n352  = dof_generate_coach_wishlist_pure(hc_352,  bal, wl_352);
+    int n4231 = dof_generate_coach_wishlist_pure(hc_4231, bal, wl_4231);
+    if (n433 < 2 || n352 < 2 || n4231 < 2) return 4;
+    // 3-5-2 MUST prioritize WB/DC (#1, role 1) & ST (#2, role 5); 4-2-3-1 MUST prioritize AMC (#1, role 4) & DM (#2, role 2)!
+    if (wl_352[0].role_group != 1u || strcmp(wl_352[0].position_tag, "WB/DC") != 0) return 5;
+    if (wl_4231[0].role_group != 4u || strcmp(wl_4231[0].position_tag, "AMC") != 0)  return 6;
+    if (wl_4231[1].role_group != 2u) return 7;
+    // 4-3-3 MUST contain AM L/R wingers or DM anchor with valid RU+EN text
+    bool has_433_winger = (strcmp(wl_433[0].position_tag, "AM L/R") == 0 || strcmp(wl_433[1].position_tag, "AM L/R") == 0);
+    if (!has_433_winger || !wl_433[0].description_ru[0] || !wl_352[0].description_ru[0]) return 8;
+
+    // 3. Key Starter (Top-11 CA) Sale Conflict Detector
+    int32_t prev_u[14] = { 1,2,3,4,5,6,7,8,9,10,11,12,13,14 };
+    int16_t prev_ca[14]= { 155,152,150,148,146,144,142,140,138,136,134, 110,105,100 }; // Top-11 threshold = 134
+    uint8_t prev_rg[14]= { 0,1,1,1,1,2,3,3,4,4,5, 1,3,5 };
+    char    prev_nm[14][48] = {};
+    snprintf(prev_nm[10], 48, "Star Striker");
+    snprintf(prev_nm[13], 48, "Bench Reserve");
+
+    // Case A: Sell #11 (CA 134, ST) WITHOUT replacement -> Coach Trust -6 + star_sale_conflict=true!
+    int32_t cur_a_u[13] = { 1,2,3,4,5,6,7,8,9,10,12,13,14 };
+    uint8_t cur_a_r[13] = { 0,1,1,1,1,2,3,3,4,4, 1,3,5 };
+    int trust_a = 72; bool conf_a = false; char sold_a[48] = {};
+    int c_a = dof_detect_star_sale_conflict_pure(prev_u, prev_ca, prev_rg, prev_nm, 14,
+                                                 cur_a_u, cur_a_r, 13, &trust_a, &conf_a, sold_a, sizeof(sold_a));
+    if (c_a != 1 || trust_a != 66 || !conf_a || strcmp(sold_a, "Star Striker") != 0) return 9;
+
+    // Case B: Sell #11 (CA 134, ST) WITH new ST signing (uid=99, rg=5) -> 0 conflict!
+    int32_t cur_b_u[14] = { 1,2,3,4,5,6,7,8,9,10,12,13,14,99 };
+    uint8_t cur_b_r[14] = { 0,1,1,1,1,2,3,3,4,4, 1,3,5, 5 };
+    int trust_b = 72; bool conf_b = false;
+    int c_b = dof_detect_star_sale_conflict_pure(prev_u, prev_ca, prev_rg, prev_nm, 14,
+                                                 cur_b_u, cur_b_r, 14, &trust_b, &conf_b, nullptr, 0);
+    if (c_b != 0 || trust_b != 72 || conf_b) return 10;
+
+    // Case C: Sell bench reserve #14 (CA 100 < 134) -> 0 conflict!
+    int32_t cur_c_u[13] = { 1,2,3,4,5,6,7,8,9,10,11,12,13 };
+    uint8_t cur_c_r[13] = { 0,1,1,1,1,2,3,3,4,4,5, 1,3 };
+    int trust_c = 72; bool conf_c = false;
+    int c_c = dof_detect_star_sale_conflict_pure(prev_u, prev_ca, prev_rg, prev_nm, 14,
+                                                 cur_c_u, cur_c_r, 13, &trust_c, &conf_c, nullptr, 0);
+    if (c_c != 0 || trust_c != 72 || conf_c) return 11;
+
+    if (out_m) {
+        out_m[0] = 1.0; // profile lookup OK
+        out_m[1] = static_cast<double>(wl_352[0].role_group);
+        out_m[2] = static_cast<double>(wl_4231[0].role_group);
+        out_m[3] = static_cast<double>(72 - trust_a); // -6 penalty
+        out_m[4] = (c_b == 0 && c_c == 0) ? 1.0 : 0.0;
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0503_dof_season_grade_and_native_shield(double* out_m) {
+    // 1. End-of-Season Verdict & DoF Grade (S / A / B / C / F) + Clamped Budget Bonus + HoF Update
+    DofTransferRecord tr_s[2] = {};
+    tr_s[0].grade = DOF_GRADE_S; tr_s[1].grade = DOF_GRADE_A;
+    DofProjectPlayer pr_s[DOF_MAX_PROJECTS] = {};
+    pr_s[0].active = true; pr_s[0].minutes_played = 1400;
+    pr_s[1].active = true; pr_s[1].minutes_played = 800;
+
+    DofCareerHallOfFame hof{};
+    // S-grade test (also verifies 15M internal clamp on huge 500M budget!)
+    DofSeasonReview rev_s = dof_evaluate_season_grade_pure(
+        2025, DOF_PROFILE_SELLING_CLUB, "Real Sociedad",
+        38, 86, 23.2f, 10000000LL, 25000000LL, tr_s, 2, pr_s, 500000000, 500000000, &hof);
+    if (!rev_s.valid || rev_s.grade_char != 'S' || rev_s.budget_bonus_pct != 12) return 1;
+    if (rev_s.budget_bonus_gbp != 15000000) return 2; // Strictly clamped <= 15M internal GBP!
+    if (hof.seasons_completed != 1 || hof.last_season_grade != 'S' || hof.s_grade_signings != 1 ||
+        hof.total_net_profit_gbp != 15000000LL) return 3;
+
+    // A-grade test (score=80 -> +8% bonus), B-grade (score=62 -> 0%), C-grade (score=44 -> 0%)
+    DofProjectPlayer pr_a[DOF_MAX_PROJECTS] = {};
+    pr_a[0].active = true; pr_a[0].minutes_played = 1100; // m4=15 -> 28+19+18+15 = 80 (A!)
+    DofSeasonReview rev_a = dof_evaluate_season_grade_pure(
+        2026, DOF_PROFILE_STANDARD, "Real Sociedad",
+        38, 70, 24.4f, 12000000LL, 10000000LL, tr_s, 2, pr_a, 10000000, 10000000, &hof);
+    if (rev_a.grade_char != 'A' || rev_a.budget_bonus_pct != 8 || rev_a.budget_bonus_gbp != 800000) return 4;
+
+    DofTransferRecord tr_b[1] = {}; tr_b[0].grade = DOF_GRADE_B; // m3=12
+    DofProjectPlayer pr_b[DOF_MAX_PROJECTS] = {}; pr_b[0].active = true; pr_b[0].minutes_played = 600; // m4=10
+    DofSeasonReview rev_b = dof_evaluate_season_grade_pure(
+        2026, DOF_PROFILE_STANDARD, "Midtable FC",
+        38, 56, 25.2f, 10000000LL, 5000000LL, tr_b, 1, pr_b, 8000000, 8000000, nullptr); // 21+19+12+10 = 62 (B!)
+    DofTransferRecord tr_c[1] = {}; tr_c[0].grade = DOF_GRADE_C; // m3=7
+    DofProjectPlayer pr_c[DOF_MAX_PROJECTS] = {}; pr_c[0].active = true; pr_c[0].minutes_played = 200; // m4=6
+    DofSeasonReview rev_c = dof_evaluate_season_grade_pure(
+        2026, DOF_PROFILE_STANDARD, "Struggle FC",
+        38, 46, 26.5f, 15000000LL, 5000000LL, tr_c, 1, pr_c, 5000000, 5000000, nullptr); // 13+19+7+6 = 45 (C!)
+    if (rev_b.grade_char != 'B' || rev_b.budget_bonus_pct != 0) return 10;
+    if (rev_c.grade_char != 'C' || rev_c.budget_bonus_pct != 0) return 11;
+
+    // F-grade test (0% bonus)
+    DofTransferRecord tr_f[1] = {}; tr_f[0].grade = DOF_GRADE_FLOP;
+    DofProjectPlayer pr_f[DOF_MAX_PROJECTS] = {}; pr_f[0].active = true; pr_f[0].minutes_played = 0;
+    DofSeasonReview rev_f = dof_evaluate_season_grade_pure(
+        2027, DOF_PROFILE_SELLING_CLUB, "Crisis FC",
+        38, 28, 28.5f, 40000000LL, 1000000LL, tr_f, 1, pr_f, 5000000, 5000000, nullptr);
+    if (rev_f.grade_char != 'F' || rev_f.budget_bonus_pct != 0 || rev_f.budget_bonus_gbp != 0) return 5;
+
+    // 2. Real Native "Щит спортдира" on [TEAM + 0xF0] -> CLUB_MANAGER_CONFIDENCE (vt 0x010A7404, +0x24 int16)
+    int16_t raw_conf = 2200; // Sacking zone (<= 3000)!
+    if (dof_apply_native_board_shield_pure(0, &raw_conf) || raw_conf != 2200) return 6; // Must NOT fire when shield=0!
+    if (!dof_apply_native_board_shield_pure(6, &raw_conf) || raw_conf != DOF_NATIVE_BOARD_SHIELD_FLOOR) return 7;
+
+    // End-to-end live-memory mock via dof_sync_live_club_core verifying [TEAM+0xF0]+0x24 protection!
+    static void* s_fast_vt[12] = {};
+    s_fast_vt[10] = reinterpret_cast<void*>(VA_STEP_ARR_AT_FAST);
+    alignas(16) uint8_t club_m[0x140] = {};
+    *reinterpret_cast<int32_t*>(club_m + 0x14) = 8801;
+    alignas(16) uint8_t hum_buf[0x340] = {};
+    uint8_t* hum_if = hum_buf + 0x100;
+    *reinterpret_cast<uintptr_t*>(hum_if)      = VA_DOF_VT_HUMAN_NP_PERSON;
+    *reinterpret_cast<int32_t*>(hum_if + 0x14) = 998801;
+
+    alignas(16) uint8_t team_m[0x120] = {};
+    alignas(16) uint8_t mconf[0x60]   = {};
+    *reinterpret_cast<uintptr_t*>(mconf + 0x00) = VA_DOF_VT_CLUB_MGR_CONF;
+    *reinterpret_cast<void**>(mconf + 0x1C)     = team_m;
+    *reinterpret_cast<int16_t*>(mconf + 0x24)   = 2200; // Dangerously low native board confidence!
+    *reinterpret_cast<int16_t*>(mconf + 0x3C)   = 6100; // Native fan confidence (61%)
+    *reinterpret_cast<void**>(team_m + 0x38)    = club_m;
+    *reinterpret_cast<int16_t*>(team_m + 0x6C)  = 4500;
+    *reinterpret_cast<void**>(team_m + 0x70)    = hum_if;
+    *reinterpret_cast<void**>(team_m + 0xF0)    = mconf;
+
+    void* t_ptrs[1] = { team_m };
+    StepArray t_sarr{}; t_sarr.vtable = s_fast_vt; t_sarr.data = t_ptrs; t_sarr.count = 1;
+    DbTable   t_db{};   t_db.arr = &t_sarr;
+    void* p_ptrs[1] = { hum_if };
+    StepArray p_sarr{}; p_sarr.vtable = s_fast_vt; p_sarr.data = p_ptrs; p_sarr.count = 1;
+    DbTable   p_db{};   p_db.arr = &p_sarr;
+
+    DofSaveState st{}; dof_init_default_state(st, "test113");
+    st.board_shield_matches = 6;
+    DofRuntime rt{};
+    DofLiveScanEnv env{ &t_db, &p_db, (2025u << 16) | 40u, 2.80, false, false };
+    dof_sync_live_club_core(env, st, rt);
+
+    int16_t shielded_b10k = *reinterpret_cast<int16_t*>(mconf + 0x24);
+    if (shielded_b10k != DOF_NATIVE_BOARD_SHIELD_FLOOR) return 8;
+    if (st.board_confidence != 42 || st.fan_confidence != 61) return 9;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(rev_s.score_0_100);
+        out_m[1] = static_cast<double>(rev_s.budget_bonus_pct);
+        out_m[2] = static_cast<double>(rev_a.budget_bonus_pct);
+        out_m[3] = static_cast<double>(rev_f.score_0_100);
+        out_m[4] = static_cast<double>(shielded_b10k);
+        out_m[5] = static_cast<double>(st.fan_confidence);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0503_dof_events_234_full_audit(const wchar_t* json_path, double* out_m) {
+    DWORD gdi0 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD usr0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    DWORD hnd0 = 0, hnd1 = 0;
+    GetProcessHandleCount(GetCurrentProcess(), &hnd0);
+
+    static DofEventDb db{};
+    LARGE_INTEGER fq{}, t0{}, t1{};
+    QueryPerformanceFrequency(&fq);
+    QueryPerformanceCounter(&t0);
+    bool ok = dof_load_events_json_file(json_path, db);
+    QueryPerformanceCounter(&t1);
+    double parse_ms = (fq.QuadPart > 0)
+        ? (static_cast<double>(t1.QuadPart - t0.QuadPart) * 1000.0 / static_cast<double>(fq.QuadPart))
+        : 0.0;
+    if (!ok || !db.loaded) return 1;
+
+    DofEventAuditReport rep{};
+    dof_audit_event_db_pure(db, &rep);
+    if (rep.total_events != 234) return 2;
+    if (rep.unique_ids   != 234) return 3;
+    if (rep.empty_en     != 0)   return 4;
+    if (rep.empty_ru     != 0)   return 5;
+    if (rep.free_lunch_violations != 0) return 6;
+    if (rep.out_of_bounds_deltas  != 0) return 7;
+    if (parse_ms >= 15.0) return 8;
+    for (int c = 0; c < DOF_CAT_COUNT; ++c) {
+        if (rep.cat_counts[c] < 28) return 9;
+    }
+
+    // Verify new contextual triggers (e.g. star_sale_conflict) fire legitimately from real snapshot!
+    DofTriggerSnapshot snap{};
+    snap.abs_game_day = 2025 * 365 + 220; snap.month = 8; snap.day_of_month = 8;
+    snap.has_head_coach = true; snap.matches_played = 5; snap.star_sale_conflict = true;
+    int32_t ev_days[DOF_MAX_EVENTS] = {};
+    int idx = dof_pick_eligible_event_pure(db, snap, 0, ev_days, DOF_MAX_EVENTS, 24);
+    if (idx < 0 || strcmp(db.events[idx].trigger, "star_sale_conflict") != 0) return 10;
+
+    DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD usr1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    GetProcessHandleCount(GetCurrentProcess(), &hnd1);
+    if (gdi1 > gdi0 || usr1 > usr0 || hnd1 > hnd0) return 11;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(rep.total_events);
+        out_m[1] = static_cast<double>(rep.unique_ids);
+        out_m[2] = static_cast<double>(rep.empty_ru + rep.empty_en);
+        out_m[3] = static_cast<double>(rep.free_lunch_violations);
+        out_m[4] = static_cast<double>(rep.out_of_bounds_deltas);
+        out_m[5] = parse_ms;
+    }
+    return 0;
+}
+
+// =============================================================================
+// v0.5.5 Club & Career Ecosystem Tests (#115..#120)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v055_optin_isolation_and_owner_role(double* out_m) {
+    // 1. Strict 100% Opt-In Isolation when Mode=manager & all 3 submodules OFF
+    DofConfig saved_dof_cfg = g_dof_cfg;
+    EcoConfig saved_eco_cfg = g_eco_cfg;
+    g_dof_cfg.active      = false;
+    g_dof_cfg.career_mode = DOF_CAREER_MANAGER;
+    g_eco_cfg.campus_enabled        = false;
+    g_eco_cfg.personal_life_enabled = false;
+    g_eco_cfg.merch_enabled         = false;
+    bool any_when_off = eco_is_any_enabled();
+    uint32_t eco_hooks = g_eco_rt.hooks_installed;
+    if (any_when_off || eco_hooks != 0u) {
+        g_dof_cfg = saved_dof_cfg; g_eco_cfg = saved_eco_cfg;
+        return 1;
+    }
+
+    // 2. Display-only Mode=owner sentinel 0x7A (RU + EN long/short), raw job_role=0x10 NEVER mutated!
+    uint8_t raw_job = DOF_FM06_JOB_MANAGER; // 0x10
+    uint8_t sent_own = dof_map_display_job_byte_pure(true, DOF_SUBJ_HUMAN_OWNER, raw_job);
+    uint8_t sent_mgr = dof_map_display_job_byte_pure(false, DOF_SUBJ_HUMAN_OWNER, raw_job);
+    if (sent_own != DOF_DISPLAY_SENTINEL_OWNER || sent_mgr != raw_job) {
+        g_dof_cfg = saved_dof_cfg; g_eco_cfg = saved_eco_cfg;
+        return 2;
+    }
+    if (dof_detect_raw_job_role_mutation(DOF_FM06_JOB_MANAGER, raw_job)) {
+        g_dof_cfg = saved_dof_cfg; g_eco_cfg = saved_eco_cfg;
+        return 3;
+    }
+    const wchar_t* ru_long  = dof_format_display_role_wstr_pure(true, DOF_DISPLAY_SENTINEL_OWNER, true,  false);
+    const wchar_t* ru_short = dof_format_display_role_wstr_pure(true, DOF_DISPLAY_SENTINEL_OWNER, true,  true);
+    const wchar_t* en_long  = dof_format_display_role_wstr_pure(true, DOF_DISPLAY_SENTINEL_OWNER, false, false);
+    const wchar_t* en_short = dof_format_display_role_wstr_pure(true, DOF_DISPLAY_SENTINEL_OWNER, false, true);
+    if (!ru_long || wcscmp(ru_long, L"Президент клуба") != 0 || !ru_short || wcscmp(ru_short, L"Президент") != 0) {
+        g_dof_cfg = saved_dof_cfg; g_eco_cfg = saved_eco_cfg;
+        return 4;
+    }
+    if (!en_long || wcscmp(en_long, L"Club Owner") != 0 || !en_short || wcscmp(en_short, L"Owner") != 0) {
+        g_dof_cfg = saved_dof_cfg; g_eco_cfg = saved_eco_cfg;
+        return 5;
+    }
+
+    // 3. Atomic 4-section INI persistence preserving unrelated sections byte-for-byte
+    wchar_t tmp_dir[MAX_PATH] = {}, tmp_ini[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH - 32, tmp_dir);
+    _snwprintf(tmp_ini, MAX_PATH - 1, L"%lsfm2006_test115_eco.ini", tmp_dir);
+    const char* seed_ini =
+        "[HD2D]\r\nhd2d_enabled=1\r\n\r\n"
+        "[CareerMode]\r\nMode=manager\r\nClubProfile=standard\r\n\r\n"
+        "[ClubCampus]\r\nEnabled=0\r\n\r\n"
+        "[PersonalLife]\r\nEnabled=0\r\n\r\n"
+        "[MerchStudio]\r\nEnabled=0\r\n";
+    dof_atomic_write_file_w(tmp_ini, seed_ini, strlen(seed_ini));
+    bool upd_ok = eco_update_ini_all_sections_file(tmp_ini, "owner", DOF_PROFILE_YOUTH_PROJECT, true, false, true);
+
+    char m_buf[32] = {}, p_buf[32] = {};
+    char tmp_ini_a[MAX_PATH] = {};
+    WideCharToMultiByte(CP_ACP, 0, tmp_ini, -1, tmp_ini_a, MAX_PATH - 1, nullptr, nullptr);
+    GetPrivateProfileStringA("CareerMode", "Mode", "", m_buf, sizeof(m_buf), tmp_ini_a);
+    GetPrivateProfileStringA("CareerMode", "ClubProfile", "", p_buf, sizeof(p_buf), tmp_ini_a);
+    int c_en = static_cast<int>(GetPrivateProfileIntA("ClubCampus",   "Enabled", -1, tmp_ini_a));
+    int l_en = static_cast<int>(GetPrivateProfileIntA("PersonalLife", "Enabled", -1, tmp_ini_a));
+    int r_en = static_cast<int>(GetPrivateProfileIntA("MerchStudio",  "Enabled", -1, tmp_ini_a));
+    int h_en = static_cast<int>(GetPrivateProfileIntA("HD2D",         "hd2d_enabled", -1, tmp_ini_a));
+    DeleteFileW(tmp_ini);
+
+    g_dof_cfg = saved_dof_cfg;
+    g_eco_cfg = saved_eco_cfg;
+    if (!upd_ok || strcmp(m_buf, "owner") != 0 || strcmp(p_buf, "youth_project") != 0 ||
+        c_en != 1 || l_en != 0 || r_en != 1 || h_en != 1) return 6;
+
+    if (out_m) {
+        out_m[0] = any_when_off ? 0.0 : 1.0; // 1=isolated
+        out_m[1] = static_cast<double>(eco_hooks);
+        out_m[2] = static_cast<double>(sent_own);
+        out_m[3] = 1.0; // atomic INI ok
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v055_owner_wealth_assets_takeover_neg(double* out_m) {
+    // 1. Progressive tax brackets (25%..45%) & real weekly salary accrual
+    if (owner_progressive_tax_pct_pure(1500) != 25 || owner_progressive_tax_pct_pure(5000) != 32 ||
+        owner_progressive_tax_pct_pure(15000) != 38 || owner_progressive_tax_pct_pure(40000) != 42 ||
+        owner_progressive_tax_pct_pure(60000) != 45) return 1;
+
+    OwnerPortfolio pf{};
+    int64_t tax_paid = 0;
+    int64_t net_sal = owner_apply_monthly_salary_pure(pf, 20000, 50000, &tax_paid);
+    if (net_sal <= 0 || tax_paid <= 0 || pf.cash_gbp != net_sal) return 2;
+
+    // 2. All 4 Asset Classes (Bonds >=0 always, Index pullback, Real Estate 8% exit friction, Venture hit & write-off)
+    pf.cash_gbp = 2000000LL;
+    if (!owner_allocate_asset_pure(pf, 0, 400000LL)) return 3; // Bonds
+    if (!owner_allocate_asset_pure(pf, 1, 400000LL)) return 4; // Index
+    if (!owner_allocate_asset_pure(pf, 2, 400000LL)) return 5; // Real Estate
+    if (!owner_allocate_asset_pure(pf, 3, 200000LL)) return 6; // Venture
+
+    // Verify 8% Real Estate illiquidity exit friction on selling 100k -> +92k cash!
+    int64_t cash_before_re_sell = pf.cash_gbp;
+    if (!owner_allocate_asset_pure(pf, 2, -100000LL)) return 7;
+    if (pf.cash_gbp != cash_before_re_sell + 92000LL || pf.real_estate_gbp != 300000LL) return 8;
+
+    bool seen_pullback = false, seen_v_hit = false, seen_v_wo = false;
+    int bond_neg = 0;
+    for (uint32_t s = 1u; s <= 120u; ++s) {
+        OwnerPortfolio tmp = pf;
+        OwnerQuarterYieldReport qr = owner_step_quarter_investments_pure(tmp, s * 1337u);
+        if (qr.bonds_delta < 0) ++bond_neg;
+        if (qr.real_estate_cashflow <= 0) return 9;
+        if (qr.index_pullback && qr.index_delta < 0) seen_pullback = true;
+        if (qr.venture_hit && qr.venture_delta > 0) seen_v_hit = true;
+        if (qr.venture_writeoff && qr.venture_delta < 0) seen_v_wo = true;
+    }
+    if (bond_neg != 0 || !seen_pullback || !seen_v_hit || !seen_v_wo) return 10;
+
+    // 3. 3-Tier Club Valuation & Takeover Market (Distressed direct, Mid-table Consortium & LBO, Elite locked window)
+    uint8_t t_dist = 0, t_mid = 0, t_elite = 0;
+    int64_t v_dist  = owner_compute_club_valuation_pure(-350000, 2200, 3500, 300000LL, &t_dist);
+    int64_t v_mid   = owner_compute_club_valuation_pure(1200000, 5200, 18000, 5000000LL, &t_mid);
+    int64_t v_elite = owner_compute_club_valuation_pure(45000000, 9100, 75000, 120000000LL, &t_elite);
+    if (t_dist != OWNER_TIER_DISTRESSED || t_mid != OWNER_TIER_MIDTABLE || t_elite != OWNER_TIER_ELITE) return 11;
+    if (!(v_dist < v_mid && v_mid < v_elite)) return 12;
+
+    OwnerClubMarketEntry m_elite{}; m_elite.club_uid = 101; m_elite.tier = OWNER_TIER_ELITE; m_elite.valuation_gbp = v_elite; m_elite.sale_window_open = false;
+    OwnerTakeoverQuote q_locked = owner_quote_takeover_pure(m_elite, OWNER_BUY_DIRECT, 999999999LL);
+    if (q_locked.allowed) return 13; // Elite MUST be locked when sale window is closed!
+
+    OwnerClubMarketEntry m_mid{}; m_mid.club_uid = 202; snprintf(m_mid.club_name, 64, "Midtable United");
+    m_mid.tier = OWNER_TIER_MIDTABLE; m_mid.valuation_gbp = v_mid; m_mid.sale_window_open = true;
+    OwnerPortfolio buy_pf{}; buy_pf.cash_gbp = v_mid;
+    OwnerClubEquityState eq_cons{}, eq_lbo{};
+    if (!owner_execute_takeover_pure(buy_pf, eq_cons, m_mid, OWNER_BUY_CONSORTIUM) || eq_cons.equity_pct != 51u || eq_cons.club_lbo_debt_gbp != 0) return 14;
+    buy_pf.cash_gbp = v_mid;
+    if (!owner_execute_takeover_pure(buy_pf, eq_lbo, m_mid, OWNER_BUY_LBO) || eq_lbo.equity_pct != 100u || eq_lbo.club_lbo_debt_gbp <= 0) return 15;
+
+    // 4. Anti-Cheat Shareholder Loan PSR 3-Yr Cap + L3 Negative Detector (NegInfiniteOwnerInjection=CAUGHT!)
+    OwnerPortfolio whale{}; whale.cash_gbp = 500000000LL;
+    int32_t club_bal = 1000000, club_rtb = 500000;
+    // L3 Negative Detector MUST catch 50M injection (> single cap & > 3yr PSR cap) AND > personal cash!
+    bool neg_caught_big  = owner_detect_infinite_injection_violation_pure(50000000LL, whale.cash_gbp, 0LL);
+    bool neg_caught_cash = owner_detect_infinite_injection_violation_pure(1000000LL, 500000LL, 0LL);
+    bool neg_valid_ok    = !owner_detect_infinite_injection_violation_pure(2000000LL, whale.cash_gbp, 0LL);
+    if (!neg_caught_big || !neg_caught_cash || !neg_valid_ok) return 16;
+
+    int64_t total_inj = 0;
+    for (int k = 0; k < 6; ++k) {
+        total_inj += owner_inject_shareholder_loan_pure(whale, eq_lbo, 2025, 10000000LL, &club_bal, &club_rtb);
+    }
+    // Strictly capped at OWNER_PSR_3YR_INJECT_CAP_GBP (15M)!
+    if (total_inj != OWNER_PSR_3YR_INJECT_CAP_GBP || owner_get_3yr_injected_gbp_pure(eq_lbo) != OWNER_PSR_3YR_INJECT_CAP_GBP) return 17;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(v_dist / 1000);
+        out_m[1] = static_cast<double>(v_mid / 1000);
+        out_m[2] = static_cast<double>(v_elite / 1000000);
+        out_m[3] = static_cast<double>(total_inj / 1000000);
+        out_m[4] = (neg_caught_big && neg_caught_cash) ? 1.0 : 0.0;
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v055_personal_life_burnout_reloc_tiers(double* out_m) {
+    // 1. Cross-border Relocation Friction (<24 months) + Family vs Single + Relocation Package halving
+    PersonalLifeState lf_fam{}, lf_single{};
+    pl_init_default(lf_fam, 0);    lf_fam.family_status = PL_FAM_FAMILY;
+    pl_init_default(lf_single, 0); lf_single.family_status = PL_FAM_SINGLE;
+    pl_record_relocation_pure(lf_fam,    765 /*ENG*/, 100);
+    pl_record_relocation_pure(lf_single, 765 /*ENG*/, 100);
+    int hit_fam    = pl_record_relocation_pure(lf_fam,    796 /*ESP*/, 300); // 200d < 24m cross-border!
+    int hit_single = pl_record_relocation_pure(lf_single, 796 /*ESP*/, 300);
+    if (!(hit_fam > hit_single && hit_fam >= 45 && lf_fam.family_strain >= 45)) return 1;
+
+    OwnerPortfolio pf{}; pf.cash_gbp = 50000LL;
+    pl_take_vacation_or_reloc_pkg_pure(lf_fam, pf, true); // Buy Relocation Package!
+    if (!lf_fam.relocation_pkg_active || pf.cash_gbp != 38000LL) return 2;
+    int hit_pkg = pl_record_relocation_pure(lf_fam, 776 /*ITA*/, 500);
+    if (hit_pkg >= hit_fam) return 3; // Relocation package halves friction!
+
+    // 2. Burnout -> >=90 triggers mandatory 14-day Medical Leave + Motivation Penalty!
+    lf_fam.burnout = 72; lf_fam.delegation_level = 0; lf_fam.medical_leave_days_left = 0;
+    PersonalBurnoutStepResult br = pl_step_burnout_pure(lf_fam, 5 /*winless*/, true /*releg*/, true /*conflict*/, false);
+    if (!br.triggered_medical_leave || lf_fam.burnout < 90 || lf_fam.medical_leave_days_left != 14 || lf_fam.motivation_penalty != 3) return 4;
+    int neg_penalized = pl_effective_negotiation_score_pure(lf_fam);
+    if (neg_penalized >= 0) return 5;
+
+    // 3. 4 Lifestyle Tiers burn rate draining savings into Personal Debt when unemployed!
+    if (pl_lifestyle_monthly_burn_gbp_pure(PL_LIFE_MODEST) != 2000LL ||
+        pl_lifestyle_monthly_burn_gbp_pure(PL_LIFE_TYCOON) != 85000LL) return 6;
+    PersonalLifeState lf_tyc{}; pl_init_default(lf_tyc, 765);
+    lf_tyc.lifestyle_tier = PL_LIFE_TYCOON;
+    lf_tyc.charity_foundation_active = true;
+    OwnerPortfolio broke{}; broke.cash_gbp = 30000LL;
+    PersonalMonthlyReport mr = pl_step_month_pure(lf_tyc, broke, false /*unemployed!*/, 3, 0, false, false);
+    if (broke.cash_gbp != 0 || broke.personal_debt_gbp != 59500LL || mr.debt_added_gbp != 59500LL) return 7; // 85k + 4.5k charity - 30k cash = 59.5k debt!
+    if (mr.fan_patience_bonus != 2 || mr.board_patience_bonus != 1) return 8;
+
+    // 4. 10-Season Academy Son Legacy Milestone
+    lf_tyc.family_status     = PL_FAM_FAMILY;
+    lf_tyc.seasons_in_career = 9;
+    PersonalMonthlyReport june_r = pl_step_month_pure(lf_tyc, broke, true, 6, 0, false, false, "Ferguson");
+    if (!june_r.academy_son_born || !lf_tyc.academy_son_triggered || strcmp(lf_tyc.academy_son_name, "Ferguson Jr.") != 0) return 9;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(hit_fam);
+        out_m[1] = static_cast<double>(hit_pkg);
+        out_m[2] = static_cast<double>(lf_fam.medical_leave_days_left);
+        out_m[3] = static_cast<double>(broke.personal_debt_gbp);
+        out_m[4] = june_r.academy_son_born ? 1.0 : 0.0;
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v055_club_campus_blueprint_board_native(double* out_m) {
+    // 1. Small club starts with 2 owned plots out of 8; buy land plot #2 from municipality!
+    ClubCampusState cs{};
+    campus_init_for_club_pure(cs, 5001, 2800, 6000, 4500, 7u, 6u);
+    int owned0 = 0;
+    for (int i = 0; i < CAMPUS_MAX_PLOTS; ++i) if (cs.plots[i].land_owned) ++owned0;
+    if (owned0 != 2) return 1;
+
+    int32_t club_bal = 5000000;
+    if (!campus_buy_land_plot_pure(cs, 2, 2800, &club_bal) || !cs.plots[2].land_owned) return 2;
+
+    // 2. Board Request System: transparent P_approve 5..95%, rejection -> 90d cooldown, Insist/Ultimatum!
+    CampusBoardRequestEval ev = campus_evaluate_board_request_pure(cs, 200000, club_bal, 72, 0.25f, 4500, 1000);
+    if (ev.p_approve_pct < 5 || ev.p_approve_pct > 95 || !ev.pros_ru[0] || !ev.cons_en[0]) return 3;
+
+    bool rejected = false;
+    if (campus_submit_project_pure(cs, false, CBUILD_PLOT_UPGRADE, 2, CAMPUS_BLD_HOTEL_CONF,
+                                   200000, 2, &club_bal, 72, 0.25f, 4500, 1000, 99u, &rejected) || !rejected) return 4;
+    if (cs.board_reject_cd_until_day != 1000 + CAMPUS_BOARD_REJECT_CD_DAYS) return 5;
+
+    // Ultimatum failure (-12 Trust), then Ultimatum success (-5 Trust + clears cooldown!)
+    int btrust = 75;
+    if (campus_insist_ultimatum_pure(cs, &btrust, 95u) || btrust != 63) return 6;
+    if (!campus_insist_ultimatum_pure(cs, &btrust, 10u) || btrust != 58 || cs.board_reject_cd_until_day != 0) return 7;
+
+    // 3. Max 2 active builds enforced + -15% stand renovation capacity drop!
+    if (!campus_submit_project_pure(cs, true, CBUILD_STAND, 0, STAND_STYLE_SAFE_STANDING, 200000, 1, &club_bal, 75, 0.2f, 4500, 1005, 0u)) return 8;
+    if (!campus_submit_project_pure(cs, true, CBUILD_PLOT_UPGRADE, 0, CAMPUS_BLD_TRAINING, 200000, 1, &club_bal, 75, 0.2f, 4500, 1005, 0u)) return 9;
+    // 3rd simultaneous build MUST be rejected!
+    if (campus_submit_project_pure(cs, true, CBUILD_ROOF, 0, 0, 200000, 1, &club_bal, 75, 0.2f, 4500, 1005, 0u)) return 10;
+    int32_t eff_reno_cap = campus_effective_stadium_cap_pure(cs);
+    if (eff_reno_cap != (6000 * 85) / 100) return 11; // -15% renovation drop!
+
+    // 4. Binary-Verified Native Memory Bridge (CLUB vt 0x010EFFCC +0xEB/+0xE0/+0xE1, +0xEC flags UNTOUCHED, STADIUM vt 0x01108EFC +0x34/+0x38/+0x40)!
+    alignas(16) uint8_t mock_club[0x120] = {}, mock_stad[0x80] = {}, bad_obj[0x80] = {};
+    *reinterpret_cast<uintptr_t*>(mock_club)       = VA_CAMPUS_VT_CLUB;
+    mock_club[0xEBu] = 7u; mock_club[0xE0u] = 7u; mock_club[0xE1u] = 6u; mock_club[0xECu] = 0x09u; // PLC+flags bitmask!
+    *reinterpret_cast<uintptr_t*>(mock_stad)       = VA_CAMPUS_VT_STADIUM;
+    *reinterpret_cast<int32_t*>(mock_stad + 0x34u) = 6000;
+    *reinterpret_cast<int32_t*>(mock_stad + 0x38u) = 4500;
+    *reinterpret_cast<int32_t*>(mock_stad + 0x40u) = 6000;
+    // Invalid vtable MUST be rejected safely!
+    if (campus_apply_native_facilities_pure(bad_obj, bad_obj, 2, 2, 1000, 0)) return 12;
+
+    // Step 1 month -> both jobs complete -> CLUB+0xEB/+0xE0 7->9, +0xEC stays 0x09 (UNTOUCHED!), STADIUM+0x34 6000->8600!
+    CampusMonthlyFinancials mf = campus_step_month_pure(cs, 9, 1, 4500, false, mock_club, mock_stad);
+    if (mf.completed_builds != 2 || mock_club[0xEBu] != 9u || mock_club[0xE0u] != 9u || mock_club[0xECu] != 0x09u ||
+        *reinterpret_cast<int32_t*>(mock_stad + 0x34u) != 8600 ||
+        *reinterpret_cast<int32_t*>(mock_stad + 0x38u) != 4500 ||
+        *reinterpret_cast<int32_t*>(mock_stad + 0x40u) != 8600) return 13;
+
+    // 5. All 4 Synergies + Energy Center OPEX discount (25..35%) + Wear & Tear efficiency drop
+    for (int i = 0; i < CAMPUS_MAX_PLOTS; ++i) cs.plots[i].land_owned = true;
+    cs.has_retractable_roof = true;
+    cs.plots[1].building = CAMPUS_BLD_ACADEMY;          cs.plots[1].level = 2; cs.plots[1].specialization = ACAD_DNA_GLOBAL_INC;
+    cs.plots[2].building = CAMPUS_BLD_HOTEL_CONF;       cs.plots[2].level = 2;
+    cs.plots[3].building = CAMPUS_BLD_TRANSPORT_HUB;    cs.plots[3].level = 1;
+    cs.plots[4].building = CAMPUS_BLD_MUSEUM_MEGASTORE; cs.plots[4].level = 2;
+    cs.plots[5].building = CAMPUS_BLD_FAN_VILLAGE;      cs.plots[5].level = 1;
+    cs.plots[6].building = CAMPUS_BLD_ENERGY_CENTER;    cs.plots[6].level = 3;
+    CampusSynergyFlags syn = campus_compute_synergies_pure(cs, 2, 7000);
+    if (syn.active_count != 4 || syn.opex_discount_pct < 25 || syn.opex_discount_pct > 35) return 14;
+
+    // Verify Wear & Tear reduces revenue when wear > 35%
+    cs.maintenance_level = 1; cs.plots[2].wear_pct = 0u;
+    CampusMonthlyFinancials mf_fresh = campus_step_month_pure(cs, 6, 2, 7000, false);
+    cs.plots[2].wear_pct = 90u; cs.plots[4].wear_pct = 90u;
+    CampusMonthlyFinancials mf_worn  = campus_step_month_pure(cs, 6, 2, 7000, false);
+    if (!(mf_fresh.revenue_gbp > mf_worn.revenue_gbp)) return 15;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(ev.p_approve_pct);
+        out_m[1] = static_cast<double>(mock_club[0xEBu]);
+        out_m[2] = static_cast<double>(*reinterpret_cast<int32_t*>(mock_stad + 0x34u));
+        out_m[3] = static_cast<double>(syn.active_count);
+        out_m[4] = static_cast<double>(syn.opex_discount_pct);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v055_merch_studio_inventory_top5(double* out_m) {
+    ClubCampusState cs{};
+    campus_init_for_club_pure(cs, 6001, 6500, 32000, 32000, 14u, 13u);
+    MerchStudioState ms{};
+    merch_init_default_pure(ms, 2024, 6500);
+
+    // 1. In-House model MUST be blocked without Museum & Megastore, then unlocked once built!
+    const char *err_ru = nullptr, *err_en = nullptr;
+    if (merch_select_model_pure(ms, cs, MERCH_MODEL_INHOUSE, 2024, 6500, &err_ru, &err_en) || !err_ru || !err_en) return 1;
+    cs.plots[2].land_owned = true; cs.plots[2].building = CAMPUS_BLD_MUSEUM_MEGASTORE; cs.plots[2].level = 1;
+    if (!merch_select_model_pure(ms, cs, MERCH_MODEL_INHOUSE, 2024, 6500) || ms.model != MERCH_MODEL_INHOUSE) return 2;
+
+    // 2. Limited Drops: Champions capsule blocked without trophy, unlocked with trophy!
+    if (merch_launch_drop_pure(ms, MERCH_DROP_CHAMPIONS, 6500, false) != 0) return 3;
+    int32_t champ_rev = merch_launch_drop_pure(ms, MERCH_DROP_CHAMPIONS, 6500, true);
+    if (champ_rev <= 0) return 4;
+
+    // 3. Seasonal Inventory Risk: Overstock on failed season vs Sold-Out on trophy season + Gouging fan loyalty!
+    ms.season_batch_ordered = 45000;
+    ms.price_tier = MERCH_PRICE_GOUGING;
+    MerchInventorySettlement inv_bad = merch_settle_season_inventory_pure(ms, 6500, false, true /*poor/releg*/, true);
+    if (inv_bad.sold_out || inv_bad.unsold_overstock <= 0 || inv_bad.overstock_loss_gbp <= 0 || inv_bad.fan_loyalty_delta != -10) return 5;
+
+    ms.season_batch_ordered = 22000;
+    ms.price_tier = MERCH_PRICE_FAN_FRIENDLY;
+    MerchInventorySettlement inv_good = merch_settle_season_inventory_pure(ms, 6500, true /*trophy!*/, false, true);
+    if (!inv_good.sold_out || inv_good.unsold_overstock != 0 || inv_good.fan_loyalty_delta != 4) return 6;
+
+    // 4. Top-5 Best-Selling Real Squad Players
+    MerchSquadPlayerInput sq[8] = {
+        { 1, "Keeper One",   0, 155, 6500 },
+        { 2, "Center Back",  1, 160, 6800 },
+        { 3, "Full Back",    1, 148, 5500 },
+        { 4, "Anchor DM",    2, 162, 7000 },
+        { 5, "Maestro CM",   3, 170, 7800 },
+        { 6, "Star Winger",  4, 178, 8600 },
+        { 7, "Super Striker",5, 182, 9100 },
+        { 8, "Wonderkid AM", 4, 166, 7200 },
+    };
+    int n5 = merch_rank_top5_sellers_pure(sq, 8, 60000, ms.top_sellers);
+    if (n5 != 5 || strcmp(ms.top_sellers[0].name, "Super Striker") != 0 || strcmp(ms.top_sellers[1].name, "Star Winger") != 0) return 7;
+    for (int i = 0; i < 4; ++i) {
+        if (ms.top_sellers[i].est_shirts_sold < ms.top_sellers[i + 1].est_shirts_sold) return 8;
+    }
+
+    if (out_m) {
+        out_m[0] = 1.0; // inhouse guard ok
+        out_m[1] = static_cast<double>(champ_rev);
+        out_m[2] = static_cast<double>(inv_bad.unsold_overstock);
+        out_m[3] = inv_good.sold_out ? 1.0 : 0.0;
+        out_m[4] = static_cast<double>(ms.top_sellers[0].est_shirts_sold);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v055_pnl_psr_relegation_and_sidecar_json(double* out_m) {
+    DWORD gdi0 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD usr0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    DWORD hnd0 = 0, hnd1 = 0;
+    GetProcessHandleCount(GetCurrentProcess(), &hnd0);
+
+    // 1. Relegation / No-Europe Commercial Shock Stress-Test + LBO Debt -> HONEST NEGATIVE cashflow + PSR Breach!
+    ClubCampusState cs{};
+    campus_init_for_club_pure(cs, 7001, 5800, 26000, 26000, 12u, 11u);
+    cs.plots[0].building = CAMPUS_BLD_TRAINING; cs.plots[0].level = 4;
+    cs.plots[1].building = CAMPUS_BLD_ACADEMY;  cs.plots[1].level = 4;
+    cs.stands[0].level = 3; cs.stands[1].level = 3;
+
+    MerchStudioState ms{};
+    merch_init_default_pure(ms, 2025, 5800);
+    ms.model = MERCH_MODEL_INHOUSE; ms.annual_fixed_gbp = 0; ms.season_batch_ordered = 60000;
+
+    OwnerClubEquityState eq{};
+    eq.is_owner = true; eq.club_lbo_debt_gbp = 35000000LL; // Heavy LBO acquisition debt!
+
+    ClubPnlPsrState pnl{};
+    int32_t club_bal = 12000000, club_rtb = 4000000;
+    int fan_conf = 68;
+    int32_t first_delta = 0;
+    int32_t min_delta = 0;
+    bool hit_psr_breach = false;
+    int32_t total_fines = 0;
+
+    for (int m = 1; m <= 24; ++m) {
+        int yr = 2025 + ((m - 1) / 12);
+        int mo = ((m - 1) % 12) + 1;
+        CampusMonthlyFinancials cmf = campus_step_month_pure(cs, mo, 0, 5800, true /*relegation shock!*/);
+        int32_t bal_before = club_bal;
+        int32_t d = merch_step_monthly_pnl_and_psr_pure(
+            pnl, cmf, ms, eq, static_cast<int16_t>(yr), mo, 5800, false, true /*shock!*/, false,
+            &club_bal, &club_rtb, &fan_conf);
+        if (m == 1) first_delta = d;
+        if (d < min_delta) min_delta = d;
+        if (d < PNL_MAX_MONTHLY_LOSS_GBP || d > PNL_MAX_MONTHLY_GAIN_GBP) return 1;
+        if (club_bal != bal_before + d - pnl.psr_fine_applied_gbp) return 2;
+        if (pnl.psr_status == 2u && pnl.psr_transfer_embargo && pnl.psr_fine_applied_gbp > 0) {
+            hit_psr_breach = true;
+            total_fines += pnl.psr_fine_applied_gbp;
+        }
+    }
+    // Honest negative cashflow on shock + PSR breach & 35% transfer budget cut!
+    if (!(first_delta < 0 && hit_psr_breach && total_fines > 0 && club_rtb < 4000000)) return 3;
+
+    // 2. Atomic Sidecar JSON Round-Trip + Corrupt Primary -> Automatic .bak Recovery!
+    wchar_t tmp_dir[MAX_PATH] = {}, tmp_json[MAX_PATH] = {}, tmp_bak[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH - 48, tmp_dir);
+    _snwprintf(tmp_json, MAX_PATH - 1, L"%lsfm2006_test120_eco.json", tmp_dir);
+    _snwprintf(tmp_bak,  MAX_PATH - 1, L"%ls.bak", tmp_json);
+
+    EcoSaveState st_out{}; eco_init_default_state(st_out, "test120");
+    st_out.club_uid = 7001; snprintf(st_out.club_name, 80, "Stress FC");
+    st_out.portfolio.cash_gbp = 888777LL; st_out.portfolio.bonds_gbp = 222111LL;
+    st_out.equity = eq; st_out.campus = cs; st_out.merch = ms; st_out.pnl = pnl;
+    st_out.life.burnout = 44; st_out.life.lifestyle_tier = PL_LIFE_PREMIUM;
+
+    // Save twice so .bak is populated with valid JSON
+    if (!eco_save_state_file_atomic(tmp_json, st_out)) return 4;
+    if (!eco_save_state_file_atomic(tmp_json, st_out)) return 5;
+
+    EcoSaveState st_in{};
+    bool rec0 = false;
+    if (!eco_load_state_file_safe(tmp_json, st_in, &rec0) || rec0) return 6;
+    if (st_in.club_uid != 7001 || st_in.portfolio.cash_gbp != 888777LL ||
+        st_in.portfolio.bonds_gbp != 222111LL || st_in.life.burnout != 44 ||
+        st_in.campus.plots[0].level != 4 || st_in.merch.model != MERCH_MODEL_INHOUSE) return 7;
+
+    // Corrupt primary JSON -> verify automatic .bak recovery!
+    const char* garbage = "{corrupt_truncated_json";
+    dof_atomic_write_file_w(tmp_json, garbage, strlen(garbage));
+    EcoSaveState st_rec{};
+    bool rec1 = false;
+    if (!eco_load_state_file_safe(tmp_json, st_rec, &rec1) || !rec1 || st_rec.portfolio.cash_gbp != 888777LL) {
+        DeleteFileW(tmp_json); DeleteFileW(tmp_bak);
+        return 8;
+    }
+    DeleteFileW(tmp_json); DeleteFileW(tmp_bak);
+
+    DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD usr1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    GetProcessHandleCount(GetCurrentProcess(), &hnd1);
+    if (gdi1 > gdi0 || usr1 > usr0 || hnd1 > hnd0) return 9;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(first_delta);
+        out_m[1] = static_cast<double>(total_fines);
+        out_m[2] = static_cast<double>(club_rtb);
+        out_m[3] = rec1 ? 1.0 : 0.0;
+        out_m[4] = static_cast<double>(gdi1 - gdi0);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v055_anti_arcade_5_neg_detectors(double* out_m) {
+    // 1. NegInfiniteOwnerInjection=CAUGHT
+    bool neg1 = owner_detect_infinite_injection_violation_pure(50000000LL, 500000000LL, 0LL) &&
+                owner_detect_infinite_injection_violation_pure(1000000LL, 200000LL, 0LL) &&
+                !owner_detect_infinite_injection_violation_pure(2000000LL, 500000000LL, 0LL);
+    if (!neg1) return 1;
+
+    // 2. NegOverbuildBankruptcyRisk=CAUGHT (Tier-4 small club rep=2100 builds expensive Lv3 campus + LBO debt -> negative P&L + PSR warning/breach!)
+    ClubCampusState cs_sm{};
+    campus_init_for_club_pure(cs_sm, 4401, 2100, 3200, 2000, 5u, 4u);
+    for (int i = 0; i < 6; ++i) cs_sm.plots[i].land_owned = true;
+    cs_sm.plots[0] = { true, CAMPUS_BLD_TRAINING,  4, TRAIN_SPEC_ATHLETIC, 45 };
+    cs_sm.plots[1] = { true, CAMPUS_BLD_ACADEMY,   4, ACAD_DNA_TECHNICAL,  45 };
+    cs_sm.plots[2] = { true, CAMPUS_BLD_DORM_SCOUT,3, 0,                   45 };
+    cs_sm.stands[0].level = 3; cs_sm.stands[1].level = 3;
+    MerchStudioState ms_sm{}; merch_init_default_pure(ms_sm, 2025, 2100);
+    ms_sm.model = MERCH_MODEL_INHOUSE; ms_sm.annual_fixed_gbp = 0; ms_sm.season_batch_ordered = 30000;
+    OwnerClubEquityState eq_sm{}; eq_sm.is_owner = true; eq_sm.club_lbo_debt_gbp = 16000000LL;
+    ClubPnlPsrState pnl_sm{};
+    int32_t bal_sm = 800000, rtb_sm = 250000;
+    int64_t m1_net = 0;
+    bool hit_psr_sm = false;
+    for (int m = 1; m <= 18; ++m) {
+        CampusMonthlyFinancials cmf = campus_step_month_pure(cs_sm, ((m - 1) % 12) + 1, 0, 2100, false);
+        int32_t d = merch_step_monthly_pnl_and_psr_pure(pnl_sm, cmf, ms_sm, eq_sm, 2025 + (m > 12 ? 1 : 0),
+                                                        ((m - 1) % 12) + 1, 2100, false, false, false, &bal_sm, &rtb_sm);
+        if (m == 1) m1_net = d;
+        if (pnl_sm.psr_status >= 1u) hit_psr_sm = true;
+    }
+    bool neg2 = campus_detect_overbuild_bankruptcy_risk_pure(2100, m1_net, hit_psr_sm ? 2u : 0u) && (bal_sm < 0);
+    if (!neg2) return 2;
+
+    // 3. NegInHouseWithoutMegastore=CAUGHT
+    ClubCampusState cs_no_mega{}; campus_init_for_club_pure(cs_no_mega, 4402, 4800, 12000, 10000, 10u, 9u);
+    MerchStudioState ms_chk{}; merch_init_default_pure(ms_chk, 2025, 4800);
+    bool neg3 = merch_detect_inhouse_without_megastore_pure(cs_no_mega, MERCH_MODEL_INHOUSE) &&
+                !merch_select_model_pure(ms_chk, cs_no_mega, MERCH_MODEL_INHOUSE, 2025, 4800);
+    if (!neg3) return 3;
+
+    // 4. NegBoardRequestSpam=CAUGHT + CAPEX > 40% free balance -> P_approve < 20%
+    int32_t b_req = 1000000;
+    CampusBoardRequestEval ev_big = campus_evaluate_board_request_pure(cs_no_mega, 500000 /*50% > 40%!*/, b_req, 78, 0.15f, 5200, 2000);
+    if (ev_big.p_approve_pct >= 20) return 4;
+    bool rej = false;
+    campus_submit_project_pure(cs_no_mega, false, CBUILD_PLOT_UPGRADE, 0, CAMPUS_BLD_TRAINING,
+                               500000, 8, &b_req, 78, 0.15f, 5200, 2000, 99u, &rej);
+    bool spam_rej = false;
+    bool retry_early = campus_submit_project_pure(cs_no_mega, false, CBUILD_PLOT_UPGRADE, 0, CAMPUS_BLD_TRAINING,
+                                                  100000, 8, &b_req, 78, 0.15f, 5200, 2030, 0u, &spam_rej);
+    bool neg4 = (rej && !retry_early && spam_rej && campus_detect_board_request_spam_pure(cs_no_mega, 2030));
+    if (!neg4) return 5;
+
+    // 5. NegFastTopClubBuy=CAUGHT (Ordinary manager wage £12k/wk for 2 seasons minus tax & Comfort lifestyle CANNOT buy Elite club!)
+    int64_t saved_2yr = 0;
+    uint8_t etier = 0;
+    int64_t top_val = owner_compute_club_valuation_pure(45000000, 9000, 70000, 120000000LL, &etier);
+    bool neg5 = owner_detect_fast_top_club_buy_pure(12000, 2, pl_lifestyle_monthly_burn_gbp_pure(PL_LIFE_COMFORT), top_val, &saved_2yr);
+    if (!neg5) return 6;
+
+    // 6. Realistic construction inertia (Stand 8..14m, Campus 6..12m) + Naming/Gouging native fan confidence hit!
+    uint8_t d_st1 = campus_project_duration_months_pure(CBUILD_STAND, STAND_STYLE_SAFE_STANDING, 1);
+    uint8_t d_st3 = campus_project_duration_months_pure(CBUILD_STAND, STAND_STYLE_VIP_SKYBOX,    3);
+    uint8_t d_bld = campus_project_duration_months_pure(CBUILD_PLOT_UPGRADE, CAMPUS_BLD_TRAINING, 2);
+    if (d_st1 < 8 || d_st1 > 14 || d_st3 < 8 || d_st3 > 14 || d_bld < 6 || d_bld > 12) return 7;
+    int16_t fan10k = 7200;
+    if (!campus_sell_naming_rights_pure(cs_no_mega, 5500, &fan10k) || fan10k != 6300) return 8;
+
+    if (out_m) {
+        out_m[0] = 5.0; // 5/5 Gate-2 detectors CAUGHT
+        out_m[1] = static_cast<double>(ev_big.p_approve_pct);
+        out_m[2] = static_cast<double>(m1_net);
+        out_m[3] = static_cast<double>(saved_2yr / 1000);
+        out_m[4] = static_cast<double>(fan10k);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v055_owner_events_48_full_audit(const wchar_t* json_path, double* out_m) {
+    DWORD gdi0 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD usr0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    DWORD hnd0 = 0, hnd1 = 0;
+    GetProcessHandleCount(GetCurrentProcess(), &hnd0);
+
+    static EcoEventDb db{};
+    LARGE_INTEGER fq{}, t0{}, t1{};
+    QueryPerformanceFrequency(&fq);
+    QueryPerformanceCounter(&t0);
+    bool ok = eco_load_events_json_file(json_path, db);
+    QueryPerformanceCounter(&t1);
+    double parse_ms = (fq.QuadPart > 0)
+        ? (static_cast<double>(t1.QuadPart - t0.QuadPart) * 1000.0 / static_cast<double>(fq.QuadPart))
+        : 0.0;
+    if (!ok || !db.loaded) return 1;
+
+    EcoEventAuditReport rep{};
+    eco_audit_event_db_pure(db, &rep);
+    if (rep.total_events != 48 || rep.unique_ids != 48) return 2;
+    if (rep.empty_ru != 0 || rep.empty_en != 0) return 3;
+    if (rep.free_lunch_violations != 0 || rep.out_of_bounds_deltas != 0) return 4;
+    for (int c = 0; c < ECO_EV_CAT_COUNT; ++c) {
+        if (rep.cat_counts[c] != 12) return 5;
+    }
+
+    DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD usr1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    GetProcessHandleCount(GetCurrentProcess(), &hnd1);
+    if (gdi1 > gdi0 || usr1 > usr0 || hnd1 > hnd0) return 6;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(rep.total_events);
+        out_m[1] = static_cast<double>(rep.unique_ids);
+        out_m[2] = static_cast<double>(rep.empty_ru + rep.empty_en);
+        out_m[3] = static_cast<double>(rep.free_lunch_violations);
+        out_m[4] = static_cast<double>(rep.out_of_bounds_deltas);
+        out_m[5] = parse_ms;
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v055_procedural_gfx_previews_and_100_cycles(const wchar_t* preview_dir, double* out_m) {
+    // 1. Export all 3 reference 1600x900 PNGs + benchmark steady-state cached CAD frame time (<= 0.5 ms/frame!)
+    EcoGfxBenchResult bench{};
+    bool exp_ok = ecogfx_export_3_reference_previews(preview_dir, &bench);
+    if (out_m) {
+        out_m[0] = bench.cached_frame_ms;
+        out_m[1] = static_cast<double>(bench.steady_rebuilds);
+    }
+    if (!exp_ok) return 1;
+    if (!bench.png_small_ok || !bench.png_top_ok || !bench.png_merch_ok) return 2;
+    if (bench.steady_rebuilds != 0) return 3;
+    if (bench.cached_frame_ms > 0.50) return 4;
+
+    // Verify all 3 PNG files exist and are non-trivial (> 25 KB)
+    const wchar_t* kPngs[3] = { L"campus_tier1_small_club.png", L"campus_tier3_top_club.png", L"merch_studio_kits.png" };
+    for (int i = 0; i < 3; ++i) {
+        wchar_t fp[MAX_PATH] = {};
+        _snwprintf(fp, MAX_PATH - 1, L"%ls\\%ls", preview_dir, kPngs[i]);
+        WIN32_FILE_ATTRIBUTE_DATA fad{};
+        if (!GetFileAttributesExW(fp, GetFileExInfoStandard, &fad) || fad.nFileSizeLow < 25000u) return 5 + i;
+    }
+
+    // 2. 100-Cycle Open/Close/Theme-Switch COM/GDI/USER Zero-Leak Stress Test!
+    // Warm up D2D/WIC module state first, then measure exact deltas across 100 full cycles!
+    HMODULE hOle = LoadLibraryA("ole32.dll");
+    HMODULE hD2D = LoadLibraryA("d2d1.dll");
+    HMODULE hDW  = LoadLibraryA("dwrite.dll");
+    if (!hOle || !hD2D || !hDW) return 8;
+    using CoInitFn   = HRESULT (WINAPI*)(LPVOID, DWORD);
+    using CoUninitFn = void    (WINAPI*)();
+    using CoCreateFn = HRESULT (WINAPI*)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID*);
+    using D2DFacFn   = HRESULT (WINAPI*)(D2D1_FACTORY_TYPE, REFIID, const D2D1_FACTORY_OPTIONS*, void**);
+    using DWFacFn    = HRESULT (WINAPI*)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
+    auto pCoInit   = reinterpret_cast<CoInitFn>(GetProcAddress(hOle, "CoInitializeEx"));
+    auto pCoUninit = reinterpret_cast<CoUninitFn>(GetProcAddress(hOle, "CoUninitialize"));
+    auto pCoCreate = reinterpret_cast<CoCreateFn>(GetProcAddress(hOle, "CoCreateInstance"));
+    auto pD2D      = reinterpret_cast<D2DFacFn>(GetProcAddress(hD2D, "D2D1CreateFactory"));
+    auto pDW       = reinterpret_cast<DWFacFn>(GetProcAddress(hDW, "DWriteCreateFactory"));
+    bool did_co = SUCCEEDED(pCoInit(nullptr, COINIT_APARTMENTTHREADED));
+
+    IWICImagingFactory* wic = nullptr;
+    ID2D1Factory* fac = nullptr;
+    IDWriteFactory* dw = nullptr;
+    static const IID kIID_D2D = { 0x06152247, 0x6f50, 0x465a, { 0x92, 0x45, 0x11, 0x8b, 0xfd, 0x3b, 0x60, 0x07 } };
+    static const IID kIID_DW  = { 0xb859ee5a, 0xd838, 0x4b5b, { 0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48 } };
+    pCoCreate(ANA_CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, ANA_IID_IWICImagingFactory, reinterpret_cast<void**>(&wic));
+    pD2D(D2D1_FACTORY_TYPE_SINGLE_THREADED, kIID_D2D, nullptr, reinterpret_cast<void**>(&fac));
+    pDW(DWRITE_FACTORY_TYPE_SHARED, kIID_DW, reinterpret_cast<IUnknown**>(&dw));
+
+    IWICBitmap* wbmp = nullptr;
+    ID2D1RenderTarget* rt = nullptr;
+    ID2D1SolidColorBrush* br = nullptr;
+    DofD2DTextCache tx{};
+    bool setup_ok = (wic && fac && dw && tx.ensure(dw) &&
+                     SUCCEEDED(wic->CreateBitmap(800u, 520u, ANA_GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand, &wbmp)) && wbmp);
+    if (setup_ok) {
+        D2D1_RENDER_TARGET_PROPERTIES rtp = D2D1::RenderTargetProperties();
+        rtp.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM; rtp.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+        setup_ok = SUCCEEDED(fac->CreateWicBitmapRenderTarget(wbmp, &rtp, &rt)) && rt &&
+                   SUCCEEDED(rt->CreateSolidColorBrush(d2d_rgba(1.f, 1.f, 1.f, 1.f), &br)) && br;
+    }
+    if (!setup_ok) {
+        if (br) br->Release(); if (rt) rt->Release(); if (wbmp) wbmp->Release();
+        tx.release(); if (dw) dw->Release(); if (fac) fac->Release(); if (wic) wic->Release();
+        if (did_co) pCoUninit();
+        return 9;
+    }
+
+    ClubCampusState cs{}; campus_init_for_club_pure(cs, 9001, 5500, 18000, 15000, 12u, 11u);
+    EcoClubColors cc{ 0x1D4E89u, 0xF2F5F9u, 0xDEC060u, true };
+    EcoCadLayout L = ecogfx_compute_cad_layout(d2d_rc(0.f, 0.f, 800.f, 520.f));
+    EcoCadCache cache{};
+
+    // Warm up all 3 themes, 3 CAD layers, and both RU/EN DirectWrite scripts before measuring baseline
+    for (int w = 0; w < 6; ++w) {
+        uint8_t th = static_cast<uint8_t>(w % 3);
+        cs.view_layer = static_cast<uint8_t>(w % 3);
+        rt->BeginDraw();
+        ecogfx_draw_campus_masterplan_cached(rt, fac, br, tx, cache, L, cs, cc, dof_palette_for_skin_theme(static_cast<SkinThemeId>(th)), th, "Cycle FC", 3, 5500, (w & 1) != 0, w % 8, -1);
+        rt->EndDraw(nullptr, nullptr);
+        cache.release();
+    }
+
+    DWORD gdi0 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD usr0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    DWORD hnd0 = 0, hnd1 = 0;
+    GetProcessHandleCount(GetCurrentProcess(), &hnd0);
+
+    for (int cyc = 0; cyc < 100; ++cyc) {
+        uint8_t th = static_cast<uint8_t>(cyc % 3);
+        cs.view_layer = static_cast<uint8_t>((cyc / 3) % 3);
+        rt->BeginDraw();
+        ecogfx_draw_campus_masterplan_cached(rt, fac, br, tx, cache, L, cs, cc, dof_palette_for_skin_theme(static_cast<SkinThemeId>(th)), th, "Cycle FC", 3, 5500, (cyc & 1) != 0, cyc % 8, -1);
+        rt->EndDraw(nullptr, nullptr);
+        cache.release();
+    }
+
+    DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD usr1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    GetProcessHandleCount(GetCurrentProcess(), &hnd1);
+
+    br->Release(); rt->Release(); wbmp->Release();
+    tx.release(); dw->Release(); fac->Release(); wic->Release();
+    if (did_co) pCoUninit();
+
+    int dg = static_cast<int>(gdi1) - static_cast<int>(gdi0);
+    int du = static_cast<int>(usr1) - static_cast<int>(usr0);
+    int dh = static_cast<int>(hnd1) - static_cast<int>(hnd0);
+    if (out_m) {
+        out_m[0] = bench.cached_frame_ms;
+        out_m[1] = static_cast<double>(bench.steady_rebuilds);
+        out_m[2] = 3.0; // 3/3 PNGs exported
+        out_m[3] = static_cast<double>(dg);
+        out_m[4] = static_cast<double>(du);
+        out_m[5] = static_cast<double>(dh);
+    }
+    if (dg > 0 || du > 0 || dh > 0) return 10;
+    return 0;
+}
+
+// =============================================================================
+// v0.4.1.5 Shared Bugfix + HD 2D++ Goal Replay Tests (#124..#127)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0415_sub_slots_5in3_36_45_72_85_89(double* out_m) {
+    // 1. Exact BoldFatCat repro: 36' (1H) + 45' (HT, FREE!) + 72' (2H) + 85' (2H) + 89' (2H -> BLOCKED!)
+    MatchRulesConfig cfg = g_mr_cfg;
+    cfg.enabled                 = true;
+    cfg.five_subs_three_windows = true;
+    cfg.max_subs_regular        = 5;
+    cfg.max_windows_regular     = 3;
+    cfg.halftime_free_window    = true;
+    cfg.extra_time_bonus_sub    = true;
+    cfg.extra_time_bonus_window = true;
+
+    MatchSubWindowState st{};
+    st.reset_kickoff();
+    int32_t s36 = mr_compute_stoppage_key_pure(MR_PERIOD_FIRST_HALF,  36,  8640);
+    int32_t s45 = mr_compute_stoppage_key_pure(MR_PERIOD_HALFTIME,    45, 10800);
+    int32_t s72 = mr_compute_stoppage_key_pure(MR_PERIOD_SECOND_HALF, 72, 17280);
+    int32_t s85 = mr_compute_stoppage_key_pure(MR_PERIOD_SECOND_HALF, 85, 20400);
+    int32_t s89 = mr_compute_stoppage_key_pure(MR_PERIOD_SECOND_HALF, 89, 21360);
+
+    // 36' (1H): 1 sub -> subs=1/5, win=1/3
+    if (!st.can_make_sub(0, MR_PERIOD_FIRST_HALF, s36, cfg)) return 1;
+    if (!st.apply_sub_batch(0, 1, MR_PERIOD_FIRST_HALF, s36, cfg)) return 2;
+    if (st.subs_used[0] != 1u || st.windows_used[0] != 1u) return 3;
+    int w_after_36 = static_cast<int>(st.windows_used[0]);
+
+    // 45' (HT): 1 sub -> FREE window! subs=2/5, win MUST stay 1/3!
+    if (!st.can_make_sub(0, MR_PERIOD_HALFTIME, s45, cfg)) return 4;
+    if (!st.apply_sub_batch(0, 1, MR_PERIOD_HALFTIME, s45, cfg)) return 5;
+    if (st.subs_used[0] != 2u || st.windows_used[0] != 1u) return 6;
+    int w_after_45 = static_cast<int>(st.windows_used[0]);
+
+    // 72' (2H): 1 sub -> subs=3/5, win MUST advance to 2/3!
+    if (!st.can_make_sub(0, MR_PERIOD_SECOND_HALF, s72, cfg)) return 7;
+    if (!st.apply_sub_batch(0, 1, MR_PERIOD_SECOND_HALF, s72, cfg)) return 8;
+    if (st.subs_used[0] != 3u || st.windows_used[0] != 2u) return 9;
+    int w_after_72 = static_cast<int>(st.windows_used[0]);
+
+    // 85' (2H): 1 sub -> subs=4/5, win MUST advance to 3/3!
+    if (!st.can_make_sub(0, MR_PERIOD_SECOND_HALF, s85, cfg)) return 10;
+    if (!st.apply_sub_batch(0, 1, MR_PERIOD_SECOND_HALF, s85, cfg)) return 11;
+    if (st.subs_used[0] != 4u || st.windows_used[0] != 3u) return 12;
+    int w_after_85 = static_cast<int>(st.windows_used[0]);
+
+    // 89' (2H): 4th in-play window -> MUST BE STRICTLY BLOCKED (even though only 4/5 subs used)!
+    bool can_89   = st.can_make_sub(0, MR_PERIOD_SECOND_HALF, s89, cfg);
+    bool apply_89 = st.apply_sub_batch(0, 1, MR_PERIOD_SECOND_HALF, s89, cfg);
+    if (can_89 || apply_89 || st.subs_used[0] != 4u || st.windows_used[0] != 3u) return 13;
+
+    // Extra Time (ET): +1 sub (6) & +1 window (4) becomes available!
+    int32_t s105 = mr_compute_stoppage_key_pure(MR_PERIOD_EXTRA_TIME, 105, 25200);
+    if (!st.can_make_sub(0, MR_PERIOD_EXTRA_TIME, s105, cfg)) return 14;
+    if (!st.apply_sub_batch(0, 1, MR_PERIOD_EXTRA_TIME, s105, cfg) || st.windows_used[0] != 4u) return 15;
+
+    // 2. Only Commentary / Key Highlights stale cur_slice reconciliation test!
+    // Even if cur_slice stays frozen at 0, distinct minutes 36' -> 72' -> 85' MUST produce
+    // distinct stoppage keys and increment windows_used 1/3 -> 2/3 -> 3/3 (NEVER stuck at 1/3)!
+    MatchSubWindowState st2{};
+    st2.reset_kickoff();
+    int32_t k36 = mr_compute_stoppage_key_pure(MR_PERIOD_FIRST_HALF,  36, 0 /*stale!*/);
+    int32_t k45 = mr_compute_stoppage_key_pure(MR_PERIOD_HALFTIME,    45, 0 /*stale!*/);
+    int32_t k72 = mr_compute_stoppage_key_pure(MR_PERIOD_SECOND_HALF, 72, 0 /*stale!*/);
+    int32_t k85 = mr_compute_stoppage_key_pure(MR_PERIOD_SECOND_HALF, 85, 0 /*stale!*/);
+    int32_t k89 = mr_compute_stoppage_key_pure(MR_PERIOD_SECOND_HALF, 89, 0 /*stale!*/);
+    if (k36 == k72 || k72 == k85 || k85 == k89) return 16;
+    if (!st2.apply_sub_batch(0, 1, MR_PERIOD_FIRST_HALF,  k36, cfg)) return 17;
+    if (!st2.apply_sub_batch(0, 1, MR_PERIOD_HALFTIME,    k45, cfg)) return 18;
+    if (!st2.apply_sub_batch(0, 1, MR_PERIOD_SECOND_HALF, k72, cfg)) return 19;
+    if (!st2.apply_sub_batch(0, 1, MR_PERIOD_SECOND_HALF, k85, cfg)) return 20;
+    if (st2.subs_used[0] != 4u || st2.windows_used[0] != 3u) return 21;
+    if (st2.can_make_sub(0, MR_PERIOD_SECOND_HALF, k89, cfg)) return 22;
+
+    // 3. Batch of 2 subs in the SAME stoppage consumes ONLY 1 window
+    MatchSubWindowState st3{};
+    st3.reset_kickoff();
+    if (!st3.apply_sub_batch(0, 1, MR_PERIOD_SECOND_HALF, s72, cfg)) return 23;
+    if (!st3.apply_sub_batch(0, 1, MR_PERIOD_SECOND_HALF, s72, cfg)) return 24;
+    if (st3.subs_used[0] != 2u || st3.windows_used[0] != 1u) return 25;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(w_after_36);
+        out_m[1] = static_cast<double>(w_after_45);
+        out_m[2] = static_cast<double>(w_after_72);
+        out_m[3] = static_cast<double>(w_after_85);
+        out_m[4] = (!can_89 && !apply_89) ? 1.0 : 0.0; // 1 = 89' blocked!
+        out_m[5] = static_cast<double>(st2.windows_used[0]);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0415_wc48_host_venues_all_stages(double* out_m) {
+    // Verify ALL 104 matches (72 GS + 16 R32 + 8 R16 + 4 QF + 2 SF + 1 3rd Place + 1 Final)
+    // across WC 2026 (USA/MEX/CAN), WC 2030 (ESP/POR/MAR), WC 2034 (KSA) & Euro 2028 (5 hosts)
+    // ALWAYS assign neutral=1 + a real host-nation stadium (0 foreign stadiums like Amsterdam/Kyiv/Bucharest)!
+    const uint16_t kWcYears[3] = { 2026u, 2030u, 2034u };
+    const int32_t kNonHostTeams[8] = { MF_NAT_NED, MF_NAT_UKR, MF_NAT_ROU, MF_NAT_FRA, MF_NAT_BRA, MF_NAT_ARG, MF_NAT_GER, MF_NAT_ITA };
+    int total_checked = 0, foreign_hits = 0, non_neutral = 0, bad_vtype = 0, third_place_ok = 0;
+
+    for (int yi = 0; yi < 3; ++yi) {
+        MultiHostCycle cyc = mh_resolve_cycle(MF_UID_WORLD_CUP, kWcYears[yi]);
+        if (cyc.total_hosts < 1u) return 1 + yi;
+        int host_dist[MF_MAX_HOSTS] = {};
+        for (int m = 0; m < 104; ++m) {
+            bool is_final = (m == 103);
+            bool is_3rd   = (m == 102);
+            int32_t h_nat = (m == 102) ? MF_NAT_NED : kNonHostTeams[m % 8]; // Explicitly test NED in 3rd Place Playoff!
+            int32_t a_nat = (m == 102) ? MF_NAT_FRA : kNonHostTeams[(m * 3 + 1) % 8];
+            uint32_t fh = static_cast<uint32_t>(h_nat * 2654435761u) ^ static_cast<uint32_t>(a_nat * 2246822519u) ^ static_cast<uint32_t>(m * 40503u);
+            MhFixtureVenueDecision dec = mh_resolve_fixture_venue_pure(cyc, h_nat, a_nat, is_final, is_3rd, fh);
+            ++total_checked;
+            if (!dec.force_neutral) ++non_neutral;
+            if (dec.forced_venue_type < 6u || dec.forced_venue_type > 15u) ++bad_vtype;
+            if (!mh_is_any_stadium_host_uid(cyc, dec.host_nat_uid)) ++foreign_hits;
+            if (is_3rd && dec.host_nat_uid != MF_NAT_NED && mh_is_any_stadium_host_uid(cyc, dec.host_nat_uid)) {
+                ++third_place_ok;
+            }
+            if (is_final && dec.host_nat_uid != cyc.host_uids[0]) return 10 + yi;
+            for (int hi = 0; hi < cyc.total_hosts; ++hi) {
+                if (cyc.host_uids[hi] == dec.host_nat_uid) host_dist[hi]++;
+            }
+        }
+        // Multi-host cycles MUST distribute matches across ALL co-hosts!
+        for (int hi = 0; hi < cyc.total_hosts; ++hi) {
+            if (host_dist[hi] == 0) return 20 + yi * 4 + hi;
+        }
+    }
+
+    // Euro 2028 (ENG/IRL/SCO/WAL/NIR) 51 matches
+    MultiHostCycle e28 = mh_resolve_cycle(MF_UID_EURO_CHAMP, 2028u, 2);
+    for (int m = 0; m < 51; ++m) {
+        bool is_final = (m == 50);
+        int32_t h_nat = kNonHostTeams[m % 8];
+        int32_t a_nat = kNonHostTeams[(m + 3) % 8];
+        MhFixtureVenueDecision dec = mh_resolve_fixture_venue_pure(e28, h_nat, a_nat, is_final, false, static_cast<uint32_t>(m * 7919u));
+        ++total_checked;
+        if (!dec.force_neutral) ++non_neutral;
+        if (dec.forced_venue_type < 6u || dec.forced_venue_type > 15u) ++bad_vtype;
+        if (!mh_is_any_stadium_host_uid(e28, dec.host_nat_uid)) ++foreign_hits;
+    }
+
+    if (foreign_hits != 0 || non_neutral != 0 || bad_vtype != 0 || third_place_ok != 3) return 30;
+    if (out_m) {
+        out_m[0] = static_cast<double>(total_checked);
+        out_m[1] = static_cast<double>(foreign_hits);
+        out_m[2] = static_cast<double>(non_neutral);
+        out_m[3] = static_cast<double>(third_place_ok);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0415_wc48_sunday_final_and_gaps(double* out_m) {
+    // Verify WC-48 dynamic Gregorian calendar across 2026, 2030, 2034, 2038, 2042!
+    const uint16_t kYears[5] = { 2026u, 2030u, 2034u, 2038u, 2042u };
+    const uint8_t  kExpFinJul[5] = { 19u, 21u, 16u, 18u, 20u };
+    int min_gap_md3_r32 = 999;
+    int sun_finals = 0, sat_thirds = 0;
+
+    for (int i = 0; i < 5; ++i) {
+        Wc48CycleCalendar cal{};
+        if (!wc48_verify_cycle_calendar_pure(kYears[i], &cal)) return 1 + i;
+        if (cal.ko[5].month0 != 6u || cal.ko[5].day != kExpFinJul[i]) return 10 + i;
+        if (cal.ko[4].month0 != 6u || cal.ko[4].day != static_cast<uint8_t>(kExpFinJul[i] - 1u)) return 20 + i;
+        if (cal.final_dow_sun0 != 0) return 30 + i; // MUST be Sunday!
+        if (cal.third_dow_sun0 != 6) return 40 + i; // MUST be Saturday!
+        if (cal.gap_md3_to_r32 < 2)  return 50 + i; // MUST be >= 2-3 days!
+        if (cal.gap_md3_to_r32 < min_gap_md3_r32) min_gap_md3_r32 = cal.gap_md3_to_r32;
+        ++sun_finals;
+        ++sat_thirds;
+    }
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(sun_finals);
+        out_m[1] = static_cast<double>(sat_thirds);
+        out_m[2] = static_cast<double>(min_gap_md3_r32);
+        out_m[3] = static_cast<double>(kExpFinJul[0]); // 2026 Sun Jul 19
+        out_m[4] = static_cast<double>(kExpFinJul[1]); // 2030 Sun Jul 21
+        out_m[5] = static_cast<double>(kExpFinJul[2]); // 2034 Sun Jul 16
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0415_hd2d_goal_replay_perf(double* out_m) {
+    HD2DGoalReplayBenchResult res{};
+    bool ok = hd2d_run_goal_replay_benchmark(&res);
+    if (out_m) {
+        out_m[0] = res.p50_ms;
+        out_m[1] = res.p95_ms;
+        out_m[2] = res.max_spike_ms;
+        out_m[3] = res.avg_ms;
+        out_m[4] = res.legacy_rebuild_spike_ms;
+        out_m[5] = static_cast<double>(res.static_rebuilds);
+        out_m[6] = static_cast<double>(res.delta_gdi);
+        out_m[7] = static_cast<double>(res.delta_user);
+    }
+    if (!ok) return 1;
+    if (!res.rewind_reset_ok) return 2;
+    if (res.static_rebuilds != 0u) return 3;
+    if (res.delta_gdi != 0 || res.delta_user != 0) return 4;
+    if (res.p95_ms > 2.0) return 5;
+    if (res.max_spike_ms > 6.0) return 6;
+    return 0;
+}
+
 extern "C" BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinst);
@@ -23256,6 +24434,7 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         // CRITICAL: Never release Direct2D/DirectWrite COM interfaces when reserved != nullptr (ExitProcess!),
         // because d2d1.dll may already be torn down by the Windows loader -> prevents d2d1.dll+0x2D8912 AV on exit!
         if (reserved == nullptr) {
+            eco_shutdown_ui();
             dof_shutdown_ui();
             ir_shutdown_ui();
             shutdown_hd2d_overlay();

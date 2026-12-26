@@ -461,7 +461,8 @@ static void __cdecl e24_slot71_inner(void* raw) {
     c->out_settings = nullptr;
     void* ec = c->ec;
     if (!is_plausible_ptr(ec) || safe_get_uid(ec) != MF_UID_EURO_CHAMP) return;
-    if (mf_comp_year(ec) <= 2004u) return;
+    uint16_t yr = mf_comp_year(ec);
+    if (yr <= 2004u) return;
 
     using GameNewFn       = void* (__cdecl*)(uint32_t);
     using GsSettingsCtor  = void* (__thiscall*)(void*);
@@ -507,7 +508,7 @@ static void __cdecl e24_slot71_inner(void* raw) {
             if (!lss_mem) break;
             uint8_t* lss = reinterpret_cast<uint8_t*>(reinterpret_cast<LssCtorFn>(VA_LSS_CTOR)(lss_mem));
             uint8_t builder[0x60] = {};
-            reinterpret_cast<LsBuilderCtor>(VA_LS_CTOR)(builder, 2000u, ec, lss);
+            reinterpret_cast<LsBuilderCtor>(VA_LS_CTOR)(builder, yr, ec, lss);
 
             *reinterpret_cast<uint32_t*>(lss + 0x04) = 0u;
             *reinterpret_cast<uint16_t*>(lss + 0x08) = 0u;
@@ -539,14 +540,18 @@ static void __cdecl e24_slot71_inner(void* raw) {
             uint32_t qcond[4] = { 0x01117604u, 0x011175F8u, static_cast<uint32_t>(MF_STAGE_ID_R16), 0xFFFFFFFFu };
             reinterpret_cast<LsAddCondFn>(VA_MF_LS_ADD_RULE_COND)(lss, 5u, qcond);
 
-            // v0.4.1.4 Fix: arg5 = 0u -> EXACT calendar date (NO weekday snap -> guaranteed 4-5d rest between MD1/MD2/MD3!);
-            // arg6 = 6..15 -> host-nation neutral venue (triggers 0x00B4E86E -> STADIUM_PICK -> hook_mh_stadium_select!).
+            // v0.4.1.5 Fix: exact tournament year `yr` + host-nation neutral venues (6..15)!
             reinterpret_cast<LsSetDrawFn>(VA_MF_LS_SET_DRAW_RULE)(builder, 0u, 1900u, 8u);
+            int fin_delta = static_cast<int>(mf_euro24_final_jul_day(yr)) - 14; // anchor relative to Sun Jul 14 baseline
             for (int md = 0; md < 3; ++md) {
                 uint16_t hhmm = (md == 2) ? 2000u : ((g & 1) ? 2000u : 1700u);
                 uint8_t venue_type = static_cast<uint8_t>(6u + ((g * 3 + md) % 10));
+                int dnum = static_cast<int>(kEuro24MdDays[g][md]) + fin_delta;
+                if (dnum < 5) dnum = 5;
+                uint8_t emon0 = (dnum <= 30) ? 5u : 6u;
+                uint8_t eday  = static_cast<uint8_t>((dnum <= 30) ? dnum : (dnum - 30));
                 reinterpret_cast<LsAddDateFn>(VA_MF_LS_ADD_MATCH_DATE)(
-                    builder, kEuro24MdDays[g][md], 5u /* June */, 2000u, hhmm,
+                    builder, eday, emon0, yr, hhmm,
                     0u /* exact date, NO weekday snap! */, venue_type);
             }
             reinterpret_cast<GsAddGroupFn>(VA_MF_GS_ADD_GROUP)(gss, g, lss);
@@ -566,20 +571,22 @@ static void __cdecl e24_slot71_inner(void* raw) {
         *reinterpret_cast<uint16_t*>(css + 0x08) = 16u;
 
         uint8_t cb[0x98] = {};
-        reinterpret_cast<CsBuilderCtor>(VA_CS_CTOR)(cb, 2000u, ec, css);
+        reinterpret_cast<CsBuilderCtor>(VA_CS_CTOR)(cb, yr, ec, css);
 
-        // Base match rules (exact binary-verified CUP_ROUND_SETTINGS offsets from 0x00C31FF8!)
+        // Base match rules (0x00B49B85: cb[0x32] IS venue_type! Default=1=Home!)
         *reinterpret_cast<uint16_t*>(cb + 0x20) = 4u;    // ET + Pens
-        *reinterpret_cast<uint16_t*>(cb + 0x22) = 6u;    // host-nation neutral venue (routes through comp->get_hosts -> hook_mh_stadium_select!)
+        *reinterpret_cast<uint16_t*>(cb + 0x22) = 6u;
         cb[0x25] = 9u;                                   // 9 subs on bench
         *reinterpret_cast<uint16_t*>(cb + 0x2E) = 0u;
         *reinterpret_cast<uint16_t*>(cb + 0x30) = 0u;
+        cb[0x32] = 6u;                                   // v0.4.1.5 CRITICAL: host-nation neutral venue for ALL Euro KO rounds!
         cb[0x33] = 0u;
         cb[0x34] = 1u;                                   // 1 leg
         cb[0x3E] = 8u;                                   // international KO flag
         cb[0x4D] = 0xFFu;                                // winner -> round + 1
         cb[0x4E] = 0xFEu;                                // loser -> eliminated (0xFF)
 
+        int fin_delta = static_cast<int>(mf_euro24_final_jul_day(yr)) - 14;
         for (int r = 0; r < 4; ++r) {
             const auto& kr = kEuro24KoRounds[r];
             reinterpret_cast<CsSetRoundFn>(VA_CS_SET_ROUND)(cb, kr.rid);
@@ -588,11 +595,14 @@ static void __cdecl e24_slot71_inner(void* raw) {
             } else {
                 reinterpret_cast<CsLinkPrevFn>(VA_CS_LINK_PREV_ROUND)(cb, 2100u, kr.prev_rid, 0u);
             }
-            // arg5 = 0u -> EXACT calendar dates (Jun 29 R16, Jul 5 QF, Jul 9 SF, Jul 14 Final — ZERO weekday snap!)
-            reinterpret_cast<CsSetDateFn>(VA_CS_SET_ROUND_DATE)(cb, kr.hhmm, kr.day, kr.month0, 2000u, 0u, 0u);
+            int dnum = ((kr.month0 == 5u) ? static_cast<int>(kr.day) : (30 + static_cast<int>(kr.day))) + fin_delta;
+            uint8_t rmon0 = (dnum <= 30) ? 5u : 6u;
+            uint8_t rday  = static_cast<uint8_t>((dnum <= 30) ? dnum : (dnum - 30));
+            reinterpret_cast<CsSetDateFn>(VA_CS_SET_ROUND_DATE)(cb, kr.hhmm, rday, rmon0, yr, 0u, 0u);
             *reinterpret_cast<uint16_t*>(cb + 0x26) = kr.n_teams;
             *reinterpret_cast<uint16_t*>(cb + 0x28) = kr.n_matches;
             *reinterpret_cast<uint16_t*>(cb + 0x2A) = kr.new_teams;
+            cb[0x32] = (r == 3) ? 6u : static_cast<uint8_t>(6u + r);
             cb[0x34] = 1u; // 1 leg
             cb[0x4D] = (r == 3) ? 0xFEu : 0xFFu;
             cb[0x4E] = 0xFEu;
