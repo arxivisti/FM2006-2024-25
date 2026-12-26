@@ -4,6 +4,50 @@ Back to [README.md](README.md) · Русский: [CHANGELOG_RU.md](CHANGELOG_RU
 
 Target: Football Manager 2006 `6.0.2f72973`. Addresses are virtual addresses in that build (`ImageBase 0x00400000`).
 
+## v0.4.1.5 (Latest — Community Bugfix Batch 2+3 + HD 2D++ Goal Replay GPU Optimization)
+
+> **Plug-and-Play All-in-One Package (`FM2006_2024-25_v0.4.1.5_HD2D.zip` — HD 2D++ Only, `3D_symbols=0`):** Fixes **5 high-impact community playtest issues** reported by **`BoldFatCat` (Reddit, Batch 2 + 3)** across live 5-in-3 substitution slots, World Cup 2026/2030+ neutral host stadiums & Sunday Final schedule, UEFA Coefficients bottom-table slots, and `people_db.dat` (birth dates off by +1 day, 22,383 unemployed staff roles incl. Zidane/Mourinho/Conte/Flick, and aging free agents), plus a **4× GPU optimization for HD 2D++ goal replays** (`p50 = 0.997 ms`, `p95 = 1.275 ms`, `0` rebuilds, `0` GDI/USER leaks). **Start a New Game** to apply the updated `people_db.dat`.
+
+### 1. Live 5-in-3 Substitution Slot Counter Fixed (`match_rules_v04_mod.h`)
+- **Root Cause:** In *Only Commentary* or between *Key Highlights*, `cur_slice` could remain frozen across distinct match minutes, causing `stoppage_key` to collide and stick the window counter at `1/3` instead of blocking the 4th in-play window.
+- **Fix:** Keyed substitution stoppages deterministically by `(period, minute, cur_slice)` (`mr_compute_stoppage_key_pure`) with stale-slice minute reconciliation; Half-Time (`45' HT`) remains free while the 4th in-play window is strictly blocked (`36'=1/3 -> 45'HT=1/3 -> 72'=2/3 -> 85'=3/3 | 89' blocked=1 | commentary_win=3/3`).
+
+### 2. World Cup 2026/2030+ & Euro 2024+ Neutral Host Stadiums on ALL Stages (`modern_formats_common.h`, `modern_wc48_mod.h`, `modern_euro24_mod.h`)
+- **Root Cause:** `CS_CTOR` (`0x00B49B85`) initialized `cb[0x32]=1` and `LEAGUE_STAGE` (`0x00B5B709`) hardcoded `venue_type=1`, causing `FIXTURE_SCHEDULER::assign_stadium` (`0x00B4E730`) to exit early before reaching our host-stadium hook and assign non-host home venues (such as Johan Cruijff ArenA in Amsterdam) in knockout / 3rd Place Play-off ties.
+- **Fix:** Hooked `FIXTURE_SCHEDULER::assign_stadium` (`0x00B4E730`, verified live `asgn=1`), forced `venue_type` `6..15`, set `cb[0x32]=6u` in Stage 1, and post-verified `fx[0x14]=1` (`neutral=1`) + host-nation `STADIUM*` (with direct DB `0x014EAA78` fallback) across **every** stage (`Group Stage, R32, R16, QF, SF, 3rd Place Play-off, Final`). Verified `363/363` matches (`2026/2030/2034 + Euro 2028`), **`0` foreign stadiums, `0` non-neutral fixtures, `3/3` host 3rd-place venues**.
+
+### 3. World Cup 48 Dynamic Gregorian Schedule — Sunday Final, Saturday 3rd Place & `>= 3d` Gap (`modern_wc48_mod.h`)
+- **Root Cause:** FM 2006 offsets competition dates by `Anchor(comp_yr) - Anchor(template_yr)` (`0x00AF5280`, nearest Saturday to Jan 1). Passing template year `2000` (a leap year) shifted 2030+ cycles by `-2 days` (producing a 1-day MD3→R32 turnaround and a Wednesday Final).
+- **Fix:** Added `wc48_build_cycle_calendar_pure(yr)` and passed the true tournament year `yr = mf_comp_year(comp)` to `LS_CTOR`/`CS_CTOR`/`LS_ADD_MATCH_DATE`/`CS_SET_ROUND_DATE` (zero anchor drift). Verified `5/5` Sunday Finals (`2026=Sun Jul 19`, `2030=Sun Jul 21`, `2034=Sun Jul 16`, `2038=Sun Jul 18`, `2042=Sun Jul 20`), `5/5` Saturday 3rd-Place matches, and `min_gap_MD3_R32 = 3 days`.
+
+### 4. HD 2D++ Goal Replay & Viewer GPU Optimization (`hd2d_overlay_mod.h`, `match_analytics_mod.h`, `instant_result_mod.h`)
+- **Zero-Rebuild & Sprite-Cached Pipeline:** Latched `bench_side` (eliminating `144–172 ms` `static_bg_bmp` rebuild freezes when bench icons hide during replays), added clean timecode-jump/rewind reset (`hd2d_detect_timecode_jump_pure`), and moved per-frame player shadows, matte discs+numbers (`tok_pool_bmp[64]`), surnames+shadows (`name_pool_bmp[64]`), rim facing pointers (`ptr_bead_bmp[8]`), 11-bucket stamina arcs (`stam_arc_bmp[11]`), static goal canopies (`goal_over_bmp[2]`), seamless scrolling weather (`ID2D1BitmapBrush`), crowd occupancy pill, Analytics Sidebar (`sb_cache_bmp`), and `[Skip to FT]` button into pre-baked GPU sprite caches with batched Pass B1/B2/B3 and 1:1 `NEAREST_NEIGHBOR` background blits.
+- **Measured Real GPU Impact (120-frame goal replay w/ rain, active net wobble, bench-hide & mid-replay rewind):**
+  - `p50`: `4.176 ms -> 0.997 ms` (**`4.19×` faster**)
+  - `p95`: `6.095 ms -> 1.275 ms` (**`4.78×` faster**, strictly `<= 2.0 ms`)
+  - `max spike`: `6.356 ms` (and `144–172 ms` on rebuild) -> **`1.643 ms`** (`rebuilds = 0`, `dGDI = +0`, `dUSER = +0`)
+
+### 5. Database Polish (`people_db.dat` — `0 B` delta, `0 UID drift`) & UEFA Coefficients Bottom Table (`modern_uecl36_mod.h`)
+- **Birth Dates Fixed (`-1 day`):** Corrected the systematic `+1 day` conversion offset across **`459,211`** FM24-imported people (`32,406` stock FM06 records untouched) — verified exact real dates for Messi (`1987-06-24`), Mbappé (`1998-12-20`), Haaland (`2000-07-21`), Bellingham (`2003-06-29`), Yamal (`2007-07-13`), Rodri (`1996-06-22`), Salah (`1992-06-15`), Kane (`1993-07-28`), Zidane (`1972-06-23`), Mourinho (`1963-01-26`), Conte (`1969-07-31`), Flick (`1965-02-24`), and Lopetegui (`1966-08-28`).
+- **Unemployed Manager & Staff Roles Restored (`22,383` staff):** Restored exact roles from FM24 `basic_people_db.dat` for unemployed staff that previously appeared as generic Coach/None — including **`8,234` Managers (`cl_job=16`)** (Zidane, Mourinho, Conte, Flick, Lopetegui, Sampaoli, Frank de Boer, Villas-Boas, etc.), `7,792` Coaches, `3,346` Assistant Managers, `1,055` Directors of Football, `819` Scouts, and `649` Physios (`0` mislabeled roles).
+- **Aging Unemployed Free Agents Calibrated (`3,560` age `32+`):** Calibrated `473` retired FM06 legends (`age 38+`: Ronaldinho, Buffon, Eto'o, Figo, Ballack, Totti, Nedvěd, Cafu -> `rep <= 25, CA <= 30`) and aging free agents (e.g. Gareth Bale `rep 180->112, CA 142->122`) so top clubs stop bidding for retired ghosts; contracted players untouched.
+- **UEFA Coefficients Bottom-Table UI (`#51–#55` & San Marino `792`):** Updated `uecl36_post_set_nation_slots` in `modern_uecl36_mod.h` so active associations at the bottom of the UEFA coefficients table display their real `1 UCL Q1 + 2 UECL Q1` slots instead of vanilla `0`.
+
+### 6. Verification Summary (100% PASS)
+- **x86 Automated Suite (`run_x86_tests.exe`):** **`127/127` PASS** (`0` GDI/USER/Handle leaks, `3D_symbols=0`).
+- **Live v0.4.1.5 Verification Harness (`tools/verify_v0415_harness.py`):** **`4/4` GATES PASS in `6.88s`** (`GOAL_REPLAY_PERF`, `SUB_SLOTS_5_IN_3`, `WC48_HOST_VENUES_AND_SUNDAY_FINAL`, `CLEAN_EXIT_ZERO_LEAKS`, `VEH_FAULTS=0`, `5/5` SHA-256 anchors).
+- **DB Audit (`fm2006_diag.py`):** **`31/31` tables PASS** (`0 UID drift`, `0 B` delta on `people_db.dat`, `CA>PA=0`, `zero_all_pos=0`, `PPM=29,022`, `Holland=SELECTABLE`).
+- **Clean-Room CC0 1.0 Source (`src/speedup/`):** `62` files (`local_path_leaks=0`, `third_party_hits=0`).
+- **Key Artifact SHA-256:**
+  - `fm2006_speedup.dll`: `84514AA308D0D151B6CDE6B26EA22FE603DD56E511B2EB0CEC6739699D439678`
+  - `fm2006_2024.exe`: `B0D1597EC0D77726EBDFC3F6621C8FA16578955490F73EF65682BC2C5D67E5A9`
+  - `data/db/server_db.dat`: `CF4B98F23B01B2D9304682C6BAFEA3E939212007686BB2060A8DB60E02F55547`
+  - `data/db/people_db.dat`: `64881DE8BAB8DEFF2EB5DC269524501884C495B39CD8534CA5545D824B893AD3`
+  - `data/db/client_db.dat`: `0B5368A1D43CB591ABF2922141FCAC10F516B31D6B17278FFEA5F33022DE2DF9`
+  - `data/db/lang_db.dat`: `52B055A0A8D984678ECBCF99CE7C016999E9EEF00847F64EF2990AC21A99CAEC`
+
+*Special thanks once again to **`BoldFatCat` (Reddit)** for the thorough Batch 2 & 3 live playtesting reports that drove every fix in `v0.4.1.5`!*
+
 ## v0.4.1.4 (Latest — Community Hotfix + Shared Opt-In Director of Football Mode)
 
 > **Plug-and-Play All-in-One Package (`FM2006_2024-25_v0.4.1.4_HD2D.zip` — HD 2D++ Only, `3D_symbols=0`):** Fixes **6 critical live-playtest bugs** reported by **`BoldFatCat` (Reddit)** across the database, World Cup 2026 / Euro 2024+, UEFA 2024/25 qualifying & history, HD 2D++ highlights, and Russian First League relegation. Also includes the shared opt-in **Director of Football (DoF) Career Mode** (**disabled by default: `[CareerMode] Mode=manager`** -> 0 DoF hooks, 100% vanilla Manager parity). **Start a New Game** to restore Holland in selectable leagues and pick up the `server_db.dat` fix.
