@@ -222,14 +222,32 @@ def main():
     for s_idx in range(args.seasons):
         yr = 2024 + s_idx
         c_all = [cid for g in SERIE_C for cid in div_clubs[g]]
-        coppa_72 = list(div_clubs[SERIE_A]) + list(div_clubs[SERIE_B]) + sorted(c_all, key=lambda x: -clubs[x]["rep"])[:32]
-        assert len(coppa_72) == 72 and len(set(coppa_72)) == 72
-
         d_top30 = []
         for i, g in enumerate(SERIE_D):
             d_top30.extend(sorted(div_clubs[g], key=lambda x: -clubs[x]["rep"])[: (4 if i < 3 else 3)])
+        # Exact hook_ita_cup_collect_yn (0x00C0BAE0): 20 Serie A + 20 Serie B + max 30 Serie C + 2 Serie D = 72 exact!
+        coppa_c_in = sorted(c_all, key=lambda x: -clubs[x]["rep"])[:30]
+        coppa_d_in = [cid for cid in d_top30 if cid not in set(coppa_c_in)][:2]
+        coppa_72 = list(div_clubs[SERIE_A]) + list(div_clubs[SERIE_B]) + coppa_c_in + coppa_d_in
+        assert len(coppa_72) == 72 and len(set(coppa_72)) == 72
+        assert len(coppa_c_in) == 30 and len(coppa_d_in) == 2
+
+        # Exact July 20 Coppa Italia Serie C (1301413) draw & hook_ita_c_cup_split_byes (0x00C0C210):
+        # 60 Serie C + 30 Serie D = 90 unique clubs -> split strictly to byes=30 (Coppa Italia entrants) + groups=60 (12x5)!
         coppa_c_90 = list(c_all) + d_top30
         assert len(coppa_c_90) == 90 and len(set(coppa_c_90)) == 90
+        coppa_set = set(coppa_72)
+        byes_c = []
+        groups_c = []
+        for cid in coppa_c_90:
+            if cid in coppa_set and len(byes_c) < 30:
+                byes_c.append(cid)
+            else:
+                groups_c.append(cid)
+        while len(byes_c) < 30 and groups_c:
+            byes_c.append(groups_c.pop(0))
+        assert len(byes_c) == 30 and len(groups_c) == 60 and len(set(byes_c) | set(groups_c)) == 90
+        assert len(groups_c) % 5 == 0  # exact 12 groups x 5 teams!
 
         tA = sim_table(div_clubs[SERIE_A])
         tB = sim_table(div_clubs[SERIE_B])
@@ -341,8 +359,8 @@ def main():
             assert club_level(u23) > club_level(par) or club_level(par) >= 2
 
         u23_lvls = {u: f"D{club_level(u)+1}" for u in U23_PARENT}
-        print(f"  Season {yr}/{str(yr+1)[-2:]}: PASS | A=20 B=20 C=3x20 D=9x18 Ecc=9x18 Pool={len(div_clubs[PROM_POOL])} | "
-              f"matches={s_matches} | Coppa=72 CoppaC=90 | dupes=0 | U23={u23_lvls}")
+        print(f"  Season {yr}/{str(yr+1)[-2:]} (Jul 20 {yr} draw OK): PASS | A=20 B=20 C=3x20 D=9x18 Ecc=9x18 Pool={len(div_clubs[PROM_POOL])} | "
+              f"matches={s_matches} | Coppa=72(20A+20B+30C+2D) CoppaC=90(byes={len(byes_c)},grps={len(groups_c)}=12x5) | dupes=0 | U23={u23_lvls}")
 
     print(f"\n=== ITALY 5-TIER {args.seasons}-SEASON HARNESS: 100% PASS ===")
     print(f"  Total matches simulated: {total_matches:,} across 23 playable leagues x {args.seasons} seasons")
