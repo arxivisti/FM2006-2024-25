@@ -1,0 +1,855 @@
+#pragma once
+// =============================================================================
+// italy_pyramid.h — Italy 2024/25 Modern Pyramid & Deepening (D1–D5 Playable)
+//                   (Clean-Room, CC0 1.0, modeled on germany_pyramid.h)
+// =============================================================================
+// Transforms vanilla FM 2006 Italy (20 / 22 / 2x18 C1 / 3x18 C2 / inactive D)
+// into the authentic 2024/25 Italian pyramid + 2 deeper playable levels:
+//
+//   Tier 1 (lvl=0): Serie A Enilive (32)       — 20 clubs (3 down -> Serie B)
+//   Tier 2 (lvl=1): Serie BKT (33)             — 20 clubs (3 up -> A, 4 down -> C)
+//   Tier 3 (lvl=2): Serie C (145429)           — 3 x 20 = 60 clubs (34/35/36)
+//                     incl. Atalanta U23, Milan Futuro, Juventus Next Gen
+//                     4 up -> Serie B (1+1+1 + 1 rotating by year % 3 == 4!)
+//                     9 down -> Serie D (3 per group == 9!)
+//   Tier 4 (lvl=3): Serie D (831597)           — 9 x 18 = 162 clubs (1400400..1400408)
+//                     9 up -> Serie C (1 champion per group == 9!)
+//                     18 down -> Eccellenza (2 per group == 18 exact parity!)
+//   Tier 5 (lvl=4): Eccellenza (1400399)       — 9 x 18 = 162 clubs (1970000076..1970000084)
+//                     18 up -> Serie D (2 per group == 18 exact parity!)
+//                     18 down -> Promozione Pool (1970000085, inactive D6 pool)
+//
+// Legacy Serie C2 (145430, 37, 38) is cleanly retired with 0 teams and safe
+// Coppa Italia (1301412, 72 teams) & Coppa Italia Serie C (1301413, 90 teams)
+// collector hooks so zero out-of-bounds or missing-C2 crashes can ever occur.
+//
+// Kill switches:
+//   FM2006_NO_ITA_PYRAMID=1  — revert completely to vanilla FM 2006 Italy
+//   FM2006_NO_ITA_ECC=1      — disable Tier 5 Eccellenza (keep rock-solid D1–D4)
+// =============================================================================
+
+#include <windows.h>
+#include <stdint.h>
+#include <string.h>
+#include <stdlib.h>
+
+static constexpr int32_t ITA_SERIE_A      = 32;         // 0x20
+static constexpr int32_t ITA_SERIE_B      = 33;         // 0x21
+static constexpr int32_t ITA_SERIE_C_PAR  = 145429;     // 0x23815
+static constexpr int32_t ITA_SERIE_CA     = 34;         // 0x22
+static constexpr int32_t ITA_SERIE_CB     = 35;         // 0x23
+static constexpr int32_t ITA_SERIE_CC     = 36;         // 0x24
+static constexpr int32_t ITA_OLD_C2_PAR   = 145430;     // 0x23816 (retired)
+static constexpr int32_t ITA_OLD_C2B      = 37;         // 0x25    (retired)
+static constexpr int32_t ITA_OLD_C2C      = 38;         // 0x26    (retired)
+static constexpr int32_t ITA_SERIE_D_PAR  = 831597;     // 0xCB06D
+static constexpr int32_t ITA_ECC_PAR      = 1400399;    // 0x155E4F
+static constexpr int32_t ITA_PROM_POOL    = 1970000085; // inactive Tier 6 pool
+static constexpr int32_t ITA_CUP_UID      = 1301412;    // 0x13DBA4
+static constexpr int32_t ITA_C_CUP_UID    = 1301413;    // 0x13DBA5
+static constexpr int32_t ITA_C_SC_UID     = 130906;     // 0x1FF5A
+
+static constexpr int ITA_C_COUNT   = 3;
+static constexpr int ITA_D_COUNT   = 9;
+static constexpr int ITA_ECC_COUNT = 9;
+
+static const int32_t kItaCUids[ITA_C_COUNT] = { ITA_SERIE_CA, ITA_SERIE_CB, ITA_SERIE_CC };
+static const int32_t kItaDUids[ITA_D_COUNT] = {
+    1400400, 1400401, 1400402, 1400403, 1400404, 1400405, 1400406, 1400407, 1400408
+};
+static const int32_t kItaEccUids[ITA_ECC_COUNT] = {
+    1970000076, 1970000077, 1970000078, 1970000079, 1970000080,
+    1970000081, 1970000082, 1970000083, 1970000084
+};
+
+// Verified vtable slot addresses in fm2006_2024.exe (all checked against vanilla values at install)
+static constexpr uintptr_t ITA_B_VT_SLOT69      = 0x01155274u + 69u  * 4u; // 0x00C0CB50 -> 0x00C0D980
+static constexpr uintptr_t ITA_B_VT_SLOT71      = 0x01155274u + 71u  * 4u; // 0x00C0FAC0 -> hook_ita_b_lss
+static constexpr uintptr_t ITA_B_VT_SLOT72      = 0x01155274u + 72u  * 4u; // 0x00C0CB60 -> 0x007560A0 (no-op)
+static constexpr uintptr_t ITA_C1_VT_SLOT86     = 0x0115657Cu + 86u  * 4u; // 0x00AC8C70 -> hook_ita_reg_sort
+static constexpr uintptr_t ITA_C1_VT_SLOT150    = 0x0115657Cu + 150u * 4u; // 0x007560A0 -> hook_ita_par_s150
+static constexpr uintptr_t ITA_C1_VT_SLOT153    = 0x0115657Cu + 153u * 4u; // 0x0084E950 -> hook_ita_par_s153
+static constexpr uintptr_t ITA_C1DIV_VT_SLOT69  = 0x011562C4u + 69u  * 4u; // 0x00C0CB80 -> 0x00C0D980
+static constexpr uintptr_t ITA_C1DIV_VT_SLOT71  = 0x011562C4u + 71u  * 4u; // 0x00C0DCA0 -> hook_ita_c_div_lss
+static constexpr uintptr_t ITA_C1DIV_VT_SLOT72  = 0x011562C4u + 72u  * 4u; // 0x00C0CB90 -> hook_ita_c_on_fin
+static constexpr uintptr_t ITA_C1DIV_VT_SLOT80  = 0x011562C4u + 80u  * 4u; // 0x0084E950 -> hook_ita_c_slot80
+static constexpr uintptr_t ITA_D_VT_SLOT86      = 0x01156DC4u + 86u  * 4u; // 0x00AC8C70 -> hook_ita_reg_sort
+static constexpr uintptr_t ITA_D_VT_SLOT150     = 0x01156DC4u + 150u * 4u; // 0x007560A0 -> hook_ita_par_s150
+static constexpr uintptr_t ITA_D_VT_SLOT153     = 0x01156DC4u + 153u * 4u; // 0x0084E950 -> hook_ita_par_s153
+static constexpr uintptr_t ITA_DDIV_VT_SLOT69   = 0x0115600Cu + 69u  * 4u; // 0x007560A0 -> hook_ita_d_setup
+static constexpr uintptr_t ITA_DDIV_VT_SLOT71   = 0x0115600Cu + 71u  * 4u; // 0x00C11280 -> hook_ita_d_lss
+static constexpr uintptr_t ITA_DDIV_VT_SLOT80   = 0x0115600Cu + 80u  * 4u; // 0x0084E950 -> hook_ita_d_slot80
+
+static volatile bool g_ita_active    = false; // Serie B=20 + Serie C 3x20 + Serie D 9x18
+static volatile bool g_ita_d4_active = false; // Serie D playable
+static volatile bool g_ita_d5_active = false; // Eccellenza playable (9x18 + Promozione pool)
+
+enum ItaLssCtx {
+    ITA_CTX_NONE    = 0,
+    ITA_CTX_SERIE_B = 1,
+    ITA_CTX_SERIE_C = 2,
+    ITA_CTX_SERIE_D = 3,
+    ITA_CTX_ECC     = 4,
+};
+static int     g_ita_ctx       = ITA_CTX_NONE;
+static int32_t g_ita_ctx_uid   = 0;
+static int32_t g_ita_ctx_r_uid = 0;
+static int     g_ita_ctx_releg = 0;
+
+static int8_t  g_ita_c_slot80_delta[ITA_C_COUNT]     = {};
+static int8_t  g_ita_d_slot80_delta[ITA_D_COUNT]     = {};
+static int8_t  g_ita_ecc_slot80_delta[ITA_ECC_COUNT] = {};
+static uint8_t g_ita_c_releg[ITA_C_COUNT]            = { 3, 3, 3 };
+static uint8_t g_ita_d_releg[ITA_D_COUNT]            = { 2, 2, 2, 2, 2, 2, 2, 2, 2 };
+static uint8_t g_ita_ecc_releg[ITA_ECC_COUNT]        = { 2, 2, 2, 2, 2, 2, 2, 2, 2 };
+static uint32_t g_ita_d4_stages_setup = 0;
+static uint32_t g_ita_d5_stages_setup = 0;
+
+// ---- Pure, deterministic helpers (100% unit-testable in run_x86_tests.cpp) --------------------
+
+static inline int ita_c_index(int32_t uid) {
+    for (int i = 0; i < ITA_C_COUNT; ++i) if (kItaCUids[i] == uid) return i;
+    return -1;
+}
+static inline int ita_d_index(int32_t uid) {
+    for (int i = 0; i < ITA_D_COUNT; ++i) if (kItaDUids[i] == uid) return i;
+    return -1;
+}
+static inline int ita_ecc_index(int32_t uid) {
+    for (int i = 0; i < ITA_ECC_COUNT; ++i) if (kItaEccUids[i] == uid) return i;
+    return -1;
+}
+
+// Serie C (3 groups) -> Serie B (4 relegated): 1 champion per group + 1 rotating extra slot -> exact 4 == 4!
+static inline int ita_serie_c_promo_places_pure(int grp_idx, int year) {
+    if (grp_idx < 0 || grp_idx >= ITA_C_COUNT) return 1;
+    int bonus = ((year % ITA_C_COUNT) + ITA_C_COUNT) % ITA_C_COUNT;
+    return (grp_idx == bonus) ? 2 : 1;
+}
+
+// Exact multi-group relegation parity solver (mirrors ger_compute_rl_releg_table / ger_compute_ol_releg_table):
+// Guarantees sum(out_releg[0..n_groups-1]) == total_up_from_below with every group staying within target_n +- 1.
+static inline void ita_compute_releg_parity_pure(const int* cur_n, int n_groups, int target_n,
+                                                 int total_up_from_below, int* out_releg) {
+    if (n_groups <= 0 || !cur_n || !out_releg) return;
+    const int base_per = total_up_from_below / n_groups;
+    int sum = 0;
+    for (int i = 0; i < n_groups; ++i) {
+        int r = base_per + (cur_n[i] - target_n);
+        if (r < 1) r = 1;
+        if (r > 6) r = 6;
+        out_releg[i] = r;
+        sum += r;
+    }
+    int guard = 0;
+    while (sum < total_up_from_below && guard++ < 64) {
+        int best = -1, best_rem = -999;
+        for (int i = 0; i < n_groups; ++i) {
+            int rem = cur_n[i] - out_releg[i];
+            if (out_releg[i] < 6 && rem > best_rem) { best_rem = rem; best = i; }
+        }
+        if (best < 0) break;
+        ++out_releg[best];
+        ++sum;
+    }
+    guard = 0;
+    while (sum > total_up_from_below && guard++ < 64) {
+        int best = -1, best_rem = 999;
+        for (int i = 0; i < n_groups; ++i) {
+            int rem = cur_n[i] - out_releg[i];
+            if (out_releg[i] > 1 && rem < best_rem) { best_rem = rem; best = i; }
+        }
+        if (best < 0) break;
+        --out_releg[best];
+        --sum;
+    }
+}
+
+// Relegation + slot80 balance when lower tier is an inactive pool (keeps group size pinned to target_n)
+static inline void ita_pool_releg_and_delta_pure(int cur_n, int target_n, int base_releg,
+                                                 int* out_releg, int8_t* out_delta) {
+    int diff = cur_n - target_n;
+    int r = base_releg + diff;
+    if (r < 1) r = 1;
+    if (r > 5) r = 5;
+    int d = target_n - (cur_n - r) - base_releg;
+    if (d < -3) d = -3;
+    if (d >  3) d =  3;
+    if (out_releg) *out_releg = r;
+    if (out_delta) *out_delta = static_cast<int8_t>(d);
+}
+
+static inline int ita_should_setup_lower_stage_pure(bool d4_en, bool d5_en, int32_t uid, bool comp_active) {
+    if (!d4_en || !comp_active) return 0;
+    if (ita_d_index(uid) >= 0) return 1;
+    if (d5_en && ita_ecc_index(uid) >= 0) return 2;
+    return 0;
+}
+
+// ---- Runtime DB & active-tier detection -------------------------------------------------------
+
+static bool ita_detect_db() {
+    if (getenv("FM2006_NO_ITA_PYRAMID") != nullptr) return false;
+    return ger_comp_by_uid(ITA_PROM_POOL) != nullptr &&
+           ger_comp_by_uid(ITA_SERIE_CC)  != nullptr &&
+           ger_comp_by_uid(1400400)       != nullptr;
+}
+static bool ita_detect_d5_db() {
+    if (!ita_detect_db()) return false;
+    if (getenv("FM2006_NO_ITA_ECC") != nullptr) return false;
+    return ger_comp_by_uid(1970000076) != nullptr && ger_comp_by_uid(1970000084) != nullptr;
+}
+static bool ita_d4_is_active() {
+    if (!g_ita_d4_active) return false;
+    void* c = ger_comp_by_uid(ITA_SERIE_D_PAR);
+    return is_plausible_ptr(c) && ger_comp_is_active(c);
+}
+static bool ita_d5_is_active() {
+    if (!g_ita_d5_active) return false;
+    void* c = ger_comp_by_uid(ITA_ECC_PAR);
+    return is_plausible_ptr(c) && ger_comp_is_active(c);
+}
+
+// ---- Called from hook_lss_releg in germany_pyramid.h ------------------------------------------
+static inline void ita_fix_releg_target(int32_t& uid, int32_t& places) {
+    if (g_ita_ctx != ITA_CTX_NONE && uid == ITA_SERIE_B && g_ita_ctx_r_uid > 0 && g_ita_ctx_releg > 0) {
+        uid    = g_ita_ctx_r_uid;
+        places = g_ita_ctx_releg;
+    }
+}
+
+// ---- Called from hook_comp_teams_to_list (0x00AC9DB0) in germany_pyramid.h --------------------
+// Feeds 30 Serie D clubs into Coppa Italia Serie C (1301413) where vanilla queried retired C2 0x25,
+// restoring exact 90 teams (60 Serie C + 30 Serie D -> 30 Coppa Italia byes + 12 groups x 5 = 60)!
+static inline bool ita_fix_comp_teams_to_list(uintptr_t ra, int32_t uid, void* list,
+                                              int32_t a3, int32_t a4, int32_t a5,
+                                              uint32_t& out_ret) {
+    if (!g_ita_active) return false;
+    if (ra == 0x00C0D70Au && uid == ITA_OLD_C2B) {
+        // Pull ~30 top clubs evenly across the 9 Serie D groups (4 from A..C, 3 from D..I = 30!)
+        uint32_t r = 0;
+        for (int i = 0; i < ITA_D_COUNT; ++i) {
+            int want = (i < 3) ? 4 : 3;
+            r = g_orig_comp_teams_to_list(kItaDUids[i], list, want, a4, a5);
+        }
+        uint16_t n = is_plausible_ptr(list) ? *reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(list) + 8) : 0;
+        log_newgame_diag("ITA_PYRAMID Coppa Serie C: supplemented retired C2(0x25) with 30 Serie D clubs (tmp size=%u)", n);
+        out_ret = r;
+        return true;
+    }
+    if (ra == 0x00C0D71Bu && uid == ITA_OLD_C2C) {
+        out_ret = 0;
+        return true;
+    }
+    (void)a3;
+    return false;
+}
+
+// ---- Vtable originals & patching --------------------------------------------------------------
+static uintptr_t g_ita_b_s69_orig      = 0;
+static uintptr_t g_ita_b_s71_orig      = 0;
+static uintptr_t g_ita_b_s72_orig      = 0;
+static uintptr_t g_ita_c1_s86_orig     = 0;
+static uintptr_t g_ita_c1_s150_orig    = 0;
+static uintptr_t g_ita_c1_s153_orig    = 0;
+static uintptr_t g_ita_c1div_s69_orig  = 0;
+static uintptr_t g_ita_c1div_s71_orig  = 0;
+static uintptr_t g_ita_c1div_s72_orig  = 0;
+static uintptr_t g_ita_c1div_s80_orig  = 0;
+static uintptr_t g_ita_d_s86_orig      = 0;
+static uintptr_t g_ita_d_s150_orig     = 0;
+static uintptr_t g_ita_d_s153_orig     = 0;
+static uintptr_t g_ita_ddiv_s69_orig   = 0;
+static uintptr_t g_ita_ddiv_s71_orig   = 0;
+static uintptr_t g_ita_ddiv_s80_orig   = 0;
+
+using ItaLssFn         = void* (__thiscall*)(void* comp, uint32_t a1, void* a2);
+using ItaGetSettingsFn = void* (__cdecl*)();
+using ItaMinTeamsFn    = void  (__cdecl*)(void* a1, void* obj);
+using ItaSetupCompsFn  = void  (__cdecl*)(void* rg, int32_t min_lvl);
+using ItaCupCollectFn  = void  (__thiscall*)(void* cup, void* list);
+
+static ItaGetSettingsFn g_orig_ita_get_settings = nullptr;
+static ItaMinTeamsFn    g_orig_ita_min_teams    = nullptr;
+static ItaSetupCompsFn  g_orig_ita_setup_comps  = nullptr;
+static ItaCupCollectFn  g_orig_ita_cup_collect  = nullptr;
+
+// Helper to invoke ITA_A::lss (0x00C0D9A0) cleanly with our custom promo/releg config
+static void* ita_build_league_stage_via_a(void* comp, void* a2, int ctx, int32_t uid,
+                                          int16_t default_n, int32_t promo_uid, int promo_places,
+                                          int32_t releg_uid, int releg_places) {
+    int16_t* cnt = reinterpret_cast<int16_t*>(a2);
+    if (is_plausible_ptr(cnt) && *cnt == -1) *cnt = default_n;
+    int cur_n = (is_plausible_ptr(cnt) && *cnt > 0) ? *cnt : default_n;
+
+    int prev_ctx = g_ita_ctx; int32_t prev_u = g_ita_ctx_uid;
+    int32_t prev_ru = g_ita_ctx_r_uid; int prev_r = g_ita_ctx_releg;
+    g_ita_ctx = ctx; g_ita_ctx_uid = uid;
+    g_ita_ctx_r_uid = releg_uid; g_ita_ctx_releg = releg_places;
+    void* r = reinterpret_cast<ItaLssFn>(0x00C0D9A0u)(comp, 0u, a2);
+    g_ita_ctx = prev_ctx; g_ita_ctx_uid = prev_u;
+    g_ita_ctx_r_uid = prev_ru; g_ita_ctx_releg = prev_r;
+
+    if (is_plausible_ptr(r)) {
+        uint8_t* l = reinterpret_cast<uint8_t*>(r);
+        l[0x0B] = static_cast<uint8_t>(cur_n);
+        if (promo_uid > 0 && promo_places > 0 && g_orig_lss_promo) {
+            g_orig_lss_promo(r, promo_uid, promo_places, -1);
+            l[0x11] = static_cast<uint8_t>(promo_places);
+        } else {
+            l[0x11] = 0;
+        }
+        l[0x12] = 0;
+        l[0x13] = 0;
+        l[0x14] = static_cast<uint8_t>(releg_places > 0 ? releg_places : 0);
+        // Allow B-teams in Serie C/D/Eccellenza to promote (Serie A block handled by bteams_global_mod.h!)
+        ger_set_b_flag(r, false, uid, -1);
+    }
+    return r;
+}
+
+// ---- Serie B (20 teams: 3 up -> Serie A, 4 down -> Serie C) -----------------------------------
+static void* __fastcall hook_ita_b_lss(void* comp, void*, uint32_t a1, void* a2) {
+    if (!g_ita_active) return reinterpret_cast<ItaLssFn>(g_ita_b_s71_orig)(comp, a1, a2);
+    if ((a1 & 0xFFu) != 0u) return nullptr;
+    void* r = ita_build_league_stage_via_a(comp, a2, ITA_CTX_SERIE_B, ITA_SERIE_B,
+                                           20, ITA_SERIE_A, 3, ITA_SERIE_C_PAR, 4);
+    static int b_log = 0;
+    if (++b_log <= 6)
+        log_newgame_diag("ITA_PYRAMID Serie B (33) Stage 0: teams=%d promo=3->32 releg=4->145429",
+                         is_plausible_ptr(a2) ? *reinterpret_cast<int16_t*>(a2) : 20);
+    return r;
+}
+
+// ---- Serie C (3 x 20 = 60 teams: 4 up -> Serie B, 9 down -> Serie D) --------------------------
+static void* __fastcall hook_ita_c_div_lss(void* comp, void*, uint32_t a1, void* a2) {
+    if (!g_ita_active) return reinterpret_cast<ItaLssFn>(g_ita_c1div_s71_orig)(comp, a1, a2);
+    if ((a1 & 0xFFu) != 0u) return nullptr;
+    int32_t uid = is_plausible_ptr(comp) ? call_get_uid(comp) : -1;
+    int idx = ita_c_index(uid);
+    if (idx < 0) return nullptr;
+
+    int16_t* cnt = reinterpret_cast<int16_t*>(a2);
+    if (is_plausible_ptr(cnt) && *cnt == -1) *cnt = 20;
+    int cur_n = (is_plausible_ptr(cnt) && *cnt > 0) ? *cnt : 20;
+
+    int yr = 2024;
+    if (is_plausible_ptr(comp)) {
+        uint16_t cy = *reinterpret_cast<const uint16_t*>(reinterpret_cast<const uint8_t*>(comp) + 0x9C);
+        if (cy >= 1990 && cy <= 2200) yr = static_cast<int>(cy);
+    }
+    int promo = ita_serie_c_promo_places_pure(idx, yr);
+
+    int releg = 3;
+    int8_t s80 = 0;
+    if (ita_d4_is_active()) {
+        int cur_arr[ITA_C_COUNT];
+        for (int k = 0; k < ITA_C_COUNT; ++k) {
+            void* cc = ger_comp_by_uid(kItaCUids[k]);
+            int n = cc ? srb_count_teams_in(cc) : 20;
+            cur_arr[k] = (n >= 14 && n <= 26) ? n : 20;
+        }
+        cur_arr[idx] = cur_n;
+        int rel_tbl[ITA_C_COUNT];
+        ita_compute_releg_parity_pure(cur_arr, ITA_C_COUNT, 20, ITA_D_COUNT, rel_tbl);
+        releg = rel_tbl[idx];
+        s80 = 0;
+    } else {
+        ita_pool_releg_and_delta_pure(cur_n, 20, 3, &releg, &s80);
+    }
+    g_ita_c_slot80_delta[idx] = s80;
+
+    void* r = ita_build_league_stage_via_a(comp, a2, ITA_CTX_SERIE_C, uid,
+                                           20, ITA_SERIE_B, promo, ITA_SERIE_D_PAR, releg);
+    // NOTE: ITA_C1_DIV is 0x1A4 bytes (0x00..0x1A3); NEVER write comp[0x1A4]! Track in static array.
+    g_ita_c_releg[idx] = static_cast<uint8_t>(releg);
+
+    static int c_log = 0;
+    if (++c_log <= 12)
+        log_newgame_diag("ITA_PYRAMID Serie C (%d) yr=%d Stage 0: teams=%d promo=%d->33 releg=%d->831597 s80=%d",
+                         uid, yr, cur_n, promo, releg, static_cast<int>(s80));
+    return r;
+}
+
+static uint8_t __fastcall hook_ita_c_slot80(void* comp, void*) {
+    if (!g_ita_active || !is_plausible_ptr(comp)) return 0;
+    int idx = ita_c_index(call_get_uid(comp));
+    if (idx < 0) return 0;
+    return ita_d4_is_active() ? 0 : static_cast<uint8_t>(g_ita_c_slot80_delta[idx]);
+}
+
+// Clean Serie C on_stage_finished: NEVER launch vanilla 2x18 playoffs/playouts;
+// trigger Supercoppa di Serie C (0x1FF5A) cleanly once Girone A & B finish.
+static void __fastcall hook_ita_c_on_stage_finished(void* comp, void*, void* stage) {
+    if (!g_ita_active) {
+        reinterpret_cast<void (__thiscall*)(void*, void*)>(g_ita_c1div_s72_orig)(comp, stage);
+        return;
+    }
+    if (!is_plausible_ptr(stage) || !is_plausible_ptr(comp)) return;
+    if (reinterpret_cast<const uint8_t*>(stage)[8] != 0) return;
+    void* ca = ger_comp_by_uid(ITA_SERIE_CA);
+    void* cb = ger_comp_by_uid(ITA_SERIE_CB);
+    if (!is_plausible_ptr(ca) || !is_plausible_ptr(cb)) return;
+    if (reinterpret_cast<const uint8_t*>(ca)[0x98] == 3 &&
+        reinterpret_cast<const uint8_t*>(cb)[0x98] == 3) {
+        void* sc = ger_comp_by_uid(ITA_C_SC_UID);
+        if (is_plausible_ptr(sc)) {
+            void** vt = *reinterpret_cast<void***>(sc);
+            if (is_plausible_ptr(vt))
+                reinterpret_cast<void (__thiscall*)(void*, int32_t)>(vt[0x220 / 4])(sc, -1);
+        }
+    }
+}
+
+// ---- Serie D (9 x 18) & Eccellenza (9 x 18) shared ITA_D / ITA_D_DIV hooks --------------------
+static void __fastcall hook_ita_d_setup_stages(void* comp, void*, uint32_t a1) {
+    if (!g_ita_d4_active || !is_plausible_ptr(comp)) return;
+    int32_t uid = call_get_uid(comp);
+    int tier = ita_should_setup_lower_stage_pure(g_ita_d4_active, g_ita_d5_active, uid, ger_comp_is_active(comp));
+    if (tier == 0) return;
+    reinterpret_cast<void (__thiscall*)(void*, uint32_t)>(0x00C0D980u)(comp, a1);
+    if (tier == 1) ++g_ita_d4_stages_setup;
+    else if (tier == 2) ++g_ita_d5_stages_setup;
+    if ((tier == 1 && (g_ita_d4_stages_setup == 1 || g_ita_d4_stages_setup == 9)) ||
+        (tier == 2 && (g_ita_d5_stages_setup == 1 || g_ita_d5_stages_setup == 9))) {
+        log_newgame_diag("ITA_PYRAMID setup_stages (slot 69): tier=D%d uid=%d (total D4=%u D5=%u)",
+                         tier == 1 ? 4 : 5, uid, g_ita_d4_stages_setup, g_ita_d5_stages_setup);
+    }
+}
+
+static void* __fastcall hook_ita_d_lss(void* comp, void*, uint32_t a1, void* a2) {
+    if (!g_ita_d4_active) return reinterpret_cast<ItaLssFn>(g_ita_ddiv_s71_orig)(comp, a1, a2);
+    if ((a1 & 0xFFu) != 0u) return nullptr;
+    int32_t uid = is_plausible_ptr(comp) ? call_get_uid(comp) : -1;
+    int d_idx   = ita_d_index(uid);
+    int ecc_idx = (d_idx < 0) ? ita_ecc_index(uid) : -1;
+    if (d_idx < 0 && ecc_idx < 0) return nullptr;
+
+    int16_t* cnt = reinterpret_cast<int16_t*>(a2);
+    if (is_plausible_ptr(cnt) && *cnt == -1) *cnt = 18;
+    int cur_n = (is_plausible_ptr(cnt) && *cnt > 0) ? *cnt : 18;
+
+    int promo_uid = 0, promo_n = 0, releg_uid = 0, releg_n = 2;
+    int8_t s80 = 0;
+    if (d_idx >= 0) {
+        promo_uid = ITA_SERIE_C_PAR;
+        promo_n   = 1; // 9 champions -> 9 relegated from Serie C (exact 9==9!)
+        releg_uid = ita_d5_is_active() ? ITA_ECC_PAR : ITA_PROM_POOL;
+        if (ita_d5_is_active()) {
+            int cur_arr[ITA_D_COUNT];
+            for (int k = 0; k < ITA_D_COUNT; ++k) {
+                void* dc = ger_comp_by_uid(kItaDUids[k]);
+                int n = dc ? srb_count_teams_in(dc) : 18;
+                cur_arr[k] = (n >= 12 && n <= 24) ? n : 18;
+            }
+            cur_arr[d_idx] = cur_n;
+            int rel_tbl[ITA_D_COUNT];
+            ita_compute_releg_parity_pure(cur_arr, ITA_D_COUNT, 18, ITA_ECC_COUNT * 2, rel_tbl);
+            releg_n = rel_tbl[d_idx];
+            s80 = 0;
+        } else {
+            ita_pool_releg_and_delta_pure(cur_n, 18, 2, &releg_n, &s80);
+        }
+        g_ita_d_slot80_delta[d_idx] = s80;
+    } else {
+        promo_uid = ITA_SERIE_D_PAR;
+        promo_n   = 2; // 9 x 2 = 18 -> 18 relegated from Serie D (exact 18==18!)
+        releg_uid = ITA_PROM_POOL;
+        ita_pool_releg_and_delta_pure(cur_n, 18, 2, &releg_n, &s80);
+        g_ita_ecc_slot80_delta[ecc_idx] = s80;
+    }
+
+    void* r = ita_build_league_stage_via_a(comp, a2,
+                                           d_idx >= 0 ? ITA_CTX_SERIE_D : ITA_CTX_ECC,
+                                           uid, 18, promo_uid, promo_n, releg_uid, releg_n);
+    // NOTE: ITA_D_DIV is 0x1A4 bytes (0x00..0x1A3); NEVER write comp[0x1A4]! Track in static arrays.
+    if (d_idx >= 0)        g_ita_d_releg[d_idx]     = static_cast<uint8_t>(releg_n);
+    else if (ecc_idx >= 0) g_ita_ecc_releg[ecc_idx] = static_cast<uint8_t>(releg_n);
+
+    static int d_log = 0;
+    if (++d_log <= 22)
+        log_newgame_diag("ITA_PYRAMID %s (%d) Stage 0: teams=%d promo=%d->%d releg=%d->%d s80=%d",
+                         d_idx >= 0 ? "Serie D" : "Eccellenza", uid, cur_n,
+                         promo_n, promo_uid, releg_n, releg_uid, static_cast<int>(s80));
+    return r;
+}
+
+static uint8_t __fastcall hook_ita_d_slot80(void* comp, void*) {
+    if (!g_ita_d4_active || !is_plausible_ptr(comp)) return 0;
+    int32_t uid = call_get_uid(comp);
+    int d_idx = ita_d_index(uid);
+    if (d_idx >= 0) return ita_d5_is_active() ? 0 : static_cast<uint8_t>(g_ita_d_slot80_delta[d_idx]);
+    int e_idx = ita_ecc_index(uid);
+    if (e_idx >= 0) return static_cast<uint8_t>(g_ita_ecc_slot80_delta[e_idx]);
+    return 0;
+}
+
+static uint8_t __fastcall hook_ita_par_slot150(void* parent, void*, uint32_t a1) {
+    if (g_ita_active && is_plausible_ptr(parent) && ger_comp_is_active(parent))
+        return reinterpret_cast<uint8_t (__thiscall*)(void*, uint32_t)>(0x00C021C0u)(parent, a1);
+    return 0;
+}
+static uint8_t __fastcall hook_ita_par_is_playable(void* parent, void*) {
+    if (g_ita_active && is_plausible_ptr(parent) && ger_comp_is_active(parent))
+        return 1;
+    return 0;
+}
+static uint8_t ita_get_group_releg(int32_t uid) {
+    int i = ita_c_index(uid);   if (i >= 0) return g_ita_c_releg[i];
+    i = ita_d_index(uid);       if (i >= 0) return g_ita_d_releg[i];
+    i = ita_ecc_index(uid);     if (i >= 0) return g_ita_ecc_releg[i];
+    return 2;
+}
+
+static void __cdecl ita_reg_sort_inner(void* raw) {
+    GerRegSortArg* a = reinterpret_cast<GerRegSortArg*>(raw);
+    uint8_t* kids = *reinterpret_cast<uint8_t**>(a->parent + 0x194);
+    int nk = a->parent[0x198];
+    if (!is_plausible_ptr(kids) || nk <= 0 || nk > 64) return;
+    int32_t kid_uid[64]; int quota[64]; int filled[64];
+    for (int k = 0; k < nk; ++k) {
+        uint8_t* c = reinterpret_cast<uint8_t**>(kids)[k];
+        kid_uid[k] = is_plausible_ptr(c) ? call_get_uid(c) : -1; filled[k] = 0; quota[k] = 0;
+        if (is_plausible_ptr(c)) {
+            void** vt = *reinterpret_cast<void***>(c);
+            uint8_t q = reinterpret_cast<uint8_t (__thiscall*)(void*)>(vt[0x140 / 4])(c);
+            quota[k] = static_cast<int8_t>(static_cast<uint8_t>(q + ita_get_group_releg(kid_uid[k])));
+        }
+    }
+    void** data = *reinterpret_cast<void***>(a->list + 4);
+    int n = *reinterpret_cast<int32_t*>(a->list + 8);
+    if (!is_plausible_ptr(data) || n <= 0 || n > 2000) return;
+    int pos = 0;
+    for (int i = 0; i < n; ++i) {
+        uint8_t* t = reinterpret_cast<uint8_t*>(data[i]);
+        if (!is_plausible_ptr(t) || !ger_should_regional_sort_team(*reinterpret_cast<int32_t*>(t + 0x3C), t[0x40])) continue;
+        void* club = *reinterpret_cast<void**>(t + 0x38);
+        if (!is_plausible_ptr(club)) continue;
+        void* rc = reinterpret_cast<ClubRegionFn>(0x00AC8CB0u)(club, a->parent);
+        if (!is_plausible_ptr(rc)) continue;
+        int32_t ru = call_get_uid(rc);
+        for (int k = 0; k < nk; ++k) {
+            if (kid_uid[k] == ru && filled[k] < quota[k]) {
+                void* tmp = data[pos]; data[pos] = data[i]; data[i] = tmp;
+                ++pos; ++filled[k];
+                break;
+            }
+        }
+    }
+}
+
+static uint8_t __fastcall hook_ita_reg_sort(void* parent, void*, void* list) {
+    if (!g_ita_active) {
+        return reinterpret_cast<GerRegSortFn>(g_ita_d_s86_orig)(parent, list);
+    }
+    GerRegSortArg a{ reinterpret_cast<uint8_t*>(parent), reinterpret_cast<uint8_t*>(list) };
+    if (is_plausible_ptr(parent) && is_plausible_ptr(list)) run_guarded_call(&ita_reg_sort_inner, &a);
+    return 1;
+}
+
+static void ita_sync_vtable_hooks() {
+    ger_patch_vt_slot(ITA_B_VT_SLOT69,     g_ita_b_s69_orig,     g_ita_active    ? 0x00C0D980u : g_ita_b_s69_orig);
+    ger_patch_vt_slot(ITA_B_VT_SLOT71,     g_ita_b_s71_orig,     g_ita_active    ? reinterpret_cast<uintptr_t>(&hook_ita_b_lss) : g_ita_b_s71_orig);
+    ger_patch_vt_slot(ITA_B_VT_SLOT72,     g_ita_b_s72_orig,     g_ita_active    ? 0x007560A0u : g_ita_b_s72_orig);
+    ger_patch_vt_slot(ITA_C1_VT_SLOT86,    g_ita_c1_s86_orig,    g_ita_active    ? reinterpret_cast<uintptr_t>(&hook_ita_reg_sort) : g_ita_c1_s86_orig);
+    ger_patch_vt_slot(ITA_C1_VT_SLOT150,   g_ita_c1_s150_orig,   g_ita_active    ? reinterpret_cast<uintptr_t>(&hook_ita_par_slot150) : g_ita_c1_s150_orig);
+    ger_patch_vt_slot(ITA_C1_VT_SLOT153,   g_ita_c1_s153_orig,   g_ita_active    ? reinterpret_cast<uintptr_t>(&hook_ita_par_is_playable) : g_ita_c1_s153_orig);
+    ger_patch_vt_slot(ITA_C1DIV_VT_SLOT69, g_ita_c1div_s69_orig, g_ita_active    ? 0x00C0D980u : g_ita_c1div_s69_orig);
+    ger_patch_vt_slot(ITA_C1DIV_VT_SLOT71, g_ita_c1div_s71_orig, g_ita_active    ? reinterpret_cast<uintptr_t>(&hook_ita_c_div_lss) : g_ita_c1div_s71_orig);
+    ger_patch_vt_slot(ITA_C1DIV_VT_SLOT72, g_ita_c1div_s72_orig, g_ita_active    ? reinterpret_cast<uintptr_t>(&hook_ita_c_on_stage_finished) : g_ita_c1div_s72_orig);
+    ger_patch_vt_slot(ITA_C1DIV_VT_SLOT80, g_ita_c1div_s80_orig, g_ita_active    ? reinterpret_cast<uintptr_t>(&hook_ita_c_slot80) : g_ita_c1div_s80_orig);
+    ger_patch_vt_slot(ITA_D_VT_SLOT86,     g_ita_d_s86_orig,     g_ita_d4_active ? reinterpret_cast<uintptr_t>(&hook_ita_reg_sort) : g_ita_d_s86_orig);
+    ger_patch_vt_slot(ITA_D_VT_SLOT150,    g_ita_d_s150_orig,    g_ita_d4_active ? reinterpret_cast<uintptr_t>(&hook_ita_par_slot150) : g_ita_d_s150_orig);
+    ger_patch_vt_slot(ITA_D_VT_SLOT153,    g_ita_d_s153_orig,    g_ita_d4_active ? reinterpret_cast<uintptr_t>(&hook_ita_par_is_playable) : g_ita_d_s153_orig);
+    ger_patch_vt_slot(ITA_DDIV_VT_SLOT69,  g_ita_ddiv_s69_orig,  g_ita_d4_active ? reinterpret_cast<uintptr_t>(&hook_ita_d_setup_stages) : g_ita_ddiv_s69_orig);
+    ger_patch_vt_slot(ITA_DDIV_VT_SLOT71,  g_ita_ddiv_s71_orig,  g_ita_d4_active ? reinterpret_cast<uintptr_t>(&hook_ita_d_lss) : g_ita_ddiv_s71_orig);
+    ger_patch_vt_slot(ITA_DDIV_VT_SLOT80,  g_ita_ddiv_s80_orig,  g_ita_d4_active ? reinterpret_cast<uintptr_t>(&hook_ita_d_slot80) : g_ita_ddiv_s80_orig);
+}
+
+static void ita_refresh_flags() {
+    g_ita_active    = ita_detect_db();
+    g_ita_d4_active = g_ita_active;
+    g_ita_d5_active = ita_detect_d5_db();
+    ita_sync_vtable_hooks();
+}
+
+// ---- Safe Coppa Italia team collector (0x00C0BAE0) — exact 72 teams, ZERO dead C2 0x23816 ----
+using CollectByCompFn = uint32_t (__cdecl*)(int32_t uid, void* list, int32_t count, int32_t a4, int32_t a5, int32_t a6, int32_t a7);
+static void __fastcall hook_ita_cup_collect_yn(void* cup, void*, void* list) {
+    if (!g_ita_active) {
+        g_orig_ita_cup_collect(cup, list);
+        return;
+    }
+    if (!is_plausible_ptr(cup) || !is_plausible_ptr(list)) return;
+    // Push Coppa Italia holder first (exact vanilla 0x00C0BAF8..0x00C0BB09)
+    uint8_t* hinfo = *reinterpret_cast<uint8_t**>(reinterpret_cast<uint8_t*>(cup) + 0x1C);
+    if (is_plausible_ptr(hinfo)) {
+        void* holder = *reinterpret_cast<void**>(hinfo + 0x24);
+        if (is_plausible_ptr(holder)) {
+            void** lvt = *reinterpret_cast<void***>(list);
+            if (is_plausible_ptr(lvt))
+                reinterpret_cast<void (__thiscall*)(void*, void*)>(lvt[0])(list, holder);
+        }
+    }
+    auto collect = reinterpret_cast<CollectByCompFn>(0x00ACD160u);
+    collect(ITA_SERIE_A,     list, -1, -1, 1, -1, 1); // 20 Serie A
+    collect(ITA_SERIE_B,     list, -1, -1, 1, -1, 1); // 20 Serie B
+    uint16_t cur_cnt = *reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(list) + 8);
+    int need = 72 - static_cast<int>(cur_cnt);
+    if (need > 0) collect(ITA_SERIE_C_PAR, list, need, -1, 1, -1, 1); // top 32 Serie C
+    cur_cnt = *reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(list) + 8);
+    if (cur_cnt < 72) collect(ITA_SERIE_D_PAR, list, 72 - cur_cnt, -1, 1, -1, 1); // safety fallback
+    cur_cnt = *reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(list) + 8);
+    static int cup_log = 0;
+    if (++cup_log <= 6)
+        log_newgame_diag("ITA_PYRAMID Coppa Italia (1301412): collected %u teams (target=72, 0 retired C2)", cur_cnt);
+}
+
+// ---- ita_get_settings (0x00C081B0) ------------------------------------------------------------
+using ItaTransferAddFn = uint8_t* (__thiscall*)(void* xfer, int32_t a, int32_t comp_uid, int32_t c, int32_t d);
+using ItaRgsDateFn     = void     (__thiscall*)(void* rgs, int32_t day, int32_t mon, int32_t flg);
+static void* __cdecl hook_ita_get_settings() {
+    ita_refresh_flags();
+    if (!g_ita_active) return g_orig_ita_get_settings();
+
+    uint8_t* rgs = reinterpret_cast<uint8_t*>(reinterpret_cast<void* (__cdecl*)(uint32_t)>(VA_GAME_NEW)(0x58));
+    if (!rgs) return nullptr;
+    reinterpret_cast<void* (__thiscall*)(void*)>(VA_RGS_CTOR)(rgs);
+    reinterpret_cast<RgsU2Fn>(0x00ACFFF0u)(rgs, 0x1E, 5); // June 30 season reset
+
+    auto add_div = reinterpret_cast<RgsDivFn>(VA_RGS_ADD_DIV);
+    add_div(rgs, ITA_SERIE_A,     0, 0);
+    add_div(rgs, ITA_SERIE_B,     1, 0);
+    add_div(rgs, ITA_SERIE_C_PAR, 2, 2);
+    if (g_ita_d4_active) add_div(rgs, ITA_SERIE_D_PAR, 3, 2);
+    if (g_ita_d5_active) add_div(rgs, ITA_ECC_PAR,     4, 2);
+
+    rgs[0x0A] = 1;
+    rgs[0x09] = 1;
+    *reinterpret_cast<uint16_t*>(rgs + 0x14) = 0x640;
+    reinterpret_cast<RgsU1Fn>(0x00AD1410u)(rgs, 2);
+    rgs[0x18] = 0x2C;
+    rgs[0x19] = 0x2C;
+
+    auto add_date = reinterpret_cast<ItaRgsDateFn>(0x00ACFC00u);
+    add_date(rgs, 0x19, 0x0B, 0);
+    add_date(rgs, 1,    0,    0);
+    add_date(rgs, 0x1A, 0x0B, 0);
+
+    // Transfer windows (exact vanilla 0x00C0825B..0x00C0838B for Serie A, Serie B, Serie C A/B/C)
+    uint8_t* xfer = *reinterpret_cast<uint8_t**>(rgs + 0x34);
+    if (is_plausible_ptr(xfer)) {
+        xfer[0] = 0x41;
+        auto add_xw = reinterpret_cast<ItaTransferAddFn>(0x00B74870u);
+        const int32_t xw_comps[5] = { ITA_SERIE_A, ITA_SERIE_B, ITA_SERIE_CA, ITA_SERIE_CB, ITA_SERIE_CC };
+        for (int i = 0; i < 5; ++i) {
+            uint8_t* w = add_xw(xfer, 4, xw_comps[i], 4, -1);
+            if (is_plausible_ptr(w)) {
+                w[0x15] = 0x1E; w[0x16] = 7; w[0x17] = 0x14; w[0x18] = 4;
+                w[0x10] = 7; *reinterpret_cast<uint16_t*>(w + 0x12) = 0x4B0; w[0x23] = 0;
+            }
+        }
+    }
+    reinterpret_cast<RgsU1Fn>(0x00AD0020u)(rgs, 5);
+    log_newgame_diag("ITA_PYRAMID ita_get_settings: active=1 d4_serieD=1 d5_ecc=%d", g_ita_d5_active ? 1 : 0);
+    return rgs;
+}
+
+// ---- ita_get_minimum_division_teams (0x00C08400) ----------------------------------------------
+static void __cdecl hook_ita_min_teams(void* a1, void* obj) {
+    ita_refresh_flags();
+    if (!g_ita_active) {
+        g_orig_ita_min_teams(a1, obj);
+        return;
+    }
+    auto set = reinterpret_cast<MinTeamsFn>(0x00AA7BF0u);
+    set(obj, ITA_SERIE_A, 0, 20, -2, 0);
+    set(obj, ITA_SERIE_B, 0, 20, -2, 0);
+    for (int i = 0; i < ITA_C_COUNT; ++i) set(obj, kItaCUids[i], 0, 16, 24, 0);
+    for (int i = 0; i < ITA_D_COUNT; ++i) set(obj, kItaDUids[i], 0, 14, 22, 0);
+    if (g_ita_d5_active) {
+        for (int i = 0; i < ITA_ECC_COUNT; ++i) set(obj, kItaEccUids[i], 0, 14, 22, 0);
+        set(obj, ITA_PROM_POOL, 0x320, 0x1E, -1, 0);
+    } else {
+        set(obj, ITA_PROM_POOL, 0x320, 0x1E, -1, 0);
+    }
+}
+
+// ---- ita_setup_comps (0x00C0C920) -------------------------------------------------------------
+static void __cdecl hook_ita_setup_comps(void* rg, int32_t min_lvl) {
+    ita_refresh_flags();
+    if (!g_ita_active) {
+        g_orig_ita_setup_comps(rg, min_lvl);
+        return;
+    }
+    auto alloc = reinterpret_cast<CompAllocFn>(0x00A3BB00u);
+    auto add   = [&](void* c) { if (c) reinterpret_cast<RgAddFn>((*reinterpret_cast<void***>(rg))[0])(rg, c); };
+    auto make  = [&](uint32_t sz, uintptr_t ctor) -> uint8_t* {
+        void* m = alloc(sz);
+        return m ? reinterpret_cast<uint8_t*>(reinterpret_cast<CompCtorFn>(ctor)(m)) : nullptr;
+    };
+
+    add(make(0x190, 0x00C08540u)); // Serie A (32)
+    add(make(0x190, 0x00C08850u)); // Serie B (33)
+
+    // Serie C parent (145429) with 3 children: 34, 35, + appended 36 (Girone C)
+    uint8_t* sc = make(0x19C, 0x00C0AA10u);
+    if (sc) {
+        sc[0xB8] = 2;
+        void* m = alloc(0x1A4);
+        if (m) {
+            void* kid = reinterpret_cast<CompCtorUidFn>(0x00C09430u)(m, ITA_SERIE_CC);
+            void* vec = sc + 0x190;
+            reinterpret_cast<ParentAddKidFn>((*reinterpret_cast<void***>(vec))[2])(vec, kid, 2, 1);
+        }
+        reinterpret_cast<void (__thiscall*)(void*, int32_t)>(0x00C4C5E0u)(sc, -1);
+        uint8_t** kids = *reinterpret_cast<uint8_t***>(sc + 0x194);
+        int nk = sc[0x198];
+        for (int k = 0; is_plausible_ptr(kids) && k < nk && k < 8; ++k)
+            if (is_plausible_ptr(kids[k])) kids[k][0xB8] = 2;
+        add(sc);
+    }
+
+    // Legacy ITA_C2 (0x00C0ADC0) intentionally skipped!
+
+    // Serie D parent (831597) — ITA_D::ctor (0x00C0C470) natively builds all 9 groups 1400400..1400408!
+    uint8_t* sd = make(0x19C, 0x00C0C470u);
+    if (sd) {
+        sd[0xB8] = 3;
+        reinterpret_cast<void (__thiscall*)(void*, int32_t)>(0x00C4C5E0u)(sd, -1);
+        uint8_t** kids = *reinterpret_cast<uint8_t***>(sd + 0x194);
+        int nk = sd[0x198];
+        for (int k = 0; is_plausible_ptr(kids) && k < nk && k < 16; ++k)
+            if (is_plausible_ptr(kids[k])) kids[k][0xB8] = 3;
+        add(sd);
+    }
+
+    // Eccellenza parent (1400399) with 9 regional playable groups (1970000076..1970000084)
+    if (g_ita_d5_active) {
+        uint8_t* ecc = reinterpret_cast<uint8_t*>(alloc(0x19C));
+        if (ecc) {
+            reinterpret_cast<CompBaseCtor3Fn>(0x00ACF2F0u)(ecc, ITA_ECC_PAR, 1, 4);
+            *reinterpret_cast<uint32_t*>(ecc + 0x190) = 0x01112870u;
+            *reinterpret_cast<uint32_t*>(ecc + 0x194) = 0;
+            ecc[0x198] = 0;
+            *reinterpret_cast<uint32_t*>(ecc + 0x00) = 0x01156DC4u;
+            *reinterpret_cast<uint32_t*>(ecc + 0x04) = 0x01156DB0u;
+            *reinterpret_cast<uint32_t*>(ecc + 0x08) = 0x01156D88u;
+            *reinterpret_cast<uint32_t*>(ecc + 0x0C) = 0x01156D7Cu;
+            *reinterpret_cast<uint32_t*>(ecc + 0x10) = 0x01156D68u;
+            ecc[0x85] = 8; ecc[0x86] = 0; ecc[0x87] = 5; ecc[0x88] = 1;
+            reinterpret_cast<void (__thiscall*)(void*, int32_t)>(0x00AC24F0u)(ecc, 0);
+            void* vec = ecc + 0x190;
+            for (int i = 0; i < ITA_ECC_COUNT; ++i) {
+                void* m = alloc(0x1A4);
+                if (!m) continue;
+                void* kid = reinterpret_cast<CompCtorUidFn>(0x00C09390u)(m, kItaEccUids[i]);
+                reinterpret_cast<ParentAddKidFn>((*reinterpret_cast<void***>(vec))[2])(vec, kid, i, 1);
+            }
+            reinterpret_cast<void (__thiscall*)(void*, int32_t)>(0x00C4C5E0u)(ecc, -1);
+            ecc[0xB8] = 4;
+            uint8_t** kids = *reinterpret_cast<uint8_t***>(ecc + 0x194);
+            int nk = ecc[0x198];
+            for (int k = 0; is_plausible_ptr(kids) && k < nk && k < 16; ++k)
+                if (is_plausible_ptr(kids[k])) kids[k][0xB8] = 4;
+            add(ecc);
+            log_newgame_diag("ITA_PYRAMID setup_comps: Eccellenza D5 active (parent=%d, groups=%d, PromPool=%d)",
+                             ITA_ECC_PAR, nk, ITA_PROM_POOL);
+        }
+    }
+
+    add(make(0x190, 0x00C08F00u)); // Coppa Italia (1301412)
+    add(make(0x190, 0x00C08DC0u)); // Supercoppa Italiana (1301414)
+    if (static_cast<int8_t>(min_lvl & 0xFF) >= 2) {
+        add(make(0x190, 0x00C08D40u)); // Supercoppa di Serie C (130906)
+        add(make(0x1BC, 0x00C0BCA0u)); // Coppa Italia Serie C (1301413)
+    }
+    log_newgame_diag("ITA_PYRAMID setup_comps: A(20)/B(20)/C(3x20)/D(9x18)/Ecc(%s) min_lvl=%d",
+                     g_ita_d5_active ? "9x18" : "off", static_cast<int>(static_cast<int8_t>(min_lvl & 0xFF)));
+}
+
+// ---- Pyramid health audit summary for crash_newgame.log / season_audit.log --------------------
+static void ita_collect_pyramid_audit(GerTierAudit& d3, GerTierAudit& d4, GerTierAudit& d5) {
+    memset(&d3, 0, sizeof(d3)); memset(&d4, 0, sizeof(d4)); memset(&d5, 0, sizeof(d5));
+    if (!g_ita_active) return;
+    for (int i = 0; i < ITA_C_COUNT; ++i)   ger_inspect_tier_group(kItaCUids[i], d3);
+    for (int i = 0; i < ITA_D_COUNT; ++i)   ger_inspect_tier_group(kItaDUids[i], d4);
+    if (g_ita_d5_active)
+        for (int i = 0; i < ITA_ECC_COUNT; ++i) ger_inspect_tier_group(kItaEccUids[i], d5);
+}
+
+static void ita_format_pyramid_audit(char* audit_out, size_t audit_cap, char* diag_out, size_t diag_cap) {
+    if (!g_ita_active) return;
+    GerTierAudit d1{}, d2{}, d3{}, d4{}, d5{};
+    ger_inspect_tier_group(ITA_SERIE_A, d1);
+    ger_inspect_tier_group(ITA_SERIE_B, d2);
+    ita_collect_pyramid_audit(d3, d4, d5);
+    if (audit_out && audit_cap) {
+        snprintf(audit_out, audit_cap,
+                 "[ITA_PYRAMID_AUDIT]\r\n"
+                 "  D1 Serie A     (1): active=%d/%d | stage0=%d/%d | fixtures>0=%d/%d (teams=%d, matches~%d)\r\n"
+                 "  D2 Serie B     (1): active=%d/%d | stage0=%d/%d | fixtures>0=%d/%d (teams=%d, matches~%d)\r\n"
+                 "  D3 Serie C     (3): active=%d/%d | stage0=%d/%d | fixtures>0=%d/%d (teams=%d, matches~%d)\r\n"
+                 "  D4 Serie D     (9): active=%d/%d | stage0=%d/%d | fixtures>0=%d/%d (teams=%d, matches~%d)\r\n"
+                 "  D5 Eccellenza  (9): active=%d/%d | stage0=%d/%d | fixtures>0=%d/%d (teams=%d, matches~%d)\r\n",
+                 d1.active_comps, d1.total_groups, d1.with_stage0, d1.total_groups, d1.with_fixtures, d1.total_groups, d1.total_teams, d1.total_fixtures,
+                 d2.active_comps, d2.total_groups, d2.with_stage0, d2.total_groups, d2.with_fixtures, d2.total_groups, d2.total_teams, d2.total_fixtures,
+                 d3.active_comps, d3.total_groups, d3.with_stage0, d3.total_groups, d3.with_fixtures, d3.total_groups, d3.total_teams, d3.total_fixtures,
+                 d4.active_comps, d4.total_groups, d4.with_stage0, d4.total_groups, d4.with_fixtures, d4.total_groups, d4.total_teams, d4.total_fixtures,
+                 d5.active_comps, d5.total_groups, d5.with_stage0, d5.total_groups, d5.with_fixtures, d5.total_groups, d5.total_teams, d5.total_fixtures);
+    }
+    if (diag_out && diag_cap) {
+        snprintf(diag_out, diag_cap,
+                 "ITA_PYRAMID_AUDIT: D1=%d/%d(%dt) D2=%d/%d(%dt) D3=%d/%d(%dt,fix=%d) D4=%d/%d(%dt,fix=%d) D5=%d/%d(%dt,fix=%d) [setup D4=%u D5=%u]",
+                 d1.with_stage0, d1.total_groups, d1.total_teams,
+                 d2.with_stage0, d2.total_groups, d2.total_teams,
+                 d3.with_stage0, d3.total_groups, d3.total_teams, d3.with_fixtures,
+                 d4.with_stage0, d4.total_groups, d4.total_teams, d4.with_fixtures,
+                 d5.with_stage0, d5.total_groups, d5.total_teams, d5.with_fixtures,
+                 g_ita_d4_stages_setup, g_ita_d5_stages_setup);
+    }
+}
+
+static void install_italy_pyramid() {
+    // 0x00C081B0: 53 55 56 57 6A 58 (6B: push ebx; push ebp; push esi; push edi; push 0x58 — BEFORE E8 call!)
+    static const uint8_t b_set[6]  = { 0x53, 0x55, 0x56, 0x57, 0x6A, 0x58 };
+    static const uint8_t b_min[5]  = { 0x56, 0x8B, 0x74, 0x24, 0x0C };
+    static const uint8_t b_comp[6] = { 0x56, 0x68, 0x90, 0x01, 0x00, 0x00 };
+    static const uint8_t b_cup[6]  = { 0x83, 0xEC, 0x0C, 0x53, 0x56, 0x57 };
+
+    g_orig_ita_get_settings = reinterpret_cast<ItaGetSettingsFn>(
+        install_hook(0x00C081B0u, b_set,  sizeof(b_set),  reinterpret_cast<void*>(&hook_ita_get_settings), true));
+    g_orig_ita_min_teams = reinterpret_cast<ItaMinTeamsFn>(
+        install_hook(0x00C08400u, b_min,  sizeof(b_min),  reinterpret_cast<void*>(&hook_ita_min_teams),    true));
+    g_orig_ita_setup_comps = reinterpret_cast<ItaSetupCompsFn>(
+        install_hook(0x00C0C920u, b_comp, sizeof(b_comp), reinterpret_cast<void*>(&hook_ita_setup_comps),  true));
+    g_orig_ita_cup_collect = reinterpret_cast<ItaCupCollectFn>(
+        install_hook(0x00C0BAE0u, b_cup,  sizeof(b_cup),  reinterpret_cast<void*>(&hook_ita_cup_collect_yn), true));
+
+    int ok = (g_orig_ita_get_settings != nullptr) + (g_orig_ita_min_teams != nullptr) +
+             (g_orig_ita_setup_comps != nullptr)  + (g_orig_ita_cup_collect != nullptr);
+
+    int vt_ok = 0;
+    auto cap = [&](uintptr_t slot, uintptr_t exp, uintptr_t& dst) {
+        if (*reinterpret_cast<uintptr_t*>(slot) == exp) { dst = exp; ++vt_ok; }
+    };
+    cap(ITA_B_VT_SLOT69,     0x00C0CB50u, g_ita_b_s69_orig);
+    cap(ITA_B_VT_SLOT71,     0x00C0FAC0u, g_ita_b_s71_orig);
+    cap(ITA_B_VT_SLOT72,     0x00C0CB60u, g_ita_b_s72_orig);
+    cap(ITA_C1_VT_SLOT86,    0x00AC8C70u, g_ita_c1_s86_orig);
+    cap(ITA_C1_VT_SLOT150,   0x007560A0u, g_ita_c1_s150_orig);
+    cap(ITA_C1_VT_SLOT153,   0x0084E950u, g_ita_c1_s153_orig);
+    cap(ITA_C1DIV_VT_SLOT69, 0x00C0CB80u, g_ita_c1div_s69_orig);
+    cap(ITA_C1DIV_VT_SLOT71, 0x00C0DCA0u, g_ita_c1div_s71_orig);
+    cap(ITA_C1DIV_VT_SLOT72, 0x00C0CB90u, g_ita_c1div_s72_orig);
+    cap(ITA_C1DIV_VT_SLOT80, 0x0084E950u, g_ita_c1div_s80_orig);
+    cap(ITA_D_VT_SLOT86,     0x00AC8C70u, g_ita_d_s86_orig);
+    cap(ITA_D_VT_SLOT150,    0x007560A0u, g_ita_d_s150_orig);
+    cap(ITA_D_VT_SLOT153,    0x0084E950u, g_ita_d_s153_orig);
+    cap(ITA_DDIV_VT_SLOT69,  0x007560A0u, g_ita_ddiv_s69_orig);
+    cap(ITA_DDIV_VT_SLOT71,  0x00C11280u, g_ita_ddiv_s71_orig);
+    cap(ITA_DDIV_VT_SLOT80,  0x0084E950u, g_ita_ddiv_s80_orig);
+
+    log_newgame_diag("Italy 2024/25 pyramid hooks installed: %d/4 inline + %d/16 vtable (Serie A 20 / B 20 / C 3x20 / D 9x18 / Eccellenza 9x18)",
+                     ok, vt_ok);
+}

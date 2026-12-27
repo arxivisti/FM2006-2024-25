@@ -2556,6 +2556,7 @@ static uint32_t __fastcall hook_ls_sort_table(void* stg, void* /*edx*/, uint32_t
 
 static void* __fastcall hook_team_get_nation(void* team);
 static void install_germany_pyramid();
+static void install_italy_pyramid();
 static void install_serbia_pyramid();
 static void install_ukraine_pyramid();
 static void install_russia_pyramid_hooks();
@@ -2662,6 +2663,7 @@ static void install_group_draw_and_asi_safety_hooks() {
     install_table_h2h_sort_guard();
     install_league_stage_sanitizer();
     install_germany_pyramid();
+    install_italy_pyramid();
     install_serbia_pyramid();
     install_ukraine_pyramid();
     install_russia_pyramid_hooks();
@@ -7480,6 +7482,7 @@ struct SeasonAuditArg {
 
 // Core annual / startup season audit generator
 static void ger_format_pyramid_audit(char* audit_out, size_t audit_cap, char* diag_out, size_t diag_cap);
+static void ita_format_pyramid_audit(char* audit_out, size_t audit_cap, char* diag_out, size_t diag_cap);
 static void ger_refresh_flags();
 static void ukr_refresh_flags();
 static void ukr_format_pyramid_audit(char* audit_out, size_t audit_cap, char* diag_out, size_t diag_cap, uint32_t* out_crit_errors);
@@ -7876,6 +7879,13 @@ static void __cdecl generate_season_audit_inner(void* raw_arg) {
     }
 
     {
+        char ita_block[768] = {}, ita_diag[320] = {};
+        ita_format_pyramid_audit(ita_block, sizeof(ita_block), ita_diag, sizeof(ita_diag));
+        if (ita_block[0]) log.append_raw(ita_block);
+        if (ita_diag[0])  log_newgame_diag("%s", ita_diag);
+    }
+
+    {
         char ukr_block[1024] = {}, ukr_diag[384] = {};
         uint32_t ukr_crit = 0u;
         ukr_format_pyramid_audit(ukr_block, sizeof(ukr_block), ukr_diag, sizeof(ukr_diag), &ukr_crit);
@@ -8160,4 +8170,5 @@ static int write_synthetic_season_audit_for_test(const char* out_path, bool incl
 #include "serbia_pyramid.h"
 #include "ukraine_pyramid.h"
 #include "germany_pyramid.h"
+#include "italy_pyramid.h"
 #include "russia_pyramid.h"

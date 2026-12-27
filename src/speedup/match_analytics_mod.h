@@ -261,6 +261,7 @@ struct MatchAnalyticsState {
     uint8_t  has_prev_score;
     uint8_t  home_attacks_high_y; // 1 if Home attacks toward y=world_len in current half
     uint8_t  dir_detected;
+    uint8_t  last_half_idx;       // v0.4.1.9: tracks 1H(0) vs 2H(1) so HT side-swap flips direction immediately!
     uint8_t  ft_exported;
     wchar_t  home_name[32];
     wchar_t  away_name[32];
@@ -565,22 +566,30 @@ static inline bool ana_point_in_triangle_2d(float px, float py,
 }
 
 // Visible goal mouth angle (radians) from shooter (sx_w, sy_w) to target goal at y = goal_wy
+// v0.4.1.9 Fix: Clamp sy_w strictly >= 1.0m (11.0 tenth-yards) in front of goal_wy so 1-2 tick
+// post-goal-line / byline / net-impact lag NEVER collapses atan2(0, dot) -> 0.01 rad -> xG 0.01!
 static inline void ana_shot_geometry_pure(float sx_w, float sy_w,
                                           float world_wid, float goal_wy,
                                           float* out_dist_m, float* out_angle_rad) {
     float mid_x = world_wid * 0.5f;
     float pL_x  = mid_x - 40.0f; // HD2D_ME_GOAL_HALF_W = 40.0 tenth-yards (3.66 m half-width)
     float pR_x  = mid_x + 40.0f;
+    float sy_eff = sy_w;
+    if (goal_wy > 100.0f) {
+        if (sy_eff > goal_wy - 11.0f) sy_eff = goal_wy - 11.0f;
+    } else {
+        if (sy_eff < goal_wy + 11.0f) sy_eff = goal_wy + 11.0f;
+    }
     float dcx   = (mid_x - sx_w) * ANA_TENTH_YD_TO_M;
-    float dcy   = (goal_wy - sy_w) * ANA_TENTH_YD_TO_M;
+    float dcy   = (goal_wy - sy_eff) * ANA_TENTH_YD_TO_M;
     float dist  = sqrtf(dcx * dcx + dcy * dcy);
-    if (dist < 0.5f)  dist = 0.5f;
+    if (dist < 0.8f)  dist = 0.8f;
     if (dist > 60.0f) dist = 60.0f;
 
     float v1x = (pL_x - sx_w) * ANA_TENTH_YD_TO_M;
-    float v1y = (goal_wy - sy_w) * ANA_TENTH_YD_TO_M;
+    float v1y = (goal_wy - sy_eff) * ANA_TENTH_YD_TO_M;
     float v2x = (pR_x - sx_w) * ANA_TENTH_YD_TO_M;
-    float v2y = (goal_wy - sy_w) * ANA_TENTH_YD_TO_M;
+    float v2y = (goal_wy - sy_eff) * ANA_TENTH_YD_TO_M;
     float dot = v1x * v2x + v1y * v2y;
     float cr  = fabsf(v1x * v2y - v1y * v2x);
     float ang = atan2f(cr, dot);
@@ -1064,6 +1073,17 @@ static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapsh
     if (min_clamped >= ANA_MAX_MINUTES) min_clamped = ANA_MAX_MINUTES - 1;
     int half_idx = (min_clamped > 45) ? 1 : 0;
 
+    // v0.4.1.9 Bug A Fix: On 1H -> 2H transition, immediately flip attacking direction & clear stale
+    // 1st-half shot candidates so an early 2nd-half shot NEVER targets the own goal (60m -> xG 0.01)!
+    if (static_cast<uint8_t>(half_idx) != st.last_half_idx) {
+        if (st.dir_detected) st.home_attacks_high_y ^= 1u;
+        else                 st.home_attacks_high_y = (half_idx == 0) ? 1u : 0u;
+        st.dir_detected       = 0u;
+        st.last_half_idx      = static_cast<uint8_t>(half_idx);
+        st.shot_cand[0].valid = 0u;
+        st.shot_cand[1].valid = 0u;
+    }
+
     // Detect attacking direction from Home GK vs Away GK Y positions
     float h_gk_y = -1.0f, a_gk_y = -1.0f;
     for (int i = 0; i < snap.player_count; ++i) {
@@ -1369,33 +1389,81 @@ static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapsh
     };
 
     // Track latest plausible real shot coordinates per side (strictly inside attacking zone <= 36 m from goal!)
+    // v0.4.1.9 Bug B & C Fix:
+    //   1) If last_owner is >6.0m from the ball (e.g. header/volley/first-time finish off a 30m cross/corner!),
+    //      snap strike origin to the ball (or nearest attacking outfielder within 4.5m of the ball) instead of the crosser!
+    //   2) Preserve a recent (<1.2s) clean in-play strike candidate against post-goal-line/byline/rebound overwrites!
     if (ball_ok && st.has_last_owner) {
         uint8_t cs = st.last_owner_side;
         bool atk_hi = (cs == 0u) ? (st.home_attacks_high_y != 0u) : (st.home_attacks_high_y == 0u);
         float goal_wy = atk_hi ? static_cast<float>(st.world_len) : 0.0f;
         float sx = st.last_owner_wx, sy = st.last_owner_wy;
+        int32_t cand_pid = st.last_owner_pid;
         float owner_dist_m = fabsf(goal_wy - sy) * ANA_TENTH_YD_TO_M;
         float ball_dist_m  = fabsf(goal_wy - bwy) * ANA_TENTH_YD_TO_M;
-        if (owner_dist_m > 36.0f && ball_dist_m <= 36.0f) { sx = bwx; sy = bwy; owner_dist_m = ball_dist_m; }
+        float ob_dx_m = (bwx - sx) * ANA_TENTH_YD_TO_M;
+        float ob_dy_m = (bwy - sy) * ANA_TENTH_YD_TO_M;
+        float owner_to_ball_m = sqrtf(ob_dx_m * ob_dx_m + ob_dy_m * ob_dy_m);
+
+        bool is_high_ball = (bwz * 5.4f > 1.75f);
+        if ((owner_dist_m > 22.0f && ball_dist_m <= 28.0f && owner_to_ball_m > 6.0f) ||
+            (owner_dist_m > 34.0f && ball_dist_m <= 36.0f) ||
+            (is_high_ball && owner_to_ball_m > 6.0f && ball_dist_m <= 28.0f)) {
+            sx = bwx; sy = bwy; owner_dist_m = ball_dist_m;
+            // Check if an attacking outfielder is right at the ball (e.g. striker heading a cross!)
+            float best_pd2 = 50.0f * 50.0f; // ~4.5m in tenth-yards
+            for (int i = 0; i < st.player_count; ++i) {
+                const auto& tr = st.players[i];
+                if (!tr.used || !tr.on_pitch_now || tr.red_carded || tr.is_gk || tr.team_side != cs) continue;
+                float pdx = tr.last_wx - bwx, pdy = tr.last_wy - bwy;
+                float pd2 = pdx * pdx + pdy * pdy;
+                if (pd2 < best_pd2) {
+                    best_pd2 = pd2;
+                    cand_pid = tr.person_id;
+                    sx = tr.last_wx; sy = tr.last_wy;
+                    owner_dist_m = fabsf(goal_wy - sy) * ANA_TENTH_YD_TO_M;
+                }
+            }
+        }
         bool moving_to_goal = atk_hi ? (ball_vy_ms > 7.5f) : (ball_vy_ms < -7.5f);
-        bool in_att_corridor = (owner_dist_m <= 35.0f && fabsf(sx - static_cast<float>(st.world_wid * 0.5)) < 260.0f);
+        bool near_byline = (fabsf(goal_wy - sy) < 12.0f && fabsf(sx - static_cast<float>(st.world_wid * 0.5)) > 65.0f);
+        bool in_att_corridor = (!near_byline && owner_dist_m <= 35.0f &&
+                                fabsf(sx - static_cast<float>(st.world_wid * 0.5)) < 260.0f);
         if (in_att_corridor && (moving_to_goal || owner_dist_m <= 20.0f)) {
             int def_c = count_def_in_cone(cs, sx, sy, goal_wy);
             float dist_m = 12.0f, ang_r = 0.45f;
             ana_shot_geometry_pure(sx, sy, static_cast<float>(st.world_wid), goal_wy, &dist_m, &ang_r);
-            bool is_hdr = (bwz * 5.4f > 1.75f);
+            bool is_hdr = is_high_ball;
             bool is_pen = (fabsf(dist_m - 10.97f) < 1.25f &&
                            fabsf(sx - static_cast<float>(st.world_wid * 0.5)) < 16.0f && def_c == 0);
             double fb_dt = (qpc_freq > 0.0 && st.own_half_touch_qpc[cs] > 0)
                 ? (static_cast<double>(now_qpc - st.own_half_touch_qpc[cs]) / qpc_freq) : 99.0;
             bool is_fb = (!is_pen && dist_m < 17.5f && fb_dt > 0.4 && fb_dt < 6.5);
-            st.shot_cand[cs] = {
-                1u, sx, sy, bwz, st.last_owner_pid, def_c,
-                static_cast<uint8_t>(is_hdr ? 1u : 0u),
-                static_cast<uint8_t>(is_pen ? 1u : 0u),
-                static_cast<uint8_t>(is_fb  ? 1u : 0u),
-                now_qpc
-            };
+
+            // Preserve a recent (<1.2s) clean strike candidate when the ball is ALREADY in flight
+            // past the striker (e.g. crossing the goal line 1-2 ticks later or deflecting wide)!
+            bool keep_prev_cand = false;
+            const auto& prev_c = st.shot_cand[cs];
+            if (prev_c.valid && qpc_freq > 0.0) {
+                double prev_age = static_cast<double>(now_qpc - prev_c.qpc) / qpc_freq;
+                if (prev_age >= 0.0 && prev_age < 1.2) {
+                    float pd_m = 20.0f, pa_r = 0.1f;
+                    ana_shot_geometry_pure(prev_c.wx, prev_c.wy, static_cast<float>(st.world_wid), goal_wy, &pd_m, &pa_r);
+                    if ((ang_r < pa_r * 0.45f && !moving_to_goal) ||
+                        (dist_m < 1.6f && pd_m >= 2.5f && pd_m <= 26.0f && cand_pid == prev_c.shooter_pid)) {
+                        keep_prev_cand = true;
+                    }
+                }
+            }
+            if (!keep_prev_cand) {
+                st.shot_cand[cs] = {
+                    1u, sx, sy, bwz, cand_pid, def_c,
+                    static_cast<uint8_t>(is_hdr ? 1u : 0u),
+                    static_cast<uint8_t>(is_pen ? 1u : 0u),
+                    static_cast<uint8_t>(is_fb  ? 1u : 0u),
+                    now_qpc
+                };
+            }
         }
     }
 
@@ -1797,11 +1865,21 @@ struct AnaU8 {
 };
 
 // A panel is painted again only when something it shows has changed; every other frame it is one picture.
+// v0.4.1.9: Keep a persistent reusable ID2D1BitmapRenderTarget + brush inside AnaPanel so updating
+// xG / Shots / Score on Goal #2+ executes ZERO CreateCompatibleRenderTarget D3D surface allocations!
 struct AnaPanel {
-    ID2D1Bitmap* bmp;
-    uint64_t     key;
-    float        w, h;
-    void release() { if (bmp) bmp->Release(); bmp = nullptr; key = 0u; }
+    ID2D1Bitmap*             bmp;
+    ID2D1BitmapRenderTarget* brt;
+    ID2D1SolidColorBrush*    br;
+    uint32_t                 rt_w, rt_h;
+    uint64_t                 key;
+    float                    w, h;
+    void release() {
+        if (bmp) bmp->Release(); bmp = nullptr;
+        if (br)  br->Release();  br  = nullptr;
+        if (brt) brt->Release(); brt = nullptr;
+        rt_w = 0u; rt_h = 0u; key = 0u;
+    }
 };
 struct AnaKey {
     uint64_t v;
@@ -1823,6 +1901,7 @@ struct MatchAnalyticsRenderer {
     uint64_t              side_urgent_key;             // v0.4.1.8: immediate rebuild only on view/shot/sub/scale changes
     int64_t               side_last_rebuild_qpc;       // v0.4.1.8: throttle soft metric rebuilds (>= 0.65s)
     uint32_t              side_panel_rebuilds;         // v0.4.1.8: telemetry counter for 5-goal stress benchmark
+    uint32_t              panel_rt_allocs;             // v0.4.1.9: CreateCompatibleRenderTarget allocs (0 on Goal #2+!)
     ID2D1Bitmap*          stam_arc_bmp[11];
     float                 stam_arc_r;
     ID2D1StrokeStyle*     stroke_dash;
@@ -1880,27 +1959,32 @@ struct MatchAnalyticsRenderer {
     template <class Paint>
     bool make_panel(ID2D1RenderTarget* rt, AnaPanel& p, uint64_t key, float w, float h, Paint&& paint) {
         if (p.bmp && p.key == key) return true;
-        p.release();
         const float k = scale();
         const D2D1_SIZE_F dip{ ceilf(w * k), ceilf(h * k) };
         const D2D1_SIZE_U px{ static_cast<uint32_t>(dip.width), static_cast<uint32_t>(dip.height) };
-        const D2D1_PIXEL_FORMAT pf{ DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED };
-        ID2D1BitmapRenderTarget* t = nullptr;
-        if (FAILED(rt->CreateCompatibleRenderTarget(&dip, &px, &pf, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &t)) || !t) return false;
-        ID2D1SolidColorBrush* b = nullptr;
-        const D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f), clear = d2d_rgba(0.f, 0.f, 0.f, 0.f);
-        if (SUCCEEDED(t->CreateSolidColorBrush(&white, nullptr, &b)) && b) {
-            t->BeginDraw();
-            t->Clear(&clear);
-            const D2D1_MATRIX_3X2_F zoom = D2D1::Matrix3x2F::Scale(D2D1::SizeF(k, k), D2D1::Point2F(0.f, 0.f));
-            t->SetTransform(&zoom);
-            FmUi u = fmui_begin(t, b, ui, w, h, ana_ui_ru(), 0.f, 0.f, w, h, rt);
-            paint(u);
-            fmui_end(u);
-            if (SUCCEEDED(t->EndDraw(nullptr, nullptr)) && SUCCEEDED(t->GetBitmap(&p.bmp)) && p.bmp) { p.key = key; p.w = dip.width; p.h = dip.height; }
-            b->Release();
+        if (!p.brt || !p.br || p.rt_w != px.width || p.rt_h != px.height) {
+            p.release();
+            const D2D1_PIXEL_FORMAT pf{ DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED };
+            if (FAILED(rt->CreateCompatibleRenderTarget(&dip, &px, &pf, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &p.brt)) || !p.brt) return false;
+            const D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f);
+            if (FAILED(p.brt->CreateSolidColorBrush(&white, nullptr, &p.br)) || !p.br) { p.release(); return false; }
+            p.rt_w = px.width; p.rt_h = px.height;
+            ++panel_rt_allocs;
         }
-        t->Release();
+        const D2D1_COLOR_F clear = d2d_rgba(0.f, 0.f, 0.f, 0.f);
+        p.brt->BeginDraw();
+        p.brt->Clear(&clear);
+        const D2D1_MATRIX_3X2_F zoom = D2D1::Matrix3x2F::Scale(D2D1::SizeF(k, k), D2D1::Point2F(0.f, 0.f));
+        p.brt->SetTransform(&zoom);
+        FmUi u = fmui_begin(p.brt, p.br, ui, w, h, ana_ui_ru(), 0.f, 0.f, w, h, rt);
+        paint(u);
+        fmui_end(u);
+        if (SUCCEEDED(p.brt->EndDraw(nullptr, nullptr))) {
+            if (!p.bmp) {
+                p.brt->GetBitmap(&p.bmp);
+            }
+            if (p.bmp) { p.key = key; p.w = dip.width; p.h = dip.height; }
+        }
         return p.bmp != nullptr;
     }
     static uint64_t text_key(const char* s, uint32_t rgb) {
@@ -2035,18 +2119,17 @@ struct MatchAnalyticsRenderer {
         }
     }
 
-    // Stamina ring of a player in ten steps, each painted once
-    ID2D1Bitmap* get_cached_stamina_arc(ID2D1RenderTarget* rt, int bucket, float r) {
+    // Stamina ring of a player in ten steps, each painted ONCE at canonical r_bake=9.5f (1x crisp, 32x32 px)
+    // (v0.4.1.9: scale-independent -> ZERO wipes/rebuilds if pitch scale shifts between highlights,
+    //  while NEAREST_NEIGHBOR at ~1:1 keeps 22-player goal-replay frame time <1.3ms!)
+    static constexpr float ANA_STAM_BAKE_R = 9.5f;
+
+    ID2D1Bitmap* get_cached_stamina_arc(ID2D1RenderTarget* rt, int bucket, float /*r*/) {
         if (!rt || bucket < 1 || bucket > 10) return nullptr;
-        float r_q = floorf(r * 2.0f + 0.5f) * 0.5f;
-        if (fabsf(stam_arc_r - r_q) > 0.25f) {
-            for (int i = 0; i < 11; ++i) {
-                if (stam_arc_bmp[i]) { stam_arc_bmp[i]->Release(); stam_arc_bmp[i] = nullptr; }
-            }
-            stam_arc_r = r_q;
-        }
         if (stam_arc_bmp[bucket]) return stam_arc_bmp[bucket];
 
+        const float r_q = ANA_STAM_BAKE_R;
+        stam_arc_r = r_q;
         float ar = r_q + 2.3f;
         float half_d = ceilf(ar + 3.0f);
         float dip_w  = half_d * 2.0f;
@@ -2113,11 +2196,14 @@ struct MatchAnalyticsRenderer {
         if (bkt > 10) bkt = 10;
         ID2D1Bitmap* ab = get_cached_stamina_arc(rt, bkt, r);
         if (ab) {
-            float half_d = ceilf((floorf(r * 2.0f + 0.5f) * 0.5f) + 5.3f);
+            float half_d = (r / ANA_STAM_BAKE_R) * ceilf(ANA_STAM_BAKE_R + 5.3f);
             float ox = floorf(px - half_d + 0.5f);
             float oy = floorf(py - half_d + 0.5f);
             D2D1_RECT_F dst = d2d_rc(ox, oy, ox + half_d * 2.0f, oy + half_d * 2.0f);
-            rt->DrawBitmap(ab, &dst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, nullptr);
+            D2D1_BITMAP_INTERPOLATION_MODE imode = (fabsf(r - ANA_STAM_BAKE_R) < 1.25f)
+                ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+                : D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
+            rt->DrawBitmap(ab, &dst, 1.0f, imode, nullptr);
         }
         if (has_yellow) {
             D2D1_RECT_F yc = d2d_rc(px + r * 0.52f, py - r * 1.05f, px + r * 0.52f + 4.8f, py - r * 1.05f + 6.6f);

@@ -315,9 +315,14 @@ static void __fastcall hook_lss_promo(void* lss, void*, int32_t uid, int32_t pla
         log_newgame_diag("GER_PYRAMID promotion: comp=%d -> %d places=%d a3=%d", g_ger_ctx_uid, uid, places, a3);
     g_orig_lss_promo(lss, uid, places, a3);
 }
+static void ita_fix_releg_target(int32_t& uid, int32_t& places);
+static bool ita_fix_comp_teams_to_list(uintptr_t ra, int32_t uid, void* list,
+                                       int32_t a3, int32_t a4, int32_t a5, uint32_t& out_ret);
+
 static void __fastcall hook_lss_releg(void* lss, void*, int32_t uid, int32_t places, int32_t a3) {
     srb_fix_relegation(lss, reinterpret_cast<uintptr_t>(__builtin_return_address(0)), uid, places);
     ukr_fix_target(lss, reinterpret_cast<uintptr_t>(__builtin_return_address(0)), false, uid, places);
+    ita_fix_releg_target(uid, places);
     if (g_ger_ctx == GER_CTX_FIRST && uid == GER_2BL && g_ger_playoffs_active) {
         places = 2; a3 = 3; // 2 direct down + 1 playoff (max 3 down)
     } else if (g_ger_ctx == GER_CTX_SECOND && uid == GER_RL_PARENT) {
@@ -1194,6 +1199,11 @@ static void __cdecl hook_ger_setup_comps(void* rg) {
 using CompTeamsToListFn = uint32_t (__cdecl*)(int32_t uid, void* list, int32_t a3, int32_t a4, int32_t a5);
 static CompTeamsToListFn g_orig_comp_teams_to_list = nullptr;
 static uint32_t __cdecl hook_comp_teams_to_list(int32_t uid, void* list, int32_t a3, int32_t a4, int32_t a5) {
+    uint32_t ita_ret = 0;
+    if (ita_fix_comp_teams_to_list(reinterpret_cast<uintptr_t>(__builtin_return_address(0)),
+                                   uid, list, a3, a4, a5, ita_ret)) {
+        return ita_ret;
+    }
     uint32_t r = g_orig_comp_teams_to_list(uid, list, a3, a4, a5);
     if (g_ger_active && uid == 0x84C2F4 &&
         reinterpret_cast<uintptr_t>(__builtin_return_address(0)) == 0x00BEDE33u && ger_comp_by_uid(GER_3LIGA)) {

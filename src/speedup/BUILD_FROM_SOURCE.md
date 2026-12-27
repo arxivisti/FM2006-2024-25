@@ -1,4 +1,4 @@
-# Building `fm2006_speedup.dll` from Source (v0.4.1.7 / v0.5.6)
+# Building `fm2006_speedup.dll` from Source (v0.4.1.9 / v0.5.8)
 
 ## Requirements
 - Python 3.10+
@@ -14,4 +14,4 @@ python -m ziglang c++ -target x86-windows-gnu -std=c++17 -O2 -fno-exceptions -fn
 ```
 
 Pass `--no-3d` to `build_speedup_dll.py` to compile out the Pixel 2.5D telemetry bridge (`-DFM2006_NO_3D_BUILD=1`).
-The standalone 32-bit test suite executes all 167/167 unit, stress, isolation & negative tests.
+The standalone 32-bit test suite executes all 175/175 unit, stress, isolation & negative tests.

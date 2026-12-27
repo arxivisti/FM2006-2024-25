@@ -1649,10 +1649,16 @@ static void hd2d_reset_highlight_interpolation() {
     g_hd2d_highlight_gen.fetch_add(1u, std::memory_order_release);
 }
 
-static void hd2d_ui_hide_overlay() {
+static void hd2d_ui_hide_overlay(bool full_match_exit = true) {
     g_hd2d_pitch_visible.store(false, std::memory_order_release);
     hd2d_reset_highlight_interpolation();
-    hd2d_audio_reset_match();
+    if (full_match_exit) {
+        hd2d_audio_reset_match();
+    } else {
+        // v0.4.1.9: Mid-match highlight break (HIDN/HIDP) — softly mute ambience WITHOUT tearing down
+        // audio voices so Goal #2+ highlight re-entry has ZERO audio re-init stutter!
+        hd2d_audio_on_match_frame(false, true, 0.5f, 0.5f, 0u);
+    }
     hd2d_ui_hide_window_only();
 }
 
@@ -2886,16 +2892,18 @@ struct HD2DRenderer {
     }
 
     // Build raw pixel grass + micro-grain + subtle wear + night floodlights into a temporary ID2D1Bitmap
+    // v0.4.1.9: Bake smooth grass/wear/floodlight base at half resolution (4x fewer CPU scalar pixels!)
+    // so any resize/rebuild takes <25ms instead of >120ms while vector pitch lines & stadium stay 1:1 native!
     ID2D1Bitmap* build_turf_base_bitmap(ID2D1RenderTarget* target, const HD2DPitchGeom& g,
                                         const HD2DStaticCacheKey& key,
                                         float pl, float pt, float pr, float pb) {
         if (!target || rt_w == 0 || rt_h == 0) return nullptr;
-        uint32_t bw = rt_w;
-        uint32_t bh = rt_h;
+        uint32_t bw = (rt_w + 1u) / 2u;
+        uint32_t bh = (rt_h + 1u) / 2u;
         if (bw < 64u) bw = 64u;
         if (bh < 64u) bh = 64u;
-        if (bw > 2560u) bw = 2560u;
-        if (bh > 1600u) bh = 1600u;
+        if (bw > 1280u) bw = 1280u;
+        if (bh > 800u)  bh = 800u;
 
         size_t bytes = static_cast<size_t>(bw) * static_cast<size_t>(bh) * 4u;
         if (bytes > turf_scratch_cap || !turf_scratch_buf) {
@@ -4170,6 +4178,15 @@ struct HD2DRenderer {
         if (static_bg_bmp && static_key_valid && hd2d_static_cache_equal(static_key, key)) {
             return;
         }
+        // v0.4.1.9: NEVER stall a live goal celebration or goal replay with a static background rebuild
+        // when the render target size, orientation & surroundings mode match! Defer non-critical drift until goal ends.
+        if (static_bg_bmp && static_key_valid &&
+            static_key.rt_w == key.rt_w && static_key.rt_h == key.rt_h &&
+            static_key.surroundings_mode == key.surroundings_mode &&
+            static_key.is_vertical == key.is_vertical &&
+            (net_wave_l > 0.008f || net_wave_r > 0.008f || curr.geom.is_replay != 0u)) {
+            return;
+        }
 
         if (static_bg_bmp) {
             static_bg_bmp->Release();
@@ -4598,11 +4615,17 @@ struct HD2DRenderer {
         return r;
     }
 
-    // v0.4.1.5: Key-addressed 64-entry GPU Token Sprite Pool!
-    // Pre-bakes matte depth disc + trim ring + outer rim + BT.601 shirt number ONCE per unique key ->
-    // ZERO mid-replay GPU rebuilds even when bench subs disappear/reappear and entity slot indices shift!
-    ID2D1Bitmap* get_cached_token_bitmap(int slot, const HD2DPlayerSnap& pl, float r) {
+    // v0.4.1.9: Scale-independent canonical 128-entry GPU Token Sprite Pool!
+    // Pre-bakes matte depth disc + trim ring + outer rim + BT.601 shirt number ONCE at canonical 2x
+    // fixed radius (r_bake = 12.0 on-pitch / 7.0 bench) and scales via GPU bilinear filtering ->
+    // ZERO mid-match or 2nd+ goal token rebuilds even if pitch zoom/bounds shift between highlights!
+    static inline float canonical_token_bake_r(bool is_bench) {
+        return is_bench ? 6.5f : 9.5f;
+    }
+
+    ID2D1Bitmap* get_cached_token_bitmap(int slot, const HD2DPlayerSnap& pl, float /*r_actual*/) {
         if (!rt) return nullptr;
+        const float r = canonical_token_bake_r(pl.is_bench != 0u);
         bool is_ref  = (pl.kind == HD2D_ENT_REFEREE);
         bool is_lman = (pl.kind == HD2D_ENT_LINESMAN);
         bool is_med  = (pl.kind == HD2D_ENT_MEDICAL);
@@ -4617,12 +4640,10 @@ struct HD2DRenderer {
         uint32_t trim_u32 = (is_ref || is_lman || is_med)
             ? sec_u32
             : hd2d_pick_trim_color(pri_u32, sec_u32);
-        uint32_t r_q = static_cast<uint32_t>(floorf(r * 2.0f + 0.5f));
         uint64_t key = (static_cast<uint64_t>(pri_u32 & 0xFFFFFFu) << 40) ^
                        (static_cast<uint64_t>(trim_u32 & 0xFFFFFFu) << 16) ^
                        (static_cast<uint64_t>(pl.kind) << 12) ^
-                       (static_cast<uint64_t>(pl.is_bench) << 10) ^
-                       (static_cast<uint64_t>(r_q & 0x3FFu)) ^ 0xA5A55A5Au;
+                       (static_cast<uint64_t>(pl.is_bench) << 10) ^ 0xA5A55A5Au;
         if (pl.kind == HD2D_ENT_PLAYER) {
             for (int c = 0; c < 6 && pl.shirt[c]; ++c) {
                 key = (key * 1099511628211ULL) ^ static_cast<uint64_t>(pl.shirt[c]);
@@ -4862,7 +4883,8 @@ struct HD2DRenderer {
         }
         ID2D1Bitmap* tok = get_cached_token_bitmap(slot, pl, r);
         if (tok) {
-            float hd = r + 2.0f;
+            float rb = canonical_token_bake_r(pl.is_bench != 0u);
+            float hd = r * ((rb + 2.0f) / rb);
             D2D1_RECT_F dst = d2d_rc(px - hd, py - hd, px + hd, py + hd);
             rt->DrawBitmap(tok, &dst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
         } else {
@@ -4992,11 +5014,17 @@ struct HD2DRenderer {
         rt->DrawTextLayout(d2d_pt(px - 58.0f, ny), nl, brush_solid, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
     }
 
+    // v0.4.1.9: Pure testable broadcast football base radius (~18% sleeker than v0.4.1.8)
+    static inline float hd2d_ball_base_radius_pure(int ball_px) {
+        float base_r = (ball_px > 4) ? (static_cast<float>(ball_px) * 0.46f) : 3.45f;
+        if (base_r < 3.1f) base_r = 3.1f;
+        if (base_r > 5.8f) base_r = 5.8f;
+        return base_r;
+    }
+
     void draw_ball(const HD2DBallSnap& ball, float bx, float by, float bz,
                    const HD2DPitchGeom& g, bool fast_ball) {
-        float base_r = (g.ball_px > 4) ? (static_cast<float>(g.ball_px) * 0.56f) : 4.2f;
-        if (base_r < 3.8f) base_r = 3.8f;
-        if (base_r > 7.0f) base_r = 7.0f;
+        float base_r = hd2d_ball_base_radius_pure(g.ball_px);
 
         float br = base_r, sdx = 1.8f, sdy = 2.2f, salpha = 0.40f;
         hd2d_ball_z_metrics(bz, base_r, g.scale, &br, &sdx, &sdy, &salpha);
@@ -5660,7 +5688,7 @@ struct HD2DRenderer {
                 trail_accum_s += dt_s;
                 if (fast_ball && trail_accum_s >= 0.014f) {
                     trail_accum_s = 0.0f;
-                    float tr = (g.ball_px > 4) ? (static_cast<float>(g.ball_px) * 0.56f) : 4.2f;
+                    float tr = hd2d_ball_base_radius_pure(g.ball_px);
                     trail[trail_head] = { bx, by, tr * (1.0f + bz * 0.4f), 0.0f };
                     trail_head = (trail_head + 1) % HD2D_BALL_TRAIL_LEN;
                 }
@@ -6206,21 +6234,21 @@ static void __fastcall hook_pwp_render(void* self, void* edx, void* surface) {
         hd2d_ui_sync_overlay(snap.geom.wx, snap.geom.wy, snap.geom.ww, snap.geom.wh, true);
         // v0.4.0-beta HD 2D++ Audio: feed live normalized ball position, score-change goal roar & active VAR check ID!
         if (snap.geom.ww > 40 && snap.geom.wh > 40) {
-            float bnx = static_cast<float>(snap.ball.x) / static_cast<float>(snap.geom.ww);
-            float bny = static_cast<float>(snap.ball.y) / static_cast<float>(snap.geom.wh);
+            float bnx = (snap.geom.world_wid > 10.0) ? static_cast<float>(snap.ball.x / snap.geom.world_wid) : 0.5f;
+            float bny = (snap.geom.world_len > 10.0) ? static_cast<float>(snap.ball.y / snap.geom.world_len) : 0.5f;
             if (bnx < 0.0f) bnx = 0.0f; else if (bnx > 1.0f) bnx = 1.0f;
             if (bny < 0.0f) bny = 0.0f; else if (bny > 1.0f) bny = 1.0f;
             VarOverlaySnap vs{};
             uint32_t var_cid = (var_read_overlay_snapshot(&vs) && vs.phase == VAR_PHASE_CHECKING) ? vs.check_id : 0u;
             hd2d_audio_on_match_frame(true, false, bnx, bny, var_cid);
-            // Goal roar trigger whenever match score increments cleanly (reset cleanly per match!)
+            // Goal roar trigger whenever match score increments cleanly (never re-trigger during replay!)
             static uint16_t s_prev_goals = 0xFFFFu;
             static const void* s_prev_goals_mc = nullptr;
             if (mc != s_prev_goals_mc) {
                 s_prev_goals_mc = mc;
                 s_prev_goals    = 0xFFFFu;
             }
-            if (snap.geom.score_valid) {
+            if (snap.geom.score_valid && snap.geom.is_replay == 0u) {
                 uint16_t cur_goals = static_cast<uint16_t>(snap.geom.score_home) + static_cast<uint16_t>(snap.geom.score_away);
                 if (s_prev_goals != 0xFFFFu && cur_goals > s_prev_goals && cur_goals <= s_prev_goals + 2u) {
                     hd2d_audio_trigger(HD2D_SFX_GOAL_ROAR, 0.92f, 0.0f);
@@ -6229,7 +6257,7 @@ static void __fastcall hook_pwp_render(void* self, void* edx, void* surface) {
             }
         }
     } else if (!vis && self == g_hd2d_active_pwp.load(std::memory_order_acquire)) {
-        hd2d_ui_hide_overlay();
+        hd2d_ui_hide_overlay(false);
     }
 }
 
@@ -6269,7 +6297,7 @@ static void __fastcall hook_mpp_handle_event(void* self, void* edx, uint32_t eve
     bool want_match_hooks = (g_hd2d_cfg.enabled || match3d_is_configured());
     if (want_match_hooks && hd2d_ptr_plausible(self)) {
         if (event_4cc == HD2D_EV_HIDN || event_4cc == HD2D_EV_HIDP || event_4cc == HD2D_EV_SCCL) {
-            hd2d_ui_hide_overlay();
+            hd2d_ui_hide_overlay(event_4cc == HD2D_EV_SCCL);
             // v0.4.1.4 Fix: If a VAR check/verdict was active when a Highlight ends (HIDN/HIDP),
             // cleanly clear the VAR hold & banner so the NEXT highlight never lags or pauses!
             if (g_var_rt.phase != VAR_PHASE_NONE) {

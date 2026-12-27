@@ -2590,6 +2590,102 @@ int main(int argc, char** argv) {
         printf("         Chairman+Replay: VQ_guard=%.0f | replay_cadence=%.1fms -> live=%.1fms\n",
                m[0], m[1], m[2]);
     }
+
+    // 167. v0.4.1.8 WC-2026 Confederation-Separated 12x4 Draw (100 Seeds) & AFC R3/R2 Qualifier Fix
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0418_wc48_draw_and_afc"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0418_wc48_draw_and_afc", rc);
+        printf("         WC-2026+AFC: seeds=%.0f confed_viol=%.0f uefa_bad=%.0f | AFC_direct=%.0f R3_4th_auto=%.0f\n",
+               m[0], m[1], m[2], m[3], m[4]);
+    }
+
+    // 168. v0.4.1.8 BoldFatCat 5-in-3 Strict HT + Fixture-Copy Key (38'/45'HT/57'/64'/68' & 16'/45'HT/55'/71'/74' blocked)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0418_boldfatcat_5in3_strict_ht"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0418_boldfatcat_5in3_strict_ht", rc);
+        printf("         5-in-3 FxCopy+HT: 38'/45'HT/57'/64' -> win=%.0f/3 subs=%.0f/5 | 68'&74'_blocked=%.0f fx_copy_ok=%.0f\n",
+               m[0], m[2], m[1], m[3]);
+    }
+
+    // 169. v0.4.1.8 HD 2D++ 5-Consecutive-Goals GPU Stress Test (No 2nd+ Goal Lag, 0 Evictions)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0418_hd2d_5goals_stress"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0418_hd2d_5goals_stress", rc);
+        printf("         HD2D 5-Goals p50: G1=%.2fms G2=%.2fms G3=%.2fms G4=%.2fms G5=%.2fms | G5_p95=%.2fms (0 evict/rb)\n",
+               m[0], m[1], m[2], m[3], m[4], m[5]);
+    }
+
+    // 170. v0.4.1.8 RUS (791) <-> UKR (800) Friendly Separation (Clubs & National Teams)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0418_rus_ukr_friendlies_ban"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0418_rus_ukr_friendlies_ban", rc);
+        printf("         RUS-UKR Friendlies: rus_ukr_leaked=%.0f blocked=%.0f allowed=%.0f hooks=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 171. v0.4.1.9 Italy 2024/25 5-Tier Pyramid Parity (A/B/C/D/Ecc) & 3 U23 B-Teams
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0419_italy_pyramid_and_u23_bteams"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0419_italy_pyramid_and_u23_bteams", rc);
+        printf("         Italy 24/25: tiers=%.0f | C->D=%.0f/9 | D->Ecc=%.0f/18 | U23_bteams=%.0f/3\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 172. v0.4.1.9 Halftime 45' Free Window Fix (31' -> 45' HT[0x220290 FREE!] -> 58' -> 71' -> 74' BLOCKED)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0419_ht45_free_window_boldfatcat"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0419_ht45_free_window_boldfatcat", rc);
+        printf("         HT 45' Free: after_45'=Win %.0f/3 | after_58'=Win %.0f/3 | 74'_blocked=%.0f | 45+1'_paid=Win %.0f/3\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 173. v0.4.1.9 HD 2D++ 2nd+ Goal Real-World Stutter Fix (Persistent RT + Scale-Free Pool) & Smaller Ball
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0419_hd2d_2nd_goal_live_stutter_and_ball"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0419_hd2d_2nd_goal_live_stutter_and_ball", rc);
+        printf("         HD2D v0.4.1.9: ball_r(10)=%.2fpx (-18%%) | G2 p50=%.2fms p95=%.2fms | G5 p95=%.2fms | RT_allocs=%.0f evict=%.0f\n",
+               m[0], m[1], m[2], m[3], m[4], m[5]);
+    }
+
+    // 174. v0.4.1.9 xG 0.01 Audit & Proof (1H + 2H Side-Swap + Header Off 30m Cross + Post-Goal-Line Lag)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0419_xg_both_halves_and_lag_audit"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0419_xg_both_halves_and_lag_audit", rc);
+        printf("         xG Audit: 6m_1H=%.2f | 6m_2H_noGK=%.2f | 6m_hdr_30m_cross=%.2f | goal_line=%.2f (all >=0.35 / never 0.01!)\n",
+               m[0], m[1], m[2], m[3]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

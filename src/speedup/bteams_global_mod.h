@@ -65,6 +65,11 @@ struct BTeamLinkEntry {
 
 // 56 binary-audited independent-CLUB B-teams from server_db.dat (0 false positives!)
 static const BTeamLinkEntry kGlobalBTeamLinks[] = {
+    // --- ITALY (776): Serie C U23 / Second Teams (max tier Serie B = 1; NEVER Serie A or Europe!) ---
+    { 1900334077,       1106, 776, 1 }, // Atalanta U23 -> Atalanta BC
+    { 1900334078,       1099, 776, 1 }, // Milan Futuro -> AC Milan
+    { 1900334079,       1139, 776, 1 }, // Juventus Next Gen -> Juventus
+
     // --- BELGIUM (757): Challenger Pro League (D2, max tier D2 = 1) ---
     { 1900022413,        186, 757, 1 }, // Club NXT -> Club Brugge KV
     { 1900173149,        258, 757, 1 }, // KRC Jong Genk -> KRC Genk
@@ -91,7 +96,7 @@ static const BTeamLinkEntry kGlobalBTeamLinks[] = {
     {    8066949,       1529, 791, 1 }, // Spartak-2-M Moscow -> FC Spartak Moscow
     { 1900032541, 1858126754, 791, 1 }, // Rodina-2 Moscow -> Rodina Moscow
     {     495359,    1301108, 791, 1 }, // Zenit-2 St. Petersburg -> FC Zenit
-    {     479504,       1520, 791, 1 }, // Dinamo-2 Moscow -> FC Dynamo Moscow
+    {     479504,       1520, 791, 1 }, // Dynamo-2 Moscow -> FC Dynamo Moscow
     {    8064339,     130509, 791, 1 }, // Rubin-2 Kazan -> FC Rubin Kazan
     {    8066991,    1301106, 791, 1 }, // Baltika-BFU (Baltika-2) -> FC Baltika Kaliningrad
     { 1858126843,       1533, 791, 1 }, // Ural-2 Yekaterinburg -> FC Ural
@@ -175,8 +180,8 @@ static inline int32_t bteams_lookup_child_uid(int32_t parent_club_uid) {
 //   0 = D1 (ALWAYS forbidden for B-teams!), 1 = D2 max (BEL/POR/ESP/RUS/NED/AUT/etc.),
 //   2 = D3 max (GER 3. Liga, ITA Serie C, FRA National 1/2 -> D3+!)
 static inline int32_t bteams_min_allowed_level(int32_t nat_uid) {
-    if (nat_uid == 771 || nat_uid == 776 || nat_uid == 769) return 2; // GER, ITA, FRA: max D3
-    return 1; // BEL, POR, ESP, RUS, NED, AUT, SUI, NOR, etc.: max D2 (never D1!)
+    if (nat_uid == 771 || nat_uid == 769) return 2; // GER, FRA: max D3 (3. Liga / National)
+    return 1; // ITA (FIGC U23 -> max Serie B), BEL, POR, ESP, RUS, NED, AUT, SUI, NOR: max D2 (never D1!)
 }
 
 // Pure promotion gate: returns TRUE only if B-team at b_lvl_0based may promote to (b_lvl_0based - 1)!

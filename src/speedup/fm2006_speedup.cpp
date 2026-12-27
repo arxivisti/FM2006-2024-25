@@ -19224,7 +19224,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v04_ui_bteams_euro28_me
                  (bteams_lookup_parent_uid(479504)     == 1520) &&    // Dinamo-2 -> Dynamo Moscow
                  (bteams_lookup_parent_uid(8066991)    == 1301106) && // Baltika-BFU -> Baltika
                  (bteams_lookup_parent_uid(1858126843) == 1533) &&    // Ural-2 -> Ural
-                 (bteams_min_allowed_level(776) == 2);                // ITA U23 max D3
+                 (bteams_min_allowed_level(776) == 1);                // ITA FIGC U23 max D2 (Serie B; never Serie A!)
 
     // 3. Euro-2028 zero SUI(798)/AUT(755) host residue!
     MultiHostCycle e28 = mh_resolve_cycle(MF_UID_EURO_CHAMP, 2028u, 2);
@@ -27725,6 +27725,674 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0416_chairman_clickabl
         out_m[1] = iv * 1000.0;
         out_m[2] = iv_live * 1000.0;
         out_m[3] = 1.0;
+    }
+    return 0;
+}
+
+// -----------------------------------------------------------------------------
+// Unit Test #167 (v0.4.1.8): WC-2026 Confederation-Separated 12x4 Group Draw
+//                            (100 Seeds) + AFC R3/R2 Qualifier Fix (Zero R3 4th)
+// -----------------------------------------------------------------------------
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0418_wc48_draw_and_afc(double* out_m) {
+    int total_confed_viol = 0;
+    int total_uefa_bad    = 0;
+    int total_host_col    = 0;
+    int total_dupes       = 0;
+    int host_pot1_errors  = 0;
+
+    // 1. 100-seed stress audit of authentic 48-team WC-2026 draw:
+    //    3 CONCACAF Hosts + 16 UEFA + 9 CAF + 8 AFC + 6 CONMEBOL + 3 CONCACAF + 1 OFC + 2 IPO = 48
+    for (int s = 0; s < 100; ++s) {
+        Wc48FinalistEntry in48[48]{};
+        int idx = 0;
+        auto push_t = [&](int32_t tuid, int32_t nuid, int32_t cont, int score, bool host) {
+            in48[idx].team       = reinterpret_cast<void*>(static_cast<uintptr_t>(0x100000u + static_cast<uint32_t>(tuid) * 16u));
+            in48[idx].team_uid   = tuid;
+            in48[idx].nat_uid    = nuid;
+            in48[idx].cont_uid   = cont;
+            in48[idx].fifa_score = score;
+            in48[idx].is_host    = host;
+            ++idx;
+        };
+        push_t(1001, MF_NAT_USA, MF_CONT_CONCACAF, 16800, true);
+        push_t(1002, MF_NAT_MEX, MF_CONT_CONCACAF, 16400, true);
+        push_t(1003, MF_NAT_CAN, MF_CONT_CONCACAF, 15200, true);
+        for (int i = 0; i < 16; ++i) push_t(2000 + i, 750 + i, MF_CONT_UEFA, 18500 - i * 260 + ((s * 17 + i * 31) % 190), false);
+        for (int i = 0; i < 9;  ++i) push_t(3000 + i, 100 + i, MF_CONT_CAF,  16200 - i * 310 + ((s * 13 + i * 23) % 170), false);
+        for (int i = 0; i < 8;  ++i) push_t(4000 + i, 200 + i, MF_CONT_AFC,  16100 - i * 330 + ((s * 11 + i * 29) % 160), false);
+        for (int i = 0; i < 6;  ++i) push_t(5000 + i, 600 + i, MF_CONT_CONMEBOL, 18600 - i * 420 + ((s * 19 + i * 37) % 150), false);
+        for (int i = 0; i < 3;  ++i) push_t(6000 + i, 350 + i, MF_CONT_CONCACAF, 14800 - i * 380 + ((s * 7 + i * 13) % 120), false);
+        push_t(7000, 1435, MF_CONT_OFC, 13900 + (s % 90), false);
+        // Vary the 2 Intercontinental Play-off winners across realistic confed mixes
+        int32_t ipo_c1 = ((s % 2) == 0) ? MF_CONT_CAF : MF_CONT_AFC;
+        int32_t ipo_c2 = ((s % 3) == 0) ? MF_CONT_CONMEBOL : MF_CONT_CONCACAF;
+        push_t(8001, 901, ipo_c1, 14200 + (s % 110), false);
+        push_t(8002, 902, ipo_c2, 13800 + (s % 130), false);
+        if (idx != 48) return 1;
+
+        Wc48FinalistEntry drawn48[48]{};
+        uint32_t seed = static_cast<uint32_t>((s + 1) * 2654435761u) ^ 0x20260611u;
+        int ret_viol = wc48_draw_groups_12x4_pure(in48, seed, drawn48);
+        int cv = 0, ub = 0, hc = 0, dp = 0;
+        wc48_audit_draw_12x4_pure(drawn48, &cv, &ub, &hc, &dp);
+        if (ret_viol != 0) total_confed_viol += ret_viol;
+        total_confed_viol += cv;
+        total_uefa_bad    += ub;
+        total_host_col    += hc;
+        total_dupes       += dp;
+
+        int hosts_in_pot1 = 0;
+        for (int g = 0; g < 12; ++g) {
+            if (drawn48[g * 4 + 0].is_host) ++hosts_in_pot1;
+        }
+        if (hosts_in_pot1 != 3) ++host_pot1_errors;
+    }
+    if (total_confed_viol != 0) return 2;
+    if (total_uefa_bad    != 0) return 3;
+    if (total_host_col    != 0) return 4;
+    if (total_dupes       != 0) return 5;
+    if (host_pot1_errors  != 0) return 6;
+
+    // 2. AFC Qualification Fix: R3 4th-place teams (Qatar 4pts, Tajikistan 3pts) MUST NEVER qualify!
+    //    R3 1st/2nd/3rd (6 teams) + best AFC R2 teams fill slots #7, #8 and IPO!
+    Wc48AfcStageEntry r3[8]{};
+    auto set_afc = [](Wc48AfcStageEntry& e, int32_t uid, int grp, int rk, int pts, int gd, int gf, int fifa) {
+        e.team          = reinterpret_cast<void*>(static_cast<uintptr_t>(0x200000u + static_cast<uint32_t>(uid) * 16u));
+        e.team_uid      = uid;
+        e.nat_uid       = uid;
+        e.group_idx     = grp;
+        e.rank_in_group = rk;
+        e.played        = 6;
+        e.pts           = pts;
+        e.gd            = gd;
+        e.gf            = gf;
+        e.fifa_score    = fifa;
+    };
+    set_afc(r3[0], 1101, 0, 0, 14, +9, 13, 16500); // Japan (R3 GA 1st)
+    set_afc(r3[1], 1102, 0, 1, 12, +6, 11, 16100); // South Korea (R3 GA 2nd)
+    set_afc(r3[2], 1103, 0, 2,  9, +1,  8, 15100); // Uzbekistan (R3 GA 3rd)
+    set_afc(r3[3], 1104, 0, 3,  4, -6,  4, 19900); // Qatar (R3 GA 4th — ELIMINATED! Huge fake FIFA score to test strict exclusion!)
+    set_afc(r3[4], 1105, 1, 0, 15,+10, 14, 16400); // Iran (R3 GB 1st)
+    set_afc(r3[5], 1106, 1, 1, 11, +4, 10, 15900); // Australia (R3 GB 2nd)
+    set_afc(r3[6], 1107, 1, 2,  8, -1,  7, 15300); // Saudi Arabia (R3 GB 3rd)
+    set_afc(r3[7], 1108, 1, 3,  3, -8,  3, 19800); // Tajikistan (R3 GB 4th — ELIMINATED!)
+
+    Wc48AfcStageEntry r2[8]{};
+    set_afc(r2[0], 1104, 0, 0, 16,+12, 16, 19900); // Qatar in R2 too -> MUST STAY EXCLUDED!
+    set_afc(r2[1], 1108, 1, 0, 15,+10, 15, 19800); // Tajikistan in R2 too -> MUST STAY EXCLUDED!
+    set_afc(r2[2], 1201, 2, 1, 13, +8, 13, 14900); // Iraq (best remaining R2 -> Direct #7!)
+    set_afc(r2[3], 1202, 3, 1, 12, +6, 11, 14700); // Jordan (2nd best R2 -> Direct #8!)
+    set_afc(r2[4], 1203, 4, 1, 11, +4, 10, 14600); // UAE (3rd best R2 -> IPO!)
+    set_afc(r2[5], 1204, 5, 1, 10, +2,  9, 14300); // Oman
+    set_afc(r2[6], 1205, 6, 1,  9, +1,  8, 14100); // Bahrain
+    set_afc(r2[7], 1206, 7, 1,  8,  0,  7, 13900); // China PR
+
+    Wc48AfcStageEntry fifa_pool[6]{};
+    set_afc(fifa_pool[0], 1104, 0, 0, 0, 0, 0, 19900); // Qatar -> MUST STAY EXCLUDED!
+    set_afc(fifa_pool[1], 1108, 0, 0, 0, 0, 0, 19800); // Tajikistan -> MUST STAY EXCLUDED!
+    set_afc(fifa_pool[2], 1301, 0, 0, 0, 0, 0, 14500);
+    set_afc(fifa_pool[3], 1302, 0, 0, 0, 0, 0, 14400);
+    set_afc(fifa_pool[4], 1303, 0, 0, 0, 0, 0, 14200);
+    set_afc(fifa_pool[5], 1304, 0, 0, 0, 0, 0, 14000);
+
+    Wc48AfcQualResult res{};
+    wc48_select_afc_qualifiers_pure(r3, 8, r2, 8, fifa_pool, 6, 8, 1, &res);
+    if (res.direct_count != 8 || res.ipo_count != 1 || res.r3_eliminated_count != 2) return 7;
+
+    int afc_r3_4th_auto = 0;
+    for (int i = 0; i < res.direct_count; ++i) {
+        if (res.direct[i].team_uid == 1104 || res.direct[i].team_uid == 1108) ++afc_r3_4th_auto;
+    }
+    if (res.ipo[0].team_uid == 1104 || res.ipo[0].team_uid == 1108) ++afc_r3_4th_auto;
+    if (afc_r3_4th_auto != 0) return 8;
+    // Direct #7 and #8 MUST come from R2 best remaining (Iraq 1201, Jordan 1202), IPO = UAE 1203!
+    if (res.direct[6].team_uid != 1201 || res.direct[7].team_uid != 1202 || res.ipo[0].team_uid != 1203) return 9;
+
+    // Also verify FIFA fallback (when n_r2 == 0) STILL excludes Qatar (1104) & Tajikistan (1108)!
+    Wc48AfcQualResult res_fb{};
+    wc48_select_afc_qualifiers_pure(r3, 8, nullptr, 0, fifa_pool, 6, 8, 1, &res_fb);
+    if (res_fb.direct_count != 8 || res_fb.ipo_count != 1) return 10;
+    for (int i = 0; i < res_fb.direct_count; ++i) {
+        if (res_fb.direct[i].team_uid == 1104 || res_fb.direct[i].team_uid == 1108) return 11;
+    }
+    if (res_fb.ipo[0].team_uid == 1104 || res_fb.ipo[0].team_uid == 1108) return 12;
+
+    if (out_m) {
+        out_m[0] = 100.0;
+        out_m[1] = static_cast<double>(total_confed_viol);
+        out_m[2] = static_cast<double>(total_uefa_bad);
+        out_m[3] = static_cast<double>(res.direct_count);
+        out_m[4] = static_cast<double>(afc_r3_4th_auto);
+    }
+    return 0;
+}
+
+// -----------------------------------------------------------------------------
+// Unit Test #168 (v0.4.1.8): BoldFatCat 5-in-3 Strict Halftime + Fixture-Copy
+//                            Identity Regression:
+//                            Case A (Tester's NEW live report):
+//                              38'(1/3) -> 45'HT(free) -> 57'(2/3) -> 64'(3/3) -> 68' BLOCKED!
+//                              with REAL deep-copied MATCH_FIXTURE/FIXTURE_CORE pointer churn
+//                              on every Tactics screen open & return to pitch (0x00623F5C)!
+//                            Case B (BoldFatCat previous report):
+//                              16'(1/3) -> 45'HT(free) -> 55'(2/3, stale 0x220291) -> 71'(3/3) -> 74' BLOCKED!
+//                            Case C (Exact 0x008EE0B0 native flags: 0x220251 KO, 0x220250 1H, 0x220291 HT, 0x220290 2H)
+// -----------------------------------------------------------------------------
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0418_boldfatcat_5in3_strict_ht(double* out_m) {
+    MatchRulesConfig cfg{};
+    cfg.enabled                 = true;
+    cfg.five_subs_three_windows = true;
+    cfg.max_subs_regular        = 5;
+    cfg.max_windows_regular     = 3;
+    cfg.halftime_free_window    = true;
+    cfg.extra_time_bonus_sub    = true;
+    cfg.extra_time_bonus_window = true;
+
+    // 1. Verify exact native 0x008EE0B0 mi+0xA0C bit decoding!
+    if (mr_decode_period_pure(0x00220251u, 0,        false) != MR_PERIOD_FIRST_HALF)  return 1; // KO
+    if (mr_decode_period_pure(0x00220250u, 38 * 240, false) != MR_PERIOD_FIRST_HALF)  return 2; // 1H IN PLAY (0x50!)
+    if (mr_flags_indicate_second_half_pure(0x00220250u, 38))                          return 3; // 1H MUST NOT latch 2H!
+    if (mr_decode_period_pure(0x00220291u, 45 * 240, false) != MR_PERIOD_HALFTIME)    return 4; // True HT (0x91 @ 45')
+    if (mr_flags_indicate_second_half_pure(0x00220291u, 45))                          return 5; // HT MUST NOT latch 2H!
+    if (!mr_flags_indicate_second_half_pure(0x00220290u, 46))                         return 6; // 2H IN PLAY (>=46') MUST latch 2H!
+    if (mr_decode_period_pure(0x00220290u, 57 * 240, true)  != MR_PERIOD_SECOND_HALF) return 7; // 2H IN PLAY @ 57'
+    if (mr_decode_period_pure(0x00220291u, 55 * 240, false) != MR_PERIOD_SECOND_HALF) return 8; // Stale HT @ 55' -> 2H!
+    if (mr_decode_period_pure(0x00220291u, 57 * 240, true)  != MR_PERIOD_SECOND_HALF) return 9; // Stale HT @ 57' -> 2H!
+    if (mr_decode_period_pure(0x00220291u, 45 * 240, true)  != MR_PERIOD_SECOND_HALF) return 10; // Sticky 2H blocks HT forever!
+
+    // 2. CASE A (Tester's exact 38' -> 45' HT -> 57' -> 64' -> 68' BLOCKED) WITH REAL
+    //    deep-copied MATCH_FIXTURE + FIXTURE_CORE pointer churn on EVERY Tactics open & pitch return!
+    MatchSubWindowState saved_st   = g_mr_live_match_subs;
+    uint64_t            saved_mkey = g_mr_last_match_key;
+    const void*         saved_fx   = g_mr_last_fx_ptr;
+    uint8_t             saved_com0 = g_mr_last_committed_subs[0];
+    uint8_t             saved_com1 = g_mr_last_committed_subs[1];
+    uint8_t             saved_ht0  = g_mr_ht_sub_ceiling[0];
+    uint8_t             saved_ht1  = g_mr_ht_sub_ceiling[1];
+    bool                saved_fr   = g_mr_live_is_friendly.load(std::memory_order_acquire);
+    MatchRulesConfig    saved_cfg  = g_mr_cfg;
+    g_mr_cfg = cfg;
+    g_mr_last_match_key = 0ull;
+
+    // Build 2 distinct heap/stack MATCH_FIXTURE + FIXTURE_CORE copies (mi->fx vs tb->fx_copy!) for the SAME match
+    struct MockFx {
+        alignas(8) uint8_t fcore[0x50];
+        alignas(8) uint8_t fx[0xD80];
+        alignas(8) uint8_t mps[18 * 0x50];
+        void init(void* comp_p, void* ht_p, void* at_p, uint16_t doy, uint16_t yr, uint8_t hr, uint8_t com_subs) {
+            memset(this, 0, sizeof(*this));
+            *reinterpret_cast<uintptr_t*>(fcore + 0x00) = 0x010A1854u;
+            *reinterpret_cast<void**>(fcore + 0x08)     = comp_p;
+            *reinterpret_cast<void**>(fcore + 0x1C)     = ht_p;
+            *reinterpret_cast<void**>(fcore + 0x28)     = at_p;
+            *reinterpret_cast<uint16_t*>(fcore + 0x3C)  = doy;
+            *reinterpret_cast<uint16_t*>(fcore + 0x3E)  = yr;
+            fcore[0x40]                                 = hr;
+            *reinterpret_cast<void**>(fx + 0x08)        = fcore;
+            fx[0xB80 + 0x0C]                            = 18u;
+            *reinterpret_cast<void**>(fx + 0xB80 + 0xCC)= mps;
+            for (uint8_t i = 0; i < com_subs && i < 18u; ++i) {
+                mps[static_cast<size_t>(11u + i) * 0x50u + 0x22u] = 1u;
+            }
+        }
+    };
+    alignas(8) uint8_t fake_comp[0x80] = {};
+    fake_comp[0x70] = 1u; // Official league (NOT friendly!)
+    void* ht_ptr = reinterpret_cast<void*>(0x21000000u);
+    void* at_ptr = reinterpret_cast<void*>(0x22000000u);
+    MockFx fx_pitch{}, fx_tactics_copy{};
+    fx_pitch.init(fake_comp, ht_ptr, at_ptr, 250u, 2024u, 15u, 0u);
+    fx_tactics_copy.init(fake_comp, ht_ptr, at_ptr, 250u, 2024u, 15u, 0u);
+    if (mr_compute_match_key_veh(fx_pitch.fx) != mr_compute_match_key_veh(fx_tactics_copy.fx)) return 11;
+
+    // Kickoff on pitch (0x220250 1H)
+    mr_is_same_or_new_match_reset(fx_pitch.fx, false);
+    // 38': Tactics opens (DIFFERENT fx_tactics_copy pointer!) -> Confirm Sub #1 -> Win 1/3, Subs 1/5
+    if (mr_is_same_or_new_match_reset(fx_tactics_copy.fx, false)) return 12; // MUST NOT RESET!
+    MatchSubPeriod p38 = mr_decode_period_pure(0x00220250u, 38 * 240, g_mr_live_match_subs.second_half_reached);
+    if (p38 != MR_PERIOD_FIRST_HALF) return 13;
+    if (!g_mr_live_match_subs.apply_sub_batch(0, 1, p38, mr_compute_stoppage_key_pure(p38, 38, 38 * 240), cfg)) return 14;
+    // Pitch executes Sub #1 (returns to DIFFERENT fx_pitch pointer!)
+    fx_pitch.init(fake_comp, ht_ptr, at_ptr, 250u, 2024u, 15u, 1u);
+    if (mr_is_same_or_new_match_reset(fx_pitch.fx, false)) return 15; // MUST NOT RESET!
+    mr_reconcile_committed_subs_live(fx_pitch.fx, 0, p38, 38, 38 * 240, false);
+    if (g_mr_live_match_subs.windows_used[0] != 1u || g_mr_live_match_subs.subs_used[0] != 1u) return 16;
+
+    // 45' HT (0x00220291): Tactics opens -> Confirm Sub #2 -> FREE! Win still 1/3, Subs 2/5
+    fx_tactics_copy.init(fake_comp, ht_ptr, at_ptr, 250u, 2024u, 15u, 1u);
+    if (mr_is_same_or_new_match_reset(fx_tactics_copy.fx, false)) return 17;
+    MatchSubPeriod p45 = mr_decode_period_pure(0x00220291u, 45 * 240, g_mr_live_match_subs.second_half_reached);
+    if (p45 != MR_PERIOD_HALFTIME) return 18;
+    if (!g_mr_live_match_subs.apply_sub_batch(0, 1, p45, mr_compute_stoppage_key_pure(p45, 45, 45 * 240), cfg)) return 19;
+    fx_pitch.init(fake_comp, ht_ptr, at_ptr, 250u, 2024u, 15u, 2u);
+    mr_reconcile_committed_subs_live(fx_pitch.fx, 0, p45, 45, 45 * 240, false);
+    if (g_mr_live_match_subs.windows_used[0] != 1u || g_mr_live_match_subs.subs_used[0] != 2u) return 20;
+
+    // 57' (2H starts: 0x00220290 -> latches second_half_reached!): Confirm Sub #3 -> Win 2/3, Subs 3/5!
+    fx_tactics_copy.init(fake_comp, ht_ptr, at_ptr, 250u, 2024u, 15u, 2u);
+    if (mr_is_same_or_new_match_reset(fx_tactics_copy.fx, false)) return 21;
+    if (mr_flags_indicate_second_half_pure(0x00220290u, 57)) g_mr_live_match_subs.second_half_reached = true;
+    MatchSubPeriod p57 = mr_decode_period_pure(0x00220290u, 57 * 240, g_mr_live_match_subs.second_half_reached);
+    if (p57 != MR_PERIOD_SECOND_HALF) return 22;
+    if (!g_mr_live_match_subs.apply_sub_batch(0, 1, p57, mr_compute_stoppage_key_pure(p57, 57, 57 * 240), cfg)) return 23;
+    fx_pitch.init(fake_comp, ht_ptr, at_ptr, 250u, 2024u, 15u, 3u);
+    if (mr_is_same_or_new_match_reset(fx_pitch.fx, false)) return 24;
+    mr_reconcile_committed_subs_live(fx_pitch.fx, 0, p57, 57, 57 * 240, false);
+    if (g_mr_live_match_subs.windows_used[0] != 2u || g_mr_live_match_subs.subs_used[0] != 3u) return 25;
+
+    // 64': Confirm Sub #4 -> Win 3/3, Subs 4/5!
+    fx_tactics_copy.init(fake_comp, ht_ptr, at_ptr, 250u, 2024u, 15u, 3u);
+    if (mr_is_same_or_new_match_reset(fx_tactics_copy.fx, false)) return 26;
+    MatchSubPeriod p64 = mr_decode_period_pure(0x00220290u, 64 * 240, g_mr_live_match_subs.second_half_reached);
+    if (!g_mr_live_match_subs.apply_sub_batch(0, 1, p64, mr_compute_stoppage_key_pure(p64, 64, 64 * 240), cfg)) return 27;
+    fx_pitch.init(fake_comp, ht_ptr, at_ptr, 250u, 2024u, 15u, 4u);
+    mr_reconcile_committed_subs_live(fx_pitch.fx, 0, p64, 64, 64 * 240, false);
+    if (g_mr_live_match_subs.windows_used[0] != 3u || g_mr_live_match_subs.subs_used[0] != 4u) return 28;
+
+    // 68' (Sub #5 = 4th live window): MUST BE STRICTLY BLOCKED (even with stale 0x220291)!
+    fx_tactics_copy.init(fake_comp, ht_ptr, at_ptr, 250u, 2024u, 15u, 4u);
+    if (mr_is_same_or_new_match_reset(fx_tactics_copy.fx, false)) return 29;
+    MatchSubPeriod p68_a = mr_decode_period_pure(0x00220290u, 68 * 240, g_mr_live_match_subs.second_half_reached);
+    MatchSubPeriod p68_b = mr_decode_period_pure(0x00220291u, 68 * 240, g_mr_live_match_subs.second_half_reached);
+    int32_t k68 = mr_compute_stoppage_key_pure(p68_a, 68, 68 * 240);
+    bool blocked_68 = !g_mr_live_match_subs.can_make_sub(0, p68_a, -1, cfg) &&
+                      !g_mr_live_match_subs.can_make_sub(0, p68_b, -1, cfg) &&
+                      !g_mr_live_match_subs.apply_sub_batch(0, 1, p68_a, k68, cfg) &&
+                      !g_mr_live_match_subs.apply_sub_batch(0, 1, p68_b, k68, cfg);
+    if (!blocked_68 || g_mr_live_match_subs.windows_used[0] != 3u || g_mr_live_match_subs.subs_used[0] != 4u) return 30;
+
+    // Verify next match (different date_doy=257) DOES cleanly reset to 0/3!
+    MockFx fx_next_match{};
+    fx_next_match.init(fake_comp, ht_ptr, at_ptr, 257u, 2024u, 15u, 0u);
+    if (!mr_is_same_or_new_match_reset(fx_next_match.fx, false)) return 31;
+    if (g_mr_live_match_subs.windows_used[0] != 0u || g_mr_live_match_subs.subs_used[0] != 0u) return 32;
+
+    // Restore live global state cleanly
+    g_mr_live_match_subs        = saved_st;
+    g_mr_last_match_key         = saved_mkey;
+    g_mr_last_fx_ptr            = saved_fx;
+    g_mr_last_committed_subs[0] = saved_com0;
+    g_mr_last_committed_subs[1] = saved_com1;
+    g_mr_ht_sub_ceiling[0]      = saved_ht0;
+    g_mr_ht_sub_ceiling[1]      = saved_ht1;
+    g_mr_live_is_friendly.store(saved_fr, std::memory_order_release);
+    g_mr_cfg                    = saved_cfg;
+
+    // 3. CASE B (16' -> 45' HT -> 55' stale 0x220291 -> 71' -> 74' BLOCKED!)
+    MatchSubWindowState st{};
+    st.reset_kickoff();
+    MatchSubPeriod p16 = mr_decode_period_pure(0x00220250u, 16 * 240, st.second_half_reached);
+    MatchSubPeriod p45b = mr_decode_period_pure(0x00220291u, 45 * 240, st.second_half_reached);
+    MatchSubPeriod p55 = mr_decode_period_pure(0x00220291u, 55 * 240, st.second_half_reached);
+    if (p16 != MR_PERIOD_FIRST_HALF || p45b != MR_PERIOD_HALFTIME || p55 != MR_PERIOD_SECOND_HALF) return 33;
+    if (!st.apply_sub_batch(0, 1, p16,  mr_compute_stoppage_key_pure(p16,  16, 16 * 240), cfg)) return 34;
+    if (!st.apply_sub_batch(0, 1, p45b, mr_compute_stoppage_key_pure(p45b, 45, 45 * 240), cfg)) return 35;
+    if (!st.apply_sub_batch(0, 1, p55,  mr_compute_stoppage_key_pure(p55,  55, 55 * 240), cfg)) return 36;
+    if (!st.apply_sub_batch(0, 1, MR_PERIOD_SECOND_HALF, mr_compute_stoppage_key_pure(MR_PERIOD_SECOND_HALF, 71, 71 * 240), cfg)) return 37;
+    if (st.windows_used[0] != 3u || st.subs_used[0] != 4u) return 38;
+    bool blocked_74 = !st.apply_sub_batch(0, 1, MR_PERIOD_SECOND_HALF, mr_compute_stoppage_key_pure(MR_PERIOD_SECOND_HALF, 74, 74 * 240), cfg);
+    if (!blocked_74) return 39;
+
+    if (out_m) {
+        out_m[0] = 3.0;
+        out_m[1] = (blocked_68 && blocked_74) ? 1.0 : 0.0;
+        out_m[2] = 4.0;
+        out_m[3] = 1.0; // fixture copy key invariant verified
+    }
+    return 0;
+}
+
+// -----------------------------------------------------------------------------
+// Unit Test #169 (v0.4.1.8): HD 2D++ 5-Consecutive-Goals GPU Stress Test
+//                            (Zero 2nd+ Goal Lag, 0 Pool Evictions, dGDI=+0)
+// -----------------------------------------------------------------------------
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0418_hd2d_5goals_stress(double* out_m) {
+    HD2DFiveGoalsStressResult res{};
+    bool ok = hd2d_run_5_goals_stress_test(&res);
+    if (out_m) {
+        for (int i = 0; i < 5; ++i) out_m[i] = res.goal_p50_ms[i];
+        out_m[5] = res.goal_p95_ms[4];
+    }
+    if (!ok) return 1;
+    if (res.static_rebuilds != 0u) return 2;
+    if (res.pool_evictions  != 0u) return 3;
+    if (res.delta_gdi != 0 || res.delta_user != 0) return 4;
+    if (!res.no_degradation) return 5;
+    if (!res.passed) return 6;
+    return 0;
+}
+
+// -----------------------------------------------------------------------------
+// Unit Test #170 (v0.4.1.8): RUS (791) <-> UKR (800) Friendly Separation
+//                            (Clubs & National Teams, 4 Binary-Verified Hooks)
+// -----------------------------------------------------------------------------
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0418_rus_ukr_friendlies_ban(double* out_m) {
+    // 1. Symmetric direct checks
+    if (!is_rus_ukr_friendly_blocked_pure(UID_NAT_RUS, UID_NAT_UKR)) return 1;
+    if (!is_rus_ukr_friendly_blocked_pure(UID_NAT_UKR, UID_NAT_RUS)) return 2;
+    if (is_rus_ukr_friendly_blocked_pure(UID_NAT_RUS, UID_NAT_RUS))  return 3;
+    if (is_rus_ukr_friendly_blocked_pure(UID_NAT_UKR, UID_NAT_UKR))  return 4;
+    if (is_rus_ukr_friendly_blocked_pure(UID_NAT_RUS, 802u))         return 5; // RUS vs SRB allowed
+    if (is_rus_ukr_friendly_blocked_pure(UID_NAT_UKR, 787u))         return 6; // UKR vs POL allowed
+    if (is_rus_ukr_friendly_blocked_pure(0u, UID_NAT_UKR))           return 7;
+
+    // 2. Verify all 4 binary-verified friendly chokepoint addresses in fm2006_2024.exe
+    if (VA_FR_CAN_NATIONS_PLAY != 0x00B31B80u ||
+        VA_FR_WILL_TEAM_ACCEPT != 0x00B34D40u ||
+        VA_FR_INVITE_TEAM      != 0x00B371E0u ||
+        VA_FR_PROPOSE_MATCH    != 0x00B38050u) return 8;
+
+    // 3. Simulate 120 club & national friendly pairing attempts across RUS/UKR/ESP/GER/BRA/POL/SRB
+    const uint32_t nat_pool[8] = { UID_NAT_RUS, UID_NAT_UKR, 796u, 771u, 1651u, 787u, 802u, 765u };
+    int blocked = 0, allowed = 0, leaked_rus_ukr = 0;
+    for (int i = 0; i < 120; ++i) {
+        uint32_t na = nat_pool[i % 8];
+        uint32_t nb = nat_pool[(i * 3 + 1) % 8];
+        bool rej = is_rus_ukr_friendly_blocked_pure(na, nb);
+        if (rej) {
+            ++blocked;
+        } else {
+            ++allowed;
+            if ((na == UID_NAT_RUS && nb == UID_NAT_UKR) || (na == UID_NAT_UKR && nb == UID_NAT_RUS)) {
+                ++leaked_rus_ukr;
+            }
+        }
+    }
+    if (leaked_rus_ukr != 0 || blocked == 0 || allowed == 0) return 9;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(leaked_rus_ukr);
+        out_m[1] = static_cast<double>(blocked);
+        out_m[2] = static_cast<double>(allowed);
+        out_m[3] = 4.0; // 4 native friendly hooks active
+    }
+    return 0;
+}
+
+// -----------------------------------------------------------------------------
+// Unit Test #171 (v0.4.1.9): Italy 2024/25 5-Tier Pyramid Parity & U23 B-Teams
+//                            (Serie A 20 / B 20 / C 3x20 / D 9x18 / Ecc 9x18 + U23)
+// -----------------------------------------------------------------------------
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0419_italy_pyramid_and_u23_bteams(double* out_m) {
+    // 1. Verify Serie C (3 groups) -> Serie B (4 relegated): exact 4 == 4 across 6 consecutive years
+    for (int yr = 2024; yr < 2030; ++yr) {
+        int sum_up = 0;
+        for (int g = 0; g < ITA_C_COUNT; ++g) sum_up += ita_serie_c_promo_places_pure(g, yr);
+        if (sum_up != 4) return 10 + (yr - 2024);
+    }
+
+    // 2. Verify Serie C -> Serie D (9 == 9) & Serie D -> Eccellenza (18 == 18) parity under drifted sizes
+    int c_cur[ITA_C_COUNT] = { 21, 19, 20 };
+    int c_rel[ITA_C_COUNT] = {};
+    ita_compute_releg_parity_pure(c_cur, ITA_C_COUNT, 20, ITA_D_COUNT, c_rel);
+    int sum_c_rel = 0;
+    for (int g = 0; g < ITA_C_COUNT; ++g) { if (c_rel[g] < 1) return 20; sum_c_rel += c_rel[g]; }
+    if (sum_c_rel != 9) return 21;
+
+    int d_cur[ITA_D_COUNT] = { 19, 17, 18, 20, 18, 17, 18, 19, 16 };
+    int d_rel[ITA_D_COUNT] = {};
+    ita_compute_releg_parity_pure(d_cur, ITA_D_COUNT, 18, ITA_ECC_COUNT * 2, d_rel);
+    int sum_d_rel = 0;
+    for (int g = 0; g < ITA_D_COUNT; ++g) { if (d_rel[g] < 1) return 22; sum_d_rel += d_rel[g]; }
+    if (sum_d_rel != 18) return 23;
+
+    // 3. Verify inactive pool balance delta pins drifted group back to 18
+    int pool_r = 0; int8_t pool_d = 0;
+    ita_pool_releg_and_delta_pure(20, 18, 2, &pool_r, &pool_d);
+    if (pool_r != 4 || pool_d != 0) return 24;
+
+    // 4. Verify lower-stage setup gating (strictly gated on comp_active & tier flags)
+    for (int i = 0; i < ITA_D_COUNT; ++i) {
+        if (ita_should_setup_lower_stage_pure(true, true,  kItaDUids[i], true)  != 1) return 30 + i;
+        if (ita_should_setup_lower_stage_pure(true, true,  kItaDUids[i], false) != 0) return 40 + i;
+    }
+    for (int i = 0; i < ITA_ECC_COUNT; ++i) {
+        if (ita_should_setup_lower_stage_pure(true, true,  kItaEccUids[i], true)  != 2) return 50 + i;
+        if (ita_should_setup_lower_stage_pure(true, false, kItaEccUids[i], true)  != 0) return 60 + i;
+        if (ita_should_setup_lower_stage_pure(true, true,  kItaEccUids[i], false) != 0) return 70 + i;
+    }
+    if (ita_should_setup_lower_stage_pure(true, true, ITA_PROM_POOL, true) != 0) return 80;
+
+    // 5. Verify all 3 Italian 2024/25 U23 B-teams are registered in kGlobalBTeamLinks with exact parents & max tier D2!
+    const struct { int32_t u23; int32_t parent; } kU23[3] = {
+        { 1900334077, 1106 }, // Atalanta U23 -> Atalanta BC
+        { 1900334078, 1099 }, // Milan Futuro -> AC Milan
+        { 1900334079, 1139 }, // Juventus Next Gen -> Juventus
+    };
+    int u23_found = 0;
+    for (int k = 0; k < 3; ++k) {
+        const BTeamLinkEntry* e = bteams_find_by_b_uid(kU23[k].u23);
+        if (!e || e->parent_club_uid != kU23[k].parent || e->nat_uid != 776 || e->min_allowed_lvl_0based != 1)
+            return 90 + k;
+        // Allowed in Serie C -> Serie B (lvl 2 -> 1 when parent in Serie A lvl 0), BLOCKED in Serie B -> Serie A (lvl 1 -> 0)!
+        if (!bteams_can_promote_pure(776, 2, 0, true)) return 94 + k;
+        if (bteams_can_promote_pure(776, 1, 0, true))  return 97 + k;
+        if (bteams_can_promote_pure(776, 2, 1, true))  return 100 + k; // parent relegated to B -> blocked!
+        ++u23_found;
+    }
+
+    // 6. Verify Italy vtable slot constants match fm2006_2024.exe
+    if (ITA_B_VT_SLOT71     != 0x01155274u + 71u  * 4u) return 110;
+    if (ITA_C1DIV_VT_SLOT71 != 0x011562C4u + 71u  * 4u) return 111;
+    if (ITA_DDIV_VT_SLOT69  != 0x0115600Cu + 69u  * 4u) return 112;
+    if (ITA_D_VT_SLOT150    != 0x01156DC4u + 150u * 4u) return 113;
+
+    if (out_m) {
+        out_m[0] = 5.0;                       // 5 playable tiers (A/B/C/D/Ecc)
+        out_m[1] = static_cast<double>(sum_c_rel); // 9==9 C<->D
+        out_m[2] = static_cast<double>(sum_d_rel); // 18==18 D<->Ecc
+        out_m[3] = static_cast<double>(u23_found); // 3 U23 B-teams verified
+    }
+    return 0;
+}
+
+// -----------------------------------------------------------------------------
+// Unit Test #172 (v0.4.1.9): Halftime 45' Free Sub Window (Exact BoldFatCat Case)
+//   31' (1/3) -> 45' HT commit with 2H kickoff flag 0x220290 (FREE! stays 1/3!)
+//   -> 58' (2/3) -> 71' (3/3) -> 74' STRICTLY BLOCKED, PLUS 45+1' 1H stoppage PAID!
+// -----------------------------------------------------------------------------
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0419_ht45_free_window_boldfatcat(double* out_m) {
+    MatchRulesConfig cfg{};
+    cfg.enabled                 = true;
+    cfg.five_subs_three_windows = true;
+    cfg.max_subs_regular        = 5;
+    cfg.max_windows_regular     = 3;
+    cfg.halftime_free_window    = true;
+    cfg.extra_time_bonus_sub    = true;
+    cfg.extra_time_bonus_window = true;
+
+    // 1. Exact BoldFatCat live bug: at 45:00 HT Team Talk -> Continue, FM 2006 flips mi_flags to 0x220290
+    //    before executing Halftime subs at real_min==45! Must NOT latch second_half_reached OR charge a window!
+    if (mr_flags_indicate_second_half_pure(0x00220290u, 45)) return 1;
+    if (!mr_flags_indicate_second_half_pure(0x00220290u, 46)) return 2;
+    if (!mr_is_free_halftime_window_pure(0x00220291u, 45, false, false)) return 3; // Official HT pause
+    if (!mr_is_free_halftime_window_pure(0x00220290u, 45, false, false)) return 4; // Exact 45:00 HT->2H kickoff commit!
+    // 1st-half stoppage time 45+1' (0x00220250) MUST NOT be free!
+    if (mr_is_free_halftime_window_pure(0x00220250u, 45, false, false)) return 5;
+    // Any 2nd-half minute >= 46' MUST NEVER be free!
+    if (mr_is_free_halftime_window_pure(0x00220290u, 46, true,  false)) return 6;
+    if (mr_is_free_halftime_window_pure(0x00220291u, 58, true,  false)) return 7;
+    if (mr_is_free_halftime_window_pure(0x00220291u, 45, true,  false)) return 8; // already saw >=46' tick!
+
+    // 2. Full live timeline simulation: 31' (1/3) -> 45' (0x220290 HT commit -> FREE! 1/3) -> 58' (2/3) -> 71' (3/3) -> 74' BLOCKED
+    MatchSubWindowState st{};
+    st.reset_kickoff();
+    auto step_sub = [&](int min, uint32_t fl) -> bool {
+        if (min >= 46) st.live_2h_46_tick_seen = true;
+        if (mr_flags_indicate_second_half_pure(fl, min)) st.second_half_reached = true;
+        MatchSubPeriod per = mr_decode_period_pure(fl, min * 240, st.second_half_reached);
+        if (mr_is_free_halftime_window_pure(fl, min, st.live_2h_46_tick_seen, false)) per = MR_PERIOD_HALFTIME;
+        return st.apply_sub_batch(0, 1, per, mr_compute_stoppage_key_pure(per, min, min * 240), cfg);
+    };
+    if (!step_sub(31, 0x00220250u)) return 10;
+    if (st.windows_used[0] != 1u || st.subs_used[0] != 1u) return 11;
+
+    if (!step_sub(45, 0x00220290u)) return 12; // 45' HT commit during 2H-flag flip -> MUST stay Win 1/3!
+    int win_after_45 = st.windows_used[0];
+    if (win_after_45 != 1 || st.subs_used[0] != 2u) return 13;
+
+    if (!step_sub(58, 0x00220290u)) return 14;
+    int win_after_58 = st.windows_used[0];
+    if (win_after_58 != 2 || st.subs_used[0] != 3u) return 15;
+
+    if (!step_sub(71, 0x00220290u)) return 16;
+    if (st.windows_used[0] != 3u || st.subs_used[0] != 4u) return 17;
+
+    bool blk_74 = !step_sub(74, 0x00220290u);
+    if (!blk_74 || st.windows_used[0] != 3u || st.subs_used[0] != 4u) return 18;
+
+    // 3. Verify 45+1' 1st-half stoppage (0x220250) DOES consume Window 2/3!
+    MatchSubWindowState st2{};
+    st2.reset_kickoff();
+    MatchSubPeriod p20 = MR_PERIOD_FIRST_HALF;
+    st2.apply_sub_batch(0, 1, p20, mr_compute_stoppage_key_pure(p20, 20, 20 * 240), cfg);
+    bool is_free_45p1 = mr_is_free_halftime_window_pure(0x00220250u, 45, false, false);
+    MatchSubPeriod p45p1 = is_free_45p1 ? MR_PERIOD_HALFTIME : MR_PERIOD_FIRST_HALF;
+    st2.apply_sub_batch(0, 1, p45p1, mr_compute_stoppage_key_pure(p45p1, 45, 45 * 240), cfg);
+    if (st2.windows_used[0] != 2u) return 19;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(win_after_45); // 1 (HT 45' was FREE!)
+        out_m[1] = static_cast<double>(win_after_58); // 2
+        out_m[2] = blk_74 ? 1.0 : 0.0;                // 1 (74' blocked!)
+        out_m[3] = static_cast<double>(st2.windows_used[0]); // 2 (45+1' paid!)
+    }
+    return 0;
+}
+
+// -----------------------------------------------------------------------------
+// Unit Test #173 (v0.4.1.9): HD 2D++ 2nd+ Goal Real-World Stutter Fix + Smaller Ball
+//   Verifies ~18% smaller ball radius AND zero D3D panel RT allocs / zero token rebuilds
+//   across 5 live goals with HIDN/HIDP highlight transitions & zoom shifts!
+// -----------------------------------------------------------------------------
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0419_hd2d_2nd_goal_live_stutter_and_ball(double* out_m) {
+    // 1. Verify ~18% smaller ball radius (was 0.56x / 4.2 / [3.8..7.0], now 0.46x / 3.45 / [3.1..5.8])
+    float r_def = HD2DRenderer::hd2d_ball_base_radius_pure(0);
+    float r_10  = HD2DRenderer::hd2d_ball_base_radius_pure(10);
+    float r_big = HD2DRenderer::hd2d_ball_base_radius_pure(20);
+    if (fabsf(r_def - 3.45f) > 0.02f) return 1;
+    if (fabsf(r_10  - 4.60f) > 0.02f) return 2;
+    if (fabsf(r_big - 5.80f) > 0.02f) return 3;
+
+    // 2. Run real Direct2D GPU 5-goal stress test with panel RT reuse & zoom/highlight shifts
+    uint32_t rt_allocs_before = g_ana_renderer.panel_rt_allocs;
+    HD2DFiveGoalsStressResult res{};
+    bool ok = hd2d_run_5_goals_stress_test(&res);
+    uint32_t rt_allocs_total = g_ana_renderer.panel_rt_allocs - rt_allocs_before;
+    if (!ok || !res.passed) return 4;
+    if (res.static_rebuilds != 0u) return 5;
+    if (res.pool_evictions  != 0u) return 6;
+    if (res.delta_gdi != 0 || res.delta_user != 0) return 7;
+    // Persistent AnaPanel RT must allocate at most once per unique panel (<= 4 total across ALL 5 goals, NOT per rebuild!)
+    if (rt_allocs_total > 4u) return 8;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(r_10);
+        out_m[1] = res.goal_p50_ms[1]; // Goal #2 p50
+        out_m[2] = res.goal_p95_ms[1]; // Goal #2 p95
+        out_m[3] = res.goal_p95_ms[4]; // Goal #5 p95
+        out_m[4] = static_cast<double>(rt_allocs_total);
+        out_m[5] = static_cast<double>(res.pool_evictions);
+    }
+    return 0;
+}
+
+// -----------------------------------------------------------------------------
+// Unit Test #174 (v0.4.1.9): xG 0.01 Bug Audit & Proof (1H + 2H + Header + Goal-Line Lag)
+//   Proves 6m central shot in BOTH 1st half and 2nd half (incl. HT side-swap without GK,
+//   header off 30m cross, and 1-2 tick post-goal-line lag) yields xG >= 0.35 (NEVER 0.01)!
+// -----------------------------------------------------------------------------
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0419_xg_both_halves_and_lag_audit(double* out_m) {
+    // 1. Pure geometry check: 6m central shot (65.6 tenth-yards from goal line)
+    float d6 = 0.f, a6 = 0.f;
+    ana_shot_geometry_pure(375.0f, 1100.0f - 65.6f, 750.0f, 1100.0f, &d6, &a6);
+    float xg_6m_1h = ana_compute_xg_pure({ d6, a6, false, 0, false, false });
+    if (xg_6m_1h < 0.35f) return 1;
+
+    // 2. Post-goal-line lag check: ball already at y=1100 (or y=1112 inside net) MUST NOT collapse angle to 0.01 rad!
+    float d_gl = 0.f, a_gl = 0.f;
+    ana_shot_geometry_pure(375.0f, 1112.0f, 750.0f, 1100.0f, &d_gl, &a_gl);
+    float xg_gl = ana_compute_xg_pure({ d_gl, a_gl, false, 0, false, false });
+    if (a_gl < 1.0f || xg_gl < 0.50f) return 2;
+
+    // 3. End-to-end MatchAnalyticsState ingestion across 1H -> HT -> 2H!
+    MatchAnalyticsConfig saved_acfg = g_ana_cfg;
+    g_ana_cfg.enabled = true;
+    MatchAnalyticsState st{};
+    match_analytics_reset_state(st);
+    const double fq = 1000000.0;
+    auto mk_snap = [&](int minute, float bx, float by, float bz, bool inc_shot, bool show_gks,
+                       float h_att_x, float h_att_y, int64_t qpc_v) {
+        HD2DTickSnapshot s{};
+        s.qpc = qpc_v;
+        s.geom.world_wid = 750.0; s.geom.world_len = 1100.0;
+        s.geom.match_minute = static_cast<int16_t>(minute);
+        s.geom.score_valid = 1u;
+        s.geom.native_stats_valid = 1u;
+        s.geom.native_shots[0] = inc_shot ? static_cast<uint8_t>(st.prev_native_shots[0] + 1u) : st.prev_native_shots[0];
+        s.geom.native_shots_on[0] = inc_shot ? static_cast<uint8_t>(st.prev_native_shots_on[0] + 1u) : st.prev_native_shots_on[0];
+        s.ball.valid = 1u; s.ball.x = bx; s.ball.y = by; s.ball.z = bz;
+        int pc = 0;
+        if (show_gks) {
+            auto& hgk = s.players[pc++]; hgk.valid = 1u; hgk.kind = HD2D_ENT_PLAYER; hgk.team_idx = 1; hgk.person_id = 101;
+            hgk.x = 375.0; hgk.y = (minute <= 45) ? 40.0 : 1060.0;
+            auto& agk = s.players[pc++]; agk.valid = 1u; agk.kind = HD2D_ENT_PLAYER; agk.team_idx = 3; agk.person_id = 201;
+            agk.x = 375.0; agk.y = (minute <= 45) ? 1060.0 : 40.0;
+        }
+        auto& hst = s.players[pc++]; hst.valid = 1u; hst.kind = HD2D_ENT_PLAYER; hst.team_idx = 0; hst.person_id = 109;
+        hst.x = h_att_x; hst.y = h_att_y;
+        auto& hcr = s.players[pc++]; hcr.valid = 1u; hcr.kind = HD2D_ENT_PLAYER; hcr.team_idx = 0; hcr.person_id = 107;
+        hcr.x = 80.0; hcr.y = (minute <= 45) ? 770.0 : 330.0; // winger 30m out!
+        s.player_count = pc;
+        return s;
+    };
+
+    // Shot #1 (1st half, min 20): 6m central shot toward y=1100
+    int64_t q = 1000000;
+    HD2DTickSnapshot s0 = mk_snap(1, 375.0f, 550.0f, 0.0f, false, true, 375.0f, 550.0f, q);
+    ana_ingest_tick(st, s0, 0.05f, q, fq);
+    q += 50000;
+    HD2DTickSnapshot s1a = mk_snap(20, 375.0f, 1034.4f, 0.1f, false, true, 375.0f, 1034.4f, q);
+    ana_ingest_tick(st, s1a, 0.05f, q, fq);
+    q += 50000;
+    HD2DTickSnapshot s1b = mk_snap(20, 375.0f, 1096.0f, 0.2f, true, true, 375.0f, 1034.4f, q);
+    ana_ingest_tick(st, s1b, 0.05f, q, fq);
+    if (st.shot_count != 1) { g_ana_cfg = saved_acfg; return 3; }
+    float xg_live_1h = st.shots[0].xg;
+    if (xg_live_1h < 0.35f) { g_ana_cfg = saved_acfg; return 4; }
+
+    // Shot #2 (2nd half, min 47): GKs NOT visible in frame -> must STILL flip direction via last_half_idx!
+    // Home now attacks y=0 -> 6m central shot at y=65.6!
+    q += 500000;
+    HD2DTickSnapshot s2a = mk_snap(47, 375.0f, 65.6f, 0.1f, false, false, 375.0f, 65.6f, q);
+    ana_ingest_tick(st, s2a, 0.05f, q, fq);
+    q += 50000;
+    HD2DTickSnapshot s2b = mk_snap(47, 375.0f, 4.0f, 0.2f, true, false, 375.0f, 65.6f, q);
+    ana_ingest_tick(st, s2b, 0.05f, q, fq);
+    if (st.shot_count != 2) { g_ana_cfg = saved_acfg; return 5; }
+    float xg_live_2h = st.shots[1].xg;
+    if (xg_live_2h < 0.35f) { g_ana_cfg = saved_acfg; return 6; }
+
+    // Shot #3 (2nd half, min 65): 6m header off 30m cross (winger touched at y=330, ball arrives high z=0.40 at y=65.6 near striker!)
+    q += 500000;
+    HD2DTickSnapshot s3a = mk_snap(65, 80.0f, 330.0f, 0.05f, false, true, 375.0f, 65.6f, q); // winger crosses from 30m
+    ana_ingest_tick(st, s3a, 0.05f, q, fq);
+    q += 50000;
+    HD2DTickSnapshot s3b = mk_snap(65, 375.0f, 65.6f, 0.40f, false, true, 375.0f, 65.6f, q); // high ball at striker (6m)!
+    ana_ingest_tick(st, s3b, 0.05f, q, fq);
+    q += 50000;
+    HD2DTickSnapshot s3c = mk_snap(65, 375.0f, 0.0f, 0.35f, true, true, 375.0f, 65.6f, q); // shot counted at goal line!
+    ana_ingest_tick(st, s3c, 0.05f, q, fq);
+    g_ana_cfg = saved_acfg;
+    if (st.shot_count != 3) return 7;
+    float xg_hdr_cross = st.shots[2].xg;
+    if (xg_hdr_cross < 0.20f) return 8; // Must NOT collapse to 0.01!
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(xg_live_1h);
+        out_m[1] = static_cast<double>(xg_live_2h);
+        out_m[2] = static_cast<double>(xg_hdr_cross);
+        out_m[3] = static_cast<double>(xg_gl);
     }
     return 0;
 }
