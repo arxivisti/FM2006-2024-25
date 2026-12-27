@@ -28177,6 +28177,19 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0419_italy_pyramid_and
     if (ITA_DDIV_VT_SLOT69  != 0x0115600Cu + 69u  * 4u) return 112;
     if (ITA_D_VT_SLOT150    != 0x01156DC4u + 150u * 4u) return 113;
 
+    // 7. Verify Coppa Italia Serie C (1301413) bye/group split guard (fixes 0x00C0C210 -> 0x0079F636 underflow crash!)
+    const int kCoppaCases[5] = { 32, 35, 30, 20, 0 };
+    for (int ci = 0; ci < 5; ++ci) {
+        int ob = -1, og = -1;
+        ita_c_cup_split_counts_pure(90, kCoppaCases[ci], &ob, &og);
+        if (ob != 30 || og != 60 || ob + og != 90) return 120 + ci;
+    }
+    {
+        int ob = -1, og = -1;
+        ita_c_cup_split_counts_pure(24, 18, &ob, &og);
+        if (ob != 24 || og != 0) return 126;
+    }
+
     if (out_m) {
         out_m[0] = 5.0;                       // 5 playable tiers (A/B/C/D/Ecc)
         out_m[1] = static_cast<double>(sum_c_rel); // 9==9 C<->D

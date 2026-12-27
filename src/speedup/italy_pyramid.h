@@ -186,6 +186,23 @@ static inline int ita_should_setup_lower_stage_pure(bool d4_en, bool d5_en, int3
     return 0;
 }
 
+// Coppa Italia Serie C (1301413) bye/group splitter (fixes vanilla 0x00C0C354 underflow crash!):
+// Vanilla ITA_C_CUP::split_coppa_byes (0x00C0C210) expects at most 30 (0x1E) Serie C clubs in Coppa Italia.
+// When Serie B has 20 clubs (2024/25 format), Coppa Italia can include >30 Serie C clubs -> vanilla trim loop
+// compares against the growing groups count and underflows byes.count (0 -> 0xFFFF -> ACCESS_VIOLATION @ 0x0079F636).
+static inline void ita_c_cup_split_counts_pure(int total_teams, int coppa_matches,
+                                               int* out_byes, int* out_groups) {
+    if (total_teams < 0) total_teams = 0;
+    if (coppa_matches < 0) coppa_matches = 0;
+    if (coppa_matches > total_teams) coppa_matches = total_teams;
+    const int target_byes = (total_teams >= 30) ? 30 : total_teams;
+    int byes = (coppa_matches >= target_byes) ? target_byes : target_byes;
+    if (byes > total_teams) byes = total_teams;
+    int groups = total_teams - byes;
+    if (out_byes)   *out_byes   = byes;
+    if (out_groups) *out_groups = groups;
+}
+
 // ---- Runtime DB & active-tier detection -------------------------------------------------------
 
 static bool ita_detect_db() {
@@ -263,16 +280,18 @@ static uintptr_t g_ita_ddiv_s69_orig   = 0;
 static uintptr_t g_ita_ddiv_s71_orig   = 0;
 static uintptr_t g_ita_ddiv_s80_orig   = 0;
 
-using ItaLssFn         = void* (__thiscall*)(void* comp, uint32_t a1, void* a2);
-using ItaGetSettingsFn = void* (__cdecl*)();
-using ItaMinTeamsFn    = void  (__cdecl*)(void* a1, void* obj);
-using ItaSetupCompsFn  = void  (__cdecl*)(void* rg, int32_t min_lvl);
-using ItaCupCollectFn  = void  (__thiscall*)(void* cup, void* list);
+using ItaLssFn           = void*    (__thiscall*)(void* comp, uint32_t a1, void* a2);
+using ItaGetSettingsFn   = void*    (__cdecl*)();
+using ItaMinTeamsFn      = void     (__cdecl*)(void* a1, void* obj);
+using ItaSetupCompsFn    = void     (__cdecl*)(void* rg, int32_t min_lvl);
+using ItaCupCollectFn    = void     (__thiscall*)(void* cup, void* list);
+using ItaCCupSplitByesFn = uint16_t (__thiscall*)(void* cup);
 
-static ItaGetSettingsFn g_orig_ita_get_settings = nullptr;
-static ItaMinTeamsFn    g_orig_ita_min_teams    = nullptr;
-static ItaSetupCompsFn  g_orig_ita_setup_comps  = nullptr;
-static ItaCupCollectFn  g_orig_ita_cup_collect  = nullptr;
+static ItaGetSettingsFn   g_orig_ita_get_settings  = nullptr;
+static ItaMinTeamsFn      g_orig_ita_min_teams     = nullptr;
+static ItaSetupCompsFn    g_orig_ita_setup_comps   = nullptr;
+static ItaCupCollectFn    g_orig_ita_cup_collect   = nullptr;
+static ItaCCupSplitByesFn g_orig_ita_c_cup_split   = nullptr;
 
 // Helper to invoke ITA_A::lss (0x00C0D9A0) cleanly with our custom promo/releg config
 static void* ita_build_league_stage_via_a(void* comp, void* a2, int ctx, int32_t uid,
@@ -596,13 +615,119 @@ static void __fastcall hook_ita_cup_collect_yn(void* cup, void*, void* list) {
     collect(ITA_SERIE_B,     list, -1, -1, 1, -1, 1); // 20 Serie B
     uint16_t cur_cnt = *reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(list) + 8);
     int need = 72 - static_cast<int>(cur_cnt);
-    if (need > 0) collect(ITA_SERIE_C_PAR, list, need, -1, 1, -1, 1); // top 32 Serie C
+    // Cap Serie C entrants to 30 (authentic modern Coppa Italia incl. 2 Serie D entrants & matches ITA_C_CUP 30-bye limit)
+    int want_c = (need > 30) ? 30 : need;
+    if (want_c > 0) collect(ITA_SERIE_C_PAR, list, want_c, -1, 1, -1, 1);
     cur_cnt = *reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(list) + 8);
-    if (cur_cnt < 72) collect(ITA_SERIE_D_PAR, list, 72 - cur_cnt, -1, 1, -1, 1); // safety fallback
+    if (cur_cnt < 72) collect(ITA_SERIE_D_PAR, list, 72 - cur_cnt, -1, 1, -1, 1); // 2 Serie D clubs -> 72 exact
     cur_cnt = *reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(list) + 8);
     static int cup_log = 0;
     if (++cup_log <= 6)
-        log_newgame_diag("ITA_PYRAMID Coppa Italia (1301412): collected %u teams (target=72, 0 retired C2)", cur_cnt);
+        log_newgame_diag("ITA_PYRAMID Coppa Italia (1301412): collected %u teams (target=72, maxC=30, 0 retired C2)", cur_cnt);
+}
+
+// ---- Crash-proof ITA_C_CUP::split_coppa_byes (0x00C0C210) — exact 30 byes + 60 groups (12x5) ----
+struct ItaCCupSplitArg {
+    uint8_t* cup;
+    uint16_t result;
+};
+
+static void __cdecl ita_c_cup_split_byes_inner(void* raw) {
+    ItaCCupSplitArg* a = reinterpret_cast<ItaCCupSplitArg*>(raw);
+    uint8_t* cup = a->cup;
+    if (!is_plausible_ptr(cup)) return;
+
+    struct NativeTeamVec {
+        uintptr_t vtable;
+        void**    data;
+        uint16_t  count;
+        uint16_t  pad0;
+        uint16_t  cap;
+        uint16_t  pad1;
+    };
+
+    auto* groups = reinterpret_cast<NativeTeamVec*>(cup + 0x190);
+    auto* byes   = reinterpret_cast<NativeTeamVec*>(cup + 0x1A0);
+    void** gvt   = *reinterpret_cast<void***>(groups);
+    void** bvt   = *reinterpret_cast<void***>(byes);
+    if (!is_plausible_ptr(gvt) || !is_plausible_ptr(bvt)) return;
+
+    // 1. Clear byes vector via vt[5] (+0x14): clear(1, 1)
+    reinterpret_cast<void (__thiscall*)(void*, int32_t, int32_t)>(bvt[5])(byes, 1, 1);
+
+    const uint16_t total_in = groups->count;
+    int target_byes = 0, target_groups = 0;
+    ita_c_cup_split_counts_pure(static_cast<int>(total_in), 0, &target_byes, &target_groups);
+
+    // 2. Fetch Coppa Italia (0x13DBA4) team list (mirrors 0x00C0C25D..0x00C0C295)
+    NativeTeamVec coppa_list{};
+    coppa_list.vtable = 0x00EB4ECCu;
+    void* cmgr = *reinterpret_cast<void**>(0x014EAA34u);
+    void* cobj = is_plausible_ptr(cmgr)
+        ? reinterpret_cast<void* (__thiscall*)(void*, int32_t)>(0x00582440u)(cmgr, ITA_CUP_UID)
+        : nullptr;
+    void* cup_cast = is_plausible_ptr(cobj)
+        ? reinterpret_cast<void* (__cdecl*)(void*, int32_t, uintptr_t, uintptr_t, int32_t)>(0x00D7ED5Du)(
+              cobj, 0, 0x012CF444u, 0x0130CFB8u, 0)
+        : nullptr;
+    if (is_plausible_ptr(cup_cast)) {
+        reinterpret_cast<void (__thiscall*)(void*, void*)>(0x00AC8950u)(cup_cast, &coppa_list);
+    }
+
+    auto erase_group = [&](int idx) {
+        reinterpret_cast<void (__thiscall*)(void*, int32_t, int32_t, int32_t)>(gvt[3])(groups, idx, 1, 1);
+    };
+    auto push_bye = [&](void* team) {
+        reinterpret_cast<void (__thiscall*)(void*, void*)>(bvt[0])(byes, team);
+    };
+
+    // 3. Move matching Coppa Italia clubs from groups -> byes, stopping strictly at target_byes (30)!
+    int coppa_matched = 0;
+    if (is_plausible_ptr(coppa_list.data) && coppa_list.count > 0) {
+        for (int i = 0; i < static_cast<int>(coppa_list.count) && static_cast<int>(byes->count) < target_byes; ++i) {
+            void* team = coppa_list.data[i];
+            if (!team || !is_plausible_ptr(groups->data) || groups->count == 0) continue;
+            for (int k = 0; k < static_cast<int>(groups->count); ++k) {
+                if (groups->data[k] == team) {
+                    erase_group(k);
+                    push_bye(team);
+                    ++coppa_matched;
+                    break;
+                }
+            }
+        }
+    }
+
+    // 4. If fewer than target_byes matched Coppa Italia, top up byes cleanly from groups (no vanilla 0x00C0C3B0 half-loop bug!)
+    int guard = 0;
+    while (static_cast<int>(byes->count) < target_byes && groups->count > 0 && is_plausible_ptr(groups->data) && guard++ < 128) {
+        void* team = groups->data[0];
+        erase_group(0);
+        push_bye(team);
+    }
+
+    // 5. Release temporary coppa_list buffer cleanly via game's operator delete (0x00D7E088)
+    if (coppa_list.data != nullptr) {
+        reinterpret_cast<void (__cdecl*)(void*)>(0x00D7E088u)(coppa_list.data);
+        coppa_list.data  = nullptr;
+        coppa_list.count = 0;
+        coppa_list.cap   = 0;
+    }
+
+    a->result = byes->count;
+    log_newgame_diag("ITA_PYRAMID Coppa Serie C: split_coppa_byes total=%u coppa_matched=%d -> byes=%u groups=%u (target=30+60)",
+                     total_in, coppa_matched, byes->count, groups->count);
+}
+
+static uint16_t __fastcall hook_ita_c_cup_split_byes(void* cup, void*) {
+    if (!g_ita_active) {
+        return g_orig_ita_c_cup_split(cup);
+    }
+    ItaCCupSplitArg arg{ reinterpret_cast<uint8_t*>(cup), 0 };
+    if (is_plausible_ptr(cup)) {
+        run_guarded_call(&ita_c_cup_split_byes_inner, &arg);
+    }
+    return arg.result;
 }
 
 // ---- ita_get_settings (0x00C081B0) ------------------------------------------------------------
@@ -812,22 +937,26 @@ static void ita_format_pyramid_audit(char* audit_out, size_t audit_cap, char* di
 
 static void install_italy_pyramid() {
     // 0x00C081B0: 53 55 56 57 6A 58 (6B: push ebx; push ebp; push esi; push edi; push 0x58 — BEFORE E8 call!)
-    static const uint8_t b_set[6]  = { 0x53, 0x55, 0x56, 0x57, 0x6A, 0x58 };
-    static const uint8_t b_min[5]  = { 0x56, 0x8B, 0x74, 0x24, 0x0C };
-    static const uint8_t b_comp[6] = { 0x56, 0x68, 0x90, 0x01, 0x00, 0x00 };
-    static const uint8_t b_cup[6]  = { 0x83, 0xEC, 0x0C, 0x53, 0x56, 0x57 };
+    static const uint8_t b_set[6]   = { 0x53, 0x55, 0x56, 0x57, 0x6A, 0x58 };
+    static const uint8_t b_min[5]   = { 0x56, 0x8B, 0x74, 0x24, 0x0C };
+    static const uint8_t b_comp[6]  = { 0x56, 0x68, 0x90, 0x01, 0x00, 0x00 };
+    static const uint8_t b_cup[6]   = { 0x83, 0xEC, 0x0C, 0x53, 0x56, 0x57 };
+    static const uint8_t b_split[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8 };
 
     g_orig_ita_get_settings = reinterpret_cast<ItaGetSettingsFn>(
-        install_hook(0x00C081B0u, b_set,  sizeof(b_set),  reinterpret_cast<void*>(&hook_ita_get_settings), true));
+        install_hook(0x00C081B0u, b_set,   sizeof(b_set),   reinterpret_cast<void*>(&hook_ita_get_settings),    true));
     g_orig_ita_min_teams = reinterpret_cast<ItaMinTeamsFn>(
-        install_hook(0x00C08400u, b_min,  sizeof(b_min),  reinterpret_cast<void*>(&hook_ita_min_teams),    true));
+        install_hook(0x00C08400u, b_min,   sizeof(b_min),   reinterpret_cast<void*>(&hook_ita_min_teams),       true));
     g_orig_ita_setup_comps = reinterpret_cast<ItaSetupCompsFn>(
-        install_hook(0x00C0C920u, b_comp, sizeof(b_comp), reinterpret_cast<void*>(&hook_ita_setup_comps),  true));
+        install_hook(0x00C0C920u, b_comp,  sizeof(b_comp),  reinterpret_cast<void*>(&hook_ita_setup_comps),     true));
     g_orig_ita_cup_collect = reinterpret_cast<ItaCupCollectFn>(
-        install_hook(0x00C0BAE0u, b_cup,  sizeof(b_cup),  reinterpret_cast<void*>(&hook_ita_cup_collect_yn), true));
+        install_hook(0x00C0BAE0u, b_cup,   sizeof(b_cup),   reinterpret_cast<void*>(&hook_ita_cup_collect_yn),  true));
+    g_orig_ita_c_cup_split = reinterpret_cast<ItaCCupSplitByesFn>(
+        install_hook(0x00C0C210u, b_split, sizeof(b_split), reinterpret_cast<void*>(&hook_ita_c_cup_split_byes), true));
 
     int ok = (g_orig_ita_get_settings != nullptr) + (g_orig_ita_min_teams != nullptr) +
-             (g_orig_ita_setup_comps != nullptr)  + (g_orig_ita_cup_collect != nullptr);
+             (g_orig_ita_setup_comps != nullptr)  + (g_orig_ita_cup_collect != nullptr) +
+             (g_orig_ita_c_cup_split != nullptr);
 
     int vt_ok = 0;
     auto cap = [&](uintptr_t slot, uintptr_t exp, uintptr_t& dst) {
@@ -850,6 +979,6 @@ static void install_italy_pyramid() {
     cap(ITA_DDIV_VT_SLOT71,  0x00C11280u, g_ita_ddiv_s71_orig);
     cap(ITA_DDIV_VT_SLOT80,  0x0084E950u, g_ita_ddiv_s80_orig);
 
-    log_newgame_diag("Italy 2024/25 pyramid hooks installed: %d/4 inline + %d/16 vtable (Serie A 20 / B 20 / C 3x20 / D 9x18 / Eccellenza 9x18)",
+    log_newgame_diag("Italy 2024/25 pyramid hooks installed: %d/5 inline + %d/16 vtable (Serie A 20 / B 20 / C 3x20 / D 9x18 / Eccellenza 9x18 + Coppa C split fix)",
                      ok, vt_ok);
 }
