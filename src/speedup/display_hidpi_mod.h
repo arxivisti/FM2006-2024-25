@@ -581,14 +581,19 @@ static bool dof_handle_keydown(WPARAM vk);
 static void dof_poll_ui_from_wndproc(bool force = false);
 static inline bool dof_is_hub_open();
 static inline void dof_close_hub_from_outside_click();
+static bool dof_nav_back_click(int phys_x, int phys_y);
 static inline bool dof_av_is_enabled();
 static inline void dof_autoverify_arm_timer_if_needed(HWND hwnd);
 static void dof_autoverify_on_timer(HWND hwnd);
 static inline bool eco_is_hub_open();
 static inline void eco_close_hub_from_outside_click();
 static bool eco_handle_keydown(WPARAM vk);
+static bool eco_handle_char(WPARAM wp);
 static void eco_poll_ui_from_wndproc(bool force = false);
 static void eco_av_arm_timer_if_enabled(HWND hwnd);
+static bool clv_is_enabled();
+static void clv_arm_timer_if_needed(HWND hwnd);
+static void clv_tick_on_game_thread();
 
 static LRESULT CALLBACK display_hidpi_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (!g_disp_orig_wndproc) return DefWindowProcW(hwnd, msg, wp, lp);
@@ -597,6 +602,13 @@ static LRESULT CALLBACK display_hidpi_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
         dof_autoverify_arm_timer_if_needed(hwnd);
         if (msg == WM_TIMER && wp == 0xDF05u) {
             dof_autoverify_on_timer(hwnd);
+            return 0;
+        }
+    }
+    if (clv_is_enabled()) {
+        clv_arm_timer_if_needed(hwnd);
+        if (msg == WM_TIMER && wp == 0xC1A1u) {
+            clv_tick_on_game_thread();
             return 0;
         }
     }
@@ -686,6 +698,8 @@ static LRESULT CALLBACK display_hidpi_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
             // Docked UI Auto-Dismiss: parent window ONLY receives clicks OUTSIDE the docked DoF Hub
             // (Top Header, Left Sidebar, Bottom Footer / Continue). Close Hub AND pass click straight
             // through to FM 2006 (including HiDPI scaling!) so navigation works seamlessly in 1 click!
+            // The native Back arrows only leave the added screen, the game stays where it was.
+            if (msg == WM_LBUTTONDOWN && dof_nav_back_click(static_cast<int16_t>(LOWORD(lp)), static_cast<int16_t>(HIWORD(lp)))) return 0;
             if (dof_is_hub_open() && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN)) {
                 dof_close_hub_from_outside_click();
             }
@@ -724,6 +738,9 @@ static LRESULT CALLBACK display_hidpi_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
             }
             break;
         }
+        case WM_CHAR:
+            if (eco_handle_char(wp)) return 0;
+            break;
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN:
         case WM_KEYUP:

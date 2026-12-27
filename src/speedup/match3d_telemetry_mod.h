@@ -129,6 +129,7 @@ struct Match3DKinematicState {
 
 static Match3DKinematicState g_match3d_kin = {};
 static Fm3dMatchFrame        g_match3d_work_frame = {};
+static inline char pixel25d_plain_letter(wchar_t ch);
 
 // =============================================================================
 // 1. Pure Mapping & Utility Helpers (Unit-Testable!)
@@ -141,7 +142,7 @@ static inline uint64_t match3d_now_us() {
     }
     LARGE_INTEGER now{};
     QueryPerformanceCounter(&now);
-    return static_cast<uint64_t>((now.QuadPart * 1000000LL) / g_match3d_qpc_freq);
+    return static_cast<uint64_t>(now.QuadPart / g_match3d_qpc_freq * 1000000LL + now.QuadPart % g_match3d_qpc_freq * 1000000LL / g_match3d_qpc_freq);
 }
 
 static inline uint8_t match3d_doy_to_month(uint16_t doy, uint16_t year) {
@@ -280,7 +281,7 @@ static inline void match3d_wstr_to_ascii10(const wchar_t* src, char dst[10]) {
             if (ch >= 32 && ch < 127) {
                 dst[out++] = static_cast<char>(ch);
             } else if (ch >= 0xC0) {
-                dst[out++] = '?';
+                dst[out++] = pixel25d_plain_letter(ch);
             }
         }
     }
@@ -347,6 +348,8 @@ static inline void match3d_read_match_player_bio(const uint8_t* mp, Fm3dPlayer* 
         pl->weight_kg = static_cast<uint8_t>(est_w);
     }
 }
+
+#include "pixel25d_mode.h"
 
 // =============================================================================
 // 2. INI Config, Pure [3DViewer] Selector/Debounce, SHM & Auto-Fallback Launcher
@@ -447,6 +450,7 @@ static void match3d_load_ini_config() {
     if (!slash) return;
     strcpy(slash + 1, "fm2006_speedup.ini");
 
+    pixel25d_load_ini(ini_path);
     UINT en = GetPrivateProfileIntA("Match3D", "enabled",     1, ini_path);
     UINT al = GetPrivateProfileIntA("Match3D", "auto_launch", 1, ini_path);
     g_match3d_cfg.enabled     = (en != 0u);
@@ -582,6 +586,7 @@ static bool match3d_spawn_viewer_binary(const wchar_t* exe_path, const wchar_t* 
         return false;
     }
     match3d_close_child_handle();
+    g_px25_3d_covers.store(!g_px25_starting, std::memory_order_release);
     g_match3d_child_proc = pi.hProcess;
     g_match3d_child_is_godot.store(is_godot, std::memory_order_release);
     g_match3d_child_ever_rendered.store(false, std::memory_order_release);
@@ -620,6 +625,8 @@ static void match3d_launch_viewer_if_needed() {
     uint32_t prev_ms = g_match3d_last_launch_ms.load(std::memory_order_relaxed);
     if (prev_ms != 0u && (now_ms - prev_ms) < 1500u) return;
     g_match3d_last_launch_ms.store(now_ms, std::memory_order_relaxed);
+
+    if (pixel25d_launch(exe_dir)) return;
 
     bool has_main  = match3d_file_exists_w(main_exe);
     bool has_godot = match3d_file_exists_w(godot_rt);
@@ -662,7 +669,8 @@ static inline bool match3d_is_configured() {
 static inline bool match3d_is_active() {
     return g_match3d_cfg.enabled &&
            !g_match3d_fault_disabled.load(std::memory_order_acquire) &&
-           g_match3d_enabled_f10.load(std::memory_order_acquire);
+           g_match3d_enabled_f10.load(std::memory_order_acquire) &&
+           g_px25_3d_covers.load(std::memory_order_acquire);
 }
 
 static inline bool match3d_viewer_is_rendering() {
@@ -750,7 +758,7 @@ static void match3d_apply_live_state(bool enable, const char* reason, bool updat
         fm3d_atomic_store_u32(&g_match3d_shm_view->viewer_enabled, 1u);
         match3d_launch_viewer_if_needed();
         HWND ov = g_hd2d_overlay_hwnd.load(std::memory_order_acquire);
-        if (ov && g_hd2d_api.ShowWindowAsync) {
+        if (ov && g_hd2d_api.ShowWindowAsync && g_px25_3d_covers.load(std::memory_order_acquire)) {
             g_hd2d_api.ShowWindowAsync(ov, SW_HIDE);
         }
         HWND gw = g_hd2d_game_hwnd.load(std::memory_order_acquire);
@@ -838,10 +846,12 @@ static void __cdecl match3d_extract_inner(void* varg) {
     int16_t wh = *reinterpret_cast<const int16_t*>(p + 0x2E);
     if (ww < 180 || wh < 120 || ww > 7680 || wh > 4320) return;
 
-    g_match3d_cli_x.store(wx, std::memory_order_relaxed);
-    g_match3d_cli_y.store(wy, std::memory_order_relaxed);
-    g_match3d_cli_w.store(ww, std::memory_order_relaxed);
-    g_match3d_cli_h.store(wh, std::memory_order_relaxed);
+    int real_x = wx, real_y = wy, real_w = ww, real_h = wh;
+    display_map_overlay_rect(wx, wy, ww, wh, &real_x, &real_y, &real_w, &real_h);
+    g_match3d_cli_x.store(real_x, std::memory_order_relaxed);
+    g_match3d_cli_y.store(real_y, std::memory_order_relaxed);
+    g_match3d_cli_w.store(real_w, std::memory_order_relaxed);
+    g_match3d_cli_h.store(real_h, std::memory_order_relaxed);
     uint8_t is_vert = (*(p + 0x66) & 0x01u) ? 1u : 0u;
     g_match3d_is_vert.store(is_vert, std::memory_order_relaxed);
 
@@ -892,13 +902,15 @@ static void __cdecl match3d_extract_inner(void* varg) {
         const uint8_t* mi = *reinterpret_cast<const uint8_t* const*>(mc + 0x38);
         if (hd2d_ptr_plausible(mi)) {
             int32_t raw_clk = *reinterpret_cast<const int32_t*>(mi + 0xC8);
-            if (raw_clk >= 0 && raw_clk <= 7800) {
-                f->match_clock_sec = static_cast<uint32_t>(raw_clk);
-            } else if (raw_clk > 7800 && raw_clk <= 78000) {
-                f->match_clock_sec = static_cast<uint32_t>(raw_clk / 10);
+            pixel25d_remember_strips(mi);
+            const double shown = static_cast<double>(*reinterpret_cast<const int32_t*>(mi + 0xC4)) * *reinterpret_cast<const double*>(mi + 0xAB330) * 0.125;
+            if (shown >= 0.0 && shown < 8400.0) {
+                f->match_clock_sec = static_cast<uint32_t>(shown);
+            } else if (raw_clk >= 0 && raw_clk < 40000) {
+                f->match_clock_sec = static_cast<uint32_t>(raw_clk / 4);
             }
-            uint32_t period_bits = *reinterpret_cast<const uint32_t*>(mi + 0xA0C);
-            if ((period_bits & 0x40u) != 0u && f->match_phase == FM3D_PHASE_LIVE) {
+            int32_t play_state = *reinterpret_cast<const int32_t*>(mc + 0x10);
+            if ((play_state == 3 || play_state == 5) && f->match_phase == FM3D_PHASE_LIVE) {
                 f->match_phase = FM3D_PHASE_PAUSED;
             }
             const uint8_t* fx = *reinterpret_cast<const uint8_t* const*>(mi + 0xA8);
@@ -1021,6 +1033,7 @@ static void __cdecl match3d_extract_inner(void* varg) {
                     const uint8_t* mp = *reinterpret_cast<const uint8_t* const*>(ent + 0x3C);
                     if (hd2d_ptr_plausible(mp)) {
                         icon_to_mp[ic_idx] = mp;
+                        pixel25d_remember(k, mp);
                     }
                 }
             }
@@ -1058,6 +1071,7 @@ static void __cdecl match3d_extract_inner(void* varg) {
             f->ball.valid = 1u;
         } else if (ivt == VA_PLAYER_ICON_VTBL || ivt == VA_OFFICIAL_ICON_VTBL) {
             if (out_cnt >= FM3D_MAX_PLAYERS) continue;
+            if (hd2d_is_inactive_sentinel_pos(ix, iy, *reinterpret_cast<const uint32_t*>(ic + 0x2B8), world_wid, world_len)) continue;
             if (ivt == VA_PLAYER_ICON_VTBL && hd2d_is_bench_pos(ix, iy, world_wid, world_len)) {
                 continue; // only active on-pitch players in the 24 slots
             }
@@ -1396,6 +1410,7 @@ static void match3d_compute_kinematics_and_events(Fm3dMatchFrame* f) {
 static void match3d_on_pwp_render(const void* pwp, const void* mc) {
     if (!g_match3d_cfg.enabled || g_match3d_fault_disabled.load(std::memory_order_acquire)) return;
     g_match3d_in_match.store(true, std::memory_order_release);
+    pixel25d_notice_closed_viewer();
 
     // RULE 5 (LAZY READING): when user has NOT enabled 3D mode (F10/Ctrl+F9 OFF), NEVER read FM 2006 match structs!
     if (!g_match3d_user_pref.load(std::memory_order_acquire)) return;
@@ -1421,7 +1436,7 @@ static void match3d_on_pwp_render(const void* pwp, const void* mc) {
         if (!g_match3d_shm_view) return;
         match3d_compute_kinematics_and_events(&g_match3d_work_frame);
         g_match3d_shm_view->game_heartbeat_us = g_match3d_work_frame.timestamp_us;
-        fm3d_atomic_store_u32(&g_match3d_shm_view->viewer_enabled, 1u);
+        fm3d_atomic_store_u32(&g_match3d_shm_view->viewer_enabled, pixel25d_wanted() ? 1u : 0u);
         fm3d_shm_write_frame(g_match3d_shm_view, g_match3d_work_frame);
         g_match3d_ticks_published.fetch_add(1u, std::memory_order_relaxed);
     } else if (!args.widget_visible) {
@@ -1500,6 +1515,7 @@ static LRESULT CALLBACK match3d_game_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPA
 
         int act = match3d_classify_wndproc_key(msg, wp, lp, ctrl_down, in_match, active);
         if (act == 1) {
+            pixel25d_notice_closed_viewer();
             bool cur_pref = g_match3d_user_pref.load(std::memory_order_acquire);
             bool rendered = g_match3d_child_ever_rendered.load(std::memory_order_acquire) || match3d_viewer_is_rendering();
             bool exited_err = match3d_child_exited_or_errored();
@@ -1511,6 +1527,7 @@ static LRESULT CALLBACK match3d_game_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPA
                 return 0;
             }
             match3d_set_enabled(!cur_pref, (wp == VK_F10) ? "wndproc_F10" : "wndproc_CtrlF9");
+            if (!cur_pref) pixel25d_first_frame();
             return 0;
         } else if (act == 3) {
             match3d_bump_viewer_cmd(false);
@@ -1629,6 +1646,7 @@ static void match3d_poll_f10_and_heartbeat() {
                     exit_code = 0xDEAD0001u;
                 }
                 bool was_godot = g_match3d_child_is_godot.load(std::memory_order_acquire);
+                if (exited && !g_px25_3d_covers.load(std::memory_order_acquire)) g_px25_closed.store(true, std::memory_order_release);
                 if (was_godot && g_match3d_cfg.engine_mode == M3D_ENG_AUTO &&
                     !g_match3d_godot_failed.load(std::memory_order_acquire) &&
                     (v_err || start_timeout || (exited && exit_code != 0u))) {
@@ -1646,6 +1664,8 @@ static void match3d_poll_f10_and_heartbeat() {
             }
         }
     }
+
+    pixel25d_publish_extra();
 
     // Keep heartbeat & atomic window_active fresh even when match is paused, suspended, or minimized!
     if (g_match3d_shm_view) {
@@ -1696,4 +1716,5 @@ static void shutdown_match3d_telemetry() {
         CloseHandle(g_match3d_shm_handle);
         g_match3d_shm_handle = nullptr;
     }
+    pixel25d_close_section();
 }

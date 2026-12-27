@@ -44,6 +44,16 @@ static constexpr uintptr_t VA_SI_NT_THRESH_2        = 0x0077D053u; // 3B: 83 F8 
 static constexpr uintptr_t VA_SI_CFG_MAPS_JLE       = 0x00CAFE6Bu; // 6B: 0F 8E EE 00 00 00
 static constexpr uintptr_t VA_SI_CFG_MAPS_JL        = 0x00CAFF59u; // 6B: 0F 8C 12 FF FF FF (after 66 3B F3 at 0x00CAFF56)
 static constexpr uintptr_t VA_SI_CFG_RAND_JLE       = 0x00CAE5CCu; // 4B: 66 3D 01 00 7E 10
+// v0.4.1.6-v0.4.1.7 / v0.5.6 Clickable Chairman / Director gates (all 4 binary-verified!):
+//   1) 0x008B6370: PERSON::is_link (vt[+0xBC], all 14 PERSON vtables -> 'islk' for PERSON_BUTTON & rich-text links!)
+//   2) 0x004F282A: PERSON_DATA::write_stream (server-to-client unclickable byte)
+//   3) 0x0050733B: PERSON_SCREEN_DATA::build_packet (PERSON_SCREEN 0x00EAC244 packet build gate)
+//   4) 0x008BAB20: PERSON::get_hidden_sections ('Ppin' Personal tab visibility on PERSON_SCREEN)
+static constexpr uintptr_t VA_SI_CHAIRMAN_LINK_GATE = 0x004F282Au; // 15B: 8A 46 1C C1 E8 03 A8 01 75 05 C6 44 24 1C 01
+static constexpr uintptr_t VA_SI_CHAIRMAN_OPEN_GATE = 0x0050733Bu; // 15B: 8B 4C 24 10 8A 51 1C C1 EA 03 F6 C2 01 75 24
+static constexpr uintptr_t VA_SI_PERSON_IS_LINK     = 0x008B6370u; // 7B:  53 8A 1D B8 28 32 01 (PERSON::is_link)
+static constexpr uintptr_t VA_SI_PERSON_PPIN_HIDE   = 0x008BAB20u; // 48B: is_director||is_chairman -> hide 'Ppin'
+static constexpr uintptr_t VA_SI_LINKS_ACTIVE_FLAG  = 0x013228B8u; // byte: global UI links-enabled flag
 
 static constexpr int32_t UID_NAT_JAPAN = 116;
 
@@ -54,14 +64,18 @@ struct LegacyFixesConfig {
     bool unlock_japan_nt;         // Default 1
     int  nt_min_players_threshold;// Default 100 (configurable 25..127!)
     bool fix_config_xml_16bit;    // Default 1 (32,767 -> 65,535 unsigned!)
+    bool unlock_chairman_click;   // Default 1 (v0.4.1.6: clickable Chairman / Director!)
     bool log_events;              // Default 1
 };
 
-static LegacyFixesConfig g_lf_cfg = { true, true, true, true, 100, true, true };
+static LegacyFixesConfig g_lf_cfg = { true, true, true, true, 100, true, true, true };
 static bool g_lf_cfg_loaded = false;
 
 static std::atomic<uint32_t> g_lf_hof_rescues{ 0u };
 static std::atomic<uint32_t> g_lf_retire_flushes{ 0u };
+static std::atomic<uint32_t> g_lf_chairman_unlock_hits{ 0u };
+static std::atomic<uint32_t> g_lf_chairman_null_blocks{ 0u };
+static std::atomic<uint32_t> g_lf_chairman_is_link_hits{ 0u };
 
 // =============================================================================
 // 1. Pure Unit-Testable Logic for All 4 Legacy Fixes
@@ -155,6 +169,119 @@ static inline uint32_t lf_config_xml_loop_count(uint16_t raw_word_count, bool un
     return (s > 0) ? static_cast<uint32_t>(s) : 0u; // Vanilla bug: wraps negative at 32,768!
 }
 
+// 1E. Clickable Chairman / Director Validation (VirtualQuery-guarded! Returns 0 = ALLOW click, 1 = BLOCK)
+//     Matches 0x00A243D0 exact board job deny-list: Chairman (4), MD (6), GM/Director (8), Director (10), Owner/DoF (0x18).
+static inline bool lf_is_board_job_type_pure(uint8_t job_type) {
+    uint8_t j = job_type & 0xFEu;
+    return (j == 4u || j == 6u || j == 8u || j == 0x0Au || j == 0x18u);
+}
+
+static inline uint8_t lf_chairman_should_block_pure(bool mem_readable, uintptr_t vtable_val) {
+    if (!mem_readable) return 1u;
+    if (vtable_val < 0x00E00000u || vtable_val > 0x01380000u) return 1u;
+    return 0u; // Valid PERSON / NON_PLAYER object -> clickable!
+}
+
+static inline bool lf_vq_readable_range(const void* ptr, size_t min_bytes) {
+    if (!ptr || reinterpret_cast<uintptr_t>(ptr) < 0x00010000u) return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(ptr, &mbi, sizeof(mbi)) != sizeof(mbi)) return false;
+    DWORD prot = mbi.Protect & 0xFFu;
+    bool readable = (mbi.State == MEM_COMMIT) &&
+                    ((mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0u) &&
+                    (prot == PAGE_READONLY || prot == PAGE_READWRITE || prot == PAGE_WRITECOPY ||
+                     prot == PAGE_EXECUTE_READ || prot == PAGE_EXECUTE_READWRITE);
+    uintptr_t base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+    uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
+    return readable && addr >= base && (base + mbi.RegionSize - addr) >= min_bytes;
+}
+
+static uint8_t __fastcall lf_chairman_should_block_fastcall(void* pers) {
+    if (!lf_vq_readable_range(pers, 0x20u)) {
+        g_lf_chairman_null_blocks.fetch_add(1u, std::memory_order_relaxed);
+        return 1u;
+    }
+    uintptr_t vt = *reinterpret_cast<const uintptr_t*>(pers);
+    uint8_t blk = lf_chairman_should_block_pure(true, vt);
+    if (blk == 0u) g_lf_chairman_unlock_hits.fetch_add(1u, std::memory_order_relaxed);
+    else           g_lf_chairman_null_blocks.fetch_add(1u, std::memory_order_relaxed);
+    return blk;
+}
+
+// Safely resolve NON_PLAYER* (e.g. CLUB+0xFC Chairman) or direct PERSON* -> PERSON* with VirtualQuery guards!
+static void* lf_resolve_non_player_to_person_guarded(void* np) {
+    if (!lf_vq_readable_range(np, 0x20u)) return nullptr;
+    uintptr_t vt = *reinterpret_cast<const uintptr_t*>(np);
+    // Direct PERSON-hierarchy vtables (no virtual-base adjustment needed)
+    if (vt == 0x010F851Cu || vt == 0x0110ABF4u || vt == 0x010E4D6Cu ||
+        vt == 0x010F6F8Cu || vt == 0x00E32DF4u || vt == 0x010DF1C4u ||
+        vt == 0x0110C234u || vt == 0x010F1034u || vt == 0x010E383Cu) {
+        return np;
+    }
+    // NON_PLAYER* -> virtual base table at [np + 4], PERSON base offset at vb[1]
+    const int32_t* vb = *reinterpret_cast<const int32_t* const*>(reinterpret_cast<const uint8_t*>(np) + 4u);
+    if (!lf_vq_readable_range(vb, 8u)) return nullptr;
+    int32_t off = vb[1];
+    if (off < 4 || off > 0x400) return nullptr;
+    void* pers = reinterpret_cast<uint8_t*>(np) + 4u + static_cast<size_t>(off);
+    if (lf_chairman_should_block_fastcall(pers) != 0u) return nullptr;
+    return pers;
+}
+
+using PersonIsLinkFn = uint8_t (__thiscall*)(void* pers);
+static PersonIsLinkFn g_orig_person_is_link = nullptr;
+
+struct LfPersonIsLinkCtx {
+    void*   pers;
+    uint8_t allow;
+};
+
+static void __cdecl lf_person_is_link_board_inner(void* raw) {
+    auto* c = reinterpret_cast<LfPersonIsLinkCtx*>(raw);
+    c->allow = 0u;
+    if (!lf_vq_readable_range(c->pers, 0x20u)) return;
+    const uintptr_t* vt = *reinterpret_cast<const uintptr_t* const*>(c->pers);
+    if (!lf_vq_readable_range(vt, 0x294u)) return;
+    using GetU8Fn  = uint8_t  (__thiscall*)(void*);
+    using GetPtrFn = void*    (__thiscall*)(void*);
+    using GetU32Fn = uint32_t (__thiscall*)(void*);
+    uintptr_t fn_job = vt[0xF8u / 4u];
+    uintptr_t fn_hum = vt[0x1C4u / 4u];
+    uintptr_t fn_hmp = vt[0x280u / 4u];
+    uintptr_t fn_ret = vt[0x28Cu / 4u];
+    if (fn_job < 0x00401000u || fn_job >= 0x00E80000u ||
+        fn_hum < 0x00401000u || fn_hum >= 0x00E80000u ||
+        fn_hmp < 0x00401000u || fn_hmp >= 0x00E80000u ||
+        fn_ret < 0x00401000u || fn_ret >= 0x00E80000u) return;
+
+    uint8_t job = reinterpret_cast<GetU8Fn>(fn_job)(c->pers);
+    if (!lf_is_board_job_type_pure(job)) return;
+
+    // Preserve exact vanilla guards from 0x008B63AC..0x008B63DE:
+    if (reinterpret_cast<GetU8Fn>(fn_hum)(c->pers) != 0u) {
+        void* hum = reinterpret_cast<GetPtrFn>(fn_hmp)(c->pers);
+        if (!lf_vq_readable_range(hum, 0xB4u) ||
+            reinterpret_cast<const uint8_t*>(hum)[0xB2u] == 0u) return;
+    }
+    if (reinterpret_cast<GetU32Fn>(fn_ret)(c->pers) != 0u) return;
+
+    c->allow = 1u;
+    g_lf_chairman_is_link_hits.fetch_add(1u, std::memory_order_relaxed);
+}
+
+static uint8_t __fastcall hook_lf_person_is_link(void* pers, void* /*edx*/) {
+    uint8_t orig = g_orig_person_is_link ? g_orig_person_is_link(pers) : 0u;
+    if (orig != 0u) return orig;
+    if (!g_lf_cfg.enabled || !g_lf_cfg.unlock_chairman_click) return 0u;
+    if (*reinterpret_cast<const uint8_t*>(VA_SI_LINKS_ACTIVE_FLAG) == 0u) return 0u;
+    if (lf_chairman_should_block_fastcall(pers) != 0u) return 0u;
+    LfPersonIsLinkCtx ctx{ pers, 0u };
+    if (run_guarded_call(&lf_person_is_link_board_inner, &ctx)) {
+        return ctx.allow;
+    }
+    return 0u;
+}
+
 // =============================================================================
 // 2. Runtime Hooks & Verified Byte Patches
 // =============================================================================
@@ -222,7 +349,7 @@ static void __fastcall hook_lf_hof_add_trophy(void* hof_mgr, void* /*edx*/, void
 static void legacy_fixes_load_ini_config() {
     if (g_lf_cfg_loaded) return;
     g_lf_cfg_loaded = true;
-    g_lf_cfg = { true, true, true, true, 100, true, true };
+    g_lf_cfg = { true, true, true, true, 100, true, true, true };
 
     char env_buf[16];
     if (GetEnvironmentVariableA("FM2006_NO_LEGACY_FIXES", env_buf, sizeof(env_buf)) > 0 && env_buf[0] == '1') {
@@ -245,6 +372,7 @@ static void legacy_fixes_load_ini_config() {
                 g_lf_cfg.unlock_japan_nt          = GetPrivateProfileIntA("LegacyFixes", "unlock_japan_nt", 1, ini_path) != 0;
                 g_lf_cfg.nt_min_players_threshold = static_cast<int>(GetPrivateProfileIntA("LegacyFixes", "nt_min_players_threshold", 100, ini_path));
                 g_lf_cfg.fix_config_xml_16bit     = GetPrivateProfileIntA("LegacyFixes", "fix_config_xml_16bit", 1, ini_path) != 0;
+                g_lf_cfg.unlock_chairman_click    = GetPrivateProfileIntA("LegacyFixes", "unlock_chairman_click", 1, ini_path) != 0;
                 g_lf_cfg.log_events               = GetPrivateProfileIntA("LegacyFixes", "log_events", 1, ini_path) != 0;
                 if (g_lf_cfg.nt_min_players_threshold < 20)  g_lf_cfg.nt_min_players_threshold = 20;
                 if (g_lf_cfg.nt_min_players_threshold > 127) g_lf_cfg.nt_min_players_threshold = 127;
@@ -261,6 +389,7 @@ static void install_si_legacy_fixes_hooks() {
     }
 
     bool ok_hof = false, ok_cfg16 = false, ok_nt_thr = false;
+    bool ok_chair_is_link = false, ok_chair_pkt = false, ok_chair_open = false, ok_chair_ppin = false;
 
     // 1. Hall of Fame dual-job club+NT trophy rescue hook
     if (g_lf_cfg.fix_hof_dual_job) {
@@ -299,9 +428,81 @@ static void install_si_legacy_fixes_hooks() {
         ok_nt_thr = true;
     }
 
-    log_newgame_diag("SI Legacy Fixes (Module 37): installed (hof_dual=%d retire_hist=%d japan_unlock=%d nt_thr=%d(%d) cfg_xml_65k=%d)",
+    // 4. v0.4.1.7 / v0.5.6 Clickable Chairman / Director across ALL screens (Club Info, Staff, Board, News):
+    //    (a) 0x008B6370: PERSON::is_link (vt[+0xBC] -> 'islk' for PERSON_BUTTON & rich-text hyperlinks!)
+    //    (b) 0x004F282A: PERSON_DATA::write_stream (server-to-client unclickable byte)
+    //    (c) 0x0050733B: PERSON_SCREEN_DATA::build_packet (PERSON_SCREEN 0x00EAC244 packet build)
+    //    (d) 0x008BAB20: PERSON::get_hidden_sections (keep 'Ppin' Personal tab visible on PERSON_SCREEN)
+    //    Every gate validates PERSON* via VirtualQuery before allowing link/profile open (0 crash risk).
+    if (g_lf_cfg.unlock_chairman_click) {
+        // 4a. Hook PERSON::is_link (0x008B6370, 7B prologue: 53 8A 1D B8 28 32 01)
+        static const uint8_t exp_is_link[7] = { 0x53, 0x8A, 0x1D, 0xB8, 0x28, 0x32, 0x01 };
+        g_orig_person_is_link = reinterpret_cast<PersonIsLinkFn>(
+            install_hook(VA_SI_PERSON_IS_LINK, exp_is_link, sizeof(exp_is_link),
+                         reinterpret_cast<void*>(&hook_lf_person_is_link), true));
+        ok_chair_is_link = (g_orig_person_is_link != nullptr);
+
+        // 4b & 4c. Server packet & PERSON_SCREEN build gates (0x004F282A & 0x0050733B)
+        static const uint8_t exp_link[15] = {
+            0x8A, 0x46, 0x1C, 0xC1, 0xE8, 0x03, 0xA8, 0x01, 0x75, 0x05, 0xC6, 0x44, 0x24, 0x1C, 0x01
+        };
+        static const uint8_t exp_open[15] = {
+            0x8B, 0x4C, 0x24, 0x10, 0x8A, 0x51, 0x1C, 0xC1, 0xEA, 0x03, 0xF6, 0xC2, 0x01, 0x75, 0x24
+        };
+        uintptr_t fn_addr = reinterpret_cast<uintptr_t>(&lf_chairman_should_block_fastcall);
+        if (verify_bytes(VA_SI_CHAIRMAN_LINK_GATE, exp_link, sizeof(exp_link))) {
+            uint8_t p_link[15] = {
+                0x8B, 0xCE,                         // mov ecx, esi
+                0xE8, 0x00, 0x00, 0x00, 0x00,       // call lf_chairman_should_block_fastcall
+                0x08, 0x44, 0x24, 0x1C,             // or byte ptr [esp + 0x1C], al
+                0x90, 0x90, 0x90, 0x90              // nop x4 -> lands on 0x004F2839
+            };
+            int32_t rel1 = static_cast<int32_t>(fn_addr - (VA_SI_CHAIRMAN_LINK_GATE + 2u + 5u));
+            memcpy(p_link + 3u, &rel1, 4u);
+            patch_code_bytes(VA_SI_CHAIRMAN_LINK_GATE, p_link, sizeof(p_link));
+            ok_chair_pkt = true;
+        }
+        if (verify_bytes(VA_SI_CHAIRMAN_OPEN_GATE, exp_open, sizeof(exp_open))) {
+            uint8_t p_open[15] = {
+                0x8B, 0x4C, 0x24, 0x10,             // mov ecx, dword ptr [esp + 0x10]
+                0xE8, 0x00, 0x00, 0x00, 0x00,       // call lf_chairman_should_block_fastcall
+                0x84, 0xC0,                         // test al, al
+                0x90, 0x90,                         // nop x2
+                0x74, 0x20                          // je 0x0050736A (reloads ecx = [esp+0x10]!)
+            };
+            int32_t rel2 = static_cast<int32_t>(fn_addr - (VA_SI_CHAIRMAN_OPEN_GATE + 4u + 5u));
+            memcpy(p_open + 5u, &rel2, 4u);
+            patch_code_bytes(VA_SI_CHAIRMAN_OPEN_GATE, p_open, sizeof(p_open));
+            ok_chair_open = true;
+        }
+
+        // 4d. Keep 'Ppin' (Personal Info tab) unlocked on PERSON_SCREEN for valid Chairmen/Directors (0x008BAB20)
+        static const uint8_t exp_ppin[48] = {
+            0x8B, 0x17, 0x6A, 0x01, 0x8B, 0xCF, 0xFF, 0x92, 0xF8, 0x00, 0x00, 0x00, 0x50,
+            0xE8, 0xCE, 0x96, 0x16, 0x00, 0x83, 0xC4, 0x08, 0x84, 0xC0, 0x75, 0x17,
+            0x8B, 0x07, 0x8B, 0xCF, 0xFF, 0x90, 0xF8, 0x00, 0x00, 0x00, 0x50,
+            0xE8, 0xA7, 0x96, 0x16, 0x00, 0x83, 0xC4, 0x04, 0x84, 0xC0, 0x74, 0x3E
+        };
+        if (verify_bytes(VA_SI_PERSON_PPIN_HIDE, exp_ppin, sizeof(exp_ppin))) {
+            uint8_t p_ppin[48];
+            memset(p_ppin, 0x90, sizeof(p_ppin));
+            p_ppin[0] = 0x8B; p_ppin[1] = 0xCF;                 // mov ecx, edi (PERSON*)
+            p_ppin[2] = 0xE8;                                   // call lf_chairman_should_block_fastcall
+            int32_t rel3 = static_cast<int32_t>(fn_addr - (VA_SI_PERSON_PPIN_HIDE + 2u + 5u));
+            memcpy(p_ppin + 3u, &rel3, 4u);
+            p_ppin[7] = 0x84; p_ppin[8] = 0xC0;                 // test al, al
+            p_ppin[9] = 0x74; p_ppin[10] = 0x63;                // je 0x008BAB8E (0x008BAB2B + 0x63 = 0x008BAB8E!)
+            patch_code_bytes(VA_SI_PERSON_PPIN_HIDE, p_ppin, sizeof(p_ppin));
+            ok_chair_ppin = true;
+        }
+    }
+
+    bool ok_chair = (ok_chair_is_link && ok_chair_pkt && ok_chair_open && ok_chair_ppin);
+    log_newgame_diag("SI Legacy Fixes (Module 37): installed (hof_dual=%d retire_hist=%d japan_unlock=%d nt_thr=%d(%d) cfg_xml_65k=%d chairman_click=%d[is_link=%d pkt=%d open=%d ppin=%d])",
                      ok_hof ? 1 : 0, g_lf_cfg.fix_retiring_history ? 1 : 0,
                      g_lf_cfg.unlock_japan_nt ? 1 : 0,
                      g_lf_cfg.nt_min_players_threshold, ok_nt_thr ? 1 : 0,
-                     ok_cfg16 ? 1 : 0);
+                     ok_cfg16 ? 1 : 0, ok_chair ? 1 : 0,
+                     ok_chair_is_link ? 1 : 0, ok_chair_pkt ? 1 : 0,
+                     ok_chair_open ? 1 : 0, ok_chair_ppin ? 1 : 0);
 }

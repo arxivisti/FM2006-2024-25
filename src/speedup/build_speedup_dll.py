@@ -135,6 +135,8 @@ def compile_c(item):
     rel, extra = item
     src = os.path.join(ZNG_DIR, rel.replace("/", os.sep))
     obj = os.path.join(OBJ_DIR, rel.replace("/", "_").replace(".c", ".o"))
+    if os.path.isfile(obj) and os.path.getmtime(obj) >= os.path.getmtime(src) and "--rebuild" not in sys.argv[1:]:
+        return obj
     cmd = BASE_CFLAGS + extra + ["-c", src, "-o", obj]
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
@@ -147,10 +149,11 @@ with ThreadPoolExecutor(max_workers=8) as ex:
 print(f"  [OK] Compiled {len(objs)} zlib-ng object files.")
 
 # 4. Compile fm2006_speedup.cpp (no libstdc++ / no exceptions / no RTTI!)
-#    Default for v0.3.0-beta.3+: HD 2D++ ONLY (-DFM2006_NO_3D_BUILD=1); pass --with-3d to include Match3D bridge.
-with_3d = ("--with-3d" in sys.argv[1:])
-extra_cpp_defs = [] if with_3d else ["-DFM2006_NO_3D_BUILD=1"]
-print(f"  [MODE] {'WITH 3D Viewer bridge' if with_3d else 'HD 2D++ ONLY (3D Viewer compiled out: FM2006_NO_3D_BUILD=1)'}")
+#    Default for v0.4.1.7 / v0.5.6+: HD 2D++ (F9) + Pixel 2.5D Match Viewer (F10) enabled!
+#    Pass --no-3d to compile out the Match3D/Pixel25D telemetry bridge (-DFM2006_NO_3D_BUILD=1).
+no_3d = ("--no-3d" in sys.argv[1:])
+extra_cpp_defs = ["-DFM2006_NO_3D_BUILD=1"] if no_3d else []
+print(f"  [MODE] {'HD 2D++ ONLY (FM2006_NO_3D_BUILD=1)' if no_3d else 'HD 2D++ (F9) + Pixel 2.5D (F10) telemetry bridge'}")
 cpp_obj = os.path.join(OBJ_DIR, "fm2006_speedup.o")
 cpp_cmd = [
     sys.executable, "-m", "ziglang", "c++",

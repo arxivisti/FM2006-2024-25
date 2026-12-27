@@ -34,6 +34,22 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     const char* dll_path = ".\\fm2006_speedup.dll";
     bool v0415_only = false;
+    if (argc >= 3 && strcmp(argv[1], "--balance60y") == 0) {
+        const char* out_json_a = argv[2];
+        const char* bal_dll = (argc >= 4) ? argv[3] : dll_path;
+        HMODULE bdll = LoadLibraryA(bal_dll);
+        if (!bdll) { printf("FATAL: LoadLibraryA(%s) failed err=%lu\n", bal_dll, static_cast<unsigned long>(GetLastError())); return 2; }
+        using Bal60Fn = int (__cdecl*)(const wchar_t*, double*);
+        auto bfn = reinterpret_cast<Bal60Fn>(GetProcAddress(bdll, "fm2006_run_v055_balance_60y_audit"));
+        if (!bfn) { printf("FATAL: fm2006_run_v055_balance_60y_audit export missing\n"); return 2; }
+        wchar_t out_w[MAX_PATH] = {};
+        MultiByteToWideChar(CP_UTF8, 0, out_json_a, -1, out_w, MAX_PATH);
+        double sm[8] = {};
+        int rc = bfn(out_w, sm);
+        printf("BALANCE_60Y_RESULT rc=%d inv=%.0f/7 max_merch=%.2f%% sidecar=%.2fKB/%.3fms ai2075(top=%.1f,min=%.1f)\n",
+               rc, sm[0], sm[1], sm[2], sm[3], sm[4], sm[5]);
+        return rc;
+    }
     for (int ai = 1; ai < argc; ++ai) {
         if (strcmp(argv[ai], "--v0415-only") == 0) v0415_only = true;
         else if (argv[ai][0] != '-' && ai == 1) dll_path = argv[ai];
@@ -1915,6 +1931,22 @@ int main(int argc, char** argv) {
                    "fm2006_test_v055_procedural_gfx_previews_and_100_cycles", rc, m[0], m[1], m[3], m[4], m[5]);
         }
     }
+
+    // 124 (UI Polish). Main Menu Centered Two-Card Stack Layout & Unified Version Constant
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_mainmenu_ui_layout_and_version_sync"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_mainmenu_ui_layout_and_version_sync");
+            printf("         MainMenu UI: %.0f/7 window sizes OK (0 overlap) | 1080p pitch=%.0fx%.0f (%.1f%% of the free width)\n",
+                   m[0], m[1], m[2], m[3]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_mainmenu_ui_layout_and_version_sync", rc);
+        }
+    }
     } // end if (!v0415_only)
 
     // 124. v0.4.1.5 5-in-3 Sub Slot Counter (36'/45'HT/72'/85'/89' blocked + Commentary stale-slice reconciliation)
@@ -1980,6 +2012,584 @@ int main(int argc, char** argv) {
             printf("  [FAIL] %-46s rc=%d (p50=%.3f p95=%.3f max=%.3f reb=%.0f dGDI=%+.0f dUSER=%+.0f)\n",
                    "fm2006_test_v0415_hd2d_goal_replay_perf", rc, m[0], m[1], m[2], m[5], m[6], m[7]);
         }
+    }
+
+    if (!v0415_only) {
+    // 128. v0.5.5 DoF 2.0 Save-Scoped Career Lock, Atomic Sidecar JSON & Zero Cross-Save Leak
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_dof2_save_lock_isolation"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_dof2_save_lock_isolation");
+            printf("         DoF 2.0 SaveLock: atomic_json=%.0f in_save_blk=%.0f menu_unlock=%.0f vanilla_fb=%.0f (0 leaks)\n",
+                   m[0], m[1], m[2], m[3]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_dof2_save_lock_isolation", rc);
+        }
+    }
+
+    // 129. v0.5.5 DoF 2.0 Live Board & Chairman Dossier + Strict 0x010EFE14 vs 0x010EF344 Vtable Guard
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_dof2_board_and_vtable_guard"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_dof2_board_and_vtable_guard");
+            printf("         DoF 2.0 Board+Guard: wage/turn=%.1f%% stub_blk=%.0f pat_mult=%.2fx req_rich=%.0f%% req_poor=%.0f%%\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_dof2_board_and_vtable_guard", rc);
+        }
+    }
+
+    // 130. v0.5.5 DoF 2.0 Coach Tactical DNA (0x00A67E80 CA Scaling), Soft Influence (FD 27) & Sacking Cohesion Penalty
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_dof2_coach_dna_soft_influence"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_dof2_coach_dna_soft_influence");
+            printf("         DoF 2.0 CoachDNA: tac_hi=%.0f vs tac_lo=%.0f stars=%.1f/5.0 fit=%.0f%% sack_pen=%.0fm\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_dof2_coach_dna_soft_influence", rc);
+        }
+    }
+
+    // 131. v0.5.5 DoF 2.0 Smart Bosman Positional Tiers, Scout Fog-of-War Tags, Unified Sidebar & Zero Raw Hex
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_dof2_bosman_fog_and_zero_hex"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_dof2_bosman_fog_and_zero_hex");
+            printf("         DoF 2.0 Bosman+UI: tiers=%.0f/4 elite_tags=%.0f sidebar(van=%.0f,dof=%.0f,own=%.0f) raw_hex_caught=1\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_dof2_bosman_fog_and_zero_hex", rc);
+        }
+    }
+
+    // 132. v0.5.5 Campus 2.0 Strict 0x010EFE14 vs 0x010EF344 Vtable Guard & 3-Club World Symmetry (CLUB+0x14 UID)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_campus2_vtable_guard_and_symmetry"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_campus2_vtable_guard_and_symmetry");
+            printf("         Campus 2.0 Guard+Sym: clubs=%.0f/3 stub_0x010EF344_blk=%.0f stars(top=%.1f,min=%.1f) rented_buy_gate=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_campus2_vtable_guard_and_symmetry", rc);
+        }
+    }
+
+    // 133. v0.5.5 Campus 2.0 Nonlinear CAPEX/OPEX, GAME_DATE Completion, Native Memory Mutations & Medical Jadedness Relief
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_campus2_capex_opex_gamedate_mutations"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_campus2_capex_opex_gamedate_mutations");
+            printf("         Campus 2.0 Engine: capex_hi/lo=%.1fx CLUB+EB=%.0f opex_paid=%.0f jade_lv5=%.0f/400 completed=%.0f/2\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_campus2_capex_opex_gamedate_mutations", rc);
+        }
+    }
+
+    // 134. v0.5.5 Campus 2.0 Multi-Club Sidecar Persistence (CLUB+0x14), Save-Scoped Lock & Zero Raw Hex UI Audit
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_campus2_sidecar_lock_and_zero_hex"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_campus2_sidecar_lock_and_zero_hex");
+            printf("         Campus 2.0 Sidecar+Hex: clubs_persisted=%.0f/2 ui_strings_audited=%.0f raw_hex_leaks=%.0f\n",
+                   m[0], m[1], m[2]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_campus2_sidecar_lock_and_zero_hex", rc);
+        }
+    }
+
+    // 135. v0.5.5 Campus 2.0 20-Cycle Architectural CAD Render Stress (7 Zones, Amber Hatching, 3 Themes -> 0 Leaks)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_campus2_20cycle_cad_stress_zero_leaks"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_campus2_20cycle_cad_stress_zero_leaks");
+            printf("         Campus 2.0 CAD Stress: cycles=%.0f dGDI=%+.0f dUSER=%+.0f non_black_samples=%.0f\n",
+                   m[0], m[1], m[2], m[3]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_campus2_20cycle_cad_stress_zero_leaks", rc);
+        }
+    }
+
+    // 136. v0.5.5 Owner 2.0 Native Financial Cockpit (FINANCE_RECORD[4], Loans, Sponsors, Valuation & 0x010EF344 Guard)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_owner2_cockpit_and_vtable_guard"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_owner2_cockpit_and_vtable_guard");
+            printf("         Owner 2.0 Cockpit: s_net=%.0f loan=%.0f sponsors=%.0f val=%.0f stub_0x010EF344_blk=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_owner2_cockpit_and_vtable_guard", rc);
+        }
+    }
+
+    // 137. v0.5.5 Owner 2.0 Levers (Inject/Dividend/Equity), Majority Immunity, LBO Default & Minority EGM Revolt
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_owner2_levers_defeat_and_immunity"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_owner2_levers_defeat_and_immunity");
+            printf("         Owner 2.0 Levers+Defeat: ffp_inj=%.0f div_fan_d=%+.0f egm_oust=%.0f lbo_default=%.0f immune=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_owner2_levers_defeat_and_immunity", rc);
+        }
+    }
+
+    // 138. v0.5.5 Owner 2.0 Club Flip (Sell/Buy by CLUB+0x14), Virtual Feeders (Max 2) & Unified Atomic Sidecar JSON
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_owner2_club_flip_feeders_sidecar"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_owner2_club_flip_feeders_sidecar");
+            printf("         Owner 2.0 Flip+Feeders: sold=%.0f new_uid=%.0f lbo=%.0f deals=%.0f feeders=%.0f/2\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_owner2_club_flip_feeders_sidecar", rc);
+        }
+    }
+
+    // 139. v0.5.5 Owner 2.0 20-Cycle 4-Tab Direct2D Stress + Zero Raw Hex & Zero Internal Filenames Audit
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_owner2_ui_stress_and_zero_leaks"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_owner2_ui_stress_and_zero_leaks");
+            printf("         Owner 2.0 UI Stress: cycles=%.0f dGDI=%+.0f dUSER=%+.0f leaks=%.0f (filename_guard=1)\n",
+                   m[0], m[1], m[2], m[3]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_owner2_ui_stress_and_zero_leaks", rc);
+        }
+    }
+
+    // 140. v0.5.5 Personal Life 2.0: FM config.xml Portrait Tags, Fallback, 1000-Trial Son PA Pyramid & FavPerson Write
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_pl2_portraits_son_pyramid_favrel"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_pl2_portraits_son_pyramid_favrel");
+            printf("         PL 2.0 Son+Portraits: 1000-PA(mod=%.0f pro=%.0f top=%.0f rare=%.0f >180=0) cfg_xml+fav=1\n",
+                   m[0], m[1], m[2], m[3]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_pl2_portraits_son_pyramid_favrel", rc);
+        }
+    }
+
+    // 141. v0.5.5 Merch Studio 2.0: 6 Categories, Hard +25% Boost Cap, Overstock Loss + Fan Hit & 0x010EF344 Guard
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_merch2_6cats_cap25_overstock_guard"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_merch2_6cats_cap25_overstock_guard");
+            printf("         Merch 2.0 Economy: cats=%.0f cap=%.1f%%/18%% overstock_net=%.0f fan_d=%+.0f stub_blk=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_merch2_6cats_cap25_overstock_guard", rc);
+        }
+    }
+
+    // 142. v0.5.5 Commercial Sponsors 2.0: 3 Offers, Manager RO, Rented Stadium Naming Lock & 5-Block Sidecar Roundtrip
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_spon2_native_and_naming_ownership_lock"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_spon2_native_and_naming_ownership_lock");
+            printf("         Sponsors 2.0: naming_fix=%.0f fan_d=%+.0f rented_blk=%.0f mgr_ro=%.0f sidecar5=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_spon2_native_and_naming_ownership_lock", rc);
+        }
+    }
+
+    // 143. v0.5.5 Ecosystem 2.0 20-Cycle D2D Stress (PL2 + Merch 6 Artworks + Sponsors) & Zero Hex/Filename Leaks
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_eco2_ui_stress_and_zero_leaks"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_eco2_ui_stress_and_zero_leaks");
+            printf("         Eco 2.0 UI Stress: cycles=%.0f dGDI=%+.0f dUSER=%+.0f leaks=%.0f\n",
+                   m[0], m[1], m[2], m[3]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_eco2_ui_stress_and_zero_leaks", rc);
+        }
+    }
+
+    // 144. v0.5.5 Training & Medical 2.0: 8-Zone Anatomical Injury Mapper + Safe Torso Fallback + Severity
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_tm2_injury_8zone_mapper_and_severity"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_tm2_injury_8zone_mapper_and_severity");
+            printf("         TM 2.0 Injury Map: mapped=%.0f/%.0f (RU+EN+fallback) severity_colors=%.0f\n",
+                   m[0], m[1], m[2]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_tm2_injury_8zone_mapper_and_severity", rc);
+        }
+    }
+
+    // 145. v0.5.5 Training & Medical 2.0: 9-Category Coach Stars, Overtraining & Fog-of-War Injury Proneness
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_tm2_coach_stars_workload_fog_risk"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_tm2_coach_stars_workload_fog_risk");
+            printf("         TM 2.0 Stars+Fog: gk_hi=%.1f vs gk_lo=%.1f wl_hi=%.0f%% elite_prone=%.0f weak_lim=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_tm2_coach_stars_workload_fog_risk", rc);
+        }
+    }
+
+    // 146. v0.5.5 Training & Medical 2.0: Opt-In Isolation, Sidebar Preservation & Sidecar Lock Round-Trip
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_tm2_optin_isolation_and_sidecar_lock"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_tm2_optin_isolation_and_sidecar_lock");
+            printf("         TM 2.0 Isolation: sb(van=%.0f,campus=%.0f,campus+tm=%.0f) sidecar_tm=%.0f stub_blk=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_tm2_optin_isolation_and_sidecar_lock", rc);
+        }
+    }
+
+    // 147. v0.5.5 Training & Medical 2.0: 20-Cycle D2D Stress (Sliders + Radar + 8-Zone Body) & 0 Leaks
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_tm2_20cycle_d2d_stress_and_zero_leaks"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_tm2_20cycle_d2d_stress_and_zero_leaks");
+            printf("         TM 2.0 UI Stress: cycles=%.0f dGDI=%+.0f dUSER=%+.0f leaks=%.0f (hidden_guard=1)\n",
+                   m[0], m[1], m[2], m[3]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_tm2_20cycle_d2d_stress_and_zero_leaks", rc);
+        }
+    }
+
+    // 148. v0.5.5 Scouting Center 2.0: 35,000-Player Filter Perf (< 15 ms), 9 Regions, 4 Presets & 0x010EFE14 Guard
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_sc2_35k_perf_and_filters"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_sc2_35k_perf_and_filters");
+            printf("         Scout 2.0 Perf: rows=%.0f max_filt=%.2fms (<15ms) bos=%0.f underval=%.0f stub_blk=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_sc2_35k_perf_and_filters", rc);
+        }
+    }
+
+    // 149. v0.5.5 Scouting Center 2.0: Fog-of-War JudA/JudP Stars, Out-of-Range Lock & Scout Nationality Unlock
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_sc2_fog_of_war_stars_and_reach"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_sc2_fog_of_war_stars_and_reach");
+            printf("         Scout 2.0 Fog+Reach: reach=%.0f err(elite=%.0f,weak=%.0f) fog=%.0f zero_capa=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_sc2_fog_of_war_stars_and_reach", rc);
+        }
+    }
+
+    // 150. v0.5.5 Scouting Center 2.0: Opt-In Isolation, Sidebar Preservation & Sidecar Lock Round-Trip
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_sc2_optin_isolation_and_sidecar_lock"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_sc2_optin_isolation_and_sidecar_lock");
+            printf("         Scout 2.0 Isolation: sb(van=%.0f,campus=%.0f,campus+sc=%.0f) sidecar_sc=%.0f\n",
+                   m[0], m[1], m[2], m[3]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_sc2_optin_isolation_and_sidecar_lock", rc);
+        }
+    }
+
+    // 151. v0.5.5 Scouting Center 2.0: 20-Cycle D2D Stress (CAD World Map + Filters + Report Card) & 0 Leaks
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_sc2_20cycle_d2d_stress_and_zero_leaks"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_sc2_20cycle_d2d_stress_and_zero_leaks");
+            printf("         Scout 2.0 UI Stress: cycles=%.0f dGDI=%+.0f dUSER=%+.0f leaks=%.0f\n",
+                   m[0], m[1], m[2], m[3]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_sc2_20cycle_d2d_stress_and_zero_leaks", rc);
+        }
+    }
+
+    // 152. v0.5.5 60-Year Balance: i32/i64 Overflow Guards, Wear/Obsolescence & AI World Pyramid
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_bal_overflow_aging_and_ai_parity"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_bal_overflow_aging_and_ai_parity");
+            printf("         Bal 60y AI+Aging: ai2075(top=%.1f,mid=%.1f,min=%.1f) opex_ratio=%.1fx stub_skips=%.0f\n",
+                   m[0], m[1], m[2], m[3], m[4]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_bal_overflow_aging_and_ai_parity", rc);
+        }
+    }
+
+    // 153. v0.5.5 60-Year Balance: Merch <= 18% Anti-Inflation, Non-Inflationary Sponsors & Rented Lock
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_bal_merch18_sponsors_owner_60y"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_bal_merch18_sponsors_owner_60y");
+            printf("         Bal 60y Merch+Spon: max_merch=%.2f%%(<=18%%) overstock=%.0f spon_drift=%.1f%% lock=%.0f\n",
+                   m[0], m[1], m[2], m[3]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_bal_merch18_sponsors_owner_60y", rc);
+        }
+    }
+
+    // 154. v0.5.5 60-Year Balance: Medical 5-15% Corridor, 1000-Trial Son PA & Safe Retirement (0 Dangling Ptrs)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_bal_med_dynasty_and_son_retirement"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_bal_med_dynasty_and_son_retirement");
+            printf("         Bal 60y Med+Son: mod=%.1f%% rare=%.1f%% gt185=%.0f ret_phase=%.0f(0_dangling)\n",
+                   m[0], m[1], m[2], m[3]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_bal_med_dynasty_and_son_retirement", rc);
+        }
+    }
+
+    // 155. v0.5.5 60-Year Balance: Sidecar 5-Season Compaction (<256KB, <5ms) & Vanilla Parity
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_bal_sidecar_compaction_60y_and_vanilla"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) {
+            ++pass;
+            printf("  [PASS] %-46s rc=0\n", "fm2006_test_v055_bal_sidecar_compaction_60y_and_vanilla");
+            printf("         Bal 60y Sidecar: size=%.2fKB(<256KB) rt=%.3fms(<5ms) deals_arc=%.0f van_sb=%.0f\n",
+                   m[0], m[1], m[2], m[3]);
+        } else {
+            printf("  [FAIL] %-46s rc=%d\n", "fm2006_test_v055_bal_sidecar_compaction_60y_and_vanilla", rc);
+        }
+    }
+
+    // 156. v0.5.5 Native look: every screen and page, RU + EN, four window sizes; no clipped, overlapping or stray text
+    {
+        ++total;
+        using UiAuditFn = int (__cdecl*)(const wchar_t*, double*);
+        auto fn = reinterpret_cast<UiAuditFn>(GetProcAddress(dll, "fm2006_test_v055_native_ui_layout_audit"));
+        wchar_t out_dir[MAX_PATH] = {};                          // pictures are written only when a folder is given
+        GetEnvironmentVariableW(L"FM2006_UI_AUDIT_OUT", out_dir, MAX_PATH - 32);
+        double m[8] = {};
+        int rc = fn ? fn(out_dir, m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v055_native_ui_layout_audit", rc);
+        printf("         Native UI: screens=%.0f clipped=%.0f overlaps=%.0f outside=%.0f hit_overlaps=%.0f odd_wording=%.0f\n", m[0], m[1], m[2], m[3], m[4], m[6]);
+    }
+
+    // 157. v0.5.5 Native look: 20 rounds through all screens with a new drawing target each time
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_native_ui_20_screen_switches"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v055_native_ui_20_screen_switches", rc);
+        printf("         Native UI rounds=%.0f dGDI=%+.0f dUSER=%+.0f dHandles=%+.0f memory=%+.0f KB\n", m[0], m[1], m[2], m[3], m[4]);
+    }
+
+    // 158. v0.5.5 Training Studio Live Write, Clamp, Revert, DoF Lock & Clean UI
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_tm2_live_write_revert_and_dof_lock"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v055_tm2_live_write_revert_and_dof_lock", rc);
+        printf("         TM 2.0 LiveWrite: write=%.0f revert=%.0f dof_lock=%.0f other_ok=%.0f leaks=%.0f\n", m[0], m[1], m[2], m[3], m[4]);
+    }
+
+    // 159. v0.5.5 Scouting Center Actions: VirtualQuery Guards, Shortlist Sidecar Roundtrip & Zero Leaks
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_sc2_actions_profile_scout_shortlist"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v055_sc2_actions_profile_scout_shortlist", rc);
+        printf("         Scout 2.0 Actions: vq_ro=%.0f shortlist_rt=%.0f(n=%.0f) leaks=%.0f\n", m[0], m[1], m[2], m[3]);
+    }
+
+    // 160. v0.5.5 Scouting Center 8-Column Clickable Sorting (ASC/DESC, Edge Cases, Strict Fog-of-War & 18.5k Perf)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_sc2_8col_sorting_fog_and_perf"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v055_sc2_8col_sorting_fog_and_perf", rc);
+        printf("         Scout 2.0 8-Col Sort: cols=%.0f/8 18.5k_ms(age=%.2f ab_fog=%.2f name=%.2f)\n", m[0], m[1], m[2], m[3]);
+    }
+
+    // 161. v0.5.5 Merch Star Player Name, Native CLUB+0x70 Rivals, CLUB+0xBC Nickname & Vtable Guards
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_m2_star_rivals_nicknames_and_guards"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v055_m2_star_rivals_nicknames_and_guards", rc);
+        printf("         Merch Rivals+Nick: top_rival_uid=%.0f(rt=%.0f) guards=%.0f leaks=%.0f\n", m[0], m[1], m[2], m[3]);
+    }
+
+    // 162. v0.5.5 Added sidebar rows follow the game's own section list (placement, widget tree, active entry)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_sidebar_follows_native_list"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v055_sidebar_follows_native_list", rc);
+        printf("         Sidebar: placements=%.0f folded=%.0f widget_states=%.0f\n", m[0], m[1], m[2]);
+    }
+
+    // 163. v0.5.5 Market Manager Contracts (6 Tiers + Budget Cap + HUMAN Guard) & Personal Life 2.0 Comfort
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v055_market_contracts_and_pl2_comfort"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v055_market_contracts_and_pl2_comfort", rc);
+        printf("         Contracts+PL2: Flora=EUR %.0f/wk (T%.0f, +EUR %.0f/mo) | Mid=EUR %.0f/wk | Giant=EUR %.0f/wk\n",
+               m[0], m[3], m[4], m[1], m[2]);
+    }
+
+    // 164. v0.4.1.6 5-in-3 Substitutions Off-by-One Fix (Strict 3 Live Windows + Free HT, 4th Blocked)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0416_subs_5in3_strict_offbyone"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0416_subs_5in3_strict_offbyone", rc);
+        printf("         5-in-3 Strict: 36'=1H, 45'=HT(free), 62'=W2, 70'=W3, 74'_blocked=%.0f | ET_total=%.0f subs / %.0f win\n",
+               m[1], m[2], m[0]);
+    }
+
+    // 165. v0.4.1.6 WC-2026 Multi-Stadium Pool (15 Venues, 0 Rose Bowl Monopoly) & Final Jul 19 Calendar
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0416_wc2026_stadium_pool_and_calendar"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0416_wc2026_stadium_pool_and_calendar", rc);
+        printf("         WC-2026 Venues: unique_slots=%.0f/104 (max_single=%.0f) | Final=Jul %.0f | STADIUM+0x2C OK\n",
+               m[0], m[1], m[2]);
+    }
+
+    // 166. v0.4.1.6 Clickable Chairman/Director (VirtualQuery Guard) & Goal Replay Smooth Cadence
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0416_chairman_clickable_and_replay_smooth"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0416_chairman_clickable_and_replay_smooth", rc);
+        printf("         Chairman+Replay: VQ_guard=%.0f | replay_cadence=%.1fms -> live=%.1fms\n",
+               m[0], m[1], m[2]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }
