@@ -1435,6 +1435,7 @@ static void match3d_on_pwp_render(const void* pwp, const void* mc) {
         }
         if (!g_match3d_shm_view) return;
         match3d_compute_kinematics_and_events(&g_match3d_work_frame);
+        pixel25d_listen(mc);
         g_match3d_shm_view->game_heartbeat_us = g_match3d_work_frame.timestamp_us;
         fm3d_atomic_store_u32(&g_match3d_shm_view->viewer_enabled, pixel25d_wanted() ? 1u : 0u);
         fm3d_shm_write_frame(g_match3d_shm_view, g_match3d_work_frame);
@@ -1483,6 +1484,9 @@ static inline int match3d_classify_wndproc_key(UINT msg, WPARAM wp, LPARAM lp,
         }
         if (wp == VK_F12) {
             return (is_down && !is_repeat) ? 4 : 2;
+        }
+        if (wp == VK_TAB && !ctrl_down && (msg == WM_KEYDOWN || msg == WM_KEYUP) && pixel25d_takes_tab()) {
+            return (is_down && !is_repeat) ? 5 : 2;
         }
     }
     return 0;
@@ -1534,6 +1538,9 @@ static LRESULT CALLBACK match3d_game_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPA
             return 0;
         } else if (act == 4) {
             match3d_bump_viewer_cmd(true);
+            return 0;
+        } else if (act == 5) {
+            pixel25d_tab();
             return 0;
         } else if (act == 2) {
             return 0;

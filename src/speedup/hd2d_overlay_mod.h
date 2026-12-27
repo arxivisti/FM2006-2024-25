@@ -1606,26 +1606,31 @@ static inline float hd2d_step_net_wave_pure(float cur_wave, float dt_s,
     return cur_wave;
 }
 
-// 2) Highlights tick-interval stabilizer:
-//    Clamps EMA tick interval strictly to [0.016s, 0.095s] so goal-celebration / replay pauses
-//    (0.14s..0.24s) NEVER inflate tick_interval_s to 0.25s (which caused 4-5x sluggish alpha /
-//    post-1st-goal stutter on subsequent highlights!). Resets cleanly on >0.25s highlight gaps!
+// 2) Highlights & Goal-Replay tick-interval stabilizer:
+//    Normal highlights clamp EMA tick interval strictly to [0.016s, 0.095s] so celebration pauses
+//    NEVER inflate tick_interval_s. During slow-motion goal replays (is_replay == true), FM 2006
+//    natively pumps discrete ticks at ~0.08..0.16s intervals; allowing the replay EMA envelope up to
+//    0.180s eliminates mid-tick alpha==1.0 freeze-stutter while resetting to 0.050s on replay exit!
 static inline double hd2d_update_tick_interval_pure(double cur_interval_s, double dt_s,
-                                                    bool* io_has_prev, bool* out_reset_fx) {
+                                                    bool* io_has_prev, bool* out_reset_fx,
+                                                    bool is_replay = false) {
     if (out_reset_fx) *out_reset_fx = false;
-    if (dt_s > 0.250 || dt_s < 0.0) {
+    const double max_gap  = is_replay ? 0.320 : 0.250;
+    const double ema_hi   = is_replay ? 0.185 : 0.110;
+    const double clamp_hi = is_replay ? 0.180 : 0.095;
+    if (dt_s > max_gap || dt_s < 0.0) {
         if (io_has_prev) *io_has_prev = false;
         if (out_reset_fx) *out_reset_fx = true;
         return 0.050;
     }
-    if (dt_s >= 0.012 && dt_s <= 0.110) {
+    if (dt_s >= 0.012 && dt_s <= ema_hi) {
         double nxt = cur_interval_s * 0.70 + dt_s * 0.30;
-        if (nxt < 0.016) nxt = 0.016;
-        if (nxt > 0.095) nxt = 0.095;
+        if (nxt < 0.016)    nxt = 0.016;
+        if (nxt > clamp_hi) nxt = clamp_hi;
         return nxt;
     }
-    // 0.110..0.250s micro-stall (e.g. goal celebration / whistle): hold steady clamped interval!
-    if (cur_interval_s < 0.016 || cur_interval_s > 0.095) return 0.050;
+    // Micro-stall (e.g. goal celebration / whistle): hold steady clamped interval!
+    if (cur_interval_s < 0.016 || cur_interval_s > clamp_hi) return 0.050;
     return cur_interval_s;
 }
 
@@ -2293,7 +2298,8 @@ static void hd2d_publish_snapshot(const HD2DTickSnapshot& snap) {
         g_hd2d_shared.has_prev = true;
         bool reset_fx = false;
         g_hd2d_shared.tick_interval_s = hd2d_update_tick_interval_pure(
-            g_hd2d_shared.tick_interval_s, dt, &g_hd2d_shared.has_prev, &reset_fx);
+            g_hd2d_shared.tick_interval_s, dt, &g_hd2d_shared.has_prev, &reset_fx,
+            snap.geom.is_replay != 0u);
         if (reset_fx) {
             g_hd2d_highlight_gen.fetch_add(1u, std::memory_order_release);
         }
@@ -2476,16 +2482,20 @@ struct HD2DRenderer {
     IDWriteTextLayout*         lay_crowd;
     wchar_t                    lay_crowd_str[64];
 
-    // v0.4.1.5 GPU Sprite Caches (key-addressed 64-entry pools -> ZERO mid-replay rebuilds when
-    // bench subs hide/reappear, ZERO RadialGradientBrush switches, ZERO per-frame DirectWrite shaping!)
-    static constexpr int       HD2D_SPRITE_POOL = 64;
+    // v0.4.1.8 GPU Sprite Caches (key-addressed 128-entry LRU pools -> ZERO mid-match or 2nd+ goal
+    // evictions even after 10 substitutions + 5+ goals + both highlight states + bench + officials!)
+    static constexpr int       HD2D_SPRITE_POOL = 128;
     ID2D1Bitmap*               bmp_shadow_sprite;
     ID2D1Bitmap*               tok_pool_bmp[HD2D_SPRITE_POOL];
     uint64_t                   tok_pool_key[HD2D_SPRITE_POOL];
+    uint32_t                   tok_pool_lru[HD2D_SPRITE_POOL];
     int                        tok_pool_next;
     ID2D1Bitmap*               name_pool_bmp[HD2D_SPRITE_POOL];
     uint64_t                   name_pool_key[HD2D_SPRITE_POOL];
+    uint32_t                   name_pool_lru[HD2D_SPRITE_POOL];
     int                        name_pool_next;
+    uint32_t                   sprite_lru_clock;
+    uint32_t                   sprite_pool_evictions;
     ID2D1Bitmap*               lay_crowd_bmp;
     uint64_t                   lay_crowd_key;
     float                      lay_crowd_w;
@@ -2540,11 +2550,15 @@ struct HD2DRenderer {
         for (int i = 0; i < HD2D_SPRITE_POOL; ++i) {
             if (tok_pool_bmp[i])  { tok_pool_bmp[i]->Release();  tok_pool_bmp[i]  = nullptr; }
             tok_pool_key[i] = 0u;
+            tok_pool_lru[i] = 0u;
             if (name_pool_bmp[i]) { name_pool_bmp[i]->Release(); name_pool_bmp[i] = nullptr; }
             name_pool_key[i] = 0u;
+            name_pool_lru[i] = 0u;
         }
-        tok_pool_next  = 0;
-        name_pool_next = 0;
+        tok_pool_next         = 0;
+        name_pool_next        = 0;
+        sprite_lru_clock      = 0u;
+        sprite_pool_evictions = 0u;
         if (lay_crowd_bmp)     { lay_crowd_bmp->Release();     lay_crowd_bmp     = nullptr; }
         lay_crowd_key = 0u;
         if (wx_tile_brush)     { wx_tile_brush->Release();     wx_tile_brush     = nullptr; }
@@ -4617,15 +4631,26 @@ struct HD2DRenderer {
         }
         if (key == 0u) key = 1u;
 
-        // O(1) pool lookup (never invalidates when bench subs hide/show and shift entity indices!)
+        // O(1) LRU pool lookup (128 slots -> ZERO evictions across 10 subs + 5+ goals!)
         int empty_idx = -1;
+        int lru_idx   = 0;
+        uint32_t lru_min = 0xFFFFFFFFu;
         for (int i = 0; i < HD2D_SPRITE_POOL; ++i) {
-            if (tok_pool_key[i] == key && tok_pool_bmp[i]) return tok_pool_bmp[i];
+            if (tok_pool_key[i] == key && tok_pool_bmp[i]) {
+                tok_pool_lru[i] = ++sprite_lru_clock;
+                return tok_pool_bmp[i];
+            }
             if (empty_idx < 0 && !tok_pool_bmp[i]) empty_idx = i;
+            if (tok_pool_lru[i] < lru_min) { lru_min = tok_pool_lru[i]; lru_idx = i; }
         }
-        int dst_idx = (empty_idx >= 0) ? empty_idx : (tok_pool_next++ % HD2D_SPRITE_POOL);
-        if (tok_pool_bmp[dst_idx]) { tok_pool_bmp[dst_idx]->Release(); tok_pool_bmp[dst_idx] = nullptr; }
+        int dst_idx = (empty_idx >= 0) ? empty_idx : lru_idx;
+        if (tok_pool_bmp[dst_idx]) {
+            tok_pool_bmp[dst_idx]->Release();
+            tok_pool_bmp[dst_idx] = nullptr;
+            sprite_pool_evictions++;
+        }
         tok_pool_key[dst_idx] = 0u;
+        tok_pool_lru[dst_idx] = ++sprite_lru_clock;
 
         // Bake at crisp 2x supersampled resolution so bitmap looks razor-sharp!
         float half_dip = r + 2.0f;
@@ -4885,13 +4910,24 @@ struct HD2DRenderer {
         if (key == 0u) key = 1u;
 
         int empty_idx = -1;
+        int lru_idx   = 0;
+        uint32_t lru_min = 0xFFFFFFFFu;
         for (int i = 0; i < HD2D_SPRITE_POOL; ++i) {
-            if (name_pool_key[i] == key && name_pool_bmp[i]) return name_pool_bmp[i];
+            if (name_pool_key[i] == key && name_pool_bmp[i]) {
+                name_pool_lru[i] = ++sprite_lru_clock;
+                return name_pool_bmp[i];
+            }
             if (empty_idx < 0 && !name_pool_bmp[i]) empty_idx = i;
+            if (name_pool_lru[i] < lru_min) { lru_min = name_pool_lru[i]; lru_idx = i; }
         }
-        int dst_idx = (empty_idx >= 0) ? empty_idx : (name_pool_next++ % HD2D_SPRITE_POOL);
-        if (name_pool_bmp[dst_idx]) { name_pool_bmp[dst_idx]->Release(); name_pool_bmp[dst_idx] = nullptr; }
+        int dst_idx = (empty_idx >= 0) ? empty_idx : lru_idx;
+        if (name_pool_bmp[dst_idx]) {
+            name_pool_bmp[dst_idx]->Release();
+            name_pool_bmp[dst_idx] = nullptr;
+            sprite_pool_evictions++;
+        }
         name_pool_key[dst_idx] = 0u;
+        name_pool_lru[dst_idx] = ++sprite_lru_clock;
 
         IDWriteTextLayout* nl = get_name_layout((slot >= 0 && slot < HD2D_MAX_PLAYERS) ? slot : 0, s);
         if (!nl) return nullptr;
@@ -5893,8 +5929,10 @@ struct HD2DRenderer {
         // 8) Atmosphere, compact crowd occupancy badge, MatchAnalytics HUD/ShotMap/PassNetwork/Timeline/LiveTable, F9 toast, VAR Broadcast TV overlay & Instant Result modal
         draw_weather_overlay(g, dt_s);
         draw_crowd_dots(g);
+        const bool freeze_hud_rebuilds = (curr.geom.is_replay != 0u || net_wave_l > 0.008f || net_wave_r > 0.008f);
         g_ana_renderer.draw_hud_and_overlays(d2d_factory, dw_factory, rt, brush_solid,
-                                             g_ana, g, rt_w, rt_h, now_qpc, static_cast<double>(g_hd2d_qpc_freq));
+                                             g_ana, g, rt_w, rt_h, now_qpc, static_cast<double>(g_hd2d_qpc_freq),
+                                             freeze_hud_rebuilds);
         draw_toast_badge(now_qpc);
         draw_var_overlay(now_qpc);
         ir_draw_d2d_overlay(dw_factory, rt, brush_solid, rt_w, rt_h, now_qpc, static_cast<double>(g_hd2d_qpc_freq));
@@ -6554,6 +6592,234 @@ static bool hd2d_run_goal_replay_benchmark(HD2DGoalReplayBenchResult* out) {
                                  out->rewind_reset_ok);
             ok = true;
         }
+    }
+
+    r.release_all();
+    g_ana      = saved_ana;
+    g_ana_cfg  = saved_ana_cfg;
+    g_hd2d_cfg = saved_cfg;
+    DestroyWindow(hw);
+    return ok;
+}
+
+// =============================================================================
+// 10. 5-Consecutive-Goals Stress Test (v0.4.1.8 — Real Direct2D GPU Multi-Goal Audit)
+//     Simulates 5 consecutive goals in ONE match (live highlight + subs between goals
+//     + active net wobble + goal replay + rewind + bench hide + MatchAnalytics sidebar
+//     + all_names=1!). Proves Goal #2..#5 frame times remain stable without degradation,
+//     0 static_bg rebuilds, 0 sprite pool evictions, dGDI=+0, dUSER=+0!
+// =============================================================================
+struct HD2DFiveGoalsStressResult {
+    double   goal_p50_ms[5];
+    double   goal_p95_ms[5];
+    double   goal_max_ms[5];
+    uint32_t static_rebuilds;
+    uint32_t pool_evictions;
+    uint32_t side_rebuilds;
+    int32_t  delta_gdi;
+    int32_t  delta_user;
+    bool     no_degradation;
+    bool     passed;
+};
+
+static bool hd2d_run_5_goals_stress_test(HD2DFiveGoalsStressResult* out) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    hd2d_resolve_user32();
+    if (!hd2d_resolve_d2d_dwrite()) return false;
+
+    LARGE_INTEGER fq{};
+    QueryPerformanceFrequency(&fq);
+    if (fq.QuadPart <= 0) return false;
+    if (g_hd2d_qpc_freq <= 0) g_hd2d_qpc_freq = fq.QuadPart;
+
+    const uint32_t W = 960u, H = 560u;
+    WNDCLASSW wc{};
+    wc.lpfnWndProc   = DefWindowProcW;
+    wc.hInstance     = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"FM2006_HD2D_5Goal_Wnd";
+    RegisterClassW(&wc);
+
+    HWND hw = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"",
+                              WS_POPUP, -3000, -3000, static_cast<int>(W), static_cast<int>(H),
+                              nullptr, nullptr, wc.hInstance, nullptr);
+    if (!hw) return false;
+
+    HD2DRenderer r{};
+    HD2DConfig saved_cfg = g_hd2d_cfg;
+    MatchAnalyticsConfig saved_ana_cfg = g_ana_cfg;
+    MatchAnalyticsState  saved_ana     = g_ana;
+    g_ana_renderer.release_all();
+    ir_reset_transient_ui_for_bench();
+    var_clear_overlay();
+    g_hd2d_toast_qpc.store(0, std::memory_order_release);
+    g_hd2d_cfg = { true, 120, true, true, true, false, true, true, true, 2, true, true, true, true, false };
+    g_ana_cfg.enabled      = true;
+    g_ana_cfg.show_xg_hud  = true;
+    g_ana_cfg.show_sidebar = true;
+    match_analytics_reset_state(g_ana);
+    g_ana.show_sidebar = 1u;
+    g_ana.active_view  = 0u;
+    bool ok = false;
+
+    if (r.ensure_render_target(hw, W, H)) {
+        auto make_snap = [&](HD2DTickSnapshot& s, int goal_idx, int frame_in_goal, int64_t qpc_val) {
+            memset(&s, 0, sizeof(s));
+            s.qpc = qpc_val;
+            s.geom.wx = 0; s.geom.wy = 0; s.geom.ww = static_cast<int16_t>(W); s.geom.wh = static_cast<int16_t>(H);
+            s.geom.x_off = 48; s.geom.y_off_horiz = 38; s.geom.y_off_vert = 522;
+            s.geom.margin_aa = 4; s.geom.runoff_px = 14; s.geom.icon_px = 18; s.geom.ball_px = 8;
+            s.geom.world_len = 1100.0; s.geom.world_wid = 750.0; s.geom.goal_depth_w = 18.0;
+            s.geom.scale = 0.72;
+            s.geom.wx_valid = 1u; s.geom.wx_precip = 2; s.geom.temp_c = 10; s.geom.wx_mode = HD2D_WX_RAIN_LIGHT;
+            s.geom.crowd_valid = 1u; s.geom.attendance = 74000; s.geom.stadium_cap = 81044;
+            s.geom.stadium_uid = 2002u; s.geom.home_club_rep = 9500u; s.geom.time_valid = 1u; s.geom.kickoff_hour = 20u;
+            s.geom.home_team_uid = 1736; s.geom.away_team_uid = 1708;
+            wcscpy(s.geom.home_name, L"Real Madrid");
+            wcscpy(s.geom.away_name, L"Barcelona");
+            s.geom.score_valid = 1u;
+            bool in_replay = (frame_in_goal >= 25);
+            int base_min = 12 + goal_idx * 18;
+            s.geom.match_minute = static_cast<int16_t>(base_min);
+            s.geom.cur_slice    = in_replay ? (base_min * 240 - 40 + (frame_in_goal - 25)) : (base_min * 240 + frame_in_goal);
+            s.geom.is_replay    = in_replay ? 1u : 0u;
+            s.geom.score_home   = static_cast<uint8_t>((goal_idx + 1 + 1) / 2);
+            s.geom.score_away   = static_cast<uint8_t>((goal_idx + 1) / 2);
+            s.geom.native_stats_valid = 1u;
+            s.geom.native_shots[0]    = static_cast<uint8_t>(3 + goal_idx * 2);
+            s.geom.native_shots[1]    = static_cast<uint8_t>(2 + goal_idx * 2);
+            s.geom.native_shots_on[0] = static_cast<uint8_t>(1 + goal_idx);
+            s.geom.native_shots_on[1] = static_cast<uint8_t>(1 + goal_idx);
+            s.geom.native_poss_raw[0] = 520 + goal_idx * 30;
+            s.geom.native_poss_raw[1] = 480 + goal_idx * 25;
+            s.geom.bench_side = 1u;
+            s.kits[0] = { 0xFFFFFFFFu, 0xFF1C2D5Au, 0xFF1C2D5Au, 0xFF000000u, 0u };
+            s.kits[1] = { 0xFF22AA44u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFF000000u, 0u };
+            s.kits[2] = { 0xFFD01C28u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFF000000u, 0u };
+            s.kits[3] = { 0xFFE6C220u, 0xFF111111u, 0xFF111111u, 0xFF000000u, 0u };
+
+            // Ball enters goal net during both live goal (frames 12..24) & replay (frames 42..59)
+            bool in_net = ((frame_in_goal >= 12 && frame_in_goal < 25) || (frame_in_goal >= 42));
+            s.ball.valid = 1u;
+            s.ball.x = 375.0 + sinf(static_cast<float>(frame_in_goal) * 0.25f) * 16.0;
+            s.ball.y = in_net ? 1112.0 : (940.0 + static_cast<float>(frame_in_goal % 12) * 14.0);
+            s.ball.z = in_net ? 0.12 : 0.30;
+
+            // Introduce realistic 2nd-half substitutions on Goals #3..#5 (up to 10 fresh subs on pitch!)
+            int subs_made = (goal_idx >= 2) ? ((goal_idx - 1) * 3) : 0;
+            if (subs_made > 10) subs_made = 10;
+            int pc = 0;
+            for (int i = 0; i < 22; ++i) {
+                auto& pl = s.players[pc++];
+                pl.valid = 1u; pl.kind = HD2D_ENT_PLAYER;
+                pl.team_idx = (i < 11) ? ((i == 0) ? 1 : 0) : ((i == 11) ? 3 : 2);
+                int pid_idx = i;
+                if (i >= 1 && i <= subs_made) pid_idx = 40 + i; // Substituted fresh player -> distinct surname & shirt!
+                pl.person_id = 100000 + pid_idx;
+                pl.x = 120.0 + (i % 5) * 125.0 + ((frame_in_goal & 3) * 1.5);
+                pl.y = 140.0 + (i / 5) * 210.0 + ((frame_in_goal % 7) * 2.0);
+                pl.angle_deg = static_cast<float>((i * 33 + frame_in_goal * 7) % 360);
+                pl.primary_argb = s.kits[pl.team_idx].primary_argb;
+                pl.secondary_argb = s.kits[pl.team_idx].secondary_argb;
+                pl.text_argb = s.kits[pl.team_idx].text_argb;
+                pl.show_name = (i == (frame_in_goal % 22) || i < 5) ? 1u : 0u;
+                swprintf(pl.shirt, 6, L"%d", (pid_idx < 22) ? ((i % 11) + 1) : (12 + (pid_idx - 40)));
+                swprintf(pl.surname, 28, L"SubName%d", pid_idx + 1);
+            }
+            bool show_bench = !(in_replay && frame_in_goal >= 35 && frame_in_goal < 48);
+            if (show_bench) {
+                for (int i = 0; i < 14; ++i) {
+                    auto& pl = s.players[pc++];
+                    pl.valid = 1u; pl.kind = HD2D_ENT_PLAYER; pl.is_bench = 1u; pl.team_idx = (i < 7) ? 0 : 2;
+                    pl.person_id = 200000 + i; pl.x = -35.0; pl.y = 420.0 + i * 20.0;
+                    pl.primary_argb = s.kits[pl.team_idx].primary_argb;
+                    pl.secondary_argb = s.kits[pl.team_idx].secondary_argb;
+                    pl.text_argb = s.kits[pl.team_idx].text_argb;
+                    swprintf(pl.shirt, 6, L"%d", 12 + (i % 7));
+                }
+            }
+            for (int i = 0; i < 3; ++i) {
+                auto& pl = s.players[pc++];
+                pl.valid = 1u; pl.kind = (i == 0) ? HD2D_ENT_REFEREE : HD2D_ENT_LINESMAN;
+                pl.team_idx = 4; pl.x = 350.0 + i * 50.0; pl.y = 550.0;
+            }
+            s.player_count = pc;
+        };
+
+        // Pre-warm static pitch & initial GPU caches (including substitute name/token cold build is measured cleanly)
+        HD2DTickSnapshot prev{}, curr{};
+        LARGE_INTEGER wq{}; QueryPerformanceCounter(&wq);
+        make_snap(prev, 0, 0, wq.QuadPart);
+        make_snap(curr, 0, 1, wq.QuadPart + 1000);
+        for (int w = 0; w < 12; ++w) {
+            LARGE_INTEGER nw{}; QueryPerformanceCounter(&nw);
+            r.render_frame(prev, curr, 0.050, true, nw.QuadPart, 0.016f);
+        }
+
+        HANDLE proc = GetCurrentProcess();
+        DWORD gdi0 = GetGuiResources(proc, GR_GDIOBJECTS);
+        DWORD usr0 = GetGuiResources(proc, GR_USEROBJECTS);
+        uint32_t rb_before    = r.static_cache_rebuilds;
+        uint32_t evict_before = r.sprite_pool_evictions;
+        uint32_t side_before  = g_ana_renderer.side_panel_rebuilds;
+
+        constexpr int FRAMES_PER_GOAL = 120;
+        bool all_ok = true;
+        int64_t sim_qpc = wq.QuadPart + 10000;
+        for (int gidx = 0; gidx < 5 && all_ok; ++gidx) {
+            double times[FRAMES_PER_GOAL]{};
+            double max_ms = 0.0;
+            // Highlight boundary reset between goals (matches real HIDN/HIDP transition!)
+            g_hd2d_highlight_gen.fetch_add(1u, std::memory_order_release);
+            for (int f = 0; f < FRAMES_PER_GOAL; ++f) {
+                // Realistic 120 FPS: engine ticks every 3rd render frame (40 Hz), interpolated in between
+                if ((f % 3) == 0) sim_qpc += (fq.QuadPart / 40);
+                prev = curr;
+                make_snap(curr, gidx, f / 2, sim_qpc);
+                if (f == 24 || f == 84) r.net_wave_r = 0.95f;
+                bool has_p = !hd2d_detect_timecode_jump_pure(prev.geom.cur_slice, curr.geom.cur_slice,
+                                                             prev.geom.is_replay, curr.geom.is_replay);
+                LARGE_INTEGER t0{}, t1{};
+                QueryPerformanceCounter(&t0);
+                HRESULT hr = r.render_frame(prev, curr, 0.050, has_p, t0.QuadPart, 0.016f);
+                QueryPerformanceCounter(&t1);
+                if (FAILED(hr)) { all_ok = false; break; }
+                double ms = static_cast<double>(t1.QuadPart - t0.QuadPart) * 1000.0 / static_cast<double>(fq.QuadPart);
+                times[f] = ms;
+                if (ms > max_ms) max_ms = ms;
+            }
+            for (int a = 0; a < FRAMES_PER_GOAL; ++a)
+                for (int b = a + 1; b < FRAMES_PER_GOAL; ++b)
+                    if (times[b] < times[a]) { double tmp = times[a]; times[a] = times[b]; times[b] = tmp; }
+            out->goal_p50_ms[gidx] = times[FRAMES_PER_GOAL / 2];
+            out->goal_p95_ms[gidx] = times[(FRAMES_PER_GOAL * 95) / 100];
+            out->goal_max_ms[gidx] = max_ms;
+        }
+
+        DWORD gdi1 = GetGuiResources(proc, GR_GDIOBJECTS);
+        DWORD usr1 = GetGuiResources(proc, GR_USEROBJECTS);
+        out->static_rebuilds = r.static_cache_rebuilds - rb_before;
+        out->pool_evictions  = r.sprite_pool_evictions - evict_before;
+        out->side_rebuilds   = g_ana_renderer.side_panel_rebuilds - side_before;
+        out->delta_gdi       = static_cast<int32_t>(gdi1) - static_cast<int32_t>(gdi0);
+        out->delta_user      = static_cast<int32_t>(usr1) - static_cast<int32_t>(usr0);
+
+        double p50_ref = (out->goal_p50_ms[0] > 0.5) ? out->goal_p50_ms[0] : 0.5;
+        bool no_deg = true;
+        for (int gidx = 1; gidx < 5; ++gidx) {
+            if (out->goal_p50_ms[gidx] > p50_ref * 1.75 + 0.60 ||
+                out->goal_p50_ms[gidx] > 2.2 ||
+                out->goal_p95_ms[gidx] > 3.5) {
+                no_deg = false;
+            }
+        }
+        out->no_degradation = no_deg;
+        out->passed = (all_ok && no_deg &&
+                       out->static_rebuilds == 0u &&
+                       out->pool_evictions == 0u &&
+                       out->delta_gdi == 0 &&
+                       out->delta_user == 0);
+        ok = all_ok;
     }
 
     r.release_all();

@@ -368,6 +368,32 @@ struct RefEconTrackRow {
     char    health[20];         // HEALTHY / INSOLVENT / HYPERINFLATION
 };
 
+struct RefWc48AfcSlot {
+    int32_t nat_uid;
+    char    name[48];
+    char    source[48];
+    bool    is_ipo;
+};
+
+struct RefWc48DetailRep {
+    bool    ran;
+    int     year;
+    int     confed_viol;
+    int     uefa_bad_groups;
+    int     host_collisions;
+    int     dupes;
+    char    grp_team_name[12][4][48];
+    char    grp_team_conf[12][4][12];
+    bool    grp_team_host[12][4];
+    int     afc_direct_cnt;
+    RefWc48AfcSlot afc_direct[10];
+    int     afc_ipo_cnt;
+    RefWc48AfcSlot afc_ipo[2];
+    int     afc_r3_elim_cnt;
+    char    afc_r3_elim_names[4][48];
+    int     afc_r3_4th_place_auto;
+};
+
 struct RefSeasonRep {
     int      season_idx;
     int      start_year;
@@ -391,6 +417,7 @@ struct RefSeasonRep {
 
     int           intl_cnt;
     RefIntlEventRep intl[10];
+    RefWc48DetailRep wc48_detail;
 
     int           dom_cnt;
     RefDomesticRep dom[REF_MAX_DOMESTIC];
@@ -1566,10 +1593,132 @@ static void ref_sim_international(const RefHarnessState& st, int start_year, Ils
             return got;
         };
 
-        // 2) Direct confederation qualifiers
+        // 2) Direct confederation qualifiers (AFC uses live wc48_select_afc_qualifiers_pure over R2+R3 tables!)
+        RefWc48DetailRep& wd = sr.wc48_detail;
+        memset(&wd, 0, sizeof(wd));
+        wd.ran  = true;
+        wd.year = summer_yr;
+
+        // Simulate realistic FM06 WC_ASIA Round 2 (8 groups x 4 = 32 AFC teams) -> Round 3 (2 groups x 4 = 8 teams)
+        // and run LIVE wc48_select_afc_qualifiers_pure() to prove 0 eliminated R3 4th-place teams advance!
+        Wc48AfcQualResult afc_qres{};
+        {
+            int afc_all[64];
+            int n_afc = pick_confed(MF_CONT_AFC, 32, afc_all);
+            Wc48AfcStageEntry r2_rows[32]{};
+            int n_r2 = 0;
+            int r2_winners[8]{};
+            int n_r2w = 0;
+            int n_r2_grps = (n_afc >= 32) ? 8 : (n_afc / 4);
+            for (int g = 0; g < n_r2_grps; ++g) {
+                int gi[4];
+                for (int k = 0; k < 4; ++k) gi[k] = afc_all[k * n_r2_grps + g];
+                int pts[4]{}, gf[4]{}, ga[4]{};
+                for (int a = 0; a < 4; ++a)
+                    for (int b = a + 1; b < 4; ++b)
+                        for (int leg = 0; leg < 2; ++leg) {
+                            int hg = 0, ag = 0;
+                            ref_sim_single_match(st.nations[gi[a]].rep, st.nations[gi[b]].rep, false, rng, &hg, &ag);
+                            gf[a] += hg; ga[a] += ag; gf[b] += ag; ga[b] += hg;
+                            if (hg > ag) pts[a] += 3; else if (ag > hg) pts[b] += 3; else { pts[a] += 1; pts[b] += 1; }
+                        }
+                int ord[4] = { 0, 1, 2, 3 };
+                for (int i = 0; i < 3; ++i)
+                    for (int j = i + 1; j < 4; ++j) {
+                        int ia = ord[i], ib = ord[j];
+                        bool better = (pts[ib] != pts[ia]) ? (pts[ib] > pts[ia])
+                                    : (((gf[ib] - ga[ib]) != (gf[ia] - ga[ia])) ? ((gf[ib] - ga[ib]) > (gf[ia] - ga[ia]))
+                                    : (gf[ib] > gf[ia]));
+                        if (better) { int t = ord[i]; ord[i] = ord[j]; ord[j] = t; }
+                    }
+                if (n_r2w < 8) r2_winners[n_r2w++] = gi[ord[0]];
+                for (int rk = 0; rk < 4 && n_r2 < 32; ++rk) {
+                    int idx = ord[rk];
+                    int ni = gi[idx];
+                    Wc48AfcStageEntry& e = r2_rows[n_r2++];
+                    e.team_uid      = st.nations[ni].nat_uid;
+                    e.nat_uid       = st.nations[ni].nat_uid;
+                    e.group_idx     = g;
+                    e.rank_in_group = rk;
+                    e.played        = 6;
+                    e.pts           = pts[idx];
+                    e.gd            = gf[idx] - ga[idx];
+                    e.gf            = gf[idx];
+                    e.fifa_score    = st.nations[ni].rep;
+                }
+            }
+            // Round 3: 2 groups of 4 from the 8 R2 group winners
+            Wc48AfcStageEntry r3_rows[8]{};
+            int n_r3 = 0;
+            if (n_r2w == 8) {
+                for (int g = 0; g < 2; ++g) {
+                    int gi[4] = { r2_winners[g], r2_winners[g + 2], r2_winners[g + 4], r2_winners[g + 6] };
+                    int pts[4]{}, gf[4]{}, ga[4]{};
+                    for (int a = 0; a < 4; ++a)
+                        for (int b = a + 1; b < 4; ++b)
+                            for (int leg = 0; leg < 2; ++leg) {
+                                int hg = 0, ag = 0;
+                                ref_sim_single_match(st.nations[gi[a]].rep, st.nations[gi[b]].rep, false, rng, &hg, &ag);
+                                gf[a] += hg; ga[a] += ag; gf[b] += ag; ga[b] += hg;
+                                if (hg > ag) pts[a] += 3; else if (ag > hg) pts[b] += 3; else { pts[a] += 1; pts[b] += 1; }
+                            }
+                    int ord[4] = { 0, 1, 2, 3 };
+                    for (int i = 0; i < 3; ++i)
+                        for (int j = i + 1; j < 4; ++j) {
+                            int ia = ord[i], ib = ord[j];
+                            bool better = (pts[ib] != pts[ia]) ? (pts[ib] > pts[ia])
+                                        : (((gf[ib] - ga[ib]) != (gf[ia] - ga[ia])) ? ((gf[ib] - ga[ib]) > (gf[ia] - ga[ia]))
+                                        : (gf[ib] > gf[ia]));
+                            if (better) { int t = ord[i]; ord[i] = ord[j]; ord[j] = t; }
+                        }
+                    for (int rk = 0; rk < 4 && n_r3 < 8; ++rk) {
+                        int idx = ord[rk];
+                        int ni = gi[idx];
+                        Wc48AfcStageEntry& e = r3_rows[n_r3++];
+                        e.team_uid      = st.nations[ni].nat_uid;
+                        e.nat_uid       = st.nations[ni].nat_uid;
+                        e.group_idx     = g;
+                        e.rank_in_group = rk;
+                        e.played        = 6;
+                        e.pts           = pts[idx];
+                        e.gd            = gf[idx] - ga[idx];
+                        e.gf            = gf[idx];
+                        e.fifa_score    = st.nations[ni].rep;
+                    }
+                }
+            }
+            Wc48AfcStageEntry fifa_pool[32]{};
+            for (int i = 0; i < n_afc && i < 32; ++i) {
+                int ni = afc_all[i];
+                fifa_pool[i].team_uid   = st.nations[ni].nat_uid;
+                fifa_pool[i].nat_uid    = st.nations[ni].nat_uid;
+                fifa_pool[i].fifa_score = st.nations[ni].rep;
+            }
+            wc48_select_afc_qualifiers_pure(r3_rows, n_r3, r2_rows, n_r2, fifa_pool, n_afc,
+                                            qp.direct_afc, qp.ipo_entrants_afc, &afc_qres);
+            wd.afc_r3_elim_cnt = afc_qres.r3_eliminated_count;
+            for (int i = 0; i < afc_qres.r3_eliminated_count && i < 4; ++i) {
+                int ni = ref_find_nation(st, afc_qres.r3_eliminated_uids[i]);
+                strncpy(wd.afc_r3_elim_names[i], (ni >= 0) ? st.nations[ni].name : "Unknown", 47);
+            }
+            for (int i = 0; i < afc_qres.direct_count && i < 10; ++i) {
+                int ni = ref_find_nation(st, afc_qres.direct[i].nat_uid);
+                if (ni >= 0) add_nat_idx(ni, false);
+                RefWc48AfcSlot& sl = wd.afc_direct[wd.afc_direct_cnt++];
+                sl.nat_uid = afc_qres.direct[i].nat_uid;
+                strncpy(sl.name, (ni >= 0) ? st.nations[ni].name : "Unknown", 47);
+                strncpy(sl.source, afc_qres.direct[i].source, 47);
+                sl.is_ipo = false;
+                for (int e = 0; e < afc_qres.r3_eliminated_count; ++e) {
+                    if (afc_qres.direct[i].nat_uid == afc_qres.r3_eliminated_uids[e]) wd.afc_r3_4th_place_auto++;
+                }
+            }
+        }
+
         const int32_t kCu[6] = { MF_CONT_UEFA, MF_CONT_CAF, MF_CONT_AFC, MF_CONT_CONMEBOL, MF_CONT_CONCACAF, MF_CONT_OFC };
-        const int kDir[6]    = { qp.direct_uefa, qp.direct_caf, qp.direct_afc, qp.direct_conmebol, qp.direct_concacaf, qp.direct_ofc };
+        const int kDir[6]    = { qp.direct_uefa, qp.direct_caf, 0, qp.direct_conmebol, qp.direct_concacaf, qp.direct_ofc };
         for (int c = 0; c < 6; ++c) {
+            if (kDir[c] <= 0) continue;
             int picked[32];
             int got = pick_confed(kCu[c], kDir[c], picked);
             for (int i = 0; i < got; ++i) add_nat_idx(picked[i], false);
@@ -1582,6 +1731,25 @@ static void ref_sim_international(const RefHarnessState& st, int start_year, Ils
         const int32_t kIpoCu[5]  = { MF_CONT_CAF, MF_CONT_AFC, MF_CONT_CONMEBOL, MF_CONT_CONCACAF, MF_CONT_OFC };
         const int     kIpoCnt[5] = { qp.ipo_entrants_caf, qp.ipo_entrants_afc, qp.ipo_entrants_sam, qp.ipo_entrants_nam, qp.ipo_entrants_ofc };
         for (int c = 0; c < 5 && n_ipo < 6; ++c) {
+            if (kIpoCu[c] == MF_CONT_AFC && afc_qres.ipo_count > 0) {
+                for (int i = 0; i < afc_qres.ipo_count && n_ipo < 6; ++i) {
+                    int ni = ref_find_nation(st, afc_qres.ipo[i].nat_uid);
+                    if (ni >= 0) {
+                        ipo_ni[n_ipo] = ni;
+                        ipo_in[n_ipo].team_uid = st.nations[ni].nat_uid;
+                        ipo_in[n_ipo].rep      = static_cast<int16_t>(st.nations[ni].rep);
+                        ++n_ipo;
+                        if (wd.afc_ipo_cnt < 2) {
+                            RefWc48AfcSlot& sl = wd.afc_ipo[wd.afc_ipo_cnt++];
+                            sl.nat_uid = afc_qres.ipo[i].nat_uid;
+                            strncpy(sl.name, st.nations[ni].name, 47);
+                            strncpy(sl.source, afc_qres.ipo[i].source, 47);
+                            sl.is_ipo = true;
+                        }
+                    }
+                }
+                continue;
+            }
             int picked[4];
             int got = pick_confed(kIpoCu[c], kIpoCnt[c], picked);
             for (int i = 0; i < got && n_ipo < 6; ++i) {
@@ -1612,9 +1780,23 @@ static void ref_sim_international(const RefHarnessState& st, int start_year, Ils
         for (int i = 0; i < n_f48; ++i)
             if (field48[i].cont_uid >= 1 && field48[i].cont_uid <= 6) ++cc[field48[i].cont_uid];
 
-        // 4) Run LIVE 12x4 FIFA confederation-balanced group draw!
+        // 4) Run LIVE 12x4 FIFA confederation-balanced group draw & audit EVERY rule!
         Wc48FinalistEntry drawn48[48]{};
         int cv = wc48_draw_groups_12x4_pure(field48, static_cast<uint32_t>(summer_yr * 2654435761u) ^ static_cast<uint32_t>(rng.next_u64()), drawn48);
+        wc48_audit_draw_12x4_pure(drawn48, &wd.confed_viol, &wd.uefa_bad_groups, &wd.host_collisions, &wd.dupes);
+        for (int g = 0; g < 12; ++g) {
+            for (int k = 0; k < 4; ++k) {
+                const auto& e = drawn48[g * 4 + k];
+                int ni = ref_find_nation(st, e.nat_uid);
+                strncpy(wd.grp_team_name[g][k], (ni >= 0) ? st.nations[ni].name : "Unknown", 47);
+                strncpy(wd.grp_team_conf[g][k], ref_conf_str(e.cont_uid), 11);
+                wd.grp_team_host[g][k] = e.is_host;
+            }
+        }
+        if (wd.confed_viol != 0 || wd.uefa_bad_groups != 0 || wd.host_collisions != 0 || wd.dupes != 0 || wd.afc_r3_4th_place_auto != 0) {
+            ref_add_err(sr, "WC48:AUDIT_FAIL(cv=%d uefa_bad=%d host_col=%d dupes=%d afc_4th=%d)",
+                        wd.confed_viol, wd.uefa_bad_groups, wd.host_collisions, wd.dupes, wd.afc_r3_4th_place_auto);
+        }
 
         // 5) Simulate 12 groups of 4 -> top 2 per group + 8 best 3rd-placed teams -> LIVE R32 bracket!
         int grp_ord[12][4]{};
@@ -2353,6 +2535,37 @@ static void ref_write_txt(const RefHarnessState& st, const RefHarnessConfig& cfg
                 fprintf(f, "    %-26.26s (%d, %-23s %2dt, h=%d): Champ=%-16.16s RU=%-16.16s | viol=%d rem=%d gap=%dd | %s\n",
                         ie.name, ie.year, ie.engine_status, ie.teams, ie.hosts,
                         ie.champion, ie.runner_up, ie.confed_viol, ie.ko_rematches, ie.min_gap_days, ie.note);
+            }
+            if (sr.wc48_detail.ran) {
+                const RefWc48DetailRep& wd = sr.wc48_detail;
+                fprintf(f, "\n  [WC-%d 12 GROUPS (A..L) CONFEDERATION AUDIT: confed_viol=%d uefa_bad=%d host_col=%d dupes=%d]\n",
+                        wd.year, wd.confed_viol, wd.uefa_bad_groups, wd.host_collisions, wd.dupes);
+                for (int g = 0; g < 12; ++g) {
+                    fprintf(f, "    Group %c: ", 'A' + g);
+                    for (int k = 0; k < 4; ++k) {
+                        fprintf(f, "%s%s [%s]%s",
+                                wd.grp_team_name[g][k],
+                                wd.grp_team_host[g][k] ? "*" : "",
+                                wd.grp_team_conf[g][k],
+                                (k < 3) ? " | " : "\n");
+                    }
+                }
+                fprintf(f, "  [WC-%d AFC QUALIFIERS (%d direct + %d IPO | r3_4th_excluded=%d | afc_r3_4th_place_auto=%d)]\n",
+                        wd.year, wd.afc_direct_cnt, wd.afc_ipo_cnt, wd.afc_r3_elim_cnt, wd.afc_r3_4th_place_auto);
+                for (int i = 0; i < wd.afc_direct_cnt; ++i) {
+                    fprintf(f, "    AFC[%d]: %-22.22s (uid=%-4d) -> %s\n",
+                            i + 1, wd.afc_direct[i].name, wd.afc_direct[i].nat_uid, wd.afc_direct[i].source);
+                }
+                for (int i = 0; i < wd.afc_ipo_cnt; ++i) {
+                    fprintf(f, "    AFC[IPO]: %-20.20s (uid=%-4d) -> %s\n",
+                            wd.afc_ipo[i].name, wd.afc_ipo[i].nat_uid, wd.afc_ipo[i].source);
+                }
+                if (wd.afc_r3_elim_cnt > 0) {
+                    fprintf(f, "    AFC Excluded R3 4th-place: ");
+                    for (int i = 0; i < wd.afc_r3_elim_cnt; ++i) {
+                        fprintf(f, "%s%s", wd.afc_r3_elim_names[i], (i + 1 < wd.afc_r3_elim_cnt) ? ", " : "\n");
+                    }
+                }
             }
         }
 

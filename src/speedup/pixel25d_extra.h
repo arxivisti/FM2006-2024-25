@@ -17,10 +17,11 @@
 
 static constexpr wchar_t  PX25_NAME[]  = L"Local\\FM2006_Pixel25D_Extra_v1";
 static constexpr uint32_t PX25_MAGIC   = 0x35325850u; // 'PX25'
-static constexpr uint32_t PX25_VERSION = 1u;
+static constexpr uint32_t PX25_VERSION = 2u;           // 2: the events of the game, at the end
+static constexpr uint32_t PX25_SIZE_V1 = 13352u;        // what version 1 was made of; the viewer still reads it
 
 static constexpr int PX25_PEOPLE = 44, PX25_PLAYERS = 24, PX25_SHOTS = 96, PX25_NODES = 11, PX25_EDGES = 55;
-static constexpr int PX25_TRAILS = 5, PX25_ROWS = 8, PX25_MINUTES = 125, PX25_HEAT_W = 96, PX25_HEAT_H = 64;
+static constexpr int PX25_TRAILS = 5, PX25_ROWS = 8, PX25_MINUTES = 125, PX25_HEAT_W = 96, PX25_HEAT_H = 64, PX25_EVENTS = 16;
 
 enum Px25Kind : uint8_t { PX25_REFEREE = 0u, PX25_LINESMAN = 1u, PX25_MEDIC = 2u, PX25_SUBSTITUTE = 3u };
 
@@ -101,6 +102,20 @@ struct Px25Stats {
 // patterns (0xRRGGBBAA) and the number of the pattern, 0xFF when it is not known.
 struct Px25Kit { uint32_t first, second, third; uint8_t pattern, choice, reserved[2]; }; // choice 0 home, 1 away, 2 third
 
+// What FM 2006 itself says has happened. Its playback works off a list of events, numbered as in
+// data/match events/events.cfg, and the DLL passes on those that can be seen on a pitch:
+//   52 kick-off  53 corner  54 throw-in  55 goal kick  56 offside  57 free kick  58 penalty
+//   59, 60 the throw  61 the free kick is taken  62 the goal kick  63 the penalty  64, 496, 497 the corner  141 any of them, untold
+//   136-139 post and bar  163-167, 404-406, 463-466, 482, 488-491, 512-514, 595, 597, 598 what the keeper does
+//   168-180 fouls  181-185 cards  192, 429 a goal that does not count  547 the whistle
+// Those of the next two seconds are here already, so that a run-up can begin in time.
+struct Px25Event {
+    int32_t  at_ms;                    // when, against stamp_us; more than 0: still to come
+    int32_t  index;                    // its place in the list: nobody needs to hear it twice
+    uint16_t id;
+    uint8_t  side, slot;               // 0 home, 1 away, 0xFF nobody; the man's number on the team sheet, 1..18, or 0
+};
+
 struct Px25Box { int16_t x, y, w, h; }; // real pixels inside the pitch; w 0 when it is not there
 
 struct Px25Extra {
@@ -108,7 +123,8 @@ struct Px25Extra {
     volatile uint32_t seq;            // odd while the DLL is writing
     uint64_t stamp_us;                // when the people were seen, QueryPerformanceCounter
     uint32_t game_pid;
-    uint8_t  russian, has_ground, has_stats, reserved;
+    uint8_t  russian, has_ground, has_stats;
+    uint8_t  panel_key;               // how often Tab has been pressed: 1..255 and 1 again; 0 when this DLL does not pass it on
     uint32_t people_count, names_count;
     uint16_t home_name[24], away_name[24];
     Px25Box  skip_button, save_button; // where HD 2D++ takes a click: "Skip to FT", "Save Picture"
@@ -119,6 +135,10 @@ struct Px25Extra {
     Px25Person people[PX25_PEOPLE];
     Px25Name   names[PX25_PLAYERS];
     Px25Stats  stats;
+    // From version 2 on:
+    uint8_t    events_known, reserved3[3]; // 1: the list of the game is being read
+    uint32_t   event_count;
+    Px25Event  event[PX25_EVENTS];         // the oldest first
 };
 
 static_assert(sizeof(Px25Person) == 68 && sizeof(Px25Name) == 56 && sizeof(Px25Kit) == 16, "Px25 people");
@@ -128,7 +148,7 @@ static_assert(offsetof(Px25Stats, momentum) == 88 && offsetof(Px25Stats, heat_wh
 static_assert(offsetof(Px25Stats, heat) == 2496 && sizeof(Px25Stats) == 8640, "Px25Stats size");
 static_assert(offsetof(Px25Extra, stamp_us) == 16 && offsetof(Px25Extra, home_name) == 40 && offsetof(Px25Extra, kits) == 248 && offsetof(Px25Extra, ground) == 280, "Px25Extra header");
 static_assert(offsetof(Px25Extra, people) == 376 && offsetof(Px25Extra, names) == 3368 && offsetof(Px25Extra, stats) == 4712, "Px25Extra layout");
-static_assert(sizeof(Px25Extra) == 13352, "Px25Extra size");
+static_assert(sizeof(Px25Event) == 12 && offsetof(Px25Extra, events_known) == PX25_SIZE_V1 && sizeof(Px25Extra) == 13552, "Px25Extra size");
 
 // One writer, any number of readers. Bytes 0..15 are never copied: the lock lives there.
 static constexpr uint32_t PX25_BODY = 16u;
@@ -143,12 +163,20 @@ static inline void px25_write(Px25Extra* shm, const Px25Extra& next) {
     __atomic_store_n(&shm->seq, s + 2u, __ATOMIC_RELEASE);
 }
 
+// How many bytes there are to read, 0 when this is not ours. An older DLL has no events.
+static inline uint32_t px25_known_size(const Px25Extra* shm) {
+    if (shm->magic != PX25_MAGIC) return 0u;
+    if (shm->version == PX25_VERSION && shm->size == sizeof(Px25Extra)) return static_cast<uint32_t>(sizeof(Px25Extra));
+    return shm->version == 1u && shm->size == PX25_SIZE_V1 ? PX25_SIZE_V1 : 0u;
+}
 static inline bool px25_read(const Px25Extra* shm, Px25Extra* out, uint32_t* seq) {
-    if (shm->magic != PX25_MAGIC || shm->version != PX25_VERSION || shm->size != sizeof(Px25Extra)) return false;
+    const uint32_t bytes = px25_known_size(shm);
+    if (!bytes) return false;
     for (int i = 0; i < 6; ++i) {
         const uint32_t a = __atomic_load_n(&shm->seq, __ATOMIC_ACQUIRE);
         if ((a & 1u) || a == 0u) continue;
-        __builtin_memcpy(reinterpret_cast<uint8_t*>(out) + PX25_BODY, reinterpret_cast<const uint8_t*>(shm) + PX25_BODY, sizeof(Px25Extra) - PX25_BODY);
+        __builtin_memcpy(reinterpret_cast<uint8_t*>(out) + PX25_BODY, reinterpret_cast<const uint8_t*>(shm) + PX25_BODY, bytes - PX25_BODY);
+        if (bytes < sizeof(Px25Extra)) __builtin_memset(reinterpret_cast<uint8_t*>(out) + bytes, 0, sizeof(Px25Extra) - bytes);
         __atomic_thread_fence(__ATOMIC_ACQ_REL);
         if (__atomic_load_n(&shm->seq, __ATOMIC_ACQUIRE) == a) { *seq = a; return true; }
     }

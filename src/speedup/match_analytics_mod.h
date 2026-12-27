@@ -308,6 +308,7 @@ struct MatchAnalyticsState {
     int          shot_count;
     AnaShotEvent shots[ANA_MAX_SHOTS];
     int64_t      last_shot_qpc;
+    int64_t      last_ingested_qpc; // v0.4.1.8: gate 120 FPS render calls so ingest runs 1x per engine tick!
     float        prev_ball_wx;
     float        prev_ball_wy;
     float        prev_ball_wz;
@@ -995,6 +996,19 @@ static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapsh
     if (!g_ana_cfg.enabled) return;
     if (snap.geom.is_replay != 0u) return; // v0.4.1.5: skip analytics mutation & CPU overhead during goal replays!
     if (dt_s <= 0.0f || dt_s > 0.25f) dt_s = 0.016f;
+
+    // v0.4.1.8: When HD 2D++ renders at 60-120 FPS between engine ticks, snap.qpc is identical across
+    // multiple interpolated frames. Only fade visual trails lightly and skip redundant player/momentum work!
+    if (snap.qpc != 0 && snap.qpc == st.last_ingested_qpc) {
+        for (int i = 0; i < ANA_MAX_TRAILS; ++i) {
+            if (st.trails[i].active) {
+                st.trails[i].age_s += dt_s;
+                if (st.trails[i].age_s > 3.6f) st.trails[i].active = 0u;
+            }
+        }
+        return;
+    }
+    st.last_ingested_qpc = snap.qpc;
 
     // Detect new match transition cleanly
     uint32_t sig = snap.geom.stadium_uid ^ (static_cast<uint32_t>(snap.geom.home_team_uid) * 2654435761u) ^
@@ -1767,104 +1781,76 @@ static inline void ana_bake_heatmap_bgra(const MatchAnalyticsState& st,
 }
 
 // =============================================================================
-// 8. GPU Direct2D Overlay Renderer (Cached DWrite Layouts, < 1.0 ms @ 1920x1080!)
+// 8. Match panels and pitch overlays in the game's own look (fm_native_ui_mod.h)
 // =============================================================================
-struct AnaCachedText {
-    IDWriteTextLayout* layout;
-    wchar_t            text[512];
-    float              max_w;
-    float              max_h;
+static bool ana_ui_ru();                               // language of the added screens (dof_mode_mod.h)
 
-    void release() {
-        if (layout) { layout->Release(); layout = nullptr; }
-        text[0] = L'\0';
-        max_w = max_h = 0.0f;
-    }
+// One warm and one cool tone tell the sides apart in the charts, whatever the kits are
+static constexpr uint32_t ANA_HOME_RGB = 0xDD9A62u, ANA_AWAY_RGB = 0x74B2E4u, ANA_MISS_RGB = 0xAEB8C4u;
 
-    IDWriteTextLayout* get(IDWriteFactory* dw, IDWriteTextFormat* fmt,
-                           const wchar_t* s, float w, float h) {
-        if (!dw || !fmt || !s) return nullptr;
-        if (layout && fabsf(max_w - w) < 0.5f && fabsf(max_h - h) < 0.5f && wcscmp(text, s) == 0) {
-            return layout;
-        }
-        if (layout) { layout->Release(); layout = nullptr; }
-        wcsncpy(text, s, 511);
-        text[511] = L'\0';
-        max_w = w; max_h = h;
-        dw->CreateTextLayout(text, static_cast<UINT32>(wcslen(text)), fmt, w, h, &layout);
-        return layout;
+// Names are kept as UTF-16, the drawing kit takes UTF-8
+struct AnaU8 {
+    char s[128];
+    explicit AnaU8(const wchar_t* w) {
+        if (!w || WideCharToMultiByte(CP_UTF8, 0, w, -1, s, sizeof(s), nullptr, nullptr) <= 0) s[0] = '\0';
     }
+};
+
+// A panel is painted again only when something it shows has changed; every other frame it is one picture.
+struct AnaPanel {
+    ID2D1Bitmap* bmp;
+    uint64_t     key;
+    float        w, h;
+    void release() { if (bmp) bmp->Release(); bmp = nullptr; key = 0u; }
+};
+struct AnaKey {
+    uint64_t v;
+    void add(uint64_t x) { v = (v ^ x) * 1099511628211ull; }
+    void add(const wchar_t* s) { for (; s && *s; ++s) add(static_cast<uint64_t>(*s)); add(0x10000u); }
+};
+
+struct AnaSideStats {
+    int   shots[2], on[2];
+    int   subs, subs_max, breaks, breaks_max;          // the user's own team
+    float tilt_home, ppda[2];
 };
 
 struct MatchAnalyticsRenderer {
     ID2D1Bitmap*          heatmap_bmp;
-    ID2D1Bitmap*          sb_cache_bmp;
-    uint64_t              sb_cache_key;
-    float                 sb_cache_w;
-    float                 sb_cache_h;
-    D2D1_RECT_F           sb_save_btn_rc;
-    uint8_t               sb_save_btn_ok;
+    AnaPanel              side, caption, table, toast;
+    AnaPanel              net_num[11], net_name[11], tags[3];       // labels on the grass, moved about as pictures
+    D2D1_RECT_F           save_rc;                     // "Save Picture" in the title of the side panel
+    uint64_t              side_urgent_key;             // v0.4.1.8: immediate rebuild only on view/shot/sub/scale changes
+    int64_t               side_last_rebuild_qpc;       // v0.4.1.8: throttle soft metric rebuilds (>= 0.65s)
+    uint32_t              side_panel_rebuilds;         // v0.4.1.8: telemetry counter for 5-goal stress benchmark
     ID2D1Bitmap*          stam_arc_bmp[11];
     float                 stam_arc_r;
     ID2D1StrokeStyle*     stroke_dash;
-    IDWriteTextFormat*    fmt_xg;
-    IDWriteTextFormat*    fmt_hdr;
-    IDWriteTextFormat*    fmt_small;
-    IDWriteTextFormat*    fmt_tiny;
-    IDWriteTextFormat*    fmt_tbl_mono;
-    AnaCachedText         tx_xg;
-    AnaCachedText         tx_save;
-    AnaCachedText         tx_drawer_hdr;
-    AnaCachedText         tx_drawer_sub;
-    AnaCachedText         tx_sb_hdr[4];
-    AnaCachedText         tx_sb_line[6];
-    AnaCachedText         tx_ov_banner;
-    AnaCachedText         tx_tbl_hdr;
-    AnaCachedText         tx_tbl_rows[8];
-    AnaCachedText         tx_compact[2];
-    AnaCachedText         tx_var_tag;
-    AnaCachedText         tx_toast;
-    AnaCachedText         tx_net_num[11];
-    AnaCachedText         tx_net_name[11];
+    FmUiRes               ui;
     uint8_t               heat_px[ANA_HEAT_TEX_W * ANA_HEAT_TEX_H * 4];
 
     void release_target_resources() {
         if (heatmap_bmp)  { heatmap_bmp->Release();  heatmap_bmp  = nullptr; }
-        if (sb_cache_bmp) { sb_cache_bmp->Release(); sb_cache_bmp = nullptr; }
         for (int i = 0; i < 11; ++i) {
             if (stam_arc_bmp[i]) { stam_arc_bmp[i]->Release(); stam_arc_bmp[i] = nullptr; }
         }
-        stam_arc_r     = 0.0f;
-        sb_cache_key   = 0u;
-        sb_save_btn_ok = 0u;
+        stam_arc_r = 0.0f;
+        side_urgent_key = 0u;
+        side_last_rebuild_qpc = 0;
+        side.release(); caption.release(); table.release(); toast.release();
+        for (AnaPanel& p : net_num)  p.release();
+        for (AnaPanel& p : net_name) p.release();
+        for (AnaPanel& p : tags)     p.release();
+        ui.release_target();
     }
 
     void release_all() {
         release_target_resources();
-        tx_xg.release(); tx_save.release(); tx_drawer_hdr.release(); tx_drawer_sub.release();
-        for (int i = 0; i < 4; ++i) tx_sb_hdr[i].release();
-        for (int i = 0; i < 6; ++i) tx_sb_line[i].release();
-        tx_ov_banner.release();
-        tx_tbl_hdr.release(); tx_var_tag.release(); tx_toast.release();
-        tx_compact[0].release(); tx_compact[1].release();
-        for (int i = 0; i < 8; ++i) tx_tbl_rows[i].release();
-        for (int i = 0; i < 11; ++i) { tx_net_num[i].release(); tx_net_name[i].release(); }
+        ui.release();
         if (stroke_dash)  { stroke_dash->Release();  stroke_dash  = nullptr; }
-        if (fmt_xg)       { fmt_xg->Release();       fmt_xg       = nullptr; }
-        if (fmt_hdr)      { fmt_hdr->Release();      fmt_hdr      = nullptr; }
-        if (fmt_small)    { fmt_small->Release();    fmt_small    = nullptr; }
-        if (fmt_tiny)     { fmt_tiny->Release();     fmt_tiny     = nullptr; }
-        if (fmt_tbl_mono) { fmt_tbl_mono->Release(); fmt_tbl_mono = nullptr; }
     }
 
-    void draw_cached_text(ID2D1RenderTarget* rt, IDWriteFactory* dw, IDWriteTextFormat* fmt,
-                          AnaCachedText& cache, const wchar_t* s, D2D1_RECT_F rc,
-                          ID2D1SolidColorBrush* br) {
-        IDWriteTextLayout* lay = cache.get(dw, fmt, s, rc.right - rc.left, rc.bottom - rc.top);
-        if (lay) rt->DrawTextLayout(d2d_pt(rc.left, rc.top), lay, br, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
-    }
-
-    void ensure_resources(ID2D1Factory* fac, IDWriteFactory* dw, ID2D1RenderTarget* rt) {
+    void ensure_resources(ID2D1Factory* fac, IDWriteFactory* dw, ID2D1RenderTarget* rt, bool backdrop = false) {
         if (!stroke_dash && fac) {
             static const FLOAT kDashes[2] = { 6.0f, 4.0f };
             D2D1_STROKE_STYLE_PROPERTIES sp{};
@@ -1876,38 +1862,8 @@ struct MatchAnalyticsRenderer {
             sp.dashStyle = D2D1_DASH_STYLE_CUSTOM;
             fac->CreateStrokeStyle(&sp, kDashes, 2, &stroke_dash);
         }
-        if (dw && !fmt_xg) {
-            dw->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD,
-                                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.5f, L"en-us", &fmt_xg);
-            if (fmt_xg) {
-                fmt_xg->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                fmt_xg->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            }
-            dw->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.5f, L"en-us", &fmt_hdr);
-            if (fmt_hdr) {
-                fmt_hdr->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                fmt_hdr->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            }
-            dw->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-                                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 10.5f, L"en-us", &fmt_small);
-            if (fmt_small) {
-                fmt_small->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                fmt_small->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            }
-            dw->CreateTextFormat(L"Consolas", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-                                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 10.0f, L"en-us", &fmt_tbl_mono);
-            if (fmt_tbl_mono) {
-                fmt_tbl_mono->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                fmt_tbl_mono->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            }
-            dw->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 9.5f, L"en-us", &fmt_tiny);
-            if (fmt_tiny) {
-                fmt_tiny->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                fmt_tiny->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            }
-        }
+        ui.no_backdrop = !backdrop;
+        ui.ensure_text(dw);
         if (rt && !heatmap_bmp) {
             D2D1_SIZE_U sz{ ANA_HEAT_TEX_W, ANA_HEAT_TEX_H };
             D2D1_BITMAP_PROPERTIES bp{};
@@ -1918,7 +1874,69 @@ struct MatchAnalyticsRenderer {
         }
     }
 
-    // Pass 1 (UNDER player discs): GPU Heatmap, Live Pass Trails, Tactical Shape, VAR Offside Lines
+    // The panels grow with the game's own picture on high resolution screens
+    static float scale() { const float s = display_get_active_scale(); return s > 1.001f ? s : 1.0f; }
+
+    template <class Paint>
+    bool make_panel(ID2D1RenderTarget* rt, AnaPanel& p, uint64_t key, float w, float h, Paint&& paint) {
+        if (p.bmp && p.key == key) return true;
+        p.release();
+        const float k = scale();
+        const D2D1_SIZE_F dip{ ceilf(w * k), ceilf(h * k) };
+        const D2D1_SIZE_U px{ static_cast<uint32_t>(dip.width), static_cast<uint32_t>(dip.height) };
+        const D2D1_PIXEL_FORMAT pf{ DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED };
+        ID2D1BitmapRenderTarget* t = nullptr;
+        if (FAILED(rt->CreateCompatibleRenderTarget(&dip, &px, &pf, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &t)) || !t) return false;
+        ID2D1SolidColorBrush* b = nullptr;
+        const D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f), clear = d2d_rgba(0.f, 0.f, 0.f, 0.f);
+        if (SUCCEEDED(t->CreateSolidColorBrush(&white, nullptr, &b)) && b) {
+            t->BeginDraw();
+            t->Clear(&clear);
+            const D2D1_MATRIX_3X2_F zoom = D2D1::Matrix3x2F::Scale(D2D1::SizeF(k, k), D2D1::Point2F(0.f, 0.f));
+            t->SetTransform(&zoom);
+            FmUi u = fmui_begin(t, b, ui, w, h, ana_ui_ru(), 0.f, 0.f, w, h, rt);
+            paint(u);
+            fmui_end(u);
+            if (SUCCEEDED(t->EndDraw(nullptr, nullptr)) && SUCCEEDED(t->GetBitmap(&p.bmp)) && p.bmp) { p.key = key; p.w = dip.width; p.h = dip.height; }
+            b->Release();
+        }
+        t->Release();
+        return p.bmp != nullptr;
+    }
+    static uint64_t text_key(const char* s, uint32_t rgb) {
+        AnaKey key{ 0x85EBCA77C2B2AE63ull };
+        for (; *s; ++s) key.add(static_cast<uint64_t>(static_cast<uint8_t>(*s)));
+        key.add(static_cast<uint64_t>(rgb)); key.add(static_cast<uint64_t>(scale() * 100.f));
+        return key.v;
+    }
+    static void blit(ID2D1RenderTarget* rt, const AnaPanel& p, float x, float y, float alpha = 1.f) {
+        const float k = scale(), x0 = floorf(x * k + 0.5f), y0 = floorf(y * k + 0.5f);
+        const D2D1_RECT_F dst = d2d_rc(x0, y0, x0 + p.w, y0 + p.h);
+        rt->DrawBitmap(p.bmp, &dst, alpha, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, nullptr);
+    }
+
+    // Nearly solid ground under a skin panel, so that numbers stay readable over the grass
+    static D2D1_RECT_F panel_box(FmUi& u, const D2D1_RECT_F& r, const char* title) {
+        fmui_fill(u, fmui_rc(r.left + 5.f, r.top + 1.f, r.right - 5.f, r.bottom - 1.f), 0x16222Fu, 0.93f);
+        fmui_fill(u, fmui_rc(r.left + 1.f, r.top + 5.f, r.left + 5.f, r.bottom - 5.f), 0x16222Fu, 0.93f);
+        fmui_fill(u, fmui_rc(r.right - 5.f, r.top + 5.f, r.right - 1.f, r.bottom - 5.f), 0x16222Fu, 0.93f);
+        return fmui_panel(u, r, title);
+    }
+    static void strip_box(FmUi& u) {
+        fmui_fill(u, fmui_rc(0.f, 0.f, u.w, u.h), 0x16222Fu, 0.92f);
+        fmui_fill(u, fmui_rc(0.f, u.h - 1.f, u.w, u.h), 0xBED4ECu, 0.22f);
+    }
+    static void dot(FmUi& u, float x, float y, float r, uint32_t rgb) {
+        const D2D1_ELLIPSE e = d2d_el(x, y, r, r);
+        const D2D1_COLOR_F c = fmui_rgb(rgb);
+        u.br->SetColor(&c); u.rt->FillEllipse(&e, u.br);
+    }
+    static const char* view_name(int v, bool ru) {
+        static const char* const kName[ANA_VIEW_COUNT][2] = { { "Clear", "Чистое" }, { "Shot Map", "Карта ударов" }, { "Heat Map", "Тепловая карта" }, { "Pass Network", "Карта передач" } };
+        return kName[v >= 0 && v < ANA_VIEW_COUNT ? v : 0][ru ? 1 : 0];
+    }
+
+    // Pass 1 (under the players): heat map, passes, shape of the teams, offside lines
     void draw_pitch_under_layer(ID2D1Factory* fac, IDWriteFactory* dw, ID2D1RenderTarget* rt,
                                 ID2D1SolidColorBrush* br, MatchAnalyticsState& st,
                                 const HD2DPitchGeom& g, float pl, float pt, float pr, float pb,
@@ -1926,7 +1944,7 @@ struct MatchAnalyticsRenderer {
         if (!g_ana_cfg.enabled || !rt || !br) return;
         ensure_resources(fac, dw, rt);
 
-        // 1) GPU Thermal Heatmap (1 DrawBitmap call, baked <= 2 Hz!)
+        // 1) Heat map: one picture, computed at most twice a second
         if (st.active_view == ANA_VIEW_HEATMAP && heatmap_bmp) {
             bool dirty = (st.heat_tex_version != st.heat_version ||
                           st.heat_tex_mode    != st.heatmap_mode ||
@@ -1944,7 +1962,7 @@ struct MatchAnalyticsRenderer {
             rt->DrawBitmap(heatmap_bmp, &dst, 0.92f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
         }
 
-        // 2) Live Fading Pass Trails (last 3-5 completed passes!)
+        // 2) The last completed passes, fading out
         if (g_ana_cfg.show_pass_trails) {
             for (int i = 0; i < ANA_MAX_TRAILS; ++i) {
                 const auto& tr = st.trails[i];
@@ -1954,81 +1972,70 @@ struct MatchAnalyticsRenderer {
                 float x0, y0, x1, y1;
                 hd2d_world_to_local(tr.x0_w, tr.y0_w, g, &x0, &y0);
                 hd2d_world_to_local(tr.x1_w, tr.y1_w, g, &x1, &y1);
-                D2D1_COLOR_F col = tr.is_progressive
-                    ? d2d_rgba(0.28f, 0.96f, 0.62f, a * 0.72f)
-                    : ((tr.team_side == 0u) ? d2d_rgba(0.98f, 0.86f, 0.42f, a * 0.50f)
-                                            : d2d_rgba(0.54f, 0.84f, 1.00f, a * 0.50f));
+                const D2D1_COLOR_F col = fmui_rgb(tr.team_side == 0u ? ANA_HOME_RGB : ANA_AWAY_RGB, a * (tr.is_progressive ? 0.75f : 0.45f));
                 br->SetColor(&col);
-                rt->DrawLine(d2d_pt(x0, y0), d2d_pt(x1, y1), br, tr.is_progressive ? 2.2f : 1.5f, nullptr);
+                rt->DrawLine(d2d_pt(x0, y0), d2d_pt(x1, y1), br, tr.is_progressive ? 2.0f : 1.3f, nullptr);
             }
         }
 
-        // 3) Live Tactical Shape (3 crisp dashed Def/Mid/Att lines + compactness label in meters!)
+        const float k = scale();
+        const bool ru = ana_ui_ru();
+        // A small label on the grass: dark strip, thin edge in the colour it belongs to
+        auto tag = [&](AnaPanel& p, float cx, float cy, const char* text, uint32_t edge) {
+            FmUi m{}; m.res = &ui;
+            const float w = ceilf(fmui_text_width(m, text, FF_12)) + 16.f;
+            if (make_panel(rt, p, text_key(text, edge), w, 18.f, [&](FmUi& u) {
+                    fmui_fill(u, fmui_rc(0.f, 0.f, u.w, u.h), 0x16222Fu, 0.90f);
+                    fmui_fill(u, fmui_rc(0.f, 0.f, 2.f, u.h), edge);
+                    fmui_text(u, text, fmui_rc(2.f, -1.f, u.w, 17.f), FF_12, u.c->title, FA_C, 1.f, FX_DATA);
+                })) blit(rt, p, cx / k - w * 0.5f, cy / k - 9.f);
+        };
+
+        // 3) Shape of the teams: back line, midfield, attack, and the distance between them
         if (st.show_tactical) {
             for (int s = 0; s < 2; ++s) {
                 if (!st.tactical.valid[s]) continue;
-                D2D1_COLOR_F lc = (s == 0) ? d2d_rgba(1.00f, 0.46f, 0.36f, 0.76f)
-                                           : d2d_rgba(0.36f, 0.76f, 1.00f, 0.76f);
+                const uint32_t rgb = s == 0 ? ANA_HOME_RGB : ANA_AWAY_RGB;
+                const D2D1_COLOR_F lc = fmui_rgb(rgb, 0.80f);
                 br->SetColor(&lc);
                 float lines_w[3] = { st.tactical.def_wy[s], st.tactical.mid_wy[s], st.tactical.att_wy[s] };
-                for (int k = 0; k < 3; ++k) {
+                for (int i = 0; i < 3; ++i) {
                     float ax, ay, bx, by;
-                    hd2d_world_to_local(0.0, lines_w[k], g, &ax, &ay);
-                    hd2d_world_to_local(g.world_wid, lines_w[k], g, &bx, &by);
-                    rt->DrawLine(d2d_pt(ax, ay), d2d_pt(bx, by), br, (k == 1) ? 1.3f : 1.8f, stroke_dash);
+                    hd2d_world_to_local(0.0, lines_w[i], g, &ax, &ay);
+                    hd2d_world_to_local(g.world_wid, lines_w[i], g, &bx, &by);
+                    rt->DrawLine(d2d_pt(ax, ay), d2d_pt(bx, by), br, (i == 1) ? 1.0f : 1.5f, stroke_dash);
                 }
-                // Compactness span badge on top/bottom margin
-                if (fmt_tiny) {
-                    float mx, my;
-                    hd2d_world_to_local((s == 0) ? 45.0 : (g.world_wid - 45.0), st.tactical.mid_wy[s], g, &mx, &my);
-                    wchar_t cbuf[32];
-                    swprintf(cbuf, 32, L"%s %.1fm", (s == 0) ? L"H" : L"A", st.tactical.compactness_m[s]);
-                    D2D1_ROUNDED_RECT pill{ d2d_rc(mx - 30.f, my - 9.f, mx + 30.f, my + 9.f), 4.f, 4.f };
-                    D2D1_COLOR_F bg = d2d_rgba(0.06f, 0.09f, 0.13f, 0.84f);
-                    br->SetColor(&bg); rt->FillRoundedRectangle(&pill, br);
-                    br->SetColor(&lc); rt->DrawRoundedRectangle(&pill, br, 1.0f, nullptr);
-                    D2D1_COLOR_F wt = d2d_rgba(0.96f, 0.98f, 1.0f, 0.96f);
-                    br->SetColor(&wt);
-                    draw_cached_text(rt, dw, fmt_tiny, tx_compact[s], cbuf, pill.rect, br);
-                }
+                float mx, my;
+                hd2d_world_to_local((s == 0) ? 45.0 : (g.world_wid - 45.0), st.tactical.mid_wy[s], g, &mx, &my);
+                char t[48];
+                snprintf(t, sizeof(t), ru ? (s == 0 ? "Хозяева %.1f м" : "Гости %.1f м") : (s == 0 ? "Home %.1f m" : "Away %.1f m"), st.tactical.compactness_m[s]);
+                tag(tags[s], mx, my, t, rgb);
             }
         }
 
-        // 4) Real VAR v2 Offside Lines (STRICTLY automatic during active VAR offside check only!)
+        // 4) Offside lines, only while the video referee checks an offside
         if (g_ana_cfg.auto_var_offside_lines && st.var_offside.valid) {
             float dx0, dy0, dx1, dy1, ax0, ay0, ax1, ay1;
             hd2d_world_to_local(0.0, st.var_offside.def_line_wy, g, &dx0, &dy0);
             hd2d_world_to_local(g.world_wid, st.var_offside.def_line_wy, g, &dx1, &dy1);
             hd2d_world_to_local(0.0, st.var_offside.att_line_wy, g, &ax0, &ay0);
             hd2d_world_to_local(g.world_wid, st.var_offside.att_line_wy, g, &ax1, &ay1);
-
-            D2D1_COLOR_F c_blue = d2d_rgba(0.18f, 0.62f, 1.00f, 0.94f);
-            D2D1_COLOR_F c_red  = d2d_rgba(1.00f, 0.24f, 0.24f, 0.94f);
-            br->SetColor(&c_blue);
-            rt->DrawLine(d2d_pt(dx0, dy0), d2d_pt(dx1, dy1), br, 2.4f, nullptr);
-            br->SetColor(&c_red);
-            rt->DrawLine(d2d_pt(ax0, ay0), d2d_pt(ax1, ay1), br, 2.4f, stroke_dash);
-
-            // Live centimeter margin broadcast tag near attacker
-            if (fmt_tiny) {
-                float px, py;
-                hd2d_world_to_local(st.var_offside.att_wx, st.var_offside.att_line_wy, g, &px, &py);
-                wchar_t mbuf[40];
-                if (st.var_offside.is_offside) swprintf(mbuf, 40, L"OFFSIDE +%d cm", st.var_offside.margin_cm);
-                else                           swprintf(mbuf, 40, L"ONSIDE %d cm", st.var_offside.margin_cm);
-                D2D1_ROUNDED_RECT tag{ d2d_rc(px - 52.f, py - 24.f, px + 52.f, py - 6.f), 4.f, 4.f };
-                D2D1_COLOR_F tbg = st.var_offside.is_offside ? d2d_rgba(0.68f, 0.10f, 0.12f, 0.92f)
-                                                             : d2d_rgba(0.08f, 0.48f, 0.24f, 0.92f);
-                br->SetColor(&tbg); rt->FillRoundedRectangle(&tag, br);
-                D2D1_COLOR_F wt = d2d_rgba(1.0f, 1.0f, 1.0f, 0.98f);
-                br->SetColor(&wt);
-                draw_cached_text(rt, dw, fmt_tiny, tx_var_tag, mbuf, tag.rect, br);
-            }
+            const D2D1_COLOR_F c_def = d2d_rgba(0.28f, 0.62f, 0.92f, 0.94f), c_att = d2d_rgba(0.92f, 0.32f, 0.30f, 0.94f);
+            br->SetColor(&c_def);
+            rt->DrawLine(d2d_pt(dx0, dy0), d2d_pt(dx1, dy1), br, 2.0f, nullptr);
+            br->SetColor(&c_att);
+            rt->DrawLine(d2d_pt(ax0, ay0), d2d_pt(ax1, ay1), br, 2.0f, stroke_dash);
+            float px, py;
+            hd2d_world_to_local(st.var_offside.att_wx, st.var_offside.att_line_wy, g, &px, &py);
+            char t[48];
+            if (st.var_offside.is_offside) snprintf(t, sizeof(t), ru ? "Офсайд, %d см" : "Offside by %d cm", abs(st.var_offside.margin_cm));
+            else                           snprintf(t, sizeof(t), ru ? "Нет офсайда, %d см" : "Onside by %d cm", abs(st.var_offside.margin_cm));
+            tag(tags[2], px, py - 30.f * k, t,                                 // clear of the attacker's own disc
+                st.var_offside.is_offside ? 0xEB524Cu : fmui_colours().good);
         }
     }
 
-    // v0.4.1.5: Pre-baked 11-bucket GPU Stamina Arc Sprites (0%..100% in 10% steps)
-    // Replaces 110 per-frame AA DrawLine + 220 sinf/cosf calls with 22 single DrawBitmap blits!
+    // Stamina ring of a player in ten steps, each painted once
     ID2D1Bitmap* get_cached_stamina_arc(ID2D1RenderTarget* rt, int bucket, float r) {
         if (!rt || bucket < 1 || bucket > 10) return nullptr;
         float r_q = floorf(r * 2.0f + 0.5f) * 0.5f;
@@ -2062,19 +2069,19 @@ struct MatchAnalyticsRenderer {
             brt->Clear(&clr);
 
             float frac = static_cast<float>(bucket) * 0.10f;
-            D2D1_COLOR_F scol = (frac > 0.65f) ? d2d_rgba(0.28f, 0.90f, 0.46f, 0.78f)
-                              : ((frac > 0.40f) ? d2d_rgba(0.98f, 0.78f, 0.18f, 0.82f)
-                                                : d2d_rgba(0.96f, 0.28f, 0.24f, 0.88f));
+            D2D1_COLOR_F scol = (frac > 0.65f) ? d2d_rgba(0.42f, 0.78f, 0.50f, 0.72f)
+                              : ((frac > 0.40f) ? d2d_rgba(0.93f, 0.76f, 0.32f, 0.80f)
+                                                : d2d_rgba(0.88f, 0.36f, 0.32f, 0.86f));
             sbr->SetColor(&scol);
             float a0 = 0.35f;
             float a1 = a0 + (2.44f * frac);
-            const int segs = 12; // 12-segment ultra-smooth curved arc baked ONCE!
+            const int segs = 12;
             float step = (a1 - a0) / static_cast<float>(segs);
             for (int k = 0; k < segs; ++k) {
                 float t0 = a0 + step * static_cast<float>(k);
                 float t1 = t0 + step;
                 brt->DrawLine(d2d_pt(half_d + cosf(t0) * ar, half_d + sinf(t0) * ar),
-                              d2d_pt(half_d + cosf(t1) * ar, half_d + sinf(t1) * ar), sbr, 1.55f, nullptr);
+                              d2d_pt(half_d + cosf(t1) * ar, half_d + sinf(t1) * ar), sbr, 1.4f, nullptr);
             }
             if (SUCCEEDED(brt->EndDraw(nullptr, nullptr))) {
                 brt->GetBitmap(&stam_arc_bmp[bucket]);
@@ -2085,7 +2092,7 @@ struct MatchAnalyticsRenderer {
         return stam_arc_bmp[bucket];
     }
 
-    // Pass 2 (ON EACH PLAYER TOKEN): Pre-baked GPU stamina arc + miniature yellow-card icon
+    // Pass 2 (on each player): stamina ring and booking
     void draw_token_micro_indicators(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br,
                                      const MatchAnalyticsState& st, const HD2DPlayerSnap& pl,
                                      float px, float py, float r) {
@@ -2112,7 +2119,6 @@ struct MatchAnalyticsRenderer {
             D2D1_RECT_F dst = d2d_rc(ox, oy, ox + half_d * 2.0f, oy + half_d * 2.0f);
             rt->DrawBitmap(ab, &dst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, nullptr);
         }
-        // Miniature yellow card badge on top-right of token!
         if (has_yellow) {
             D2D1_RECT_F yc = d2d_rc(px + r * 0.52f, py - r * 1.05f, px + r * 0.52f + 4.8f, py - r * 1.05f + 6.6f);
             D2D1_COLOR_F yfill = d2d_rgba(1.00f, 0.86f, 0.12f, 0.98f);
@@ -2122,43 +2128,193 @@ struct MatchAnalyticsRenderer {
         }
     }
 
-    // Pass 3 (OVER pitch & players): Shot Map, Pass Network, Live xG HUD, Timeline/Momentum, Live Table
+    // ---- Side panel ---------------------------------------------------------
+    static constexpr float SIDE_X = 8.f, SIDE_Y = 8.f, SIDE_W = 212.f;
+    struct SidePlan { float h; bool view, subs, momentum, timeline; };
+    static SidePlan side_plan(float room, bool want_momentum, bool want_timeline, bool breaks) {
+        SidePlan p{ 32.f + 20.f + 6.f * 20.f + 9.f, false, false, false, false };      // title, headings, six rows, lower edge
+        auto take = [&](bool want, float n) { if (!want || p.h + n > room) return false; p.h += n; return true; };
+        p.view     = take(true, 43.f);
+        p.subs     = take(true, breaks ? 40.f : 20.f);
+        p.momentum = take(want_momentum, 74.f);
+        p.timeline = take(want_timeline, 100.f);
+        return p;
+    }
+
+    void paint_side(FmUi& u, const MatchAnalyticsState& st, const AnaSideStats& v, const SidePlan& plan) {
+        const bool ru = u.ru;
+        const D2D1_RECT_F c = panel_box(u, fmui_rc(0.f, 0.f, u.w, u.h), ru ? "Статистика" : "Match Stats");
+        const char* save = ru ? "Сохранить" : "Save Picture";
+        save_rc = fmui_rc(u.w - 10.f - ceilf(fmui_text_width(u, save, FF_12)) - 12.f, 4.f, u.w - 6.f, 26.f);
+        fmui_flat(u, save_rc, save, false);
+
+        float y = c.top;
+        const float x0 = c.left, x1 = c.right, cx[4] = { x0, x1 - 88.f, x1 - 44.f, x1 };
+        const char* const head[3] = { "", ru ? "Дома" : "Home", ru ? "Гости" : "Away" };
+        fmui_heading(u, x0, x1, y, nullptr);
+        for (int i = 1; i < 3; ++i) fmui_text(u, head[i], fmui_rc(cx[i], y + 1.f, cx[i + 1] - 4.f, y + 20.f), FF_12, u.c->text, FA_R);
+        y += 20.f;
+        auto label = [&](const char* s, float right) { fmui_text(u, s, fmui_rc(x0 + 4.f, y - 1.f, right, y + 18.f), FF_12, u.c->text); };
+        auto pair = [&](const char* s, const char* a, const char* b) {
+            fmui_row_bg(u, x0, x1, y);
+            label(s, cx[1]);
+            fmui_text(u, a, fmui_rc(cx[1], y - 1.f, cx[2] - 4.f, y + 18.f), FF_12, u.c->value, FA_R);
+            fmui_text(u, b, fmui_rc(cx[2], y - 1.f, cx[3] - 4.f, y + 18.f), FF_12, u.c->value, FA_R);
+            y += 20.f;
+        };
+        char a[32], b[32];
+        snprintf(a, sizeof(a), "%.2f", st.xg_total[0]); snprintf(b, sizeof(b), "%.2f", st.xg_total[1]);
+        pair(ru ? "Ожидаемые голы" : "Expected Goals", a, b);
+        snprintf(a, sizeof(a), "%d", v.shots[0]); snprintf(b, sizeof(b), "%d", v.shots[1]);
+        pair(ru ? "Удары" : "Shots", a, b);
+        snprintf(a, sizeof(a), "%d", v.on[0]); snprintf(b, sizeof(b), "%d", v.on[1]);
+        pair(ru ? "В створ" : "On Target", a, b);
+        snprintf(a, sizeof(a), "%.0f%%", st.native_poss_pct[0]); snprintf(b, sizeof(b), "%.0f%%", st.native_poss_pct[1]);
+        pair(ru ? "Владение мячом" : "Possession", a, b);
+        snprintf(a, sizeof(a), "%.0f%%", v.tilt_home); snprintf(b, sizeof(b), "%.0f%%", 100.0f - v.tilt_home);
+        pair(ru ? "Территория" : "Territory", a, b);
+        wchar_t p0[16], p1[16];
+        ana_format_ppda_val(v.ppda[0], p0, 16); ana_format_ppda_val(v.ppda[1], p1, 16);
+        pair(ru ? "Прессинг (PPDA)" : "Pressing (PPDA)", AnaU8(p0).s, AnaU8(p1).s);
+
+        if (plan.subs) {
+            auto single = [&](const char* s, int used, int max) {
+                fmui_row_bg(u, x0, x1, y);
+                snprintf(a, sizeof(a), ru ? "%d из %d" : "%d of %d", used, max);
+                label(s, x1 - 50.f);
+                fmui_text(u, a, fmui_rc(x1 - 50.f, y - 1.f, x1 - 4.f, y + 18.f), FF_12, used >= max ? u.c->warn : u.c->value, FA_R);
+                y += 20.f;
+            };
+            single(ru ? "Замены" : "Substitutions", v.subs, v.subs_max);
+            if (v.breaks_max > 0) single(ru ? "Паузы для замен" : "Substitution Breaks", v.breaks, v.breaks_max);      // friendlies have no such limit
+        }
+        if (plan.momentum) {
+            y = fmui_heading(u, x0, x1, y + 4.f, ru ? "Давление" : "Momentum");
+            draw_momentum_chart(u, st, fmui_rc(x0 + 4.f, y + 4.f, x1 - 4.f, y + 46.f));
+            y += 50.f;
+        }
+        if (plan.timeline) {
+            y = fmui_heading(u, x0, x1, y + 4.f, ru ? "Ожидаемые голы по минутам" : "Expected Goals by Minute");
+            draw_xg_timeline_chart(u, st, fmui_rc(x0 + 4.f, y + 5.f, x1 - 4.f, y + 72.f));
+            y += 76.f;
+        }
+        if (plan.view) {
+            y += 4.f;
+            fmui_row_bg(u, x0, x1, y);
+            label(ru ? "Вид поля" : "Pitch View", x0 + 80.f);
+            fmui_text(u, view_name(st.active_view, ru), fmui_rc(x0 + 80.f, y - 1.f, x1 - 4.f, y + 18.f), FF_12, u.c->value, FA_R);
+            y += 20.f;
+            fmui_text(u, ru ? "F6 другой вид, Alt+F6 скрыть" : "F6 next view, Alt+F6 hide", fmui_rc(x0 + 4.f, y, x1 - 4.f, y + 19.f), FF_12, u.c->text, FA_L, 0.6f);
+        }
+    }
+
+    // ---- Caption over the pitch ---------------------------------------------
+    struct CaptionText { char title[48], who[128], hint[96]; bool legend; };
+    static void caption_text(const MatchAnalyticsState& st, bool ru, CaptionText& t) {
+        t = {};
+        snprintf(t.title, sizeof(t.title), "%s", view_name(st.active_view, ru));
+        const AnaU8 home(st.home_name), away(st.away_name);
+        const char* own = st.user_team_side == 1u ? away.s : home.s;
+        if (st.active_view == ANA_VIEW_SHOT_MAP) {
+            snprintf(t.who, sizeof(t.who), "%s \xE2\x86\x92   \xE2\x86\x90 %s", home.s, away.s);
+            t.legend = true;
+        } else if (st.active_view == ANA_VIEW_PASS_NETWORK) {
+            snprintf(t.who, sizeof(t.who), "%s \xE2\x86\x92", st.pass_net_side != 0u ? away.s : home.s);
+            snprintf(t.hint, sizeof(t.hint), "%s", ru ? "Shift+F6: другая команда" : "Shift+F6 shows the other team");
+        } else {
+            snprintf(t.hint, sizeof(t.hint), "%s", ru ? "Alt + щелчок по игроку: его карта" : "Alt + click a player for his own map");
+            switch (st.heatmap_mode) {
+                case ANA_HM_HOME_ALL:   snprintf(t.who, sizeof(t.who), "%s \xE2\x86\x92", home.s); break;
+                case ANA_HM_AWAY_ALL:   snprintf(t.who, sizeof(t.who), "%s \xE2\x86\x92", away.s); break;
+                case ANA_HM_HOME_ATK:   snprintf(t.who, sizeof(t.who), ru ? "%s, в атаке \xE2\x86\x92" : "%s, attacking \xE2\x86\x92", own); break;
+                case ANA_HM_HOME_DEF:   snprintf(t.who, sizeof(t.who), ru ? "%s, в обороне \xE2\x86\x92" : "%s, defending \xE2\x86\x92", own); break;
+                case ANA_HM_HALF_SPLIT: snprintf(t.who, sizeof(t.who), ru ? "%s, первый и второй тайм" : "%s, first and second half", own); break;
+                default: {
+                    snprintf(t.who, sizeof(t.who), "%s", own);
+                    for (int i = 0; i < st.player_count; ++i) {
+                        const auto& p = st.players[i];
+                        if (!p.used || p.person_id != st.selected_pid) continue;
+                        snprintf(t.who, sizeof(t.who), "%s %s, %s", AnaU8(p.shirt).s, AnaU8(p.surname).s, p.team_side == 1u ? away.s : home.s);
+                        snprintf(t.hint, sizeof(t.hint), "%s", ru ? "Alt + щелчок по газону: вся команда" : "Alt + click the grass for the whole team");
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    // Width it would like to have; `hint` tells whether the hint still fits
+    float caption_width(const CaptionText& t, bool ru, float room, bool* hint) {
+        FmUi m{}; m.res = &ui;
+        float w = 12.f + fmui_text_width(m, t.title, FF_13) + 14.f + fmui_text_width(m, t.who, FF_12) + 12.f;
+        if (t.legend) { w += 14.f; for (int i = 0; i < 3; ++i) w += 20.f + fmui_text_width(m, legend(i, ru), FF_12); }
+        const float h = t.hint[0] ? 18.f + fmui_text_width(m, t.hint, FF_12) : 0.f;
+        *hint = h > 0.f && w + h <= room;
+        if (*hint) w += h;
+        return ceilf(w < room ? w : room);
+    }
+    static const char* legend(int i, bool ru) {
+        static const char* const k[3][2] = { { "Goal", "Гол" }, { "Saved", "Отражён" }, { "Missed", "Мимо" } };
+        return k[i][ru ? 1 : 0];
+    }
+    void paint_caption(FmUi& u, const CaptionText& t, bool hint) {
+        strip_box(u);
+        float x = 12.f, right = u.w - 12.f;
+        float w = fmui_text_width(u, t.title, FF_13);
+        fmui_text(u, t.title, fmui_rc(x, 1.f, x + w + 2.f, 21.f), FF_13, u.c->value);
+        x += w + 14.f;
+        if (t.legend) {
+            const uint32_t rgb[3] = { u.c->good, u.c->value, ANA_MISS_RGB };
+            for (int i = 2; i >= 0; --i) {
+                w = fmui_text_width(u, legend(i, u.ru), FF_12);
+                fmui_text(u, legend(i, u.ru), fmui_rc(right - w - 1.f, 1.f, right + 1.f, 21.f), FF_12, u.c->text);
+                dot(u, right - w - 8.f, 11.5f, 3.5f, rgb[i]);
+                right -= w + 20.f;
+            }
+            right -= 8.f;
+        }
+        if (hint) {
+            w = fmui_text_width(u, t.hint, FF_12);
+            fmui_text(u, t.hint, fmui_rc(right - w - 1.f, 1.f, right + 1.f, 21.f), FF_12, u.c->text, FA_L, 0.65f);
+            right -= w + 18.f;
+        }
+        fmui_text(u, t.who, fmui_rc(x, 1.f, right + 2.f, 21.f), FF_12, u.c->title, FA_L, 1.f, FX_DATA);
+    }
+
+    // Pass 3 (over the pitch and players): shots, pass network, side panel, caption, league table
     void draw_hud_and_overlays(ID2D1Factory* fac, IDWriteFactory* dw, ID2D1RenderTarget* rt,
                                ID2D1SolidColorBrush* br, MatchAnalyticsState& st,
                                const HD2DPitchGeom& g, uint32_t rt_w, uint32_t rt_h,
-                               int64_t now_qpc, double qpc_freq) {
+                               int64_t now_qpc, double qpc_freq,
+                               bool freeze_panel_rebuilds = false) {
         if (!g_ana_cfg.enabled || !rt || !br) return;
         ensure_resources(fac, dw, rt);
+        const float k = scale(), lw = static_cast<float>(rt_w) / k, lh = static_cast<float>(rt_h) / k;
+        const bool ru = ana_ui_ru();
 
-        // 1) Shot Map on pitch (when active_view == ANA_VIEW_SHOT_MAP)
+        // 1) Shot map: the larger the circle, the better the chance
         if (st.active_view == ANA_VIEW_SHOT_MAP) {
+            const FmUiColours& c = fmui_colours();
             for (int i = 0; i < st.shot_count; ++i) {
                 const auto& sh = st.shots[i];
                 float sx, sy;
                 hd2d_world_to_local(sh.raw_wx, sh.raw_wy, g, &sx, &sy);
                 float sr = 4.2f + sqrtf(sh.xg) * 10.5f;
-                D2D1_COLOR_F fill = (sh.outcome == ANA_SHOT_GOAL) ? d2d_rgba(0.18f, 0.90f, 0.42f, 0.88f)
-                                  : ((sh.outcome == ANA_SHOT_SAVE) ? d2d_rgba(0.98f, 0.80f, 0.18f, 0.84f)
-                                                                   : d2d_rgba(0.68f, 0.72f, 0.78f, 0.65f));
-                D2D1_COLOR_F ring = (sh.team_side == 0u) ? d2d_rgba(1.0f, 0.95f, 0.92f, 0.92f)
-                                                         : d2d_rgba(0.10f, 0.16f, 0.24f, 0.92f);
+                const D2D1_COLOR_F fill = fmui_rgb(sh.outcome == ANA_SHOT_GOAL ? c.good : (sh.outcome == ANA_SHOT_SAVE ? c.value : ANA_MISS_RGB),
+                                                   sh.outcome == ANA_SHOT_GOAL ? 0.88f : (sh.outcome == ANA_SHOT_SAVE ? 0.80f : 0.62f));
+                const D2D1_COLOR_F ring = (sh.team_side == 0u) ? d2d_rgba(1.0f, 0.98f, 0.95f, 0.92f) : d2d_rgba(0.10f, 0.16f, 0.24f, 0.92f);
                 D2D1_ELLIPSE el = d2d_el(sx, sy, sr, sr);
                 br->SetColor(&fill); rt->FillEllipse(&el, br);
-                br->SetColor(&ring); rt->DrawEllipse(&el, br, (sh.outcome == ANA_SHOT_GOAL) ? 2.0f : 1.2f, nullptr);
+                br->SetColor(&ring); rt->DrawEllipse(&el, br, (sh.outcome == ANA_SHOT_GOAL) ? 1.6f : 1.0f, nullptr);
             }
         }
 
-        // 2) Pass Network on pitch (Bug 1 + Bug 2 + Bug 3 Fix):
-        //    * Defaults strictly to user's managed team (st.pass_net_side == st.user_team_side)
-        //    * Canonical Attack -> Right orientation across BOTH 1st & 2nd halves
-        //    * Strictly top-11 players (active on-pitch first, ranked by minutes/samples -> zero 13+ sub clutter!)
-        //    * Auto-contrasted shirt number inside node (dark text on white/bright kits like Real Madrid!) + short surname below!
+        // 2) Pass network of eleven players, attacking to the right in both halves
         if (st.active_view == ANA_VIEW_PASS_NETWORK) {
             uint8_t show_side = (st.pass_net_side != 0u) ? 1u : 0u;
             int top11[11] = {};
             int n11 = ana_select_pass_network_top11_pure(st, show_side, top11);
 
-            // Edges ONLY among selected top-11 nodes (pairs with >= 3 passes)
+            // Lines between players with three passes or more
             for (int ii = 0; ii < n11; ++ii) {
                 int a = top11[ii];
                 const auto& pa = st.players[a];
@@ -2171,33 +2327,27 @@ struct MatchAnalyticsRenderer {
                     if (tot < 3) continue;
                     float bx, by;
                     hd2d_world_to_local(pb.sum_wx / pb.pos_samples, pb.sum_wy / pb.pos_samples, g, &bx, &by);
-                    float w = 1.6f + static_cast<float>(tot) * 0.44f;
-                    if (w > 8.5f) w = 8.5f;
-                    float op = 0.34f + static_cast<float>(tot) * 0.045f;
-                    if (op > 0.88f) op = 0.88f;
-                    D2D1_COLOR_F ec = (show_side == 0u) ? d2d_rgba(1.00f, 0.84f, 0.34f, op)
-                                                        : d2d_rgba(0.36f, 0.84f, 1.00f, op);
+                    float w = 1.4f + static_cast<float>(tot) * 0.40f;
+                    if (w > 7.0f) w = 7.0f;
+                    float op = 0.30f + static_cast<float>(tot) * 0.040f;
+                    if (op > 0.78f) op = 0.78f;
+                    const D2D1_COLOR_F ec = fmui_rgb(show_side == 0u ? ANA_HOME_RGB : ANA_AWAY_RGB, op);
                     br->SetColor(&ec);
                     rt->DrawLine(d2d_pt(ax, ay), d2d_pt(bx, by), br, w, nullptr);
                 }
             }
 
-            // Compute auto-contrasted kit colors (never invisible white-on-white!)
+            // Kit colours, with dark numbers on light shirts
             uint32_t kit_argb = (show_side == 0u) ? st.home_kit_argb : st.away_kit_argb;
             float kr = static_cast<float>((kit_argb >> 16) & 0xFFu) / 255.0f;
             float kg = static_cast<float>((kit_argb >>  8) & 0xFFu) / 255.0f;
             float kb = static_cast<float>( kit_argb        & 0xFFu) / 255.0f;
-            float lum = 0.299f * kr + 0.587f * kg + 0.114f * kb;
-            bool bright_kit = (lum > 0.62f);
+            bool bright_kit = (0.299f * kr + 0.587f * kg + 0.114f * kb) > 0.62f;
             D2D1_COLOR_F nc  = d2d_rgba(kr, kg, kb, 0.95f);
-            D2D1_COLOR_F nb  = bright_kit ? d2d_rgba(0.08f, 0.14f, 0.24f, 0.96f)
-                                          : d2d_rgba(0.98f, 0.99f, 1.00f, 0.95f);
-            D2D1_COLOR_F ntx = bright_kit ? d2d_rgba(0.06f, 0.09f, 0.15f, 0.99f)
-                                          : d2d_rgba(0.99f, 0.99f, 1.00f, 0.99f);
-            D2D1_COLOR_F shc = d2d_rgba(0.02f, 0.04f, 0.07f, 0.52f);
-            D2D1_COLOR_F lbg = d2d_rgba(0.04f, 0.07f, 0.12f, 0.82f);
-            D2D1_COLOR_F ltx = d2d_rgba(0.97f, 0.98f, 1.00f, 0.97f);
+            D2D1_COLOR_F nb  = bright_kit ? d2d_rgba(0.08f, 0.14f, 0.24f, 0.96f) : d2d_rgba(0.98f, 0.99f, 1.00f, 0.95f);
+            D2D1_COLOR_F shc = d2d_rgba(0.02f, 0.04f, 0.07f, 0.45f);
 
+            const uint32_t num_rgb = bright_kit ? 0x101824u : 0xFFFFFFu;
             for (int ii = 0; ii < n11; ++ii) {
                 int a = top11[ii];
                 const auto& pa = st.players[a];
@@ -2205,389 +2355,186 @@ struct MatchAnalyticsRenderer {
                 hd2d_world_to_local(pa.sum_wx / pa.pos_samples, pa.sum_wy / pa.pos_samples, g, &ax, &ay);
                 float nr = 10.5f + sqrtf(static_cast<float>(pa.passes_completed + pa.touches + 1u)) * 1.10f;
                 if (nr > 17.5f) nr = 17.5f;
-
-                D2D1_ELLIPSE sh = d2d_el(ax + 1.4f, ay + 1.8f, nr + 0.8f, nr + 0.8f);
+                D2D1_ELLIPSE sh = d2d_el(ax + 1.2f, ay + 1.6f, nr + 0.6f, nr + 0.6f);
                 br->SetColor(&shc); rt->FillEllipse(&sh, br);
-
                 D2D1_ELLIPSE ne = d2d_el(ax, ay, nr, nr);
                 br->SetColor(&nc); rt->FillEllipse(&ne, br);
-                br->SetColor(&nb); rt->DrawEllipse(&ne, br, 2.0f, nullptr);
+                br->SetColor(&nb); rt->DrawEllipse(&ne, br, 1.5f, nullptr);
 
-                // Shirt number bold & centered inside node (fallback to index+1 if shirt string empty)
-                wchar_t num_s[8];
-                if (pa.shirt[0]) { wcsncpy(num_s, pa.shirt, 5); num_s[5] = L'\0'; }
-                else             { swprintf(num_s, 8, L"%d", ii + 1); }
-                IDWriteTextFormat* nfmt = fmt_xg ? fmt_xg : fmt_tiny;
-                if (nfmt) {
-                    br->SetColor(&ntx);
-                    draw_cached_text(rt, dw, nfmt, tx_net_num[ii], num_s,
-                                     d2d_rc(ax - nr, ay - nr, ax + nr, ay + nr), br);
-                }
-
-                // Short surname badge directly underneath node
-                if (fmt_tiny && pa.surname[0]) {
-                    wchar_t sn_short[14];
-                    wcsncpy(sn_short, pa.surname, 11);
-                    sn_short[11] = L'\0';
-                    float lw_b = 64.0f, lh_b = 13.0f;
-                    D2D1_ROUNDED_RECT pill{ d2d_rc(ax - lw_b * 0.5f, ay + nr + 2.0f,
-                                                   ax + lw_b * 0.5f, ay + nr + 2.0f + lh_b), 3.5f, 3.5f };
-                    br->SetColor(&lbg); rt->FillRoundedRectangle(&pill, br);
-                    br->SetColor(&ltx);
-                    draw_cached_text(rt, dw, fmt_tiny, tx_net_name[ii], sn_short, pill.rect, br);
-                }
+                char num[24];
+                if (pa.shirt[0]) snprintf(num, sizeof(num), "%.20s", AnaU8(pa.shirt).s); else snprintf(num, sizeof(num), "%d", ii + 1);
+                if (make_panel(rt, net_num[ii], text_key(num, num_rgb), 32.f, 20.f, [&](FmUi& u) {
+                        fmui_text(u, num, fmui_rc(0.f, 0.f, 32.f, 19.f), FF_13, num_rgb, FA_C, 1.f, FX_FLAT | FX_DATA);
+                    })) blit(rt, net_num[ii], ax / k - 16.f, ay / k - 10.f);
+                const AnaU8 name(pa.surname);
+                if (name.s[0] && make_panel(rt, net_name[ii], text_key(name.s, 1u), 100.f, 20.f, [&](FmUi& u) {
+                        fmui_text(u, name.s, fmui_rc(2.f, 0.f, 98.f, 18.f), FF_12, 0xFFFFFFu, FA_C, 1.f, FX_DATA);
+                    })) blit(rt, net_name[ii], ax / k - 50.f, (ay + nr) / k - 1.f);
             }
         }
 
-        // 3) Bug 5 + Bug 1 + Bug 3 Fix: Compact Separate Translucent Sidebar Cards along Left Edge!
-        //    Leaves the pitch center & top-center 100% clean. Toggleable via Alt+F6 / Ctrl+F6!
-        //    v0.4.1.5: Dirty-keyed GPU bitmap cache (sb_cache_bmp) -> re-bakes ONLY when displayed
-        //    analytics metrics change; unchanged 60-120 FPS frames & goal replays blit in 1 DrawBitmap!
+        // 3) Side panel with the numbers of the match, painted again only when one of them changes
         st.btn_save_valid = 0u;
-        if (st.show_sidebar && g_ana_cfg.show_xg_hud && rt_w >= 460 && rt_h >= 240) {
-            // Count exact shots (native MATCH_TEAM_STATS when available, else recorded shots)
-            int sh_h = st.native_stats_valid ? static_cast<int>(st.native_shots[0]) : 0;
-            int sh_a = st.native_stats_valid ? static_cast<int>(st.native_shots[1]) : 0;
-            int on_h = st.native_stats_valid ? static_cast<int>(st.native_shots_on[0]) : 0;
-            int on_a = st.native_stats_valid ? static_cast<int>(st.native_shots_on[1]) : 0;
+        const bool side_on = st.show_sidebar && g_ana_cfg.show_xg_hud && lw >= 460.f && lh >= 240.f;
+        if (side_on) {
+            AnaSideStats v{};
+            for (int s = 0; s < 2; ++s) {
+                v.shots[s] = st.native_stats_valid ? static_cast<int>(st.native_shots[s]) : 0;
+                v.on[s]    = st.native_stats_valid ? static_cast<int>(st.native_shots_on[s]) : 0;
+            }
             if (!st.native_stats_valid) {
                 for (int i = 0; i < st.shot_count; ++i) {
-                    if (st.shots[i].team_side == 0u) {
-                        sh_h++; if (st.shots[i].outcome == ANA_SHOT_GOAL || st.shots[i].outcome == ANA_SHOT_SAVE) on_h++;
-                    } else {
-                        sh_a++; if (st.shots[i].outcome == ANA_SHOT_GOAL || st.shots[i].outcome == ANA_SHOT_SAVE) on_a++;
-                    }
+                    const int s = st.shots[i].team_side == 0u ? 0 : 1;
+                    v.shots[s]++;
+                    if (st.shots[i].outcome == ANA_SHOT_GOAL || st.shots[i].outcome == ANA_SHOT_SAVE) v.on[s]++;
                 }
             }
-            int su = 0, smax = 5, wu = 0, wmax = 3;
-            mr_get_live_sub_hud(static_cast<int>(st.user_team_side), &su, &smax, &wu, &wmax);
-            float ft_h  = ana_field_tilt_home_pct(st);
-            float ppda0 = ana_ppda_side(st, 0);
-            float ppda1 = ana_ppda_side(st, 1);
+            v.subs_max = 5; v.breaks_max = 3;
+            mr_get_live_sub_hud(static_cast<int>(st.user_team_side), &v.subs, &v.subs_max, &v.breaks, &v.breaks_max);
+            v.tilt_home = ana_field_tilt_home_pct(st);
+            v.ppda[0] = ana_ppda_side(st, 0); v.ppda[1] = ana_ppda_side(st, 1);
+            const SidePlan plan = side_plan(lh - 2.f * SIDE_Y, g_ana_cfg.show_momentum, st.active_view == ANA_VIEW_SHOT_MAP, v.breaks_max > 0);
 
-            uint64_t sbk = 0x9E3779B97F4A7C15ULL;
-            auto mix_u = [&](uint64_t v) { sbk = (sbk ^ v) * 1099511628211ULL; };
-            mix_u(static_cast<uint64_t>(rt_h));
-            mix_u(static_cast<uint64_t>(st.active_view));
-            mix_u(static_cast<uint64_t>(g_ana_cfg.show_momentum ? 1u : 0u));
-            mix_u(static_cast<uint64_t>(static_cast<int>(st.xg_total[0] * 100.0f + 0.5f)));
-            mix_u(static_cast<uint64_t>(static_cast<int>(st.xg_total[1] * 100.0f + 0.5f)));
-            mix_u(static_cast<uint64_t>((sh_h << 16) ^ (on_h << 8) ^ sh_a ^ (on_a << 24)));
-            mix_u(static_cast<uint64_t>(static_cast<int>(st.native_poss_pct[0] + 0.5f)));
-            mix_u(static_cast<uint64_t>((su << 12) ^ (smax << 8) ^ (wu << 4) ^ wmax));
-            mix_u(static_cast<uint64_t>(static_cast<int>(ft_h + 0.5f)));
-            mix_u(static_cast<uint64_t>(static_cast<int>(ppda0 * 10.0f)));
-            mix_u(static_cast<uint64_t>(static_cast<int>(ppda1 * 10.0f)));
-            mix_u(static_cast<uint64_t>(st.cur_minute));
-            mix_u(static_cast<uint64_t>(st.shot_count));
-            int mm_idx = (st.cur_minute >= 0 && st.cur_minute < 130) ? st.cur_minute : 0;
-            mix_u(static_cast<uint64_t>(static_cast<int>((st.mom_home[mm_idx] + st.mom_away[mm_idx]) * 10.0f)));
-            if (sbk == 0u) sbk = 1u;
+            AnaKey ukey{ 0x517CC1B727220A95ull };
+            ukey.add(static_cast<uint64_t>(plan.h) * 32u + (plan.view ? 1u : 0u) + (plan.subs ? 2u : 0u) + (plan.momentum ? 4u : 0u) + (plan.timeline ? 8u : 0u) + (ru ? 16u : 0u));
+            ukey.add(static_cast<uint64_t>(k * 100.f) * 8u + st.active_view);
+            ukey.add(static_cast<uint64_t>((v.subs << 12) ^ (v.subs_max << 8) ^ (v.breaks << 4) ^ v.breaks_max));
+            ukey.add(static_cast<uint64_t>(st.shot_count));
 
-            if (!sb_cache_bmp || sb_cache_key != sbk) {
-                if (sb_cache_bmp) { sb_cache_bmp->Release(); sb_cache_bmp = nullptr; }
-                sb_cache_key   = 0u;
-                sb_save_btn_ok = 0u;
+            AnaKey key{ ukey.v };
+            for (int s = 0; s < 2; ++s) {
+                key.add(static_cast<uint64_t>(static_cast<int>(st.xg_total[s] * 100.0f + 0.5f)));
+                key.add(static_cast<uint64_t>((v.shots[s] << 8) ^ v.on[s]));
+                key.add(static_cast<uint64_t>(static_cast<int>(st.native_poss_pct[s] + 0.5f)));
+                key.add(static_cast<uint64_t>(static_cast<int>(v.ppda[s] * 2.0f)));
+            }
+            key.add(static_cast<uint64_t>(static_cast<int>(v.tilt_home + 0.5f)));
+            key.add(static_cast<uint64_t>(st.cur_minute));
+            const int mm = (st.cur_minute >= 0 && st.cur_minute < ANA_MAX_MINUTES) ? st.cur_minute : 0;
+            // v0.4.1.8: Integer quantization + 0.65s soft-metric cooldown + ZERO GPU RT rebuilds during
+            // active goal net-wobble / goal replays eliminates 2nd+ goal stutter completely!
+            key.add(static_cast<uint64_t>(static_cast<int>(st.mom_home[mm] + st.mom_away[mm])));
 
-                const float sx = 8.0f;
-                const float sw = 206.0f;
-                const float gap = 6.0f;
-                float cy = 8.0f;
-                float cache_w = sw + 16.0f;
-                float cache_h = static_cast<float>(rt_h);
-                if (cache_h > 380.0f) cache_h = 380.0f;
-
-                D2D1_SIZE_F dip_sz{ cache_w, cache_h };
-                D2D1_SIZE_U px_sz{ static_cast<uint32_t>(ceilf(cache_w)), static_cast<uint32_t>(ceilf(cache_h)) };
-                D2D1_PIXEL_FORMAT pf{ DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED };
-                ID2D1BitmapRenderTarget* brt = nullptr;
-                if (SUCCEEDED(rt->CreateCompatibleRenderTarget(&dip_sz, &px_sz, &pf,
-                                                               D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &brt)) && brt) {
-                    ID2D1SolidColorBrush* sbr = nullptr;
-                    D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f);
-                    if (SUCCEEDED(brt->CreateSolidColorBrush(&white, nullptr, &sbr)) && sbr) {
-                        brt->BeginDraw();
-                        brt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                        brt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                        D2D1_COLOR_F clr = d2d_rgba(0.f, 0.f, 0.f, 0.f);
-                        brt->Clear(&clr);
-
-                        D2D1_COLOR_F card_bg  = d2d_rgba(0.055f, 0.082f, 0.130f, 0.78f);
-                        D2D1_COLOR_F card_brd = d2d_rgba(0.32f, 0.64f, 0.90f, 0.44f);
-                        D2D1_COLOR_F col_hdr  = d2d_rgba(0.62f, 0.86f, 1.00f, 0.95f);
-                        D2D1_COLOR_F col_txt  = d2d_rgba(0.95f, 0.97f, 1.00f, 0.96f);
-                        D2D1_COLOR_F col_dim  = d2d_rgba(0.76f, 0.84f, 0.92f, 0.88f);
-                        IDWriteTextFormat* f_row = fmt_small ? fmt_small : fmt_hdr;
-
-                        auto draw_card_box = [&](float y0, float h) {
-                            D2D1_ROUNDED_RECT rr{ d2d_rc(sx, y0, sx + sw, y0 + h), 6.5f, 6.5f };
-                            sbr->SetColor(&card_bg);  brt->FillRoundedRectangle(&rr, sbr);
-                            sbr->SetColor(&card_brd); brt->DrawRoundedRectangle(&rr, sbr, 1.0f, nullptr);
-                        };
-
-                        // Card 1: Match Stats (xG, Shots/On Target, Possession, 5-in-3 Sub Windows!)
-                        float h1 = 86.0f;
-                        draw_card_box(cy, h1);
-                        if (fmt_hdr) {
-                            sbr->SetColor(&col_hdr);
-                            draw_cached_text(brt, dw, fmt_hdr, tx_sb_hdr[0], L"MATCH ANALYTICS",
-                                             d2d_rc(sx + 8.f, cy + 3.f, sx + sw - 8.f, cy + 19.f), sbr);
-                        }
-                        if (f_row) {
-                            wchar_t l0[64], l1[64], l2[64], l3[64];
-                            swprintf(l0, 64, L"xG:  %.2f  -  %.2f", st.xg_total[0], st.xg_total[1]);
-                            swprintf(l1, 64, L"Shots (On):  %d(%d)  -  %d(%d)", sh_h, on_h, sh_a, on_a);
-                            swprintf(l2, 64, L"Possession:  %.0f%%  -  %.0f%%", st.native_poss_pct[0], st.native_poss_pct[1]);
-                            swprintf(l3, 64, L"Subs: %d/%d  |  Win: %d/%d", su, smax, wu, wmax);
-
-                            sbr->SetColor(&col_txt);
-                            draw_cached_text(brt, dw, f_row, tx_sb_line[0], l0, d2d_rc(sx + 8.f, cy + 19.f, sx + sw - 6.f, cy + 35.f), sbr);
-                            draw_cached_text(brt, dw, f_row, tx_sb_line[1], l1, d2d_rc(sx + 8.f, cy + 35.f, sx + sw - 6.f, cy + 51.f), sbr);
-                            sbr->SetColor(&col_dim);
-                            draw_cached_text(brt, dw, f_row, tx_sb_line[2], l2, d2d_rc(sx + 8.f, cy + 51.f, sx + sw - 6.f, cy + 67.f), sbr);
-                            D2D1_COLOR_F sub_col = (wu >= wmax || su >= smax) ? d2d_rgba(1.00f, 0.56f, 0.34f, 0.98f)
-                                                                              : d2d_rgba(0.46f, 0.94f, 0.66f, 0.96f);
-                            sbr->SetColor(&sub_col);
-                            draw_cached_text(brt, dw, f_row, tx_sb_line[3], l3, d2d_rc(sx + 8.f, cy + 67.f, sx + sw - 6.f, cy + 83.f), sbr);
-                        }
-                        cy += h1 + gap;
-
-                        // Card 2: Field Tilt & PPDA
-                        float h2 = 48.0f;
-                        if (cy + h2 < static_cast<float>(rt_h) - 8.f) {
-                            draw_card_box(cy, h2);
-                            if (fmt_hdr) {
-                                sbr->SetColor(&col_hdr);
-                                draw_cached_text(brt, dw, fmt_hdr, tx_sb_hdr[1], L"TERRITORY & PRESS",
-                                                 d2d_rc(sx + 8.f, cy + 3.f, sx + sw - 8.f, cy + 18.f), sbr);
-                            }
-                            if (f_row) {
-                                wchar_t l4[64], l5[64], p0[16], p1[16];
-                                ana_format_ppda_val(ppda0, p0, 16);
-                                ana_format_ppda_val(ppda1, p1, 16);
-                                swprintf(l4, 64, L"Field Tilt:  %.0f%%  -  %.0f%%", ft_h, 100.0f - ft_h);
-                                swprintf(l5, 64, L"PPDA:  %ls  -  %ls", p0, p1);
-                                sbr->SetColor(&col_txt);
-                                draw_cached_text(brt, dw, f_row, tx_sb_line[4], l4, d2d_rc(sx + 8.f, cy + 18.f, sx + sw - 6.f, cy + 33.f), sbr);
-                                sbr->SetColor(&col_dim);
-                                draw_cached_text(brt, dw, f_row, tx_sb_line[5], l5, d2d_rc(sx + 8.f, cy + 32.f, sx + sw - 6.f, cy + 46.f), sbr);
-                            }
-                            cy += h2 + gap;
-                        }
-
-                        // Card 3: Compact Attack Momentum Wave
-                        float h3 = 66.0f;
-                        if (g_ana_cfg.show_momentum && cy + h3 < static_cast<float>(rt_h) - 52.f) {
-                            draw_card_box(cy, h3);
-                            if (fmt_hdr) {
-                                sbr->SetColor(&col_hdr);
-                                draw_cached_text(brt, dw, fmt_hdr, tx_sb_hdr[2], L"MOMENTUM",
-                                                 d2d_rc(sx + 8.f, cy + 3.f, sx + sw - 8.f, cy + 18.f), sbr);
-                            }
-                            draw_momentum_chart(brt, sbr, st, d2d_rc(sx + 8.f, cy + 20.f, sx + sw - 8.f, cy + h3 - 6.f));
-                            cy += h3 + gap;
-                        }
-
-                        // Card 4: Pitch Overlay Switcher [F6] + [SAVE PNG] + Stepped xG Timeline (when Shot Map active!)
-                        bool show_tl = (st.active_view == ANA_VIEW_SHOT_MAP && cy + 114.f < static_cast<float>(rt_h) - 6.f);
-                        float h4 = show_tl ? 114.f : 44.f;
-                        if (cy + h4 < static_cast<float>(rt_h) - 4.f) {
-                            draw_card_box(cy, h4);
-                            static const wchar_t* kViewTag[ANA_VIEW_COUNT] = { L"Off", L"Shot Map", L"Heatmap", L"Pass Net" };
-                            wchar_t vbuf[64];
-                            swprintf(vbuf, 64, L"Overlay [F6]: %ls", kViewTag[st.active_view < ANA_VIEW_COUNT ? st.active_view : 0]);
-                            if (fmt_hdr) {
-                                sbr->SetColor(&col_txt);
-                                draw_cached_text(brt, dw, fmt_hdr, tx_sb_hdr[3], vbuf,
-                                                 d2d_rc(sx + 8.f, cy + 4.f, sx + sw - 74.f, cy + 22.f), sbr);
-                            }
-                            D2D1_ROUNDED_RECT sbtn{ d2d_rc(sx + sw - 68.f, cy + 4.f, sx + sw - 6.f, cy + 22.f), 4.5f, 4.5f };
-                            sb_save_btn_rc = sbtn.rect;
-                            sb_save_btn_ok = 1u;
-                            D2D1_COLOR_F sbg = d2d_rgba(0.10f, 0.26f, 0.18f, 0.88f);
-                            D2D1_COLOR_F sbd = d2d_rgba(0.30f, 0.86f, 0.54f, 0.72f);
-                            sbr->SetColor(&sbg); brt->FillRoundedRectangle(&sbtn, sbr);
-                            sbr->SetColor(&sbd); brt->DrawRoundedRectangle(&sbtn, sbr, 1.0f, nullptr);
-                            if (fmt_tiny) {
-                                sbr->SetColor(&col_txt);
-                                draw_cached_text(brt, dw, fmt_tiny, tx_save, L"SAVE PNG", sbtn.rect, sbr);
-                            }
-                            if (show_tl) {
-                                draw_xg_timeline_chart(brt, sbr, st, d2d_rc(sx + 8.f, cy + 28.f, sx + sw - 8.f, cy + h4 - 8.f));
-                            } else if (fmt_tiny) {
-                                sbr->SetColor(&col_dim);
-                                draw_cached_text(brt, dw, fmt_tiny, tx_drawer_sub,
-                                                 L"Alt+F6: Hide  |  Alt+LMB: Player",
-                                                 d2d_rc(sx + 6.f, cy + 24.f, sx + sw - 6.f, cy + 40.f), sbr);
-                            }
-                        }
-
-                        if (SUCCEEDED(brt->EndDraw(nullptr, nullptr))) {
-                            brt->GetBitmap(&sb_cache_bmp);
-                            if (sb_cache_bmp) {
-                                sb_cache_key = sbk;
-                                sb_cache_w   = cache_w;
-                                sb_cache_h   = cache_h;
-                            }
-                        }
-                        sbr->Release();
-                    }
-                    brt->Release();
+            bool need_rebuild = (!side.bmp || side.key != key.v);
+            if (need_rebuild && side.bmp) {
+                bool urgent = (ukey.v != side_urgent_key);
+                double since_s = (qpc_freq > 0.0 && side_last_rebuild_qpc > 0)
+                    ? (static_cast<double>(now_qpc - side_last_rebuild_qpc) / qpc_freq) : 99.0;
+                if (freeze_panel_rebuilds) {
+                    need_rebuild = false; // Never stall GPU with CreateCompatibleRenderTarget during goal replay / net ripple!
+                } else if (!urgent && since_s < 0.65) {
+                    need_rebuild = false; // Throttle smooth momentum/tilt/PPDA repaints to <= 1.5 Hz!
                 }
             }
-            if (sb_cache_bmp) {
-                D2D1_RECT_F sdst = d2d_rc(0.0f, 0.0f, sb_cache_w, sb_cache_h);
-                rt->DrawBitmap(sb_cache_bmp, &sdst, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, nullptr);
-                if (sb_save_btn_ok) {
-                    st.btn_save_rect  = sb_save_btn_rc;
-                    st.btn_save_valid = 1u;
-                }
-            }
-        }
-
-        // 4) Bug 2 + Bug 3 Fix: Crisp Top-Edge Banner with Direction ("Attack ->" / "Home -> vs Away <-")!
-        if ((st.active_view == ANA_VIEW_SHOT_MAP ||
-             st.active_view == ANA_VIEW_HEATMAP ||
-             st.active_view == ANA_VIEW_PASS_NETWORK) && fmt_hdr) {
-            wchar_t btxt[140] = {};
-            const wchar_t* u_club = (st.user_team_side == 1u) ? st.away_name : st.home_name;
-            const wchar_t* u_tag  = (st.user_team_side == 1u) ? L"Away" : L"Home";
-            if (st.active_view == ANA_VIEW_SHOT_MAP) {
-                swprintf(btxt, 140, L"Shot Map: %ls (\x2192)  vs  %ls (\x2190)   |   Green=Goal  Yellow=Save  Grey=Miss",
-                         st.home_name, st.away_name);
-            } else if (st.active_view == ANA_VIEW_HEATMAP) {
-                switch (st.heatmap_mode) {
-                    case ANA_HM_HOME_ALL:
-                        swprintf(btxt, 140, L"Heatmap: %ls (Home) \x00B7 Attack \x2192   |   Alt+LMB: Player", st.home_name);
-                        break;
-                    case ANA_HM_AWAY_ALL:
-                        swprintf(btxt, 140, L"Heatmap: %ls (Away) \x00B7 Attack \x2192   |   Alt+LMB: Player", st.away_name);
-                        break;
-                    case ANA_HM_HOME_ATK:
-                        swprintf(btxt, 140, L"Heatmap: %ls (%ls Attack) \x00B7 Attack \x2192   |   Alt+LMB: Player", u_club, u_tag);
-                        break;
-                    case ANA_HM_HOME_DEF:
-                        swprintf(btxt, 140, L"Heatmap: %ls (%ls Defense) \x00B7 Attack \x2192   |   Alt+LMB: Player", u_club, u_tag);
-                        break;
-                    case ANA_HM_HALF_SPLIT:
-                        swprintf(btxt, 140, L"Heatmap: %ls (1st vs 2nd Half) \x00B7 Attack \x2192", u_club);
-                        break;
-                    case ANA_HM_PLAYER: {
-                        const wchar_t* sh = L""; const wchar_t* sn = L"Player"; const wchar_t* cn = u_club;
-                        for (int i = 0; i < st.player_count; ++i) {
-                            if (st.players[i].used && st.players[i].person_id == st.selected_pid) {
-                                sh = st.players[i].shirt;
-                                sn = st.players[i].surname[0] ? st.players[i].surname : L"Player";
-                                cn = (st.players[i].team_side == 1u) ? st.away_name : st.home_name;
-                                break;
-                            }
-                        }
-                        swprintf(btxt, 140, L"Heatmap: #%ls %ls (%ls) \x00B7 Attack \x2192   |   Alt+LMB Empty: Team", sh, sn, cn);
-                        break;
-                    }
-                    default:
-                        swprintf(btxt, 140, L"Heatmap: %ls (%ls) \x00B7 Attack \x2192", u_club, u_tag);
-                        break;
-                }
+            bool panel_ready = false;
+            if (!need_rebuild && side.bmp) {
+                panel_ready = true;
             } else {
-                uint8_t ps = (st.pass_net_side != 0u) ? 1u : 0u;
-                swprintf(btxt, 140, L"Pass Network: %ls (%ls) \x00B7 Attack \x2192   |   Shift+F6: Switch Team",
-                         (ps == 1u) ? st.away_name : st.home_name, (ps == 1u) ? L"Away" : L"Home");
+                panel_ready = make_panel(rt, side, key.v, SIDE_W, plan.h, [&](FmUi& u) { paint_side(u, st, v, plan); });
+                if (panel_ready) {
+                    side_urgent_key       = ukey.v;
+                    side_last_rebuild_qpc = now_qpc;
+                    side_panel_rebuilds++;
+                }
             }
-            float bw = 420.0f;
-            float bx = (static_cast<float>(rt_w) - bw) * 0.5f;
-            if (bx < 222.0f) bx = 222.0f;
-            if (bx + bw > static_cast<float>(rt_w) - 10.f) bw = static_cast<float>(rt_w) - bx - 10.f;
-            if (bw >= 160.f) {
-                D2D1_ROUNDED_RECT pill{ d2d_rc(bx, 6.f, bx + bw, 26.f), 6.f, 6.f };
-                D2D1_COLOR_F pbg = d2d_rgba(0.055f, 0.085f, 0.135f, 0.82f);
-                D2D1_COLOR_F pbd = d2d_rgba(0.32f, 0.72f, 0.96f, 0.55f);
-                D2D1_COLOR_F ptx = d2d_rgba(0.96f, 0.98f, 1.00f, 0.97f);
-                br->SetColor(&pbg); rt->FillRoundedRectangle(&pill, br);
-                br->SetColor(&pbd); rt->DrawRoundedRectangle(&pill, br, 1.0f, nullptr);
-                br->SetColor(&ptx);
-                draw_cached_text(rt, dw, fmt_hdr, tx_ov_banner, btxt,
-                                 d2d_rc(bx + 10.f, 6.f, bx + bw - 8.f, 26.f), br);
+            if (panel_ready) {
+                blit(rt, side, SIDE_X, SIDE_Y);
+                st.btn_save_rect  = d2d_rc((SIDE_X + save_rc.left) * k, (SIDE_Y + save_rc.top) * k, (SIDE_X + save_rc.right) * k, (SIDE_Y + save_rc.bottom) * k);
+                st.btn_save_valid = 1u;
             }
         }
 
-        // 5) Live "As It Stands" Competition Table (Top-Right Corner, toggle F8)
-        if (st.show_live_table && st.standings.valid && st.standings.row_count >= 4 && rt_w >= 580) {
-            draw_live_table_widget(dw, rt, br, st.standings, static_cast<float>(rt_w) - 226.f, 36.f, 216.f);
+        // 4) Caption: what the pitch shows, whose it is and which way they attack
+        if (st.active_view != ANA_VIEW_HUD_ONLY && st.active_view < ANA_VIEW_COUNT) {
+            CaptionText t;
+            caption_text(st, ru, t);
+            const float left = side_on ? SIDE_X + SIDE_W + 8.f : 10.f, room = lw - left - 10.f;
+            if (room >= 160.f) {
+                bool hint = false;
+                const float w = caption_width(t, ru, room, &hint);
+                float x = floorf((lw - w) * 0.5f);
+                if (x < left) x = left;
+                AnaKey key{ 0xC2B2AE3D27D4EB4Full };
+                for (const char* p = t.title; *p; ++p) key.add(static_cast<uint64_t>(static_cast<uint8_t>(*p)));
+                for (const char* p = t.who; *p; ++p) key.add(static_cast<uint64_t>(static_cast<uint8_t>(*p)));
+                for (const char* p = t.hint; *p; ++p) key.add(static_cast<uint64_t>(static_cast<uint8_t>(*p)));
+                key.add(static_cast<uint64_t>(w) * 4u + (hint ? 1u : 0u) + (ru ? 2u : 0u)); key.add(static_cast<uint64_t>(k * 100.f));
+                if (make_panel(rt, caption, key.v, w, 24.f, [&](FmUi& u) { paint_caption(u, t, hint); })) blit(rt, caption, x, 8.f);
+            }
         }
 
-        // 6) Export toast notification (2.6 s)
-        if (st.export_toast_qpc > 0 && qpc_freq > 0.0 && fmt_small) {
+        // 5) League table with the match counted in (F8)
+        if (st.show_live_table && st.standings.valid && st.standings.row_count >= 4 && lw >= 580.f) {
+            draw_live_table_widget(rt, st.standings, lw - 226.f, 38.f, 216.f, ru);
+        }
+
+        // 6) Where the picture was saved
+        if (st.export_toast_qpc > 0 && qpc_freq > 0.0) {
             double age = static_cast<double>(now_qpc - st.export_toast_qpc) / qpc_freq;
             if (age >= 0.0 && age < 2.8) {
-                float a = (age < 2.1) ? 1.0f : static_cast<float>((2.8 - age) / 0.7);
-                D2D1_ROUNDED_RECT tb{ d2d_rc(static_cast<float>(rt_w) * 0.5f - 175.f, 36.f,
-                                             static_cast<float>(rt_w) * 0.5f + 175.f, 58.f), 6.f, 6.f };
-                D2D1_COLOR_F tbg = d2d_rgba(0.08f, 0.28f, 0.16f, 0.90f * a);
-                D2D1_COLOR_F ttx = d2d_rgba(0.92f, 1.00f, 0.95f, 0.98f * a);
-                br->SetColor(&tbg); rt->FillRoundedRectangle(&tb, br);
-                br->SetColor(&ttx);
-                draw_cached_text(rt, dw, fmt_tiny ? fmt_tiny : fmt_small, tx_toast, st.export_toast_msg, tb.rect, br);
+                const AnaU8 msg(st.export_toast_msg);
+                FmUi m{}; m.res = &ui;
+                const float w = ceilf(fmui_text_width(m, msg.s, FF_12)) + 24.f;
+                AnaKey key{ 0x165667B19E3779F9ull };
+                key.add(st.export_toast_msg); key.add(static_cast<uint64_t>(k * 100.f));
+                if (make_panel(rt, toast, key.v, w, 24.f, [&](FmUi& u) {
+                        strip_box(u);
+                        fmui_text(u, msg.s, fmui_rc(12.f, 1.f, u.w - 10.f, 21.f), FF_12, u.c->title, FA_L, 1.f, FX_DATA);
+                    })) blit(rt, toast, floorf((lw - w) * 0.5f), 38.f, (age < 2.1) ? 1.0f : static_cast<float>((2.8 - age) / 0.7));
             }
         }
     }
 
-    // Stepped Minute-by-Minute xG Timeline Chart (reused both in live HUD & Post-Match PNG Card!)
-    void draw_xg_timeline_chart(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br,
-                                const MatchAnalyticsState& st, D2D1_RECT_F rc) {
+    // Expected goals minute by minute, one step per shot
+    void draw_xg_timeline_chart(FmUi& u, const MatchAnalyticsState& st, D2D1_RECT_F rc) {
+        ID2D1RenderTarget* rt = u.rt; ID2D1SolidColorBrush* br = u.br;
         float w = rc.right - rc.left;
         float h = rc.bottom - rc.top;
         if (w < 40.f || h < 24.f) return;
 
-        // Subtle gridlines (0', 45', 90')
-        D2D1_COLOR_F gc = d2d_rgba(1.0f, 1.0f, 1.0f, 0.12f);
-        br->SetColor(&gc);
-        rt->DrawRectangle(&rc, br, 0.8f, nullptr);
-        rt->DrawLine(d2d_pt(rc.left + w * 0.5f, rc.top), d2d_pt(rc.left + w * 0.5f, rc.bottom), br, 0.8f, stroke_dash);
+        fmui_fill(u, rc, 0x000000u, 0.14f);
+        for (int i = 0; i <= 2; ++i) {                          // kick-off, half-time, full time
+            const float x = floorf(rc.left + (w - 1.f) * 0.5f * static_cast<float>(i));
+            fmui_fill(u, fmui_rc(x, rc.top, x + 1.f, rc.bottom), 0xFFFFFFu, 0.10f);
+        }
+        fmui_fill(u, fmui_rc(rc.left, rc.bottom - 1.f, rc.right, rc.bottom), 0xFFFFFFu, 0.16f);
 
         float max_xg = (st.xg_total[0] > st.xg_total[1]) ? st.xg_total[0] : st.xg_total[1];
         if (max_xg < 1.5f) max_xg = 1.5f;
         max_xg *= 1.15f;
         float max_min = (st.cur_minute > 90) ? static_cast<float>(st.cur_minute) : 90.0f;
 
-        for (int side = 0; side < 2; ++side) {
-            D2D1_COLOR_F lc = (side == 0) ? d2d_rgba(1.00f, 0.36f, 0.32f, 0.96f)
-                                          : d2d_rgba(0.32f, 0.78f, 1.00f, 0.96f);
+        for (int side_ix = 0; side_ix < 2; ++side_ix) {
+            const D2D1_COLOR_F lc = fmui_rgb(side_ix == 0 ? ANA_HOME_RGB : ANA_AWAY_RGB, 0.96f);
             br->SetColor(&lc);
             float cx = rc.left, cy = rc.bottom, cum = 0.0f;
             for (int i = 0; i < st.shot_count; ++i) {
                 const auto& sh = st.shots[i];
-                if (sh.team_side != static_cast<uint8_t>(side)) continue;
+                if (sh.team_side != static_cast<uint8_t>(side_ix)) continue;
                 float nx = rc.left + (static_cast<float>(sh.minute) / max_min) * w;
                 if (nx > rc.right) nx = rc.right;
-                rt->DrawLine(d2d_pt(cx, cy), d2d_pt(nx, cy), br, 2.0f, nullptr);
+                rt->DrawLine(d2d_pt(cx, cy), d2d_pt(nx, cy), br, 1.5f, nullptr);
                 cum += sh.xg;
                 float ny = rc.bottom - (cum / max_xg) * h;
                 if (ny < rc.top) ny = rc.top;
-                rt->DrawLine(d2d_pt(nx, cy), d2d_pt(nx, ny), br, 2.0f, nullptr);
+                rt->DrawLine(d2d_pt(nx, cy), d2d_pt(nx, ny), br, 1.5f, nullptr);
                 if (sh.outcome == ANA_SHOT_GOAL) {
-                    D2D1_ELLIPSE ge = d2d_el(nx, ny, 3.6f, 3.6f);
-                    D2D1_COLOR_F gcol = d2d_rgba(0.24f, 0.96f, 0.48f, 1.0f);
-                    br->SetColor(&gcol); rt->FillEllipse(&ge, br);
+                    dot(u, nx, ny, 3.2f, u.c->good);
                     br->SetColor(&lc);
                 }
                 cx = nx; cy = ny;
             }
             float end_x = rc.left + (static_cast<float>(st.cur_minute > 0 ? st.cur_minute : 90) / max_min) * w;
             if (end_x > rc.right) end_x = rc.right;
-            if (end_x > cx) rt->DrawLine(d2d_pt(cx, cy), d2d_pt(end_x, cy), br, 2.0f, nullptr);
+            if (end_x > cx) rt->DrawLine(d2d_pt(cx, cy), d2d_pt(end_x, cy), br, 1.5f, nullptr);
         }
     }
 
-    // Sofascore-Style Minute-by-Minute Attack Momentum Bars
-    void draw_momentum_chart(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br,
-                             const MatchAnalyticsState& st, D2D1_RECT_F rc) {
+    // Which side was on top, minute by minute: the home side above the line, the away side below it
+    void draw_momentum_chart(FmUi& u, const MatchAnalyticsState& st, D2D1_RECT_F rc) {
         float w = rc.right - rc.left;
         float h = rc.bottom - rc.top;
-        float mid_y = (rc.top + rc.bottom) * 0.5f;
-        D2D1_COLOR_F ax = d2d_rgba(1.0f, 1.0f, 1.0f, 0.22f);
-        br->SetColor(&ax);
-        rt->DrawLine(d2d_pt(rc.left, mid_y), d2d_pt(rc.right, mid_y), br, 1.0f, nullptr);
+        float mid_y = floorf((rc.top + rc.bottom) * 0.5f);
 
         int max_m = (st.cur_minute > 90) ? st.cur_minute : 90;
         if (max_m >= ANA_MAX_MINUTES) max_m = ANA_MAX_MINUTES - 1;
@@ -2602,81 +2549,67 @@ struct MatchAnalyticsRenderer {
             if (fabsf(net[m]) > peak) peak = fabsf(net[m]);
         }
 
+        fmui_fill(u, rc, 0x000000u, 0.14f);
         float bw = w / static_cast<float>(max_m + 1);
-        D2D1_COLOR_F ch = d2d_rgba(0.98f, 0.36f, 0.32f, 0.90f);
-        D2D1_COLOR_F ca = d2d_rgba(0.32f, 0.78f, 1.00f, 0.90f);
         for (int m = 0; m <= max_m; ++m) {
             if (fabsf(net[m]) < 0.08f) continue;
             float bh = (fabsf(net[m]) / peak) * (h * 0.46f);
             float x0 = rc.left + static_cast<float>(m) * bw;
             float x1 = x0 + (bw > 1.8f ? (bw - 0.5f) : bw);
-            D2D1_RECT_F bar = (net[m] >= 0.0f) ? d2d_rc(x0, mid_y - bh, x1, mid_y)
-                                               : d2d_rc(x0, mid_y, x1, mid_y + bh);
-            br->SetColor((net[m] >= 0.0f) ? &ch : &ca);
-            rt->FillRectangle(&bar, br);
+            fmui_fill(u, (net[m] >= 0.0f) ? fmui_rc(x0, mid_y - bh, x1, mid_y) : fmui_rc(x0, mid_y + 1.f, x1, mid_y + 1.f + bh),
+                      net[m] >= 0.0f ? ANA_HOME_RGB : ANA_AWAY_RGB, 0.88f);
         }
+        fmui_fill(u, fmui_rc(rc.left, mid_y, rc.right, mid_y + 1.f), 0xFFFFFFu, 0.18f);
     }
 
-    // Live "As It Stands" Compact TV Table Corner Overlay (100% Cached DirectWrite Layouts!)
-    void draw_live_table_widget(IDWriteFactory* dw, ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br,
-                                const AnaStandingsSnap& tbl, float x0, float y0, float w) {
-        if (!tbl.valid || tbl.row_count <= 0) return;
+    // League table as it would stand now: eight places around the playing teams
+    static int table_start(const AnaStandingsSnap& tbl, int* show_n) {
         int focus = 0;
         for (int i = 0; i < tbl.row_count; ++i) {
             if (tbl.rows[i].is_home || tbl.rows[i].is_away) { focus = i; break; }
         }
         int start = focus - 3;
         if (start < 0) start = 0;
-        int show_n = (tbl.row_count < 8) ? tbl.row_count : 8;
-        if (start + show_n > tbl.row_count) start = tbl.row_count - show_n;
-
-        float row_h = 17.0f;
-        float h = 22.0f + static_cast<float>(show_n) * row_h + 6.0f;
-        D2D1_ROUNDED_RECT box{ d2d_rc(x0, y0, x0 + w, y0 + h), 7.0f, 7.0f };
-        D2D1_COLOR_F bg  = d2d_rgba(0.05f, 0.08f, 0.13f, 0.88f);
-        D2D1_COLOR_F brd = d2d_rgba(0.32f, 0.62f, 0.90f, 0.55f);
-        br->SetColor(&bg);  rt->FillRoundedRectangle(&box, br);
-        br->SetColor(&brd); rt->DrawRoundedRectangle(&box, br, 1.0f, nullptr);
-
-        if (fmt_hdr) {
-            D2D1_COLOR_F ht = d2d_rgba(0.95f, 0.98f, 1.0f, 0.96f);
-            br->SetColor(&ht);
-            const wchar_t* title = tbl.is_uefa36 ? L"AS IT STANDS (TOP 8 / 24)" : L"LIVE TABLE (AS IT STANDS)";
-            draw_cached_text(rt, dw, fmt_hdr, tx_tbl_hdr, title,
-                             d2d_rc(x0 + 8.f, y0 + 3.f, x0 + w - 6.f, y0 + 21.f), br);
+        *show_n = (tbl.row_count < 8) ? tbl.row_count : 8;
+        if (start + *show_n > tbl.row_count) start = tbl.row_count - *show_n;
+        return start;
+    }
+    static void paint_table(FmUi& u, const AnaStandingsSnap& tbl, int start, int show_n) {
+        const bool ru = u.ru;
+        const D2D1_RECT_F c = panel_box(u, fmui_rc(0.f, 0.f, u.w, u.h), ru ? "Таблица сейчас" : "Live Table");
+        const float x0 = c.left, x1 = c.right, cx[5] = { x0 + 3.f, x0 + 27.f, x1 - 66.f, x1 - 32.f, x1 };
+        float y = c.top;
+        const char* const head[4] = { "", ru ? "Команда" : "Team", ru ? "РМ" : "GD", ru ? "О" : "Pts" };
+        fmui_heading(u, x0, x1, y, nullptr);
+        for (int i = 1; i < 4; ++i) fmui_text(u, head[i], fmui_rc(cx[i] + (i == 1 ? 4.f : 0.f), y + 1.f, cx[i + 1] - 4.f, y + 20.f), FF_12, u.c->text, i == 1 ? FA_L : FA_R);
+        y += 20.f;
+        for (int i = 0; i < show_n; ++i, y += 20.f) {
+            const AnaStandingsRow& r = tbl.rows[start + i];
+            const bool own = r.is_home || r.is_away;
+            fmui_row_bg(u, x0, x1, y, own);
+            const uint32_t zone = r.zone == ANA_ZONE_TOP8 ? u.c->good : (r.zone == ANA_ZONE_PLAYOFF ? u.c->info : 0xD8504Au);
+            if (r.zone != ANA_ZONE_NONE) fmui_fill(u, fmui_rc(x0, y + 2.f, x0 + 2.f, y + 17.f), zone, 0.85f);
+            char s[4][32];
+            snprintf(s[0], 32, "%d", start + i + 1); snprintf(s[1], 32, "%.31s", AnaU8(r.name).s);
+            snprintf(s[2], 32, "%+d", static_cast<int>(r.gf) - static_cast<int>(r.ga)); snprintf(s[3], 32, "%d", static_cast<int>(r.pts));
+            const uint32_t rgb = own ? u.c->value : u.c->title;
+            for (int q = 0; q < 4; ++q)
+                fmui_text(u, s[q], fmui_rc(cx[q] + (q == 1 ? 4.f : 0.f), y - 1.f, cx[q + 1] - (q == 0 ? 0.f : 4.f), y + 18.f), FF_12, rgb, q == 1 ? FA_L : FA_R, 1.f, q == 1 ? FX_DATA : FX_NONE);
         }
-
-        IDWriteTextFormat* rfmt = fmt_tbl_mono ? fmt_tbl_mono : fmt_small;
-        for (int k = 0; k < show_n; ++k) {
-            int idx = start + k;
-            const auto& r = tbl.rows[idx];
-            float ry = y0 + 22.0f + static_cast<float>(k) * row_h;
-            if (r.is_home || r.is_away) {
-                D2D1_COLOR_F hl = r.is_home ? d2d_rgba(0.98f, 0.42f, 0.34f, 0.25f)
-                                            : d2d_rgba(0.30f, 0.76f, 1.00f, 0.25f);
-                br->SetColor(&hl);
-                D2D1_RECT_F hr = d2d_rc(x0 + 4.f, ry, x0 + w - 4.f, ry + row_h - 1.f);
-                rt->FillRectangle(&hr, br);
-            }
-            D2D1_COLOR_F zc = (r.zone == ANA_ZONE_TOP8)    ? d2d_rgba(0.18f, 0.88f, 0.46f, 0.95f)
-                            : ((r.zone == ANA_ZONE_PLAYOFF) ? d2d_rgba(0.28f, 0.72f, 1.00f, 0.92f)
-                            : ((r.zone == ANA_ZONE_RELEG)   ? d2d_rgba(0.94f, 0.26f, 0.26f, 0.92f)
-                                                            : d2d_rgba(0.42f, 0.48f, 0.56f, 0.55f)));
-            br->SetColor(&zc);
-            D2D1_RECT_F zs = d2d_rc(x0 + 3.f, ry + 2.f, x0 + 6.f, ry + row_h - 2.f);
-            rt->FillRectangle(&zs, br);
-
-            if (rfmt) {
-                D2D1_COLOR_F tc = (r.is_home || r.is_away) ? d2d_rgba(1.0f, 0.98f, 0.86f, 0.99f)
-                                                           : d2d_rgba(0.88f, 0.92f, 0.96f, 0.90f);
-                br->SetColor(&tc);
-                wchar_t line[64];
-                int gd = static_cast<int>(r.gf) - static_cast<int>(r.ga);
-                swprintf(line, 64, L"%2d. %-13.13ls %+3d %3d", idx + 1, r.name, gd, static_cast<int>(r.pts));
-                draw_cached_text(rt, dw, rfmt, tx_tbl_rows[k], line,
-                                 d2d_rc(x0 + 9.f, ry, x0 + w - 4.f, ry + row_h), br);
-            }
+    }
+    void draw_live_table_widget(ID2D1RenderTarget* rt, const AnaStandingsSnap& tbl, float x0, float y0, float w, bool ru) {
+        if (!tbl.valid || tbl.row_count <= 0) return;
+        int show_n = 0;
+        const int start = table_start(tbl, &show_n);
+        AnaKey key{ 0x27D4EB2F165667C5ull };
+        for (int i = 0; i < show_n; ++i) {
+            const AnaStandingsRow& r = tbl.rows[start + i];
+            key.add(r.name); key.add(static_cast<uint64_t>(static_cast<uint16_t>(r.gf - r.ga)) * 65536u + static_cast<uint16_t>(r.pts));
+            key.add(static_cast<uint64_t>(r.zone) * 4u + (r.is_home ? 1u : 0u) + (r.is_away ? 2u : 0u));
         }
+        key.add(static_cast<uint64_t>(start) * 2u + (ru ? 1u : 0u)); key.add(static_cast<uint64_t>(scale() * 100.f));
+        const float h = 32.f + 20.f + static_cast<float>(show_n) * 20.f + 9.f;
+        if (make_panel(rt, table, key.v, w, h, [&](FmUi& u) { paint_table(u, tbl, start, show_n); })) blit(rt, table, x0, y0);
     }
 };
 
@@ -2692,6 +2625,178 @@ static const GUID ANA_GUID_ContainerFormatPng      = { 0x1b7cfaf4, 0x713f, 0x473
 // =============================================================================
 // 9. Post-Match Broadcast Analytics Card Exporter (1600x960 PNG + JSON)
 // =============================================================================
+// Boxes of the 1600x960 picture; the layout check reads the same list
+static constexpr UINT ANA_CARD_W = 1600u, ANA_CARD_H = 960u;
+static constexpr D2D1_RECT_F ANA_CARD_BOX[11] = {
+    { 0.f,   0.f,   1600.f, 76.f  },   // [0] title bar
+    { 36.f,  156.f, 784.f,  548.f },   // [1] shot map
+    { 816.f, 156.f, 1564.f, 548.f },   // [2] expected goals by minute
+    { 36.f,  564.f, 784.f,  936.f },   // [3] pass network
+    { 816.f, 564.f, 1564.f, 936.f },   // [4] momentum
+    { 36.f,  6.f,   1564.f, 48.f  },   // [5] score, in the title bar
+    { 36.f,  92.f,  1564.f, 140.f },   // [6] figures of both sides
+    { 44.f,  188.f, 776.f,  508.f },   // [7] grass of the shot map
+    { 44.f,  512.f, 776.f,  538.f },   // [8] its legend
+    { 828.f, 602.f, 1552.f, 894.f },   // [9] momentum chart
+    { 824.f, 900.f, 1556.f, 926.f },   // [10] its legend
+};
+
+static void ana_score_text(const MatchAnalyticsState& st, wchar_t* out, size_t cap) {
+    _snwprintf(out, cap - 1, L"%ls   %u - %u   %ls", st.home_name, st.score_home, st.score_away, st.away_name);
+    out[cap - 1] = L'\0';
+}
+
+// Heading and value of one of the five figures under the score
+static void ana_card_figure(const MatchAnalyticsState& st, int i, bool ru, const char** head, char* value, size_t cap) {
+    static const char* const kHead[5][2] = { { "Expected Goals", "Ожидаемые голы" }, { "Territory", "Территория" }, { "Pressing (PPDA)", "Прессинг (PPDA)" },
+                                             { "Team Length", "Растянутость команды" }, { "Forward Passes", "Передачи вперёд" } };
+    *head = kHead[i][ru ? 1 : 0];
+    const float tilt = ana_field_tilt_home_pct(st);
+    if (i == 0)      snprintf(value, cap, "%.2f - %.2f", st.xg_total[0], st.xg_total[1]);
+    else if (i == 1) snprintf(value, cap, "%.0f%% - %.0f%%", tilt, 100.0f - tilt);
+    else if (i == 2) {
+        wchar_t p0[16], p1[16];
+        ana_format_ppda_val(ana_ppda_side(st, 0), p0, 16); ana_format_ppda_val(ana_ppda_side(st, 1), p1, 16);
+        snprintf(value, cap, "%s - %s", AnaU8(p0).s, AnaU8(p1).s);
+    } else if (i == 3) snprintf(value, cap, ru ? "%.1f м - %.1f м" : "%.1f m - %.1f m", st.tactical.compactness_m[0], st.tactical.compactness_m[1]);
+    else snprintf(value, cap, "%u - %u", st.prog_passes[0], st.prog_passes[1]);
+}
+
+static void ana_paint_report(FmUi& u, MatchAnalyticsRenderer& ren, IDWriteFactory* dw, const MatchAnalyticsState& st) {
+    const bool ru = u.ru;
+    ID2D1RenderTarget* rt = u.rt; ID2D1SolidColorBrush* br = u.br;
+    const D2D1_RECT_F* box = ANA_CARD_BOX;
+    auto set = [&](uint32_t rgb, float a = 1.f) { const D2D1_COLOR_F c = fmui_rgb(rgb, a); br->SetColor(&c); };
+    fmui_backdrop(u);
+
+    // Title bar with the score, like the header of a match screen
+    fmui_fill(u, box[0], 0x0E1A2Bu);
+    fmui_fill(u, fmui_rc(0.f, box[0].bottom - 1.f, u.w, box[0].bottom), 0x1E3048u);
+    IDWriteTextFormat* big = nullptr;
+    dw->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 27.0f, L"", &big);
+    if (big) {
+        wchar_t s[128];
+        ana_score_text(st, s, 128);
+        big->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        big->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        big->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        D2D1_RECT_F r = box[5];
+        for (int i = 2; i >= 0; i -= 2) {                       // soft shadow first
+            const D2D1_RECT_F q = fmui_rc(r.left + i, r.top + i, r.right + i, r.bottom + i);
+            set(i ? 0x000000u : u.c->title, i ? 0.35f : 1.f);
+            rt->DrawText(s, static_cast<UINT32>(wcslen(s)), big, &q, br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        }
+        big->Release();
+    }
+    char line[96];
+    if (st.cur_minute >= 90) snprintf(line, sizeof(line), "%s", ru ? "Матч окончен" : "Full Time");
+    else snprintf(line, sizeof(line), ru ? "%d-я минута" : "%d min", static_cast<int>(st.cur_minute));
+    fmui_text(u, line, fmui_rc(36.f, 48.f, u.w - 36.f, 70.f), FF_13, u.c->menu, FA_C);
+
+    // Figures of both sides
+    const D2D1_RECT_F f = box[6];
+    const float col = floorf((f.right - f.left) / 5.f);
+    fmui_heading(u, f.left, f.right, f.top, nullptr);
+    fmui_row_bg(u, f.left, f.right, f.top + 20.f, false, false, 28.f);
+    for (int i = 0; i < 5; ++i) {
+        const char* head = ""; char value[64];
+        ana_card_figure(st, i, ru, &head, value, sizeof(value));
+        const float x = f.left + i * col;
+        fmui_text(u, head, fmui_rc(x, f.top + 1.f, x + col, f.top + 21.f), FF_13, u.c->text, FA_C);
+        fmui_text(u, value, fmui_rc(x, f.top + 22.f, x + col, f.top + 46.f), FF_16, u.c->value, FA_C);
+    }
+
+    // The grass both maps are drawn on
+    auto grass = [&](const D2D1_RECT_F& a) {
+        const float gh = a.bottom - a.top - 8.f, gw = floorf(gh * 1.72f), gx = floorf((a.left + a.right - gw) * 0.5f);
+        const D2D1_RECT_F p = fmui_rc(gx, a.top + 4.f, gx + gw, a.top + 4.f + gh);
+        fmui_fill(u, a, 0x000000u, 0.16f);
+        for (int i = 0; i < 12; ++i) fmui_fill(u, fmui_rc(p.left + gw * i / 12.f, p.top, p.left + gw * (i + 1) / 12.f, p.bottom), (i & 1) ? 0x2F5F2Au : 0x2A5626u);
+        set(0xE4EFE6u, 0.62f);
+        rt->DrawRectangle(&p, br, 1.2f, nullptr);
+        const float mx = p.left + gw * 0.5f, my = p.top + gh * 0.5f;
+        rt->DrawLine(d2d_pt(mx, p.top), d2d_pt(mx, p.bottom), br, 1.2f, nullptr);
+        const D2D1_ELLIPSE cc = d2d_el(mx, my, gh * 0.133f, gh * 0.133f);
+        rt->DrawEllipse(&cc, br, 1.2f, nullptr);
+        const float bw = gw * 0.1636f, bh = gh * 0.5867f, sw = gw * 0.0545f, sh = gh * 0.2667f;
+        const D2D1_RECT_F b[4] = { fmui_rc(p.left, my - bh * 0.5f, p.left + bw, my + bh * 0.5f), fmui_rc(p.right - bw, my - bh * 0.5f, p.right, my + bh * 0.5f),
+                                   fmui_rc(p.left, my - sh * 0.5f, p.left + sw, my + sh * 0.5f), fmui_rc(p.right - sw, my - sh * 0.5f, p.right, my + sh * 0.5f) };
+        for (const D2D1_RECT_F& r : b) rt->DrawRectangle(&r, br, 1.2f, nullptr);
+        return p;
+    };
+    auto mark = [&](float x, float y, uint32_t rgb, const char* s) {        // a coloured dot with its meaning, returns the next x
+        MatchAnalyticsRenderer::dot(u, x + 4.f, y + 11.5f, 4.f, rgb);
+        const float w = fmui_text_width(u, s, FF_12);
+        fmui_text(u, s, fmui_rc(x + 14.f, y + 1.f, x + 14.f + w + 2.f, y + 21.f), FF_12, u.c->text, FA_L, 1.f, FX_DATA);
+        return x + w + 34.f;
+    };
+    const AnaU8 home(st.home_name), away(st.away_name);
+
+    // Shot map
+    fmui_panel(u, box[1], ru ? "Карта ударов" : "Shot Map");
+    D2D1_RECT_F p = grass(box[7]);
+    for (int i = 0; i < st.shot_count; ++i) {
+        const auto& s = st.shots[i];
+        const float sx = p.left + static_cast<float>(s.raw_wy / st.world_len) * (p.right - p.left);
+        const float sy = p.top  + static_cast<float>(s.raw_wx / st.world_wid) * (p.bottom - p.top);
+        const float sr = 5.0f + sqrtf(s.xg) * 13.0f;
+        const D2D1_ELLIPSE el = d2d_el(sx, sy, sr, sr);
+        set(s.outcome == ANA_SHOT_GOAL ? u.c->good : (s.outcome == ANA_SHOT_SAVE ? u.c->value : ANA_MISS_RGB), s.outcome == ANA_SHOT_MISS ? 0.70f : 0.88f);
+        rt->FillEllipse(&el, br);
+        set(s.team_side == 0u ? 0xFFFAF2u : 0x1A293Du, 0.92f);
+        rt->DrawEllipse(&el, br, 1.2f, nullptr);
+    }
+    float x = box[8].left + 6.f;
+    const uint32_t tone[3] = { u.c->good, u.c->value, ANA_MISS_RGB };
+    for (int i = 0; i < 3; ++i) x = mark(x, box[8].top, tone[i], MatchAnalyticsRenderer::legend(i, ru));
+    fmui_text(u, ru ? "Чем больше круг, тем лучше был момент" : "The larger the circle, the better the chance", fmui_rc(x, box[8].top + 1.f, box[8].right - 6.f, box[8].top + 21.f), FF_12, u.c->text, FA_R, 0.65f);
+
+    // Expected goals by minute
+    fmui_panel(u, box[2], ru ? "Ожидаемые голы по минутам" : "Expected Goals by Minute");
+    ren.draw_xg_timeline_chart(u, st, fmui_rc(828.f, 194.f, 1552.f, 504.f));
+    mark(mark(830.f, 512.f, ANA_HOME_RGB, home.s), 512.f, ANA_AWAY_RGB, away.s);
+
+    // Pass network of the user's team, attacking to the right
+    const uint8_t side = (st.user_team_valid != 0u) ? st.user_team_side : st.pass_net_side;
+    fmui_panel(u, box[3], ru ? "Карта передач" : "Pass Network");
+    fmui_text(u, side == 1u ? away.s : home.s, fmui_rc(300.f, box[3].top, box[3].right - 14.f, box[3].top + 30.f), FF_12, u.c->title, FA_R, 1.f, FX_DATA);
+    p = grass(fmui_rc(44.f, 596.f, 776.f, 896.f));
+    int top11[11] = {};
+    const int n11 = ana_select_pass_network_top11_pure(st, side, top11);
+    auto spot = [&](const AnaPlayerTrack& a) {
+        return d2d_pt(p.left + static_cast<float>((a.sum_wy / a.pos_samples) / st.world_len) * (p.right - p.left),
+                      p.top  + static_cast<float>((a.sum_wx / a.pos_samples) / st.world_wid) * (p.bottom - p.top));
+    };
+    for (int ii = 0; ii < n11; ++ii)
+        for (int jj = ii + 1; jj < n11; ++jj) {
+            const int tot = static_cast<int>(st.pass_matrix[top11[ii]][top11[jj]]) + static_cast<int>(st.pass_matrix[top11[jj]][top11[ii]]);
+            if (tot < 3) continue;
+            set(side == 0u ? ANA_HOME_RGB : ANA_AWAY_RGB, 0.62f);
+            rt->DrawLine(spot(st.players[top11[ii]]), spot(st.players[top11[jj]]), br, 1.6f + static_cast<float>(tot) * 0.35f, nullptr);
+        }
+    const uint32_t kit = ((side == 0u) ? st.home_kit_argb : st.away_kit_argb) & 0xFFFFFFu;
+    const bool light = 0.299f * ((kit >> 16) & 0xFFu) + 0.587f * ((kit >> 8) & 0xFFu) + 0.114f * (kit & 0xFFu) > 158.f;
+    for (int ii = 0; ii < n11; ++ii) {
+        const AnaPlayerTrack& a = st.players[top11[ii]];
+        const D2D1_POINT_2F c = spot(a);
+        float nr = 11.0f + sqrtf(static_cast<float>(a.passes_completed + 1u)) * 1.0f;
+        if (nr > 16.0f) nr = 16.0f;
+        const D2D1_ELLIPSE e = d2d_el(c.x, c.y, nr, nr);
+        set(kit, 0.95f); rt->FillEllipse(&e, br);
+        set(light ? 0x14243Du : 0xFAFCFFu, 0.95f); rt->DrawEllipse(&e, br, 1.4f, nullptr);
+        u.layer = 100 + ii;                                       // names of neighbours may meet on the grass
+        fmui_text(u, AnaU8(a.shirt).s, fmui_rc(c.x - 16.f, c.y - 10.f, c.x + 16.f, c.y + 9.f), FF_13, light ? 0x101824u : 0xFFFFFFu, FA_C, 1.f, FX_FLAT | FX_DATA);
+        fmui_text(u, AnaU8(a.surname).s, fmui_rc(c.x - 50.f, c.y + nr - 1.f, c.x + 50.f, c.y + nr + 17.f), FF_12, 0xFFFFFFu, FA_C, 1.f, FX_DATA);
+    }
+    u.layer = 0;
+    fmui_text(u, ru ? "Одиннадцать основных игроков, линии от трёх передач" : "The eleven most used players, lines from three passes up", fmui_rc(50.f, 901.f, 770.f, 921.f), FF_12, u.c->text, FA_L, 0.65f);
+
+    // Momentum
+    fmui_panel(u, box[4], ru ? "Давление" : "Momentum");
+    ren.draw_momentum_chart(u, st, box[9]);
+    mark(mark(830.f, box[10].top, ANA_HOME_RGB, home.s), box[10].top, ANA_AWAY_RGB, away.s);
+}
+
 static inline bool ana_export_match_report_files(const MatchAnalyticsState& st,
                                                  const wchar_t* png_path,
                                                  const wchar_t* json_path,
@@ -2739,7 +2844,7 @@ static inline bool ana_export_match_report_files(const MatchAnalyticsState& st,
     fprintf(jf, "  ]\n}\n");
     fclose(jf);
 
-    // 2. Render 1600x960 Dark Broadcast PNG Card via Direct2D + dynamic ole32/WIC!
+    // 2. Draw the picture off screen and store it as a PNG
     HMODULE hOle = LoadLibraryA("ole32.dll");
     if (!hOle) return false;
     using CoInitExFn = HRESULT (WINAPI*)(LPVOID, DWORD);
@@ -2758,7 +2863,7 @@ static inline bool ana_export_match_report_files(const MatchAnalyticsState& st,
                            ANA_IID_IWICImagingFactory, reinterpret_cast<void**>(&wic));
     if (FAILED(hr) || !wic) { if (did_init) pCoUninit(); return false; }
 
-    static constexpr UINT CW = 1600u, CH = 960u;
+    static constexpr UINT CW = ANA_CARD_W, CH = ANA_CARD_H;
     IWICBitmap* wbmp = nullptr;
     hr = wic->CreateBitmap(CW, CH, ANA_GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand, &wbmp);
     ID2D1RenderTarget* crt = nullptr;
@@ -2774,209 +2879,19 @@ static inline bool ana_export_match_report_files(const MatchAnalyticsState& st,
     bool png_ok = false;
     if (SUCCEEDED(hr) && crt) {
         ID2D1SolidColorBrush* br = nullptr;
-        IDWriteTextFormat* f_title = nullptr;
-        IDWriteTextFormat* f_sub   = nullptr;
-        IDWriteTextFormat* f_kpi   = nullptr;
         crt->CreateSolidColorBrush(d2d_rgba(1, 1, 1, 1), &br);
-        dw_fac->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 34.0f, L"en-us", &f_title);
-        dw_fac->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 18.0f, L"en-us", &f_sub);
-        dw_fac->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 20.0f, L"en-us", &f_kpi);
-        // Prevent any long club name or KPI text from overflowing or wrapping outside its panel!
-        DWRITE_TRIMMING trim{ DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
-        if (f_title) {
-            f_title->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            f_title->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            f_title->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            f_title->SetTrimming(&trim, nullptr);
-        }
-        if (f_sub) {
-            f_sub->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            f_sub->SetTrimming(&trim, nullptr);
-        }
-        if (f_kpi) {
-            f_kpi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            f_kpi->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            f_kpi->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            f_kpi->SetTrimming(&trim, nullptr);
-        }
-
-        MatchAnalyticsRenderer tmp_ren{};
-        tmp_ren.ensure_resources(d2d_fac, dw_fac, crt);
-
+        static MatchAnalyticsRenderer tmp_ren;                  // only the match drawing thread saves pictures
+        tmp_ren = {};
+        tmp_ren.ensure_resources(d2d_fac, dw_fac, crt, true);
         crt->BeginDraw();
-        D2D1_COLOR_F bg = d2d_rgba(0.055f, 0.075f, 0.115f, 1.0f);
-        crt->Clear(&bg);
-
-        if (br && f_title && f_sub && f_kpi) {
-            // Header banner
-            D2D1_ROUNDED_RECT hdr{ d2d_rc(36.f, 28.f, 1564.f, 128.f), 12.f, 12.f };
-            D2D1_COLOR_F hbg = d2d_rgba(0.09f, 0.13f, 0.20f, 1.0f);
-            D2D1_COLOR_F hbd = d2d_rgba(0.26f, 0.64f, 0.92f, 0.65f);
-            br->SetColor(&hbg); crt->FillRoundedRectangle(&hdr, br);
-            br->SetColor(&hbd); crt->DrawRoundedRectangle(&hdr, br, 1.5f, nullptr);
-
-            wchar_t title_s[128];
-            swprintf(title_s, 128, L"%ls   %u - %u   %ls", st.home_name, st.score_home, st.score_away, st.away_name);
-            D2D1_COLOR_F wt = d2d_rgba(0.98f, 0.99f, 1.0f, 1.0f);
-            br->SetColor(&wt);
-            crt->DrawText(title_s, static_cast<UINT32>(wcslen(title_s)), f_title, d2d_rc(44.f, 34.f, 1556.f, 84.f),
-                          br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-
-            wchar_t kpi_s[180], p0s[16], p1s[16];
-            ana_format_ppda_val(ana_ppda_side(st, 0), p0s, 16);
-            ana_format_ppda_val(ana_ppda_side(st, 1), p1s, 16);
-            swprintf(kpi_s, 180, L"xG %.2f - %.2f   |   Field Tilt %.0f%% - %.0f%%   |   PPDA %ls - %ls   |   Compactness %.1fm - %.1fm   |   Prog Passes %u - %u",
-                     st.xg_total[0], st.xg_total[1], ft_h, 100.0f - ft_h,
-                     p0s, p1s,
-                     st.tactical.compactness_m[0], st.tactical.compactness_m[1],
-                     st.prog_passes[0], st.prog_passes[1]);
-            D2D1_COLOR_F kcol = d2d_rgba(0.68f, 0.88f, 1.0f, 0.95f);
-            br->SetColor(&kcol);
-            crt->DrawText(kpi_s, static_cast<UINT32>(wcslen(kpi_s)), f_kpi, d2d_rc(44.f, 88.f, 1556.f, 122.f),
-                          br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-
-            // Panel 1 (Top-Left): Pitch Shot Map
-            D2D1_ROUNDED_RECT p1{ d2d_rc(36.f, 152.f, 784.f, 540.f), 10.f, 10.f };
-            br->SetColor(&hbg); crt->FillRoundedRectangle(&p1, br);
-            br->SetColor(&hbd); crt->DrawRoundedRectangle(&p1, br, 1.2f, nullptr);
-            br->SetColor(&wt);
-            crt->DrawText(L"SHOT MAP (SIZE = xG  |  GREEN = GOAL, YELLOW = SAVE, GREY = MISS)", 65, f_sub,
-                          d2d_rc(54.f, 162.f, 770.f, 192.f), br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
-            auto draw_mini_pitch = [&](D2D1_RECT_F prc) {
-                float pw = prc.right - prc.left, ph = prc.bottom - prc.top;
-                D2D1_COLOR_F t1 = d2d_rgba(0.13f, 0.29f, 0.15f, 1.0f);
-                D2D1_COLOR_F t2 = d2d_rgba(0.15f, 0.32f, 0.17f, 1.0f);
-                for (int k = 0; k < 10; ++k) {
-                    br->SetColor((k & 1) ? &t2 : &t1);
-                    D2D1_RECT_F sr = d2d_rc(prc.left + pw * (k * 0.1f), prc.top, prc.left + pw * ((k + 1) * 0.1f), prc.bottom);
-                    crt->FillRectangle(&sr, br);
-                }
-                D2D1_COLOR_F ln = d2d_rgba(0.88f, 0.95f, 0.89f, 0.55f);
-                br->SetColor(&ln);
-                crt->DrawRectangle(&prc, br, 1.5f, nullptr);
-                float mx = prc.left + pw * 0.5f, my = prc.top + ph * 0.5f;
-                crt->DrawLine(d2d_pt(mx, prc.top), d2d_pt(mx, prc.bottom), br, 1.3f, nullptr);
-                D2D1_ELLIPSE cc = d2d_el(mx, my, ph * 0.145f, ph * 0.145f);
-                crt->DrawEllipse(&cc, br, 1.3f, nullptr);
-                float bw = pw * 0.16f, bh = ph * 0.58f, sw = pw * 0.055f, sh = ph * 0.26f;
-                D2D1_RECT_F lb = d2d_rc(prc.left, my - bh * 0.5f, prc.left + bw, my + bh * 0.5f);
-                D2D1_RECT_F rb = d2d_rc(prc.right - bw, my - bh * 0.5f, prc.right, my + bh * 0.5f);
-                D2D1_RECT_F ls = d2d_rc(prc.left, my - sh * 0.5f, prc.left + sw, my + sh * 0.5f);
-                D2D1_RECT_F rs = d2d_rc(prc.right - sw, my - sh * 0.5f, prc.right, my + sh * 0.5f);
-                crt->DrawRectangle(&lb, br, 1.3f, nullptr); crt->DrawRectangle(&rb, br, 1.3f, nullptr);
-                crt->DrawRectangle(&ls, br, 1.1f, nullptr); crt->DrawRectangle(&rs, br, 1.1f, nullptr);
-            };
-            D2D1_RECT_F pitch_rc = d2d_rc(64.f, 204.f, 756.f, 514.f);
-            draw_mini_pitch(pitch_rc);
-            for (int i = 0; i < st.shot_count; ++i) {
-                const auto& s = st.shots[i];
-                float sx = pitch_rc.left + static_cast<float>(s.raw_wy / st.world_len) * (pitch_rc.right - pitch_rc.left);
-                float sy = pitch_rc.top  + static_cast<float>(s.raw_wx / st.world_wid) * (pitch_rc.bottom - pitch_rc.top);
-                float sr = 6.0f + sqrtf(s.xg) * 14.0f;
-                D2D1_COLOR_F sc = (s.outcome == ANA_SHOT_GOAL) ? d2d_rgba(0.18f, 0.92f, 0.44f, 0.92f)
-                                : ((s.outcome == ANA_SHOT_SAVE) ? d2d_rgba(0.98f, 0.80f, 0.18f, 0.88f)
-                                                                : d2d_rgba(0.70f, 0.74f, 0.80f, 0.72f));
-                D2D1_ELLIPSE el = d2d_el(sx, sy, sr, sr);
-                br->SetColor(&sc); crt->FillEllipse(&el, br);
-                br->SetColor(&wt); crt->DrawEllipse(&el, br, 1.5f, nullptr);
-            }
-
-            // Panel 2 (Top-Right): Stepped xG Timeline
-            D2D1_ROUNDED_RECT p2{ d2d_rc(812.f, 152.f, 1564.f, 540.f), 10.f, 10.f };
-            br->SetColor(&hbg); crt->FillRoundedRectangle(&p2, br);
-            br->SetColor(&hbd); crt->DrawRoundedRectangle(&p2, br, 1.2f, nullptr);
-            br->SetColor(&wt);
-            crt->DrawText(L"STEPPED xG TIMELINE (HOME RED vs AWAY BLUE)", 43, f_sub,
-                          d2d_rc(830.f, 162.f, 1548.f, 192.f), br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
-            tmp_ren.draw_xg_timeline_chart(crt, br, st, d2d_rc(836.f, 204.f, 1538.f, 514.f));
-
-            // Panel 3 (Bottom-Left): Top-11 Pass Network (User's Team, Attack -> Right!)
-            D2D1_ROUNDED_RECT p3{ d2d_rc(36.f, 564.f, 784.f, 926.f), 10.f, 10.f };
-            br->SetColor(&hbg); crt->FillRoundedRectangle(&p3, br);
-            br->SetColor(&hbd); crt->DrawRoundedRectangle(&p3, br, 1.2f, nullptr);
-            br->SetColor(&wt);
-            uint8_t card_ps = (st.user_team_valid != 0u) ? st.user_team_side : st.pass_net_side;
-            wchar_t p3_hdr[96];
-            swprintf(p3_hdr, 96, L"%ls PASS NETWORK (TOP 11 \x00B7 ATTACK \x2192 \x00B7 >= 3 PASSES)",
-                     (card_ps == 1u) ? st.away_name : st.home_name);
-            crt->DrawText(p3_hdr, static_cast<UINT32>(wcslen(p3_hdr)), f_sub,
-                          d2d_rc(54.f, 574.f, 770.f, 604.f), br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-            D2D1_RECT_F net_rc = d2d_rc(64.f, 616.f, 756.f, 902.f);
-            draw_mini_pitch(net_rc);
-            int c_top11[11] = {};
-            int c_n11 = ana_select_pass_network_top11_pure(st, card_ps, c_top11);
-            for (int ii = 0; ii < c_n11; ++ii) {
-                int a = c_top11[ii];
-                const auto& pa = st.players[a];
-                float ax = net_rc.left + static_cast<float>((pa.sum_wy / pa.pos_samples) / st.world_len) * (net_rc.right - net_rc.left);
-                float ay = net_rc.top  + static_cast<float>((pa.sum_wx / pa.pos_samples) / st.world_wid) * (net_rc.bottom - net_rc.top);
-                for (int jj = ii + 1; jj < c_n11; ++jj) {
-                    int b = c_top11[jj];
-                    const auto& pb = st.players[b];
-                    int tot = static_cast<int>(st.pass_matrix[a][b]) + static_cast<int>(st.pass_matrix[b][a]);
-                    if (tot < 3) continue;
-                    float bx = net_rc.left + static_cast<float>((pb.sum_wy / pb.pos_samples) / st.world_len) * (net_rc.right - net_rc.left);
-                    float by = net_rc.top  + static_cast<float>((pb.sum_wx / pb.pos_samples) / st.world_wid) * (net_rc.bottom - net_rc.top);
-                    D2D1_COLOR_F ec = d2d_rgba(1.0f, 0.85f, 0.35f, 0.75f);
-                    br->SetColor(&ec);
-                    crt->DrawLine(d2d_pt(ax, ay), d2d_pt(bx, by), br, 2.0f + static_cast<float>(tot) * 0.4f, nullptr);
-                }
-            }
-            uint32_t c_kit = (card_ps == 0u) ? st.home_kit_argb : st.away_kit_argb;
-            float ckr = static_cast<float>((c_kit >> 16) & 0xFFu) / 255.0f;
-            float ckg = static_cast<float>((c_kit >>  8) & 0xFFu) / 255.0f;
-            float ckb = static_cast<float>( c_kit        & 0xFFu) / 255.0f;
-            bool c_bright = (0.299f * ckr + 0.587f * ckg + 0.114f * ckb) > 0.62f;
-            D2D1_COLOR_F c_nc = d2d_rgba(ckr, ckg, ckb, 0.95f);
-            D2D1_COLOR_F c_bd = c_bright ? d2d_rgba(0.08f, 0.14f, 0.24f, 0.96f) : wt;
-            D2D1_COLOR_F c_tx = c_bright ? d2d_rgba(0.06f, 0.09f, 0.15f, 0.99f) : wt;
-            for (int ii = 0; ii < c_n11; ++ii) {
-                int a = c_top11[ii];
-                const auto& pa = st.players[a];
-                float ax = net_rc.left + static_cast<float>((pa.sum_wy / pa.pos_samples) / st.world_len) * (net_rc.right - net_rc.left);
-                float ay = net_rc.top  + static_cast<float>((pa.sum_wx / pa.pos_samples) / st.world_wid) * (net_rc.bottom - net_rc.top);
-                float nr = 11.0f + sqrtf(static_cast<float>(pa.passes_completed + 1u)) * 1.1f;
-                if (nr > 18.0f) nr = 18.0f;
-                D2D1_ELLIPSE ne = d2d_el(ax, ay, nr, nr);
-                br->SetColor(&c_nc); crt->FillEllipse(&ne, br);
-                br->SetColor(&c_bd); crt->DrawEllipse(&ne, br, 1.8f, nullptr);
-                if (tmp_ren.fmt_tiny && pa.shirt[0]) {
-                    br->SetColor(&c_tx);
-                    crt->DrawText(pa.shirt, static_cast<UINT32>(wcslen(pa.shirt)), tmp_ren.fmt_tiny,
-                                  d2d_rc(ax - nr, ay - nr, ax + nr, ay + nr),
-                                  br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
-                }
-                if (tmp_ren.fmt_tiny && pa.surname[0]) {
-                    br->SetColor(&wt);
-                    crt->DrawText(pa.surname, static_cast<UINT32>(wcslen(pa.surname)), tmp_ren.fmt_tiny,
-                                  d2d_rc(ax - 36.f, ay + nr + 1.f, ax + 36.f, ay + nr + 14.f),
-                                  br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-                }
-            }
-
-            // Panel 4 (Bottom-Right): Match Momentum Wave + Footer Watermark
-            D2D1_ROUNDED_RECT p4{ d2d_rc(812.f, 564.f, 1564.f, 926.f), 10.f, 10.f };
-            br->SetColor(&hbg); crt->FillRoundedRectangle(&p4, br);
-            br->SetColor(&hbd); crt->DrawRoundedRectangle(&p4, br, 1.2f, nullptr);
-            br->SetColor(&wt);
-            crt->DrawText(L"ATTACK MOMENTUM (MINUTE-BY-MINUTE DOMINANCE)", 44, f_sub,
-                          d2d_rc(830.f, 574.f, 1548.f, 604.f), br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
-            tmp_ren.draw_momentum_chart(crt, br, st, d2d_rc(836.f, 616.f, 1538.f, 882.f));
-            D2D1_COLOR_F wm = d2d_rgba(0.55f, 0.68f, 0.82f, 0.80f);
-            br->SetColor(&wm);
-            crt->DrawText(L"FM 2006 (2024/25) v0.4.1-beta  |  HD 2D++ Direct2D Match Analytics", 66, f_sub,
-                          d2d_rc(836.f, 890.f, 1548.f, 920.f), br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        if (br) {
+            FmUi u = fmui_begin(crt, br, tmp_ren.ui, static_cast<float>(CW), static_cast<float>(CH), ana_ui_ru(), 0.f, 0.f, static_cast<float>(CW), static_cast<float>(CH));
+            ana_paint_report(u, tmp_ren, dw_fac, st);
+            fmui_end(u);
         }
-
         hr = crt->EndDraw(nullptr, nullptr);
         tmp_ren.release_all();
-        if (f_kpi)   f_kpi->Release();
-        if (f_sub)   f_sub->Release();
-        if (f_title) f_title->Release();
-        if (br)      br->Release();
+        if (br) br->Release();
 
         // Encode WIC bitmap -> PNG file on disk
         if (SUCCEEDED(hr)) {
@@ -3034,9 +2949,11 @@ static inline void ana_trigger_export_card(MatchAnalyticsState& st, ID2D1Factory
     bool ok = ana_export_match_report_files(st, png_p, json_p, d2d_fac, dw_fac);
     st.export_toast_qpc = now_qpc;
     if (ok) {
-        swprintf(st.export_toast_msg, 128, L"Saved PNG + JSON -> screenshots\\match_reports");
+        swprintf(st.export_toast_msg, 128, ana_ui_ru() ? L"\x041A\x0430\x0440\x0442\x0438\x043D\x043A\x0430 \x0441\x043E\x0445\x0440\x0430\x043D\x0435\x043D\x0430: screenshots\\match_reports"
+                                                       : L"Picture saved in screenshots\\match_reports");
     } else {
-        swprintf(st.export_toast_msg, 128, L"Match report export failed");
+        swprintf(st.export_toast_msg, 128, ana_ui_ru() ? L"\x041A\x0430\x0440\x0442\x0438\x043D\x043A\x0443 \x0441\x043E\x0445\x0440\x0430\x043D\x0438\x0442\x044C \x043D\x0435 \x0443\x0434\x0430\x043B\x043E\x0441\x044C"
+                                                       : L"The picture could not be saved");
     }
 }
 
@@ -3194,87 +3111,53 @@ struct AnaCardLayoutAudit {
 static inline AnaCardLayoutAudit ana_validate_card_layout_pure(const MatchAnalyticsState& st,
                                                                IDWriteFactory* dw_fac) {
     AnaCardLayoutAudit au{};
-    // Exact panel bounding rects used by ana_export_match_report_files (1600x960 canvas)
-    static const D2D1_RECT_F kBoxes[11] = {
-        { 36.f,  28.f,  1564.f, 128.f }, // [0] Header box
-        { 36.f,  152.f, 784.f,  540.f }, // [1] Panel 1 (Shot Map)
-        { 812.f, 152.f, 1564.f, 540.f }, // [2] Panel 2 (xG Timeline)
-        { 36.f,  564.f, 784.f,  926.f }, // [3] Panel 3 (Pass Network)
-        { 812.f, 564.f, 1564.f, 926.f }, // [4] Panel 4 (Momentum)
-        // Sub-rects inside Header & Panels (must never overlap each other!)
-        { 44.f,  34.f,  1556.f, 84.f  }, // [5] Header title
-        { 44.f,  88.f,  1556.f, 122.f }, // [6] Header KPI bar
-        { 54.f,  162.f, 770.f,  192.f }, // [7] P1 title
-        { 64.f,  204.f, 756.f,  514.f }, // [8] P1 pitch
-        { 836.f, 616.f, 1538.f, 882.f }, // [9] P4 chart
-        { 836.f, 890.f, 1548.f, 920.f }, // [10] P4 footer
-    };
     au.panels_checked = 11;
+    const D2D1_RECT_F* b = ANA_CARD_BOX;
+    auto rect_inside = [](const D2D1_RECT_F& inner, const D2D1_RECT_F& outer) {
+        return inner.left >= outer.left && inner.top >= outer.top && inner.right <= outer.right && inner.bottom <= outer.bottom;
+    };
+    auto rects_overlap = [](const D2D1_RECT_F& a, const D2D1_RECT_F& c) {
+        return !(a.right <= c.left || c.right <= a.left || a.bottom <= c.top || c.bottom <= a.top);
+    };
+    const D2D1_RECT_F canvas{ 0.f, 0.f, static_cast<float>(ANA_CARD_W), static_cast<float>(ANA_CARD_H) };
+    for (int i = 0; i < 11; ++i) if (!rect_inside(b[i], canvas)) au.clips++;
+    static const int kTop[6] = { 0, 1, 2, 3, 4, 6 };                        // boxes that stand next to each other
+    for (int i = 0; i < 6; ++i) for (int j = i + 1; j < 6; ++j) if (rects_overlap(b[kTop[i]], b[kTop[j]])) au.overlaps++;
+    if (rects_overlap(b[7], b[8]))  au.overlaps++;                          // a picture and the line under it
+    if (rects_overlap(b[9], b[10])) au.overlaps++;
+    if (!rect_inside(b[5], b[0])) au.clips++;
+    if (!rect_inside(b[7], b[1]) || !rect_inside(b[8], b[1])) au.clips++;
+    if (!rect_inside(b[9], b[4]) || !rect_inside(b[10], b[4])) au.clips++;
 
-    auto rect_inside = [](D2D1_RECT_F inner, D2D1_RECT_F outer) {
-        return inner.left >= outer.left && inner.top >= outer.top &&
-               inner.right <= outer.right && inner.bottom <= outer.bottom;
-    };
-    auto rects_overlap = [](D2D1_RECT_F a, D2D1_RECT_F b) {
-        return !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top);
-    };
-    D2D1_RECT_F canvas{ 0.f, 0.f, 1600.f, 960.f };
-    for (int i = 0; i < 11; ++i) {
-        if (!rect_inside(kBoxes[i], canvas)) au.clips++;
-    }
-    // Check 5 top-level panels are strictly pairwise disjoint
-    for (int i = 0; i < 5; ++i) {
-        for (int j = i + 1; j < 5; ++j) {
-            if (rects_overlap(kBoxes[i], kBoxes[j])) au.overlaps++;
+    // Real widths of the score with long club names and of the figures under it
+    auto width = [&](const wchar_t* s, float px) {
+        float w = 0.f;
+        IDWriteTextFormat* f = nullptr; IDWriteTextLayout* l = nullptr;
+        if (SUCCEEDED(dw_fac->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, L"", &f)) && f &&
+            SUCCEEDED(dw_fac->CreateTextLayout(s, static_cast<UINT32>(wcslen(s)), f, 4000.f, 60.f, &l)) && l) {
+            DWRITE_TEXT_METRICS m{};
+            if (SUCCEEDED(l->GetMetrics(&m))) w = m.width;
         }
-    }
-    // Check intra-panel text vs chart sub-rects
-    if (rects_overlap(kBoxes[5], kBoxes[6]))  au.overlaps++;
-    if (rects_overlap(kBoxes[7], kBoxes[8]))  au.overlaps++;
-    if (rects_overlap(kBoxes[9], kBoxes[10])) au.overlaps++;
-    if (!rect_inside(kBoxes[5], kBoxes[0]) || !rect_inside(kBoxes[6], kBoxes[0])) au.clips++;
-    if (!rect_inside(kBoxes[7], kBoxes[1]) || !rect_inside(kBoxes[8], kBoxes[1])) au.clips++;
-    if (!rect_inside(kBoxes[9], kBoxes[4]) || !rect_inside(kBoxes[10], kBoxes[4])) au.clips++;
-
-    // Measure real DirectWrite text layout extents for title & KPI bar (long names & dense stats!)
+        if (l) l->Release();
+        if (f) f->Release();
+        return w;
+    };
     if (dw_fac) {
-        IDWriteTextFormat *ft = nullptr, *fk = nullptr;
-        dw_fac->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 34.0f, L"en-us", &ft);
-        dw_fac->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                 DWRITE_FONT_STRETCH_NORMAL, 20.0f, L"en-us", &fk);
-        DWRITE_TRIMMING trim{ DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
-        if (ft) { ft->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); ft->SetTrimming(&trim, nullptr); }
-        if (fk) { fk->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); fk->SetTrimming(&trim, nullptr); }
-
-        wchar_t title_s[128], kpi_s[180], p0s[16], p1s[16];
-        float ft_h = ana_field_tilt_home_pct(st);
-        ana_format_ppda_val(ana_ppda_side(st, 0), p0s, 16);
-        ana_format_ppda_val(ana_ppda_side(st, 1), p1s, 16);
-        swprintf(title_s, 128, L"%ls   %u - %u   %ls", st.home_name, st.score_home, st.score_away, st.away_name);
-        swprintf(kpi_s, 180, L"xG %.2f - %.2f   |   Field Tilt %.0f%% - %.0f%%   |   PPDA %ls - %ls   |   Compactness %.1fm - %.1fm   |   Prog Passes %u - %u",
-                 st.xg_total[0], st.xg_total[1], ft_h, 100.0f - ft_h,
-                 p0s, p1s,
-                 st.tactical.compactness_m[0], st.tactical.compactness_m[1],
-                 st.prog_passes[0], st.prog_passes[1]);
-
-        IDWriteTextLayout *lt = nullptr, *lk = nullptr;
-        if (ft && SUCCEEDED(dw_fac->CreateTextLayout(title_s, static_cast<UINT32>(wcslen(title_s)), ft, 1512.f, 50.f, &lt)) && lt) {
-            DWRITE_TEXT_METRICS tm{};
-            lt->GetMetrics(&tm);
-            au.max_title_width_px = tm.width;
-            if (tm.width > 1512.5f || tm.height > 50.5f) au.clips++;
-            lt->Release();
+        wchar_t s[128];
+        ana_score_text(st, s, 128);
+        au.max_title_width_px = width(s, 27.f);
+        if (au.max_title_width_px > b[5].right - b[5].left) au.clips++;
+        const float col = floorf((b[6].right - b[6].left) / 5.f);
+        for (int i = 0; i < 10; ++i) {
+            const char* head = ""; char value[64]; wchar_t w[64] = {};
+            ana_card_figure(st, i % 5, i >= 5, &head, value, sizeof(value));
+            MultiByteToWideChar(CP_UTF8, 0, value, -1, w, 63);
+            const float vw = width(w, 16.f);
+            MultiByteToWideChar(CP_UTF8, 0, head, -1, w, 63);
+            const float hw = width(w, 14.f), m = vw > hw ? vw : hw;
+            if (m > au.max_kpi_width_px) au.max_kpi_width_px = m;
+            if (m > col - 8.f) au.clips++;
         }
-        if (fk && SUCCEEDED(dw_fac->CreateTextLayout(kpi_s, static_cast<UINT32>(wcslen(kpi_s)), fk, 1512.f, 34.f, &lk)) && lk) {
-            DWRITE_TEXT_METRICS km{};
-            lk->GetMetrics(&km);
-            au.max_kpi_width_px = km.width;
-            if (km.width > 1512.5f || km.height > 34.5f) au.clips++;
-            lk->Release();
-        }
-        if (ft) ft->Release();
-        if (fk) fk->Release();
     }
     return au;
 }

@@ -85,12 +85,14 @@ struct MatchSubWindowState {
     uint8_t windows_used[2];
     int32_t last_batch_slice[2]; // >= 0: active stoppage key (multiple subs in same stoppage = 1 window!)
     bool    et_reached;
+    bool    second_half_reached; // v0.4.1.8 sticky latch: once 2nd half starts (>=46' or 2H flag), HT is impossible!
 
     void reset_kickoff() {
         subs_used[0]        = 0u; subs_used[1]        = 0u;
         windows_used[0]     = 0u; windows_used[1]     = 0u;
         last_batch_slice[0] = -1; last_batch_slice[1] = -1;
         et_reached          = false;
+        second_half_reached = false;
     }
 
     int max_subs_now(const MatchRulesConfig& cfg, bool in_et) const {
@@ -132,6 +134,7 @@ struct MatchSubWindowState {
         if (side < 0 || side > 1 || count <= 0) return false;
         bool in_et = (period == MR_PERIOD_EXTRA_TIME);
         if (in_et) et_reached = true;
+        if (period == MR_PERIOD_SECOND_HALF || in_et) second_half_reached = true;
 
         if (!can_make_sub(side, period, stoppage_slice, cfg)) return false;
         if (static_cast<int>(subs_used[side]) + count > max_subs_now(cfg, in_et)) return false;
@@ -584,6 +587,8 @@ static MrRuleViolationFn g_orig_mr_rule_viol      = nullptr;
 static MrEvalSquadRuleFn g_orig_mr_eval_squad_rule = nullptr;
 
 static const void*           g_mr_last_fx_ptr        = nullptr;
+static uint64_t              g_mr_last_match_key     = 0ull;
+static uint8_t               g_mr_ht_sub_ceiling[2]  = { 0u, 0u };
 static std::atomic<const void*> g_mr_live_mi_ptr{ nullptr };
 static std::atomic<int32_t>  g_mr_live_cur_slice{ 0 };
 static std::atomic<int32_t>  g_mr_live_real_minute{ 0 };
@@ -619,20 +624,61 @@ static inline int mr_read_real_minute_veh(const void* mi, int32_t fallback_slice
 // Forward declaration for mr_is_friendly_match_live
 static inline uint8_t mr_count_committed_subs_fx(const void* fx, int side);
 
+// Binary-verified at 0x00623F52..0x00623F5C -> 0x00916830 -> 0x008E9110:
+//   [tb + 0x1C] is a per-open DEEP COPY of MATCH_FIXTURE (with its own copied FIXTURE_CORE at +0x08!).
+//   Comparing raw `fx != g_mr_last_fx_ptr` wiped windows_used=0 on EVERY Tactics screen open & return
+//   to pitch, pinning Win permanently at 1/3 on subs #3/#4/#5!
+//   Inside FIXTURE_CORE (vt 0x010A1854), [0x08]=COMP*, [0x1C]=Home TEAM*, [0x28]=Away TEAM*,
+//   [0x3C]=day_of_year, [0x3E]=year, [0x40]=hour are copied verbatim -> 100% identical across all copies!
+static inline uint64_t mr_compute_match_key_pure(uintptr_t comp_p, uintptr_t hteam_p, uintptr_t ateam_p,
+                                                 uint16_t doy, uint16_t year, uint8_t hour) {
+    uint64_t h = 0xCBF29CE484222325ull;
+    auto mix = [&](uint64_t v) { h ^= v; h *= 0x100000001B3ull; };
+    mix(static_cast<uint64_t>(comp_p));
+    mix(static_cast<uint64_t>(hteam_p));
+    mix(static_cast<uint64_t>(ateam_p));
+    mix((static_cast<uint64_t>(year) << 24) | (static_cast<uint64_t>(doy) << 8) | static_cast<uint64_t>(hour));
+    return h ? h : 1ull;
+}
+
+static inline uint64_t mr_compute_match_key_veh(const void* fx) {
+    if (!is_plausible_ptr(fx)) return 0ull;
+    const uint8_t* fcore = *reinterpret_cast<const uint8_t* const*>(reinterpret_cast<const uint8_t*>(fx) + 0x08u);
+    if (is_plausible_ptr(fcore) && *reinterpret_cast<const uintptr_t*>(fcore) == 0x010A1854u) {
+        uintptr_t cp = reinterpret_cast<uintptr_t>(*reinterpret_cast<const void* const*>(fcore + 0x08u));
+        uintptr_t hp = reinterpret_cast<uintptr_t>(*reinterpret_cast<const void* const*>(fcore + 0x1Cu));
+        uintptr_t ap = reinterpret_cast<uintptr_t>(*reinterpret_cast<const void* const*>(fcore + 0x28u));
+        uint16_t doy = *reinterpret_cast<const uint16_t*>(fcore + 0x3Cu);
+        uint16_t yr  = *reinterpret_cast<const uint16_t*>(fcore + 0x3Eu);
+        uint8_t  hr  = fcore[0x40u];
+        if (hp != 0u && ap != 0u) {
+            return mr_compute_match_key_pure(cp, hp, ap, doy, yr, hr);
+        }
+    }
+    return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(fx));
+}
+
+static inline bool mr_is_same_or_new_match_reset(const void* fx, bool is_fr_init) {
+    uint64_t mkey = mr_compute_match_key_veh(fx);
+    if (mkey == 0ull || mkey == g_mr_last_match_key) return false;
+    g_mr_last_match_key        = mkey;
+    g_mr_last_fx_ptr           = fx;
+    g_mr_live_match_subs.reset_kickoff();
+    g_mr_last_committed_subs[0] = 0u;
+    g_mr_last_committed_subs[1] = 0u;
+    g_mr_ht_sub_ceiling[0]      = 0u;
+    g_mr_ht_sub_ceiling[1]      = 0u;
+    g_mr_live_is_friendly.store(is_fr_init, std::memory_order_release);
+    return true;
+}
+
 // Unified Friendly / Friendly-Cup detector (covers comp == NULL, comp_type == 4, and >6-sub friendlies!)
 // NOTE (verified at 0x006234CC & 0x00623F9C): [tb + 0x27] is REMAINING subs allowed, NOT total!
-// So total allowed subs = committed_subs_fx + tb[0x27]!
+// Never falsely mark a known official non-friendly competition as Friendly from a stale tb[0x27] snapshot!
 static inline bool mr_is_friendly_match_live(const void* fx, const void* tb, const void** out_comp = nullptr) {
     if (out_comp) *out_comp = nullptr;
     bool friendly = false;
-    if (is_plausible_ptr(tb)) {
-        const uint8_t* tbb = reinterpret_cast<const uint8_t*>(tb);
-        int side = static_cast<int>(static_cast<int8_t>(tbb[0x14u]));
-        uint8_t committed = (is_plausible_ptr(fx) && side >= 0 && side <= 1) ? mr_count_committed_subs_fx(fx, side) : 0u;
-        uint8_t rem = tbb[0x27u];
-        uint32_t total_allowed = static_cast<uint32_t>(committed) + static_cast<uint32_t>(rem);
-        if (total_allowed > 6u || (committed == 0u && rem == 0u)) friendly = true;
-    }
+    bool known_official_comp = false;
     if (is_plausible_ptr(fx)) {
         const uint8_t* fcore = *reinterpret_cast<const uint8_t* const*>(reinterpret_cast<const uint8_t*>(fx) + 0x08u);
         if (is_plausible_ptr(fcore) && *reinterpret_cast<const uintptr_t*>(fcore) == 0x010A1854u) {
@@ -642,25 +688,57 @@ static inline bool mr_is_friendly_match_live(const void* fx, const void* tb, con
                 friendly = true; // Standalone club/national Friendly (comp == NULL!)
             } else if (comp[0x70u] == 4u) {
                 friendly = true; // Friendly competition type
+            } else {
+                known_official_comp = true;
             }
+        }
+    }
+    if (!friendly && is_plausible_ptr(tb)) {
+        const uint8_t* tbb = reinterpret_cast<const uint8_t*>(tb);
+        uint8_t rem = tbb[0x27u];
+        if (rem > 6u && rem <= 20u) {
+            friendly = true;
+        } else if (!known_official_comp) {
+            int side = static_cast<int>(static_cast<int8_t>(tbb[0x14u]));
+            uint8_t committed = (is_plausible_ptr(fx) && side >= 0 && side <= 1) ? mr_count_committed_subs_fx(fx, side) : 0u;
+            uint32_t total_allowed = static_cast<uint32_t>(committed) + static_cast<uint32_t>(rem);
+            if (total_allowed > 6u && total_allowed <= 20u) friendly = true;
         }
     }
     return friendly;
 }
 
-// Pure decoder matching FM 2006's 0x008EE0B0 (MATCH_INFO + 0xA0C flags) + slice fallback:
-//   0x008EE0B6: test al, 0x10 -> REGULAR TIME (0=1H, 1=HT, 2=2H, 3=FT) — ALWAYS checked FIRST!
-//   0x008EE0D0: test al, 0x20 -> EXTRA TIME   (4=ET1, 5=ET_HT, 6=ET2, 7=ET_END)
-//   0x008EE0EC: test eax, 0x20000 -> Penalties/ET transition ONLY when 0x10 & 0x20 are clear AND minute >= 90'!
-static inline MatchSubPeriod mr_decode_period_pure(uint32_t mi_flags, int32_t cur_slice) {
+// Pure decoder matching FM 2006's binary-verified 0x008EE0B0 + 0x008EE100 (MATCH_INFO + 0xA0C flags):
+//   Bit 4 (0x10) = Regular Time; Bit 5 (0x20) = Extra Time;
+//   Bit 6 (0x40) = First Half (1=1H/ET1, 0=2H/ET2); Bit 0 (0x01) = Kickoff/Halftime Pause (1=KO/HT, 0=Playing).
+//   Native 0x008EE0B0 enum:
+//     (fl & 0x51) == 0x51 (0x220251) -> 0 = Kick Off (1H)
+//     (fl & 0x51) == 0x11 (0x220291) -> 1 = Half Time (FREE window ONLY when !second_half_reached & (slice==0 || min==45))
+//     (fl & 0x51) == 0x50 (0x220250) -> 2 = First Half IN PLAY (1H — NEVER latches 2nd half!)
+//     (fl & 0x51) == 0x10 (0x220290) -> 3 = Second Half IN PLAY (2H — latches second_half_reached!)
+//   Once second_half_reached == true (or minute >= 46), Halftime can NEVER trigger again!
+static inline MatchSubPeriod mr_decode_period_pure(uint32_t mi_flags, int32_t cur_slice,
+                                                   bool second_half_reached = false) {
+    int minute = (cur_slice > 0) ? (cur_slice / 240) : 0;
+    bool in_second_half = second_half_reached || (minute >= 46);
     if (mi_flags != 0u) {
         if ((mi_flags & 0x10u) != 0u) {
-            // Regular time (1st Half / HT / 2nd Half): NEVER treat as Extra Time even if upper bits like 0x20000 are set!
-            if ((mi_flags & 0x01u) != 0u) {
-                if ((mi_flags & 0x40u) == 0u) return MR_PERIOD_HALFTIME;
-                return MR_PERIOD_FIRST_HALF;
+            uint32_t reg_bits = (mi_flags & 0x51u);
+            if (reg_bits == 0x11u) {
+                // Native 0x008EE0B0 == 1 (Half Time, e.g. 0x220291)
+                if (!in_second_half && (cur_slice == 0 || minute == 45)) {
+                    return MR_PERIOD_HALFTIME;
+                }
+                return in_second_half ? MR_PERIOD_SECOND_HALF : MR_PERIOD_FIRST_HALF;
             }
-            return MR_PERIOD_SECOND_HALF;
+            if (reg_bits == 0x10u) {
+                // Native 0x008EE0B0 == 3 (Second Half IN PLAY, e.g. 0x220290)
+                return MR_PERIOD_SECOND_HALF;
+            }
+            if (reg_bits == 0x50u || reg_bits == 0x51u) {
+                // Native 0x008EE0B0 == 2 (First Half IN PLAY, 0x220250) or 0 (Kick Off, 0x220251)
+                return in_second_half ? MR_PERIOD_SECOND_HALF : MR_PERIOD_FIRST_HALF;
+            }
         }
         if ((mi_flags & 0x20u) != 0u) {
             if (cur_slice == 0 || cur_slice >= 89 * 240) return MR_PERIOD_EXTRA_TIME;
@@ -669,11 +747,17 @@ static inline MatchSubPeriod mr_decode_period_pure(uint32_t mi_flags, int32_t cu
             return MR_PERIOD_EXTRA_TIME;
         }
     }
-    int minute = (cur_slice > 0) ? (cur_slice / 240) : 0;
     if (minute >= 95) return MR_PERIOD_EXTRA_TIME;
-    if (minute == 45) return MR_PERIOD_HALFTIME;
-    if (minute > 45)  return MR_PERIOD_SECOND_HALF;
+    if (!in_second_half && minute == 45) return MR_PERIOD_HALFTIME;
+    if (in_second_half || minute > 45)   return MR_PERIOD_SECOND_HALF;
     return MR_PERIOD_FIRST_HALF;
+}
+
+static inline bool mr_flags_indicate_second_half_pure(uint32_t mi_flags, int real_min) {
+    if (real_min >= 46) return true;
+    if ((mi_flags & 0x51u) == 0x10u) return true; // Native 0x008EE0B0 == 3 (Second Half IN PLAY, 0x220290)
+    if ((mi_flags & 0x20u) != 0u)    return true; // Extra Time
+    return false;
 }
 
 static inline const char* mr_period_name(MatchSubPeriod p) {
@@ -740,6 +824,9 @@ static inline void mr_reconcile_committed_subs_live(const void* fx, int side,
     uint8_t delta = (committed > prev_com) ? static_cast<uint8_t>(committed - prev_com) : 0u;
     if (committed > g_mr_last_committed_subs[side]) {
         g_mr_last_committed_subs[side] = committed;
+        // v0.4.1.6 Fix: Once confirmed subs actually execute on the pitch, close the stoppage
+        // batch immediately so ANY subsequent live-play Confirm ALWAYS opens a fresh window!
+        g_mr_live_match_subs.last_batch_slice[side] = -1;
     }
     if (committed > 6u) {
         friendly_now = true;
@@ -747,7 +834,11 @@ static inline void mr_reconcile_committed_subs_live(const void* fx, int side,
     }
     if (committed > g_mr_live_match_subs.subs_used[side]) {
         int32_t stop_key = mr_compute_stoppage_key_pure(per, real_min, csl);
-        bool free_ht = (per == MR_PERIOD_HALFTIME && g_mr_cfg.halftime_free_window);
+        bool ht_staged_exec = (g_mr_ht_sub_ceiling[side] > 0u && committed <= g_mr_ht_sub_ceiling[side] && real_min <= 47);
+        bool free_ht = ((per == MR_PERIOD_HALFTIME || ht_staged_exec) && g_mr_cfg.halftime_free_window);
+        if (ht_staged_exec && committed >= g_mr_ht_sub_ceiling[side]) {
+            g_mr_ht_sub_ceiling[side] = 0u;
+        }
         if (free_ht) {
             g_mr_live_match_subs.last_batch_slice[side] = -1;
         } else if (!friendly_now && g_mr_live_match_subs.last_batch_slice[side] != stop_key) {
@@ -769,6 +860,9 @@ static inline void mr_reconcile_committed_subs_live(const void* fx, int side,
                              static_cast<unsigned>(g_mr_live_match_subs.windows_used[side]),
                              g_mr_live_match_subs.max_windows_now(g_mr_cfg, per == MR_PERIOD_EXTRA_TIME));
         }
+    }
+    if (real_min >= 48) {
+        g_mr_ht_sub_ceiling[side] = 0u;
     }
 }
 
@@ -812,12 +906,7 @@ static inline void mr_on_live_match_tick_veh(const void* mi, const void* fx) {
     g_mr_live_real_minute.store(real_min, std::memory_order_release);
     g_mr_live_period_flags.store(fl, std::memory_order_release);
 
-    if (fx != g_mr_last_fx_ptr) {
-        g_mr_last_fx_ptr = fx;
-        g_mr_live_match_subs.reset_kickoff();
-        g_mr_last_committed_subs[0] = 0u;
-        g_mr_last_committed_subs[1] = 0u;
-        g_mr_live_is_friendly.store(is_fr, std::memory_order_release);
+    if (mr_is_same_or_new_match_reset(fx, is_fr)) {
         uint8_t m0 = mi_max_subs[0] ? mi_max_subs[0] : static_cast<uint8_t>(is_fr ? 12 : g_mr_cfg.max_subs_regular);
         uint8_t m1 = mi_max_subs[1] ? mi_max_subs[1] : static_cast<uint8_t>(is_fr ? 12 : g_mr_cfg.max_subs_regular);
         g_mr_live_max_subs_side[0].store(m0, std::memory_order_relaxed);
@@ -828,7 +917,10 @@ static inline void mr_on_live_match_tick_veh(const void* mi, const void* fx) {
         if (mi_max_subs[1]) g_mr_live_max_subs_side[1].store(mi_max_subs[1], std::memory_order_relaxed);
     }
 
-    MatchSubPeriod per = mr_decode_period_pure(fl, real_min * 240);
+    if (mr_flags_indicate_second_half_pure(fl, real_min)) {
+        g_mr_live_match_subs.second_half_reached = true;
+    }
+    MatchSubPeriod per = mr_decode_period_pure(fl, real_min * 240, g_mr_live_match_subs.second_half_reached);
     // Strictly require actual Extra Time flag (0x20) or post-90' non-regular period — NEVER show Win Y/4 in 1st/2nd half!
     if ((fl & 0x20u) != 0u && real_min >= 90) {
         g_mr_live_match_subs.et_reached = true;
@@ -865,18 +957,15 @@ static inline void mr_get_live_sub_hud(int side, int* out_subs, int* out_max_sub
 static inline void mr_sync_fx_and_period(const void* fx, int side,
                                          int32_t* out_slice, MatchSubPeriod* out_period,
                                          int* out_real_min = nullptr) {
-    if (is_plausible_ptr(fx) && fx != g_mr_last_fx_ptr) {
-        g_mr_last_fx_ptr = fx;
-        g_mr_live_match_subs.reset_kickoff();
-        g_mr_last_committed_subs[0] = 0u;
-        g_mr_last_committed_subs[1] = 0u;
-        g_mr_live_is_friendly.store(mr_is_friendly_match_live(fx, nullptr), std::memory_order_release);
+    if (is_plausible_ptr(fx)) {
+        mr_is_same_or_new_match_reset(fx, mr_is_friendly_match_live(fx, nullptr));
     }
     // Always re-read live MATCH_INFO* directly when available (prevents stale slice in Commentary/Highlights!)
     const void* mi = g_mr_live_mi_ptr.load(std::memory_order_acquire);
     int32_t csl = g_mr_live_cur_slice.load(std::memory_order_acquire);
     int real_min = g_mr_live_real_minute.load(std::memory_order_acquire);
     uint32_t fl = g_mr_live_period_flags.load(std::memory_order_acquire);
+    bool have_mi_clock = false;
     if (g_orig_mr_recv_tactics != nullptr && is_plausible_ptr(mi)) {
         const uint8_t* mib = reinterpret_cast<const uint8_t*>(mi);
         int32_t live_csl = *reinterpret_cast<const int32_t*>(mib + 0xC8);
@@ -890,18 +979,22 @@ static inline void mr_sync_fx_and_period(const void* fx, int side,
         if (live_min >= 0 && live_min <= 140) {
             real_min = live_min;
             g_mr_live_real_minute.store(real_min, std::memory_order_release);
+            have_mi_clock = true;
         }
     }
-    // Authoritative fallback to MATCH_FIXTURE+0x82 (match minute) — works in Commentary-only mode too!
-    if (is_plausible_ptr(fx)) {
+    // Only fall back to MATCH_FIXTURE+0x82 if MATCH_INFO clock is unavailable (0x008FEE1E writes +0x82 once at HT!)
+    if (!have_mi_clock && real_min <= 0 && is_plausible_ptr(fx)) {
         int16_t fmin = *reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(fx) + 0x82);
-        if (fmin > 0 && fmin <= 140 && (real_min <= 0 || fmin > real_min + 1)) {
+        if (fmin > 0 && fmin <= 140) {
             real_min = static_cast<int>(fmin);
             g_mr_live_real_minute.store(real_min, std::memory_order_release);
             if (csl <= 0) csl = static_cast<int32_t>(fmin) * 240;
         }
     }
-    MatchSubPeriod per = mr_decode_period_pure(fl, real_min * 240);
+    if (mr_flags_indicate_second_half_pure(fl, real_min)) {
+        g_mr_live_match_subs.second_half_reached = true;
+    }
+    MatchSubPeriod per = mr_decode_period_pure(fl, real_min * 240, g_mr_live_match_subs.second_half_reached);
     if ((fl & 0x20u) != 0u && real_min >= 90) {
         g_mr_live_match_subs.et_reached = true;
     } else if (real_min < 90 || (fl & 0x10u) != 0u) {
@@ -917,6 +1010,7 @@ static inline void mr_sync_fx_and_period(const void* fx, int side,
 }
 
 static inline bool dof_is_tactics_locked();
+static inline bool dof_is_dof_coaching_locked();
 static std::atomic<bool> g_dof_ai_sub_in_progress{ false };
 
 // RAII pass-through guard: ensures internal Head Coach / Instant Result auto-subs ALWAYS
@@ -936,8 +1030,8 @@ static inline bool mr_dof_tactics_gate_allowed_pure(bool tactics_locked, bool ai
 // HOOK 1 (0x00648150): Real live Confirm in Match Tactics -> MATCH_CONTROLLER::receive_human_tactics(tb)
 static void __fastcall hook_mr_recv_tactics(void* mc, void* /*edx*/, void* tb) {
     if (!g_orig_mr_recv_tactics) return;
-    // Director's Box lock (Mode=dof): block manual tactics/subs, allow Head Coach / AI auto-subs!
-    if (!mr_dof_tactics_gate_allowed_pure(dof_is_tactics_locked(),
+    // Director's Box / DoF Coaching lock (Mode=dof): block manual tactics/subs, allow Head Coach / AI auto-subs!
+    if (!mr_dof_tactics_gate_allowed_pure(dof_is_tactics_locked() || dof_is_dof_coaching_locked(),
                                           g_dof_ai_sub_in_progress.load(std::memory_order_acquire))) {
         if (is_plausible_ptr(tb)) mr_clear_pending_subs_tb(tb);
         return;
@@ -977,6 +1071,12 @@ static void __fastcall hook_mr_recv_tactics(void* mc, void* /*edx*/, void* tb) {
 
         int pending = mr_count_pending_subs_tb(tb);
         if (pending > 0) {
+            // Strict HT guard: Halftime is NEVER valid once 2nd half has started or at any minute != 45!
+            if (per == MR_PERIOD_HALFTIME &&
+                (g_mr_live_match_subs.second_half_reached || (rmin > 0 && rmin != 45))) {
+                per = (rmin < 45 && !g_mr_live_match_subs.second_half_reached)
+                    ? MR_PERIOD_FIRST_HALF : MR_PERIOD_SECOND_HALF;
+            }
             int32_t stop_key = mr_compute_stoppage_key_pure(per, rmin, csl);
             bool ok_win = true;
             if (is_friendly) {
@@ -986,7 +1086,17 @@ static void __fastcall hook_mr_recv_tactics(void* mc, void* /*edx*/, void* tb) {
                     g_mr_live_match_subs.subs_used[side] = static_cast<uint8_t>(ns > 25u ? 25u : ns);
                 }
             } else {
-                ok_win = g_mr_live_match_subs.apply_sub_batch(side, pending, per, stop_key, g_mr_cfg);
+                // Account cleanly for editing an already-staged unexecuted batch in the same stoppage
+                int add_cnt = pending;
+                uint32_t tot_if_applied = static_cast<uint32_t>(committed_now) + static_cast<uint32_t>(pending);
+                if (g_mr_live_match_subs.last_batch_slice[side] == stop_key &&
+                    tot_if_applied >= g_mr_live_match_subs.subs_used[side]) {
+                    add_cnt = static_cast<int>(tot_if_applied - g_mr_live_match_subs.subs_used[side]);
+                    if (add_cnt == 0) ok_win = true;
+                    else ok_win = g_mr_live_match_subs.apply_sub_batch(side, add_cnt, per, stop_key, g_mr_cfg);
+                } else {
+                    ok_win = g_mr_live_match_subs.apply_sub_batch(side, add_cnt, per, stop_key, g_mr_cfg);
+                }
             }
             if (!ok_win) {
                 // Hard block illegal 4th-window Confirm in official matches! Strip pending subs so tactical tweaks still apply safely.
@@ -1020,9 +1130,9 @@ static void __fastcall hook_mr_recv_tactics(void* mc, void* /*edx*/, void* tb) {
 // HOOK 2 (0x00623480): UI gate MATCH_TACTICS::can_make_more_subs()
 static uint8_t __fastcall hook_mr_can_more_subs(void* self, void* /*edx*/) {
     if (!g_orig_mr_can_more_subs) return 0u;
-    if (!mr_dof_tactics_gate_allowed_pure(dof_is_tactics_locked(),
+    if (!mr_dof_tactics_gate_allowed_pure(dof_is_tactics_locked() || dof_is_dof_coaching_locked(),
                                           g_dof_ai_sub_in_progress.load(std::memory_order_acquire))) {
-        return 0u; // Manual subs locked in Watch from Director's Box!
+        return 0u; // Manual subs locked in Watch from Director's Box / DoF mode!
     }
     uint8_t base_ok = g_orig_mr_can_more_subs(self);
     if (!base_ok || !g_mr_cfg.enabled || !g_mr_cfg.five_subs_three_windows || !is_plausible_ptr(self)) {
@@ -1098,6 +1208,21 @@ static uint8_t __fastcall hook_mr_make_sub(void* self, void* /*edx*/, uint32_t s
                     return g_orig_mr_make_sub(self, slot_a, slot_b);
                 }
             }
+            // If user stages a sub during Halftime (even if confirmed via Continue 'sccl' instead of Confirm 'aptt'),
+            // mark the expected post-HT committed sub ceiling so 2H kickoff execution stays FREE (0 windows)!
+            uint8_t res_ok = g_orig_mr_make_sub(self, slot_a, slot_b);
+            if (res_ok && side >= 0 && side <= 1) {
+                int32_t csl_ht = 0;
+                MatchSubPeriod per_ht = MR_PERIOD_FIRST_HALF;
+                mr_sync_fx_and_period(fx, side, &csl_ht, &per_ht);
+                if (per_ht == MR_PERIOD_HALFTIME) {
+                    uint8_t com_ht = mr_count_committed_subs_fx(fx, side);
+                    int pend_after = mr_count_pending_subs_tb(self);
+                    uint8_t ceil_ht = static_cast<uint8_t>(com_ht + pend_after);
+                    if (ceil_ht > g_mr_ht_sub_ceiling[side]) g_mr_ht_sub_ceiling[side] = ceil_ht;
+                }
+            }
+            return res_ok;
         }
     }
     return g_orig_mr_make_sub(self, slot_a, slot_b);

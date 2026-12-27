@@ -34,6 +34,12 @@ static constexpr uintptr_t VA_XFER_HARD_KILL      = 0x0089C691; // 9B: 29 5C 24 
 static constexpr uintptr_t VA_XFER_HARD_KILL_RET  = 0x0089C69A; // jmp 0x0089C8EB
 static constexpr uintptr_t VA_REGEN_ISOLATE_CHK   = 0x00774E10; // 6B: 8B 46 04 8B 48 04
 static constexpr uintptr_t VA_REGEN_ISOLATE_RET   = 0x00774E16;
+// v0.4.1.8 Friendly Scheduling Chokepoints (Club & National Teams, binary-verified in fm2006_2024.exe):
+static constexpr uintptr_t VA_FR_CAN_NATIONS_PLAY = 0x00B31B80; // 8B: 83 EC 10 53 8B 5C 24 18 (__thiscall bool(TEAM*, TEAM*))
+static constexpr uintptr_t VA_FR_WILL_TEAM_ACCEPT = 0x00B34D40; // 6B: 64 A1 00 00 00 00       (__cdecl bool(TEAM*, TEAM*, int, PF*))
+static constexpr uintptr_t VA_FR_INVITE_TEAM      = 0x00B371E0; // 7B: 6A FF 68 18 E8 DE 00    (__thiscall bool(PF*, TEAM*, int))
+static constexpr uintptr_t VA_FR_PROPOSE_MATCH    = 0x00B38050; // 8B: 83 EC 0C 55 6A 00 8B E9 (__thiscall void(TEAM*, u8, TEAM*, void*, void*))
+static constexpr uintptr_t VA_BAL_TEAM_GET_NATION = 0x00A18CE0; // __thiscall NATION*(TEAM*)
 
 static constexpr uint32_t UID_NAT_UKR = 800u;
 static constexpr uint32_t UID_NAT_RUS = 791u;
@@ -44,11 +50,22 @@ static bool    g_bal_hard_kill_curve  = true;
 static bool    g_bal_dynrep_threshold = true;
 static int32_t g_bal_dynrep_raw_min   = 5500;
 static bool    g_bal_ukr_rus_filter   = true;
+static volatile LONG g_bal_friendly_blocks = 0;
 
-using XferInterestFn = int32_t (__thiscall*)(void* player, void* club,
-                                             uint32_t a2, uint32_t a3, uint32_t a4,
-                                             uint32_t a5, uint32_t a6);
-static XferInterestFn g_orig_xfer_interest = nullptr;
+using XferInterestFn    = int32_t (__thiscall*)(void* player, void* club,
+                                                uint32_t a2, uint32_t a3, uint32_t a4,
+                                                uint32_t a5, uint32_t a6);
+using FrCanNationsFn    = uint8_t (__thiscall*)(void* self, void* team_a, void* team_b);
+using FrWillAcceptFn    = uint8_t (__cdecl*)(void* proposer, void* invitee, int32_t fee, void* pf);
+using FrInviteTeamFn    = uint8_t (__thiscall*)(void* self, void* pf, void* invitee, int32_t idx);
+using FrProposeMatchFn  = void    (__thiscall*)(void* self, void* proposer, uint32_t is_home,
+                                                void* invitee, void* date_ptr, void* extra);
+
+static XferInterestFn   g_orig_xfer_interest   = nullptr;
+static FrCanNationsFn   g_orig_fr_can_nations  = nullptr;
+static FrWillAcceptFn   g_orig_fr_will_accept  = nullptr;
+static FrInviteTeamFn   g_orig_fr_invite_team  = nullptr;
+static FrProposeMatchFn g_orig_fr_propose_match= nullptr;
 
 // Pure unit-testable decision functions
 static bool is_ukr_rus_blr_blocked_pair(uint32_t nat_a, uint32_t nat_b, uint32_t nat_a_2nd) {
@@ -59,6 +76,13 @@ static bool is_ukr_rus_blr_blocked_pair(uint32_t nat_a, uint32_t nat_b, uint32_t
     if (!cross) return false;
     if (nat_a_2nd != 0u && nat_a_2nd == nat_b) return false;
     return true;
+}
+
+// Pure symmetric RUS (791) <-> UKR (800) friendly separation check (clubs & national teams!)
+static inline bool is_rus_ukr_friendly_blocked_pure(uint32_t nat_a, uint32_t nat_b) {
+    if (nat_a == 0u || nat_b == 0u || nat_a == nat_b) return false;
+    return ((nat_a == UID_NAT_RUS && nat_b == UID_NAT_UKR) ||
+            (nat_a == UID_NAT_UKR && nat_b == UID_NAT_RUS));
 }
 
 static bool eval_smooth_dev_decision(int32_t orig_pen, int8_t src_dev, int8_t tgt_dev,
@@ -313,6 +337,80 @@ static bool patch_site_with_op(uintptr_t site_va, uint8_t opcode, const uint8_t*
     return true;
 }
 
+// VEH-guarded TEAM* -> Nation UID resolver for BOTH Club teams ([team+0x40]==0) & National teams ([team+0x40]==1)
+struct BalFriendlyPairCtx {
+    void*    team_a;
+    void*    team_b;
+    void*    pf;
+    uint32_t nat_a;
+    uint32_t nat_b;
+};
+
+static uint32_t bal_read_team_nation_uid_raw(void* tm) {
+    if (!is_plausible_ptr(tm)) return 0u;
+    const uint8_t* tb = reinterpret_cast<const uint8_t*>(tm);
+    uint8_t kind = tb[0x40];
+    void* owner = *reinterpret_cast<void* const*>(tb + 0x38);
+    void* nat = nullptr;
+    if (kind == 0u) {
+        if (is_plausible_ptr(owner)) {
+            nat = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(owner) + 0xDC);
+        }
+    } else if (kind == 1u) {
+        nat = owner;
+    }
+    if (!is_plausible_ptr(nat)) {
+        using TeamGetNatFn = void* (__thiscall*)(void*);
+        nat = reinterpret_cast<TeamGetNatFn>(VA_BAL_TEAM_GET_NATION)(tm);
+    }
+    return read_nation_uid_raw(nat);
+}
+
+static void __cdecl bal_read_friendly_pair_inner(void* arg) {
+    auto* ctx = reinterpret_cast<BalFriendlyPairCtx*>(arg);
+    void* ta = ctx->team_a;
+    if (!ta && is_plausible_ptr(ctx->pf)) {
+        ta = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(ctx->pf) + 0x04);
+    }
+    ctx->nat_a = bal_read_team_nation_uid_raw(ta);
+    ctx->nat_b = bal_read_team_nation_uid_raw(ctx->team_b);
+}
+
+static inline bool bal_is_friendly_pair_blocked_safe(void* team_a, void* team_b, void* pf = nullptr) {
+    if (!g_bal_ukr_rus_filter) return false;
+    if (!is_plausible_ptr(team_b)) return false;
+    if (!is_plausible_ptr(team_a) && !is_plausible_ptr(pf)) return false;
+    BalFriendlyPairCtx ctx{ team_a, team_b, pf, 0u, 0u };
+    if (run_guarded_call(&bal_read_friendly_pair_inner, &ctx)) {
+        if (is_rus_ukr_friendly_blocked_pure(ctx.nat_a, ctx.nat_b)) {
+            InterlockedIncrement(&g_bal_friendly_blocks);
+            return true;
+        }
+    }
+    return false;
+}
+
+static uint8_t __fastcall hook_fr_can_nations_play(void* self, void* /*edx*/, void* team_a, void* team_b) {
+    if (bal_is_friendly_pair_blocked_safe(team_a, team_b)) return 0u;
+    return g_orig_fr_can_nations ? g_orig_fr_can_nations(self, team_a, team_b) : 0u;
+}
+
+static uint8_t __cdecl hook_fr_will_team_accept(void* proposer, void* invitee, int32_t fee, void* pf) {
+    if (bal_is_friendly_pair_blocked_safe(proposer, invitee, pf)) return 0u;
+    return g_orig_fr_will_accept ? g_orig_fr_will_accept(proposer, invitee, fee, pf) : 0u;
+}
+
+static uint8_t __fastcall hook_fr_invite_team(void* self, void* /*edx*/, void* pf, void* invitee, int32_t idx) {
+    if (bal_is_friendly_pair_blocked_safe(nullptr, invitee, pf)) return 0u;
+    return g_orig_fr_invite_team ? g_orig_fr_invite_team(self, pf, invitee, idx) : 0u;
+}
+
+static void __fastcall hook_fr_propose_match(void* self, void* /*edx*/, void* proposer, uint32_t is_home,
+                                             void* invitee, void* date_ptr, void* extra) {
+    if (bal_is_friendly_pair_blocked_safe(proposer, invitee)) return;
+    if (g_orig_fr_propose_match) g_orig_fr_propose_match(self, proposer, is_home, invitee, date_ptr, extra);
+}
+
 static void install_balance_hooks() {
     load_balance_hooks_ini();
     if (!g_bal_hooks_enabled) {
@@ -326,6 +424,7 @@ static void install_balance_hooks() {
     }
 
     bool ok_17a = false, ok_17b = false, ok_17c = false, ok_17d = false;
+    bool ok_17e1 = false, ok_17e2 = false, ok_17e3 = false, ok_17e4 = false;
 
     if (g_bal_ukr_rus_filter) {
         static const uint8_t exp_entry[7] = { 0x6A, 0xFF, 0x68, 0x70, 0x94, 0xDD, 0x00 };
@@ -333,6 +432,28 @@ static void install_balance_hooks() {
             install_hook(VA_XFER_INTEREST_ENTRY, exp_entry, sizeof(exp_entry),
                          reinterpret_cast<void*>(&hook_xfer_interest_entry), true));
         ok_17a = (g_orig_xfer_interest != nullptr);
+
+        // 17E: RUS (791) <-> UKR (800) Friendly Match / Invitation Separation (Clubs & National Teams!)
+        static const uint8_t exp_fr_can[8]  = { 0x83, 0xEC, 0x10, 0x53, 0x8B, 0x5C, 0x24, 0x18 };
+        static const uint8_t exp_fr_acc[6]  = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
+        static const uint8_t exp_fr_inv[7]  = { 0x6A, 0xFF, 0x68, 0x18, 0xE8, 0xDE, 0x00 };
+        static const uint8_t exp_fr_prop[8] = { 0x83, 0xEC, 0x0C, 0x55, 0x6A, 0x00, 0x8B, 0xE9 };
+        g_orig_fr_can_nations = reinterpret_cast<FrCanNationsFn>(
+            install_hook(VA_FR_CAN_NATIONS_PLAY, exp_fr_can, sizeof(exp_fr_can),
+                         reinterpret_cast<void*>(&hook_fr_can_nations_play), true));
+        g_orig_fr_will_accept = reinterpret_cast<FrWillAcceptFn>(
+            install_hook(VA_FR_WILL_TEAM_ACCEPT, exp_fr_acc, sizeof(exp_fr_acc),
+                         reinterpret_cast<void*>(&hook_fr_will_team_accept), true));
+        g_orig_fr_invite_team = reinterpret_cast<FrInviteTeamFn>(
+            install_hook(VA_FR_INVITE_TEAM, exp_fr_inv, sizeof(exp_fr_inv),
+                         reinterpret_cast<void*>(&hook_fr_invite_team), true));
+        g_orig_fr_propose_match = reinterpret_cast<FrProposeMatchFn>(
+            install_hook(VA_FR_PROPOSE_MATCH, exp_fr_prop, sizeof(exp_fr_prop),
+                         reinterpret_cast<void*>(&hook_fr_propose_match), true));
+        ok_17e1 = (g_orig_fr_can_nations != nullptr);
+        ok_17e2 = (g_orig_fr_will_accept != nullptr);
+        ok_17e3 = (g_orig_fr_invite_team != nullptr);
+        ok_17e4 = (g_orig_fr_propose_match != nullptr);
     }
 
     if (g_bal_hard_kill_curve && g_tramp_used + 32 <= TRAMP_PAGE_SIZE) {
@@ -414,6 +535,7 @@ static void install_balance_hooks() {
         }
     }
 
-    log_newgame_diag("BalanceHooks installed: 17A(xfer_ukr_rus)=%d 17B(hard_kill)=%d 17C(regen_ukr_rus)=%d 17D(dynrep_min=%d)=%d",
-                     ok_17a ? 1 : 0, ok_17b ? 1 : 0, ok_17c ? 1 : 0, g_bal_dynrep_raw_min, ok_17d ? 1 : 0);
+    log_newgame_diag("BalanceHooks installed: 17A(xfer_ukr_rus)=%d 17B(hard_kill)=%d 17C(regen_ukr_rus)=%d 17D(dynrep_min=%d)=%d 17E(fr_ukr_rus=%d/%d/%d/%d)",
+                     ok_17a ? 1 : 0, ok_17b ? 1 : 0, ok_17c ? 1 : 0, g_bal_dynrep_raw_min, ok_17d ? 1 : 0,
+                     ok_17e1 ? 1 : 0, ok_17e2 ? 1 : 0, ok_17e3 ? 1 : 0, ok_17e4 ? 1 : 0);
 }

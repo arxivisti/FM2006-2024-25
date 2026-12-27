@@ -76,6 +76,7 @@ static void pixel25d_step_aside_or_return() { // sixty times a second, also whil
     if (!g_match3d_enabled_f10.load()) __atomic_store_n(&g_match3d_shm_view->viewer_enabled, 0u, __ATOMIC_SEQ_CST); // switched off in this very moment
 }
 
+static int  run_guarded_call(void (__cdecl* fn)(void*), void* arg);
 static void match3d_on_pwp_render(const void* pwp, const void* mc);
 static void pixel25d_first_frame() { // a paused match repaints nothing by itself
     const void* pwp = g_hd2d_match_pwp.load(std::memory_order_acquire);
@@ -106,6 +107,12 @@ static inline char pixel25d_plain_letter(wchar_t ch) {
 // table) its own functions are called, so both views always agree.
 // =============================================================================
 #include "pixel25d_extra.h"
+
+// Tab folds the viewer's statistics away. The key is taken from the game only while the
+// picture is there; the viewer reads how often it was pressed from the second section.
+static std::atomic<uint32_t> g_px25_tabs{ 0u };
+static bool pixel25d_takes_tab() { return !g_px25_3d_covers.load(std::memory_order_acquire) && pixel25d_wanted(); }
+static void pixel25d_tab() { g_px25_tabs.fetch_add(1u, std::memory_order_acq_rel); }
 
 static HANDLE     g_px25_section = nullptr;
 static Px25Extra* g_px25_view    = nullptr;
@@ -378,6 +385,101 @@ static void pixel25d_stats(Px25Stats& o, const HD2DPitchGeom& g) {
     }
 }
 
+// ---- what the game itself says ----------------------------------------------------------
+// FM 2006 plays a match back from a list of events that is ready before the first of them is
+// seen: [mc + 0x31D0], the entries laid out as var_mod.h describes them. This reads the few
+// entries round the present moment, the way the mod's video referee does, on the game's own
+// thread and behind the same guard. Nothing is ever written there. The other thread publishes
+// a copy. After three faults it gives up, and the viewer falls back on its own eyes.
+struct Px25Heard { uint64_t at_us; int32_t index, slice; uint16_t id; uint8_t side, slot; bool over; };
+static Px25Heard             g_px25_heard[PX25_EVENTS] = {};
+static int                   g_px25_heard_n = 0;
+static std::atomic<uint32_t> g_px25_heard_seq{ 0u };  // odd while the game's thread writes
+static std::atomic<bool>     g_px25_heard_ok{ false };
+static uint32_t              g_px25_heard_faults = 0u, g_px25_heard_logged = 0u;
+static uint64_t              g_px25_heard_us = 0u, g_px25_pace_us = 0u;
+static int32_t               g_px25_pace_from = 0;
+static double                g_px25_pace = 5.4;       // steps of the engine in a second; 4 of them are one of its own seconds
+
+static inline bool pixel25d_visible_event(int32_t id) {
+    return (id >= 52 && id <= 64) || (id >= 136 && id <= 139) || id == 141 || (id >= 163 && id <= 185) || id == 192 || (id >= 404 && id <= 406) || id == 429 || (id >= 463 && id <= 466) ||
+           id == 482 || (id >= 488 && id <= 491) || id == 496 || id == 497 || (id >= 512 && id <= 514) || id == 547 || id == 595 || id == 597 || id == 598;
+}
+
+static void __cdecl pixel25d_listen_inner(void* arg) {
+    const uint8_t* mc = reinterpret_cast<const uint8_t*>(arg);
+    const uint8_t* mi = *reinterpret_cast<const uint8_t* const*>(mc + 0x38);
+    void* list = *reinterpret_cast<void* const*>(mc + 0x31D0);
+    if (!hd2d_ptr_plausible(mi) || !hd2d_ptr_plausible(list)) return;
+    const int32_t now_slice = *reinterpret_cast<const int32_t*>(mi + 0xC8), count = *reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(list) + 0x08);
+    if (now_slice <= 0 || count <= 0 || count > 16384) return;
+    using At = void*(__fastcall*)(void* list, void* edx, int32_t index);
+    void* const* table = *reinterpret_cast<void* const* const*>(list);
+    if (!hd2d_ptr_plausible(table) || !hd2d_ptr_plausible(table[0x28 / 4])) return;
+    const At at = reinterpret_cast<At>(table[0x28 / 4]);
+
+    // How fast does the match run? Measured over most of a second; a jump begins anew.
+    const uint64_t now = match3d_now_us();
+    const double   gone = static_cast<double>(now - g_px25_pace_us) * 1e-6;
+    if (g_px25_pace_us == 0u || now_slice < g_px25_pace_from || now_slice > g_px25_pace_from + 60 || gone > 2.0) { g_px25_pace_us = now; g_px25_pace_from = now_slice; }
+    else if (gone > 0.7) {
+        const double pace = static_cast<double>(now_slice - g_px25_pace_from) / gone;
+        if (pace > 1.5 && pace < 60.0) g_px25_pace += (pace - g_px25_pace) * 0.5;
+        g_px25_pace_us = now; g_px25_pace_from = now_slice;
+    }
+
+    const int32_t here = *reinterpret_cast<const int16_t*>(mc + 0x303E); // the entry that was commented on last
+    const int32_t from = here > 8 ? here - 8 : 0, till = from + 48 < count ? from + 48 : count;
+    for (int32_t i = from; i < till; ++i) {
+        const uint8_t* ev = reinterpret_cast<const uint8_t*>(at(list, nullptr, i));
+        if (!hd2d_ptr_plausible(ev)) continue;
+        const int32_t slice = *reinterpret_cast<const int32_t*>(ev + 0x04);
+        if (slice > now_slice + static_cast<int32_t>(g_px25_pace * 2.2)) break;
+        const int32_t id = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(ev)) - VAR_EVENT_BASE_OFFSET;
+        if (slice < now_slice - static_cast<int32_t>(g_px25_pace * 2.0) || !pixel25d_visible_event(id)) continue;
+        const uint64_t when = now + static_cast<uint64_t>(static_cast<int64_t>(static_cast<double>(slice - now_slice) / g_px25_pace * 1e6));
+        Px25Heard* known = nullptr;
+        for (int k = 0; k < g_px25_heard_n; ++k) if (g_px25_heard[k].index == i && g_px25_heard[k].slice == slice && g_px25_heard[k].id == static_cast<uint16_t>(id)) { known = &g_px25_heard[k]; break; }
+        if (known) { if (!known->over) known->at_us = when; known->over = known->over || slice <= now_slice; continue; }
+        if (g_px25_heard_n == PX25_EVENTS) { for (int k = 1; k < PX25_EVENTS; ++k) g_px25_heard[k - 1] = g_px25_heard[k]; --g_px25_heard_n; }
+        const uint8_t side = ev[0x0D] <= 1u ? ev[0x0D] : 0xFFu, slot = ev[0x0C] <= 32u ? ev[0x0C] : 0u;
+        g_px25_heard[g_px25_heard_n++] = { when, i, slice, static_cast<uint16_t>(id), side, slot, slice <= now_slice };
+        if (((id >= 52 && id <= 64) || (id >= 181 && id <= 185)) && ++g_px25_heard_logged <= 60u)
+            log_newgame_diag("PIXEL25D_EVENT: id=%d index=%d of %d slice=%d now=%d pace=%.1f side=%u slot=%u", id, i, count, slice, now_slice, g_px25_pace, static_cast<unsigned>(side), static_cast<unsigned>(slot));
+    }
+    g_px25_heard_ok.store(true, std::memory_order_release);
+}
+
+static void pixel25d_listen(const void* mc) { // about twenty-five times a second, and only while the mode is on
+    const uint64_t now = match3d_now_us();
+    if (!g_px25_enabled || g_px25_heard_faults >= 3u || now - g_px25_heard_us < 40000u || !hd2d_ptr_plausible(mc) || g_match3d_work_frame.match_phase == FM3D_PHASE_REPLAY) return;
+    g_px25_heard_us = now;
+    g_px25_heard_seq.fetch_add(1u, std::memory_order_acq_rel);
+    const int ok = run_guarded_call(&pixel25d_listen_inner, const_cast<void*>(mc));
+    g_px25_heard_seq.fetch_add(1u, std::memory_order_acq_rel);
+    if (!ok && ++g_px25_heard_faults >= 3u) { g_px25_heard_ok.store(false, std::memory_order_release); log_newgame_diag("PIXEL25D: the game's events cannot be read, the viewer looks for itself"); }
+}
+static void pixel25d_events(Px25Extra& e, uint64_t now) {
+    if (!g_px25_heard_ok.load(std::memory_order_acquire)) return;
+    static Px25Heard copy[PX25_EVENTS];
+    for (int tries = 0; tries < 4; ++tries) {
+        const uint32_t a = g_px25_heard_seq.load(std::memory_order_acquire);
+        if (a & 1u) { YieldProcessor(); continue; }
+        const int n = g_px25_heard_n;
+        memcpy(copy, g_px25_heard, sizeof(copy));
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (g_px25_heard_seq.load(std::memory_order_acquire) != a || n < 0 || n > PX25_EVENTS) continue;
+        e.events_known = 1u;
+        const int64_t base = static_cast<int64_t>(e.stamp_us ? e.stamp_us : now);
+        for (int i = 0; i < n; ++i) {
+            const int64_t ms = (static_cast<int64_t>(copy[i].at_us) - base) / 1000;
+            if (ms < -20000 || ms > 20000) continue;
+            e.event[e.event_count++] = { static_cast<int32_t>(ms), copy[i].index, copy[i].id, copy[i].side, copy[i].slot };
+        }
+        return;
+    }
+}
+
 static Px25Box pixel25d_box(const D2D1_RECT_F& r) {
     return { static_cast<int16_t>(r.left), static_cast<int16_t>(r.top), static_cast<int16_t>(r.right - r.left), static_cast<int16_t>(r.bottom - r.top) };
 }
@@ -416,6 +518,7 @@ static void pixel25d_publish_extra_inner() {
     memset(&e, 0, sizeof(e));
     e.game_pid = static_cast<uint32_t>(GetCurrentProcessId());
     e.russian  = ana_ui_ru() ? 1u : 0u;
+    e.panel_key = static_cast<uint8_t>(1u + g_px25_tabs.load(std::memory_order_acquire) % 255u);
     LARGE_INTEGER q{};
     QueryPerformanceCounter(&q);
     if (hd2d_read_seqlock(&s_before, &s_now, &step, &two) && s_now.geom.world_len > 200.0 && s_now.geom.world_wid > 150.0) {
@@ -428,6 +531,7 @@ static void pixel25d_publish_extra_inner() {
         e.has_ground = 1u;
         if (g_ana_cfg.enabled) { pixel25d_stats(e.stats, s_now.geom); e.has_stats = 1u; }
     }
+    pixel25d_events(e, now);
     pixel25d_var(e.var, e.has_ground ? &s_now.geom : nullptr, q.QuadPart);
     pixel25d_places(e, q.QuadPart);
     px25_write(g_px25_view, e);
