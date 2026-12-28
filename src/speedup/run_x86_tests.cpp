@@ -2782,6 +2782,126 @@ int main(int argc, char** argv) {
         printf("         5-in-3 17-Matrix: scenarios=%.0f/%.0f | all_ok=%.0f | et_0x8FF8FB_native=%.0f\n",
                m[0], m[1], m[2], m[3]);
     }
+
+    // 183. v0.5.10 Block 3: Multi-Zone xG v2 Calibration + Replay/Rebound/Phantom/Save-Switch Guards
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0510_xg_v2"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0510_xg_v2", rc);
+        printf("         xG v2: pen=%.2f | avg_team_xG=%.3f | 500m_err=%.2f%% | long_26m=%.3f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 184. v0.5.10 Block 2: Global 457+ B-Teams Table & Native Parent-Club Logo Fallback
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0510_bteam_logo_fallback"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0510_bteam_logo_fallback", rc);
+        printf("         BTeams+Logo: links=%.0f | AtalantaU23->%.0f | ClubNXT->%.0f | fallback_ok=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 185. v0.5.10 Block 4: Main Menu SI Update Button ('CHUP' 0x004BE4C0) -> GitHub Releases Redirect
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0510_si_github_redirect"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0510_si_github_redirect", rc);
+        printf("         SI->GitHub: url_ok=%.0f | startup_clicks=%.0f | cfg_en=%.0f | hook_va=0x%08X\n",
+               m[0], m[1], m[2], static_cast<unsigned>(m[3]));
+    }
+
+    // 186. v0.5.10 Block 1A/1B: Expanded World D2/D3 Pyramids & FM24 Rules Parity
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0510_world_d3_and_rules"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0510_world_d3_and_rules", rc);
+        printf("         World D2/D3: d2_nations=%.0f | d3_nations=%.0f | fm24_rules=%.0f | std_fallback=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 187. v0.5.10 Hotfix: ALL 51/51 Stock Nations (incl. England 765) + Custom World Nations Guard
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0510_all51_stock_and_world_nations_guard"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0510_all51_stock_and_world_nations_guard", rc);
+        printf("         All 51 Stock+World: stock=%.0f/51 | nonstock=%.0f | total=%.0f | eng_765_ok=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 188. v0.5.10 Hotfix: Brazil State Championships Backfill (0x00AC6F70) + BRA_STATE_SANTA NULL-Guard (0x00BB748D)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0510_bra_por_lowest_tier_newgame_guards"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0510_bra_por_lowest_tier_newgame_guards", rc);
+        printf("         BRA/POR Lowest-Tier Guards: bra_states=%.0f/27 | santa_min=%.0f | backfill=%.0f/5 | tiny_cap=%.0f/2\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 189. v0.5.11 Block 1: Season 1 (2024/25) Authentic UEFA Entrants (Ferencvaros UCL + All 10+ UEL incl. D2) + Dynamic Bug A/B
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0511_euro_season1_authentic_and_bugs"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0511_euro_season1_authentic_and_bugs", rc);
+        printf("         UEFA S1+Dyn: UCL=%.0f/81 (Ferencvaros Q2 CP) | UEL_must=%.0f/12 (incl. D2) | yr25_BugA=%.0f | yr25_BugB=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 190. v0.5.11 Block 2: Modern France (18/18 Ligue 1 & 2, Abolished Coupe de la Ligue 1301408) & Spain Copa del Rey Cleanup
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0511_france_spain_modern_rules"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0511_france_spain_modern_rules", rc);
+        printf("         FRA/ESP Modern: L1=%.0f | L2=%.0f | CoupeLigue_on=%.0f | code_patches=%.0f/5\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 191. v0.5.12 Block 1: WC-48 (2026/2030/2034) Qualification & Playoff Integrity (OFC/AFC/UEFA/CONMEBOL/CAF, 0 PO Losers)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0512_wc48_quals_3cycles_zero_losers"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0512_wc48_quals_3cycles_zero_losers", rc);
+        printf("         WC-48 3-Cycle: cycles=%.0f/3 | teams=%.0f | po_losers=%.0f | confed_viol=%.0f | caf_Q=%.0f/3\n",
+               m[0], m[1], m[2], m[3], m[4]);
+    }
+
+    // 192. v0.5.12 Block 2: UEFA Euro U-21 (150783/150784) Odd-Year Schedule (2025/2027/2029/2031) & Olympic Qual
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0512_euro_u21_odd_years"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0512_euro_u21_odd_years", rc);
+        printf("         Euro U-21 Odd: odd_cycles=%.0f/4 | even=%.0f | clashes=%.0f | oly_qual=%.0f/2\n",
+               m[0], m[1], m[2], m[3]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

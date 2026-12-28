@@ -29,12 +29,24 @@ static constexpr uintptr_t VA_WC48_STG1_PLACEHOLDER  = 0x00C42660u; // 7B: 6A FF
 static constexpr uintptr_t VA_WC48_SLOT71            = 0x00C45460u; // 8B: 6A FF 64 A1 00 00 00 00
 static constexpr uintptr_t VA_WC48_SLOT108           = 0x00C3EE60u; // 6B: 8B 44 24 0C 33 D2
 static constexpr uintptr_t VA_WC48_SA_SLOT71         = 0x00C45080u; // WC_SOUTH_AMERICA::slot71
+static constexpr uintptr_t VA_WC48_OFC_SLOT71        = 0x00C44D20u; // WC_OCEANIA::slot71 (8B: 6A FF 64 A1 00 00 00 00)
+static constexpr uintptr_t VA_WC48_ASIA_SLOT71       = 0x00C43640u; // WC_ASIA::slot71 (7B: 6A FF 68 20 B6 DF 00)
+static constexpr uintptr_t VA_WC48_ASIA_STG2_NGRP    = 0x00C43A8Au; // 4B: C6 46 08 02 (mov byte ptr [esi+8], 2)
+static constexpr uintptr_t VA_WC48_ASIA_INTERCONF    = 0x00C429E0u; // WC_ASIA::start_interconf_po (7B: 6A FF 68 C3 B4 DF 00)
+static constexpr uintptr_t VA_WC48_CAF_SLOT71        = 0x00C45B50u; // WC_AFRICA::slot71 (8B: 6A FF 64 A1 00 00 00 00)
+static constexpr uintptr_t VA_WC48_EUR_S2_CNT_A      = 0x00C44B63u; // 2B: B0 06 (mov al, 6)
+static constexpr uintptr_t VA_WC48_EUR_S2_CNT_B      = 0x00C44B6Cu; // 4B: 8D 44 00 06 (lea eax, [eax+eax+6])
 static constexpr uintptr_t VA_WC48_CONCACAF_STAGE0   = 0x00C40FF0u; // 7B: 6A FF 68 13 B4 DF 00
 static constexpr uintptr_t VA_WC48_CONCACAF_SLOT71   = 0x00C43FE0u; // 7B: 6A FF 68 A1 B6 DF 00
+static constexpr uintptr_t VA_WC48_CONCACAF_GET_PO   = 0x00C41810u; // 7B: 6A FF 68 30 B4 DF 00 (WC_CONCACAF::get_po_team)
 static constexpr uintptr_t VA_WC48_CS_SET_DRAW_YMD   = 0x00B3B550u; // (hhmm, day, mon0, yr, spread) ret 0x14
 static constexpr uintptr_t VA_WC48_CS_SET_PRIZE      = 0x00B3BA80u; // (win, draw, lose) ret 0xC
 static constexpr uintptr_t VA_WC48_CS_ADD_PAIRING    = 0x00B40B80u; // (match_idx, home_prev, away_prev) ret 0xC
 static constexpr uintptr_t VA_WC48_CSS_ADD_ADVANCE   = 0x00B45500u; // (rid, is_loser, cond*) ret 0xC
+static constexpr uintptr_t VA_WC48_CSS_ADD_QUAL_DEST = 0x00B45640u; // (rid, is_loser, comp_uid, a3, a4) ret 0x14
+static constexpr uintptr_t VA_WC48_LSS_ADD_QUAL_DEST = 0x00B10110u; // (slot, comp_uid, a2, a3) ret 0x10
+static constexpr uintptr_t VA_WC48_COMP_GET_LEAGUE   = 0x00AC7320u; // void* __thiscall(comp, u8 stg, i32 sub, u8 prev) ret 0xC
+static constexpr uintptr_t VA_WC48_LS_COLLECT_QUAL   = 0x00B18D50u; // void __thiscall(ls, cond*, vec*, i32 lim) ret 0xC
 static constexpr uintptr_t VA_WC48_TEAM_REP_CMP      = 0x00A1D0A0u; // __cdecl int(const void*, const void*)
 static constexpr uintptr_t VA_WC48_CRT_QSORT         = 0x00D7E7C0u; // __cdecl void(void*, size_t, size_t, cmp)
 
@@ -100,6 +112,106 @@ static inline Wc48QuotaPlan wc48_compute_quotas(const MultiHostCycle& cyc) {
     while (q.total_finals > 48 && q.direct_uefa > 12) { q.direct_uefa--; q.total_finals--; }
     while (q.total_finals < 48) { q.direct_uefa++; q.total_finals++; }
     return q;
+}
+
+// =============================================================================
+// 1b. Pure Confederation Qualifier Planners (v0.5.12 — Exact WC-48 Parity)
+//     Used by BOTH live slot71 hooks AND multi-cycle offline/x86 harnesses!
+// =============================================================================
+struct Wc48UefaQualPlan {
+    int n_groups;       // 9 (hosts != 1) or 8 (hosts == 1)
+    int auto_hosts;     // UEFA auto-qualified WC hosts
+    int target_quals;   // 16 - auto_hosts
+    int direct_winners; // == n_groups (all group winners go direct)
+    int direct_ru;      // Best runners-up qualifying directly (Stage 1 lss[0x11])
+    int po_teams;       // Runners-up entering Stage 2 playoff (Stage 1 lss[0x12] & Stage 2 css->n_teams)
+    int po_winners;     // po_teams / 2 (ONLY actual playoff winners advance; ALL losers eliminated!)
+    bool valid;
+};
+
+static inline Wc48UefaQualPlan wc48_plan_uefa_qual(int n_groups, int auto_uefa) {
+    Wc48UefaQualPlan p{};
+    p.n_groups       = (n_groups == 8) ? 8 : 9;
+    p.auto_hosts     = (auto_uefa < 0) ? 0 : ((auto_uefa > 4) ? 4 : auto_uefa);
+    p.target_quals   = 16 - p.auto_hosts;
+    p.direct_winners = p.n_groups;
+    int rem          = p.target_quals - p.direct_winners;
+    if (rem <= 0) {
+        p.direct_ru  = 0;
+        p.po_teams   = 0;
+        p.po_winners = 0;
+        p.valid      = (p.direct_winners == p.target_quals);
+        return p;
+    }
+    // Maximize realistic playoff ties (up to 3 ties = 6 teams) while fitting strictly within n_groups runners-up:
+    //   direct_ru + po_teams <= n_groups  AND  direct_ru + po_teams/2 == rem
+    //   => po_teams/2 <= n_groups - rem  => po_teams <= 2 * (n_groups - rem)
+    int max_po_pairs = p.n_groups - rem;
+    if (max_po_pairs < 0) max_po_pairs = 0;
+    if (max_po_pairs > 3) max_po_pairs = 3;
+    if (max_po_pairs > rem) max_po_pairs = rem;
+    p.po_winners = max_po_pairs;
+    p.po_teams   = max_po_pairs * 2;
+    p.direct_ru  = rem - p.po_winners;
+    p.valid      = (p.direct_ru >= 0 &&
+                    (p.direct_ru + p.po_teams) <= p.n_groups &&
+                    (p.direct_winners + p.direct_ru + p.po_winners) == p.target_quals);
+    return p;
+}
+
+struct Wc48CafQualPlan {
+    int n_groups;       // 5 (hosts=0), 4 (hosts=1 or 3), 6 (hosts=2)
+    int direct_caf;     // 9 - auto_caf
+    int direct_per_grp; // lss[0x11] per group (1 or 2)
+    int best_ru_direct; // GS_SETTINGS::add_best_placed count for direct Q status (0..4)
+    int total_marked_q; // n_groups * direct_per_grp + best_ru_direct == direct_caf!
+    bool valid;
+};
+
+static inline Wc48CafQualPlan wc48_plan_caf_qual(int n_groups, int direct_caf) {
+    Wc48CafQualPlan p{};
+    p.n_groups   = (n_groups > 0 && n_groups <= 8) ? n_groups : 5;
+    p.direct_caf = (direct_caf > 0 && direct_caf <= 12) ? direct_caf : 9;
+    p.direct_per_grp = p.direct_caf / p.n_groups;
+    if (p.direct_per_grp < 1) p.direct_per_grp = 1;
+    if (p.direct_per_grp > 2) p.direct_per_grp = 2;
+    p.best_ru_direct = p.direct_caf - (p.n_groups * p.direct_per_grp);
+    if (p.best_ru_direct < 0) p.best_ru_direct = 0;
+    if (p.best_ru_direct > p.n_groups) p.best_ru_direct = p.n_groups;
+    p.total_marked_q = p.n_groups * p.direct_per_grp + p.best_ru_direct;
+    p.valid          = (p.total_marked_q == p.direct_caf);
+    return p;
+}
+
+struct Wc48AfcStage2Plan {
+    int n_groups;        // 4 (upgraded WC-48 4x4 = 16 teams)
+    int direct_afc;      // 8 (hosts=0) or 7 (hosts=1)
+    int direct_per_grp;  // lss[0x11]: 2 (when direct_afc=8) or 1 (when direct_afc=7)
+    int best_ru_direct;  // add_best_placed direct count: 0 (when direct_afc=8) or 3 (when direct_afc=7)
+    int best_po_count;   // add_best_placed playoff count: ALWAYS 2 (feeds Stage 3 2-team AFC Playoff -> 1 IPO!)
+    int best_po_rank_arg;// 1 (3rd place when lss[0x11]=2) or 2 (3rd place when lss[0x11]=1)
+    bool valid;
+};
+
+static inline Wc48AfcStage2Plan wc48_plan_afc_stage2(int direct_afc) {
+    Wc48AfcStage2Plan p{};
+    p.n_groups   = 4;
+    p.direct_afc = (direct_afc > 0 && direct_afc <= 8) ? direct_afc : 8;
+    if (p.direct_afc >= 8) {
+        p.direct_per_grp   = 2;
+        p.best_ru_direct   = 0;
+        p.best_po_count    = 2;
+        p.best_po_rank_arg = 1; // next rank after top-2 = 3rd place
+    } else {
+        p.direct_per_grp   = 1;
+        p.best_ru_direct   = p.direct_afc - 4; // 3 best runners-up when direct_afc == 7 (2034 KSA host)
+        if (p.best_ru_direct < 0) p.best_ru_direct = 0;
+        if (p.best_ru_direct > 4) p.best_ru_direct = 4;
+        p.best_po_count    = 2;
+        p.best_po_rank_arg = 2; // 2 best 3rd-place teams -> Stage 3 AFC PO -> winner to IPO, loser eliminated!
+    }
+    p.valid = ((p.n_groups * p.direct_per_grp + p.best_ru_direct) == p.direct_afc && p.best_po_count == 2);
+    return p;
 }
 
 // Pure 48-team pot seeding & confederation-balanced 12x4 FIFA World Cup group draw:
@@ -774,7 +886,9 @@ struct Wc48AfcQualResult {
     int               direct_count;
     int               ipo_count;
     int               r3_eliminated_count;
-    int32_t           r3_eliminated_uids[8];
+    int32_t           r3_eliminated_uids[16];
+    int               po_eliminated_count;
+    int32_t           po_eliminated_uids[8];
     Wc48AfcPickedSlot direct[12];
     Wc48AfcPickedSlot ipo[2];
 };
@@ -784,7 +898,9 @@ static inline void wc48_select_afc_qualifiers_pure(
     const Wc48AfcStageEntry* r2_rows, int n_r2,
     const Wc48AfcStageEntry* fifa_pool, int n_fifa,
     int want_direct, int want_ipo,
-    Wc48AfcQualResult* out) {
+    Wc48AfcQualResult* out,
+    const int32_t* po_winner_uids = nullptr, int n_po_winners = 0,
+    const int32_t* po_loser_uids  = nullptr, int n_po_losers  = 0) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
     if (want_direct < 0) want_direct = 0;
@@ -797,6 +913,16 @@ static inline void wc48_select_afc_qualifiers_pure(
         for (int i = 0; i < out->r3_eliminated_count; ++i) {
             if (out->r3_eliminated_uids[i] == uid) return true;
         }
+        for (int i = 0; i < out->po_eliminated_count; ++i) {
+            if (out->po_eliminated_uids[i] == uid) return true;
+        }
+        return false;
+    };
+    auto is_uid_po_winner = [&](int32_t uid) -> bool {
+        if (uid == 0 || !po_winner_uids || n_po_winners <= 0) return false;
+        for (int i = 0; i < n_po_winners; ++i) {
+            if (po_winner_uids[i] == uid) return true;
+        }
         return false;
     };
     auto is_uid_picked = [&](int32_t uid) -> bool {
@@ -805,7 +931,8 @@ static inline void wc48_select_afc_qualifiers_pure(
         for (int i = 0; i < out->ipo_count; ++i)    if (out->ipo[i].team_uid == uid) return true;
         return false;
     };
-    auto push_slot = [&](const Wc48AfcStageEntry& e, const char* src) -> bool {
+    auto push_slot = [&](const Wc48AfcStageEntry& e, const char* src,
+                         bool allow_direct = true, bool allow_ipo = true) -> bool {
         if (e.team_uid == 0 || is_uid_elim(e.team_uid) || is_uid_picked(e.team_uid)) return false;
         Wc48AfcPickedSlot sl{};
         sl.team       = e.team;
@@ -813,20 +940,32 @@ static inline void wc48_select_afc_qualifiers_pure(
         sl.nat_uid    = e.nat_uid;
         sl.fifa_score = e.fifa_score;
         strncpy(sl.source, src, sizeof(sl.source) - 1);
-        if (out->direct_count < want_direct) {
+        if (allow_direct && out->direct_count < want_direct) {
             out->direct[out->direct_count++] = sl;
             return true;
         }
-        if (out->ipo_count < want_ipo) {
+        if (allow_ipo && out->ipo_count < want_ipo) {
             out->ipo[out->ipo_count++] = sl;
             return true;
         }
         return false;
     };
 
+    // 1. STRICTLY BLACKLIST ALL PLAYOFF LOSERS FIRST (AFC Stage 3 internal PO losers + Stage 4 IPO losers)!
+    //    A team that LOST an AFC playoff or intercontinental playoff can NEVER qualify via R3, R2, OR FIFA fallback!
+    if (po_loser_uids && n_po_losers > 0) {
+        for (int i = 0; i < n_po_losers; ++i) {
+            int32_t uid = po_loser_uids[i];
+            if (uid != 0 && !is_uid_elim(uid) && out->po_eliminated_count < 8) {
+                out->po_eliminated_uids[out->po_eliminated_count++] = uid;
+            }
+        }
+    }
+
+    // 2. Blacklist all R3 4th-place teams (eliminated from R3 groups)
     for (int i = 0; i < n_r3; ++i) {
         if (r3_rows[i].rank_in_group >= 3 && r3_rows[i].team_uid != 0 &&
-            !is_uid_elim(r3_rows[i].team_uid) && out->r3_eliminated_count < 8) {
+            !is_uid_elim(r3_rows[i].team_uid) && out->r3_eliminated_count < 16) {
             out->r3_eliminated_uids[out->r3_eliminated_count++] = r3_rows[i].team_uid;
         }
     }
@@ -839,7 +978,11 @@ static inline void wc48_select_afc_qualifiers_pure(
         return a.team_uid < b.team_uid;
     };
 
-    for (int rk = 0; rk <= 2; ++rk) {
+    const bool has_po_results = (n_po_winners > 0 || n_po_losers > 0);
+    // 3. Direct R3 group qualifiers: 1st (rk=0), then 2nd (rk=1).
+    //    When live Stage 3 playoff winners exist (e.g. 2034 4x4 with 7 direct spots),
+    //    an unplaced 4th-best runner-up MUST NOT steal out->ipo[] from the actual Stage 3 PO winner!
+    for (int rk = 0; rk <= 1; ++rk) {
         Wc48AfcStageEntry tier[16]{};
         int nt = 0;
         for (int i = 0; i < n_r3 && nt < 16; ++i) {
@@ -850,10 +993,39 @@ static inline void wc48_select_afc_qualifiers_pure(
                 if (cmp_better(tier[b], tier[a])) { Wc48AfcStageEntry t = tier[a]; tier[a] = tier[b]; tier[b] = t; }
         for (int i = 0; i < nt; ++i) {
             char src[48];
-            const char* rlbl = (rk == 0) ? "1st" : ((rk == 1) ? "2nd" : "3rd_PO");
+            const char* rlbl = (rk == 0) ? "1st" : "2nd";
             snprintf(src, sizeof(src), "R3_G%c_%s(%dpts/%+d)",
                      'A' + (tier[i].group_idx % 26), rlbl, tier[i].pts, tier[i].gd);
-            push_slot(tier[i], src);
+            push_slot(tier[i], src, true, (n_po_winners == 0));
+        }
+    }
+
+    // 4. R3 Playoff Winners / 3rd-place teams:
+    //    - When AFC playoff results exist (Stage 3/4 played): ONLY the actual playoff WINNER(S) advance
+    //      (on upgraded 4x4 R3, direct[] is full so the Stage 3 PO winner enters ipo[] cleanly!).
+    //      Any playoff LOSER is ALREADY blacklisted in po_eliminated_uids[] and can NEVER slip through!
+    //    - When no playoff results were supplied (legacy 2x4 synthetic fallback): ranked 3rd-place teams.
+    {
+        Wc48AfcStageEntry tier[16]{};
+        int nt = 0;
+        for (int i = 0; i < n_r3 && nt < 16; ++i) {
+            if (has_po_results) {
+                if (!is_uid_po_winner(r3_rows[i].team_uid)) continue;
+            } else {
+                if (r3_rows[i].rank_in_group != 2) continue;
+            }
+            tier[nt++] = r3_rows[i];
+        }
+        for (int a = 0; a < nt; ++a)
+            for (int b = a + 1; b < nt; ++b)
+                if (cmp_better(tier[b], tier[a])) { Wc48AfcStageEntry t = tier[a]; tier[a] = tier[b]; tier[b] = t; }
+        for (int i = 0; i < nt; ++i) {
+            char src[48];
+            snprintf(src, sizeof(src), "R3_G%c_%s(%dpts/%+d)",
+                     'A' + (tier[i].group_idx % 26),
+                     has_po_results ? "3rd_PO_WIN" : "3rd_PO",
+                     tier[i].pts, tier[i].gd);
+            push_slot(tier[i], src, true, true);
         }
     }
 
@@ -867,7 +1039,7 @@ static inline void wc48_select_afc_qualifiers_pure(
         for (int i = 0; i < nr2 && (out->direct_count < want_direct || out->ipo_count < want_ipo); ++i) {
             char src[48];
             snprintf(src, sizeof(src), "R2_table(%dpts/%+d)", r2_sorted[i].pts, r2_sorted[i].gd);
-            push_slot(r2_sorted[i], src);
+            push_slot(r2_sorted[i], src, true, true);
         }
     }
 
@@ -881,16 +1053,59 @@ static inline void wc48_select_afc_qualifiers_pure(
         for (int i = 0; i < nf && (out->direct_count < want_direct || out->ipo_count < want_ipo); ++i) {
             char src[48];
             snprintf(src, sizeof(src), "FIFA_fallback(score=%d)", fb[i].fifa_score);
-            push_slot(fb[i], src);
+            push_slot(fb[i], src, true, true);
         }
     }
 }
 
+// Helper: extract exact winners (rec[6]==0) and losers (rec[6]==1) from a finished CUP_STAGE!
+static int wc48_read_cup_stage_outcomes(void* cup_stg,
+                                        void* out_winners[32], int* out_nw,
+                                        void* out_losers[32],  int* out_nl) {
+    if (out_nw) *out_nw = 0;
+    if (out_nl) *out_nl = 0;
+    if (!is_plausible_ptr(cup_stg)) return 0;
+    if (*reinterpret_cast<const uintptr_t*>(cup_stg) != VA_WC48_CUP_STAGE_VT) return 0;
+    void** cvt = *reinterpret_cast<void***>(cup_stg);
+    if (!is_plausible_ptr(cvt)) return 0;
+    using CntFn = int16_t (__thiscall*)(void*);
+    using RowFn = void*   (__thiscall*)(void*, int32_t);
+    int16_t n = reinterpret_cast<CntFn>(cvt[0xA0 / 4])(cup_stg);
+    if (n <= 0 || n > 64) return 0;
+    int nw = 0, nl = 0;
+    for (int16_t i = 0; i < n; ++i) {
+        uint8_t* rec = reinterpret_cast<uint8_t*>(reinterpret_cast<RowFn>(cvt[0xA4 / 4])(cup_stg, i));
+        if (!is_plausible_ptr(rec)) continue;
+        void* tm = *reinterpret_cast<void* const*>(rec);
+        if (!is_plausible_ptr(tm)) continue;
+        if (rec[6] == 0u) {
+            if (out_winners && nw < 32) out_winners[nw] = tm;
+            ++nw;
+        } else if (rec[6] == 1u) {
+            if (out_losers && nl < 32) out_losers[nl] = tm;
+            ++nl;
+        }
+    }
+    // Only trust outcomes if at least 1 team has been resolved as eliminated (nl > 0)
+    if (nl == 0) {
+        if (out_nw) *out_nw = 0;
+        if (out_nl) *out_nl = 0;
+        return 0;
+    }
+    if (out_nw) *out_nw = nw;
+    if (out_nl) *out_nl = nl;
+    return nw + nl;
+}
+
 static void wc48_collect_live_afc_tables(const MultiHostCycle& cyc,
                                          Wc48AfcStageEntry out_r3[16], int* out_n_r3,
-                                         Wc48AfcStageEntry out_r2[64], int* out_n_r2) {
-    if (out_n_r3) *out_n_r3 = 0;
-    if (out_n_r2) *out_n_r2 = 0;
+                                         Wc48AfcStageEntry out_r2[64], int* out_n_r2,
+                                         int32_t out_po_win_uids[8], int* out_n_po_win,
+                                         int32_t out_po_los_uids[8], int* out_n_po_los) {
+    if (out_n_r3)     *out_n_r3     = 0;
+    if (out_n_r2)     *out_n_r2     = 0;
+    if (out_n_po_win) *out_n_po_win = 0;
+    if (out_n_po_los) *out_n_po_los = 0;
     void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
     if (!is_plausible_ptr(comp_mgr)) return;
     using FindCompFn = void* (__thiscall*)(void*, int32_t);
@@ -900,11 +1115,38 @@ static void wc48_collect_live_afc_tables(const MultiHostCycle& cyc,
     int8_t stg_cnt = reinterpret_cast<const int8_t*>(qcomp)[0x98];
     if (stg_cnt <= 0 || stg_cnt > 16) return;
 
-    int n_r3 = 0, n_r2 = 0;
+    int n_r3 = 0, n_r2 = 0, n_pw = 0, n_pl = 0;
     for (int s = static_cast<int>(stg_cnt) - 1; s >= 0; --s) {
         void* stg = mf_comp_get_stage_safe(qcomp, static_cast<uint8_t>(s));
         if (!is_plausible_ptr(stg)) continue;
-        if (*reinterpret_cast<const uintptr_t*>(stg) != VA_WC48_GROUP_STAGE_VT) continue;
+        uintptr_t svt = *reinterpret_cast<const uintptr_t*>(stg);
+
+        // Scan Stage 3 (AFC 3rd-place playoff) & Stage 4 (Intercontinental playoff) CUP_STAGE outcomes!
+        if (svt == VA_WC48_CUP_STAGE_VT && s >= 3) {
+            void* cw[32]{}; void* cl[32]{};
+            int nw = 0, nl = 0;
+            if (wc48_read_cup_stage_outcomes(stg, cw, &nw, cl, &nl) > 0) {
+                for (int i = 0; i < nl && n_pl < 8; ++i) {
+                    if (wc48_team_cont_uid(cl[i]) != MF_CONT_AFC) continue;
+                    int32_t uid = safe_get_uid(cl[i]);
+                    bool dup = false;
+                    for (int k = 0; k < n_pl; ++k) if (out_po_los_uids[k] == uid) dup = true;
+                    if (!dup && uid != 0) out_po_los_uids[n_pl++] = uid;
+                }
+                if (s == 3) {
+                    for (int i = 0; i < nw && n_pw < 8; ++i) {
+                        if (wc48_team_cont_uid(cw[i]) != MF_CONT_AFC) continue;
+                        int32_t uid = safe_get_uid(cw[i]);
+                        bool dup = false;
+                        for (int k = 0; k < n_pw; ++k) if (out_po_win_uids[k] == uid) dup = true;
+                        if (!dup && uid != 0) out_po_win_uids[n_pw++] = uid;
+                    }
+                }
+            }
+            continue;
+        }
+
+        if (svt != VA_WC48_GROUP_STAGE_VT) continue;
         int8_t ng = static_cast<int8_t>(reinterpret_cast<const uint8_t*>(stg)[0x30]);
         if (ng <= 0 || ng > 16) continue;
 
@@ -915,7 +1157,8 @@ static void wc48_collect_live_afc_tables(const MultiHostCycle& cyc,
         }
         if (played_sum <= 0) continue;
 
-        if (ng == 2 && n_r3 == 0) {
+        // Stage 2 (R3): either upgraded 4x4 (ng==4, s==2) OR legacy 2x4 (ng==2)!
+        if ((s == 2 || ng == 2 || ng == 4) && n_r3 == 0 && ng <= 4) {
             for (int g = 0; g < ng; ++g) {
                 for (int rk = 0; rk < 4 && n_r3 < 16; ++rk) {
                     RankedGroupTeam rt{};
@@ -935,7 +1178,7 @@ static void wc48_collect_live_afc_tables(const MultiHostCycle& cyc,
                     e.fifa_score    = wc48_read_team_fifa_score_live(nullptr, rt.team);
                 }
             }
-        } else if (ng >= 4 && n_r2 == 0) {
+        } else if (ng >= 6 && n_r2 == 0) {
             for (int g = 0; g < ng; ++g) {
                 for (int rk = 0; rk < 6 && n_r2 < 64; ++rk) {
                     RankedGroupTeam rt{};
@@ -957,14 +1200,106 @@ static void wc48_collect_live_afc_tables(const MultiHostCycle& cyc,
             }
         }
     }
-    if (out_n_r3) *out_n_r3 = n_r3;
-    if (out_n_r2) *out_n_r2 = n_r2;
+    if (out_n_r3)     *out_n_r3     = n_r3;
+    if (out_n_r2)     *out_n_r2     = n_r2;
+    if (out_n_po_win) *out_n_po_win = n_pw;
+    if (out_n_po_los) *out_n_po_los = n_pl;
+}
+
+// Collect ALL live Intercontinental Playoff winners (WC_SA Stage 1 & WC_ASIA Stage 4)
+// AND ALL eliminated playoff losers across EVERY WC qualifier (UEFA Stage 2, AFC Stage 3/4,
+// CONMEBOL Stage 1, CAF Stage 2) so NO playoff loser can EVER sneak into WC-48!
+// Note: OFC Stage 0 runner-up (loser of OFC Direct Berth Final) is OFC's 2nd-place IPO entrant,
+// NOT eliminated from WC unless they subsequently lose the Intercontinental Playoff (WC_ASIA Stage 4)!
+static void wc48_collect_live_playoff_audit(void* out_live_ipo_win[4], int* out_n_ipo_win,
+                                            void* out_po_losers[64],   int* out_n_po_losers,
+                                            void** out_ofc_direct,     void** out_ofc_runner_up) {
+    if (out_n_ipo_win)     *out_n_ipo_win     = 0;
+    if (out_n_po_losers)   *out_n_po_losers   = 0;
+    if (out_ofc_direct)    *out_ofc_direct    = nullptr;
+    if (out_ofc_runner_up) *out_ofc_runner_up = nullptr;
+    void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
+    if (!is_plausible_ptr(comp_mgr)) return;
+    using FindCompFn = void* (__thiscall*)(void*, int32_t);
+    auto find_comp = reinterpret_cast<FindCompFn>(0x00582440u);
+
+    int nw_ipo = 0, nl_tot = 0;
+    auto push_loser = [&](void* tm) {
+        if (!is_plausible_ptr(tm) || nl_tot >= 64) return;
+        for (int k = 0; k < nl_tot; ++k) if (out_po_losers[k] == tm) return;
+        out_po_losers[nl_tot++] = tm;
+    };
+    auto push_ipo_win = [&](void* tm) {
+        if (!is_plausible_ptr(tm) || nw_ipo >= 4) return;
+        for (int k = 0; k < nw_ipo; ++k) if (out_live_ipo_win[k] == tm) return;
+        out_live_ipo_win[nw_ipo++] = tm;
+    };
+
+    // 1. OFC (100100) Stage 0 Final: Winner = Direct Berth (e.g. New Zealand), Loser = OFC 2nd -> IPO!
+    if (void* ofc = find_comp(comp_mgr, MF_UID_WC_QUAL_OFC); is_plausible_ptr(ofc)) {
+        void* s0 = mf_comp_get_stage_safe(ofc, 0u);
+        void* cw[32]{}; void* cl[32]{}; int nw = 0, nl = 0;
+        if (wc48_read_cup_stage_outcomes(s0, cw, &nw, cl, &nl) > 0) {
+            if (nw >= 1 && out_ofc_direct)    *out_ofc_direct    = cw[0];
+            if (nl >= 1 && out_ofc_runner_up) *out_ofc_runner_up = cl[0];
+        }
+        // If legacy Stage 1 (OFC vs CONMEBOL) somehow ran, treat its winner as IPO & loser as eliminated
+        void* s1 = mf_comp_get_stage_safe(ofc, 1u);
+        if (wc48_read_cup_stage_outcomes(s1, cw, &nw, cl, &nl) > 0) {
+            for (int i = 0; i < nw; ++i) push_ipo_win(cw[i]);
+            for (int i = 0; i < nl; ++i) push_loser(cl[i]);
+        }
+    }
+
+    // 2. UEFA (100105) Stage 2 (Runners-Up Playoff): ALL losers strictly blacklisted!
+    if (void* eur = find_comp(comp_mgr, MF_UID_WC_QUAL_EUR); is_plausible_ptr(eur)) {
+        void* s2 = mf_comp_get_stage_safe(eur, 2u);
+        void* cw[32]{}; void* cl[32]{}; int nw = 0, nl = 0;
+        if (wc48_read_cup_stage_outcomes(s2, cw, &nw, cl, &nl) > 0) {
+            for (int i = 0; i < nl; ++i) push_loser(cl[i]);
+        }
+    }
+
+    // 3. AFC (100102) Stage 3 (AFC 3rd-place PO) & Stage 4 (Intercontinental PO vs OFC 2nd):
+    if (void* asi = find_comp(comp_mgr, MF_UID_WC_QUAL_ASI); is_plausible_ptr(asi)) {
+        void* cw[32]{}; void* cl[32]{}; int nw = 0, nl = 0;
+        if (wc48_read_cup_stage_outcomes(mf_comp_get_stage_safe(asi, 3u), cw, &nw, cl, &nl) > 0) {
+            for (int i = 0; i < nl; ++i) push_loser(cl[i]); // AFC Stage 3 playoff loser -> PERMANENTLY ELIMINATED!
+        }
+        if (wc48_read_cup_stage_outcomes(mf_comp_get_stage_safe(asi, 4u), cw, &nw, cl, &nl) > 0) {
+            for (int i = 0; i < nw; ++i) push_ipo_win(cw[i]); // Live IPO #2 Winner -> WC-48!
+            for (int i = 0; i < nl; ++i) push_loser(cl[i]);   // Live IPO #2 Loser -> PERMANENTLY ELIMINATED!
+        }
+    }
+
+    // 4. CONMEBOL (100103) Stage 1 (Live IPO #1: CONMEBOL 7th vs CONCACAF Playoff):
+    if (void* sam = find_comp(comp_mgr, MF_UID_WC_QUAL_SAM); is_plausible_ptr(sam)) {
+        void* cw[32]{}; void* cl[32]{}; int nw = 0, nl = 0;
+        if (wc48_read_cup_stage_outcomes(mf_comp_get_stage_safe(sam, 1u), cw, &nw, cl, &nl) > 0) {
+            for (int i = 0; i < nw; ++i) push_ipo_win(cw[i]); // Live IPO #1 Winner -> WC-48!
+            for (int i = 0; i < nl; ++i) push_loser(cl[i]);   // Live IPO #1 Loser -> PERMANENTLY ELIMINATED!
+        }
+    }
+
+    // 5. CAF (100104) Stage 2 (if hosts==2/3 playoff ran): losers strictly blacklisted!
+    if (void* afr = find_comp(comp_mgr, MF_UID_WC_QUAL_AFR); is_plausible_ptr(afr)) {
+        void* cw[32]{}; void* cl[32]{}; int nw = 0, nl = 0;
+        if (wc48_read_cup_stage_outcomes(mf_comp_get_stage_safe(afr, 2u), cw, &nw, cl, &nl) > 0) {
+            for (int i = 0; i < nl; ++i) push_loser(cl[i]);
+        }
+    }
+
+    if (out_n_ipo_win)   *out_n_ipo_win   = nw_ipo;
+    if (out_n_po_losers) *out_n_po_losers = nl_tot;
 }
 
 // Read ACTUAL finished WC Qualifier standings from live 100100..100105 competitions BEFORE any FIFA fallback!
-// NOTE: CAF (MF_CONT_CAF) is kept 100% untouched. AFC (MF_CONT_AFC) uses dedicated wc48_select_afc_qualifiers_pure!
+// v0.5.12 FIX:
+//   * NEVER collects eliminated CUP_STAGE losers (removed buggy want_st == 1u loop that admitted UEFA PO losers!)
+//   * Strictly enforces blocked_teams[] (playoff losers from ANY confederation are skipped across ALL stages!)
 static int wc48_collect_live_wcq_standings(int32_t cont_uid, const MultiHostCycle& cyc,
                                            void** already, int n_already,
+                                           void* const* blocked, int n_blocked,
                                            RankedGroupTeam* out_arr, int max_out) {
     int32_t q_uid = wc48_qual_uid_for_confed(cont_uid);
     if (q_uid <= 0 || max_out <= 0) return 0;
@@ -980,6 +1315,7 @@ static int wc48_collect_live_wcq_standings(int32_t cont_uid, const MultiHostCycl
     int got = 0;
     auto has_tm = [&](void* tm) -> bool {
         for (int k = 0; k < n_already; ++k) if (already[k] == tm) return true;
+        for (int k = 0; k < n_blocked; ++k) if (blocked[k] == tm) return true;
         for (int k = 0; k < got; ++k) if (out_arr[k].team == tm) return true;
         return false;
     };
@@ -1009,7 +1345,6 @@ static int wc48_collect_live_wcq_standings(int32_t cont_uid, const MultiHostCycl
             uint8_t nr = reinterpret_cast<const uint8_t*>(stg)[0x20];
             uint8_t* rows = *reinterpret_cast<uint8_t* const*>(reinterpret_cast<const uint8_t*>(stg) + 0x1C);
             if (nr == 0u || nr > 64u || !is_plausible_ptr(rows)) continue;
-            // Only trust standings if matches have actually been played!
             int total_pl = 0;
             for (uint8_t r = 0; r < nr; ++r) total_pl += static_cast<int>(rows[r * 0x4C + 0x14]);
             if (total_pl <= 0) continue;
@@ -1021,7 +1356,6 @@ static int wc48_collect_live_wcq_standings(int32_t cont_uid, const MultiHostCycl
         } else if (svt == VA_WC48_GROUP_STAGE_VT) {
             int8_t ng = static_cast<int8_t>(reinterpret_cast<const uint8_t*>(stg)[0x30]);
             if (ng <= 0 || ng > 16) continue;
-            // Collect tier-by-tier (1st across all groups, then 2nd, then 3rd) sorted by PPG -> GD -> GF -> FIFA!
             for (int rk = 0; rk < 4 && got < max_out; ++rk) {
                 RankedGroupTeam tier_buf[16]{};
                 int nt = 0;
@@ -1040,19 +1374,13 @@ static int wc48_collect_live_wcq_standings(int32_t cont_uid, const MultiHostCycl
                 }
             }
         } else if (svt == VA_WC48_CUP_STAGE_VT) {
-            void** cvt = *reinterpret_cast<void***>(stg);
-            if (!is_plausible_ptr(cvt)) continue;
-            using CntFn = int16_t (__thiscall*)(void*);
-            using RowFn = void*   (__thiscall*)(void*, int32_t);
-            int16_t n = reinterpret_cast<CntFn>(cvt[0xA0 / 4])(stg);
-            if (n <= 0 || n > 64) continue;
-            for (uint8_t want_st = 0u; want_st <= 1u && got < max_out; ++want_st) {
-                for (int16_t i = 0; i < n && got < max_out; ++i) {
-                    uint8_t* rec = reinterpret_cast<uint8_t*>(reinterpret_cast<RowFn>(cvt[0xA4 / 4])(stg, i));
-                    if (!is_plausible_ptr(rec) || rec[6] != want_st) continue;
-                    void* tm = *reinterpret_cast<void* const*>(rec);
-                    int fsc = wc48_read_team_fifa_score_live(nullptr, tm);
-                    try_push(tm, (want_st == 0u) ? 180000 : 120000, fsc);
+            // ONLY collect WINNERS (rec[6] == 0u) from CUP_STAGE! NEVER collect eliminated losers (rec[6] == 1u)!
+            void* cw[32]{}; void* cl[32]{};
+            int nw = 0, nl = 0;
+            if (wc48_read_cup_stage_outcomes(stg, cw, &nw, cl, &nl) > 0) {
+                for (int i = 0; i < nw && got < max_out; ++i) {
+                    int fsc = wc48_read_team_fifa_score_live(nullptr, cw[i]);
+                    try_push(cw[i], 180000, fsc);
                 }
             }
         }
@@ -1061,7 +1389,9 @@ static int wc48_collect_live_wcq_standings(int32_t cont_uid, const MultiHostCycl
 }
 
 // Helper: collect best non-selected FIFA full-member teams of a specific confederation (1..6) by REAL FIFA Ranking + rep!
+// Strictly honors blocked[] (playoff losers can NEVER re-enter via FIFA fallback!).
 static int wc48_collect_confed_candidates(int32_t cont_uid, void** already, int n_already,
+                                          void* const* blocked, int n_blocked,
                                           RankedGroupTeam* out_arr, int max_out) {
     DbTable* nat_db = *reinterpret_cast<DbTable**>(VA_NATION_DB_TABLE);
     if (!is_plausible_ptr(nat_db)) return 0;
@@ -1086,6 +1416,7 @@ static int wc48_collect_confed_candidates(int32_t cont_uid, void** already, int 
         if (!tm) continue;
         bool dup = false;
         for (int k = 0; k < n_already; ++k) if (already[k] == tm) { dup = true; break; }
+        for (int k = 0; k < n_blocked && !dup; ++k) if (blocked[k] == tm) { dup = true; break; }
         if (dup) continue;
 
         RankedGroupTeam rt{};
@@ -1144,8 +1475,31 @@ static void __cdecl wc48_pick_teams_inner(void* raw) {
     int     n_sel       = 0;
     int     c_got[7]    = {}; // index 1..6 = CAF, AFC, UEFA, CONCACAF, OFC, CONMEBOL
 
-    auto try_add = [&](void* tm, bool host_flg) -> bool {
+    // v0.5.12: Collect global playoff audit FIRST (live IPO winners, strict playoff-loser blacklist, OFC 1st & 2nd!)
+    void* live_ipo_win[4]   = {};
+    int   n_live_ipo_win    = 0;
+    void* global_po_los[64] = {};
+    int   n_global_po_los   = 0;
+    void* ofc_direct_tm     = nullptr;
+    void* ofc_runner_up_tm  = nullptr;
+    wc48_collect_live_playoff_audit(live_ipo_win, &n_live_ipo_win,
+                                    global_po_los, &n_global_po_los,
+                                    &ofc_direct_tm, &ofc_runner_up_tm);
+
+    auto is_po_loser = [&](void* tm) -> bool {
+        if (!is_plausible_ptr(tm)) return false;
+        for (int k = 0; k < n_global_po_los; ++k) if (global_po_los[k] == tm) return true;
+        return false;
+    };
+    auto is_live_ipo_winner = [&](void* tm) -> bool {
+        if (!is_plausible_ptr(tm)) return false;
+        for (int k = 0; k < n_live_ipo_win; ++k) if (live_ipo_win[k] == tm) return true;
+        return false;
+    };
+
+    auto try_add = [&](void* tm, bool host_flg, bool allow_po_check = true) -> bool {
         if (!is_plausible_ptr(tm) || n_sel >= 48) return false;
+        if (allow_po_check && !host_flg && is_po_loser(tm)) return false;
         for (int k = 0; k < n_sel; ++k) if (sel[k] == tm) return false;
         sel[n_sel]     = tm;
         is_host[n_sel] = host_flg ? 1u : 0u;
@@ -1157,17 +1511,28 @@ static void __cdecl wc48_pick_teams_inner(void* raw) {
 
     Wc48AfcStageEntry afc_r3[16]{};
     Wc48AfcStageEntry afc_r2[64]{};
-    int n_afc_r3 = 0, n_afc_r2 = 0;
-    wc48_collect_live_afc_tables(cyc, afc_r3, &n_afc_r3, afc_r2, &n_afc_r2);
+    int32_t afc_po_win_uids[8]{};
+    int32_t afc_po_los_uids[8]{};
+    int n_afc_r3 = 0, n_afc_r2 = 0, n_afc_pw = 0, n_afc_pl = 0;
+    wc48_collect_live_afc_tables(cyc, afc_r3, &n_afc_r3, afc_r2, &n_afc_r2,
+                                 afc_po_win_uids, &n_afc_pw, afc_po_los_uids, &n_afc_pl);
 
     // 1. Add ALL auto-qualified hosts first (USA/MEX/CAN 2026, ESP/POR/MAR 2030, KSA 2034, ...)
     for (int i = 0; i < cyc.auto_qual_count; ++i) {
         void* nat = mf_find_nation_by_uid(cyc.host_uids[i]);
         void* tm  = mf_get_senior_team_of_nation(nat);
-        try_add(tm, true);
+        try_add(tm, true, false);
     }
 
-    // 2. Pull all live qualified teams from [wc + 0x118] (earned directly in the 6 WC_* qualifiers!)
+    // 1b. OFC (100100) Champion gets 1 GUARANTEED DIRECT BERTH (never blocked or sent to IPO!)
+    if (q.direct_ofc > 0 && is_plausible_ptr(ofc_direct_tm) &&
+        !mh_is_auto_host_uid(cyc, mf_get_team_nation_uid(ofc_direct_tm))) {
+        try_add(ofc_direct_tm, false, false);
+    }
+
+    // 2. Pull all live direct qualified teams from [wc + 0x118] (earned directly in the 6 WC_* qualifiers!)
+    //    Reserve live IPO winners for Step 4 so they NEVER consume a confederation's direct quota,
+    //    and strictly reject any team in global_po_los[]!
     int16_t qcnt = *reinterpret_cast<const int16_t*>(wb + 0x120);
     if (qcnt > 0 && qcnt <= 256) {
         void* qvec = wb + 0x118;
@@ -1181,6 +1546,8 @@ static void __cdecl wc48_pick_teams_inner(void* raw) {
                 void* tm = *reinterpret_cast<void**>(ent);
                 if (!is_plausible_ptr(tm)) continue;
                 if (mh_is_auto_host_uid(cyc, mf_get_team_nation_uid(tm))) continue;
+                if (is_po_loser(tm)) continue;
+                if (is_live_ipo_winner(tm)) continue; // Reserved for Step 4 IPO slot!
                 int32_t cu = wc48_team_cont_uid(tm);
                 if (cu == MF_CONT_AFC && (n_afc_r3 > 0 || n_afc_r2 > 0)) continue;
                 int cap = (cu == MF_CONT_UEFA) ? q.direct_uefa :
@@ -1207,10 +1574,16 @@ static void __cdecl wc48_pick_teams_inner(void* raw) {
     int src_fifa  = 0;
     Wc48AfcQualResult afc_res{};
 
+    // Build combined blocked list for fallback/table scans (all playoff losers + reserved live IPO winners)
+    void* scan_blocked[72] = {};
+    int   n_scan_blocked   = 0;
+    for (int k = 0; k < n_global_po_los && n_scan_blocked < 68; ++k) scan_blocked[n_scan_blocked++] = global_po_los[k];
+    for (int k = 0; k < n_live_ipo_win  && n_scan_blocked < 72; ++k) scan_blocked[n_scan_blocked++] = live_ipo_win[k];
+
     for (int cu = 1; cu <= 6; ++cu) {
         if (cu == MF_CONT_AFC) {
             RankedGroupTeam afc_cands[64]{};
-            int n_ac = wc48_collect_confed_candidates(MF_CONT_AFC, sel, n_sel, afc_cands, 64);
+            int n_ac = wc48_collect_confed_candidates(MF_CONT_AFC, sel, n_sel, scan_blocked, n_scan_blocked, afc_cands, 64);
             Wc48AfcStageEntry fifa_pool[64]{};
             int n_fp = 0;
             for (int i = 0; i < n_ac && n_fp < 64; ++i) {
@@ -1224,7 +1597,8 @@ static void __cdecl wc48_pick_teams_inner(void* raw) {
             }
             int need_dir_afc = (want_dir[MF_CONT_AFC] > c_got[MF_CONT_AFC]) ? (want_dir[MF_CONT_AFC] - c_got[MF_CONT_AFC]) : 0;
             wc48_select_afc_qualifiers_pure(afc_r3, n_afc_r3, afc_r2, n_afc_r2,
-                                            fifa_pool, n_fp, need_dir_afc, want_ipo[MF_CONT_AFC], &afc_res);
+                                            fifa_pool, n_fp, need_dir_afc, want_ipo[MF_CONT_AFC], &afc_res,
+                                            afc_po_win_uids, n_afc_pw, afc_po_los_uids, n_afc_pl);
             for (int i = 0; i < afc_res.direct_count && n_sel < 46; ++i) {
                 if (try_add(afc_res.direct[i].team, false)) {
                     if (strncmp(afc_res.direct[i].source, "FIFA", 4) == 0) ++src_fifa;
@@ -1232,6 +1606,7 @@ static void __cdecl wc48_pick_teams_inner(void* raw) {
                 }
             }
             for (int i = 0; i < afc_res.ipo_count && n_ipo < 6; ++i) {
+                if (is_po_loser(afc_res.ipo[i].team) || is_live_ipo_winner(afc_res.ipo[i].team)) continue;
                 RankedGroupTeam rt{};
                 rt.team     = afc_res.ipo[i].team;
                 rt.team_uid = afc_res.ipo[i].team_uid;
@@ -1247,32 +1622,44 @@ static void __cdecl wc48_pick_teams_inner(void* raw) {
                                      afc_res.direct[i].fifa_score, afc_res.direct[i].source);
                 }
                 if (afc_res.ipo_count > 0) {
-                    log_newgame_diag("WC48_AFC_IPO: yr=%u nat_uid=%d team_uid=%d score=%d source=%s (r3_4th_excluded=%d)",
+                    log_newgame_diag("WC48_AFC_IPO: yr=%u nat_uid=%d team_uid=%d score=%d source=%s (r3_4th_excl=%d po_los_excl=%d)",
                                      static_cast<unsigned>(yr), afc_res.ipo[0].nat_uid,
                                      afc_res.ipo[0].team_uid, afc_res.ipo[0].fifa_score,
-                                     afc_res.ipo[0].source, afc_res.r3_eliminated_count);
+                                     afc_res.ipo[0].source, afc_res.r3_eliminated_count, afc_res.po_eliminated_count);
                 }
             }
             continue;
         }
 
-        // Pass 3a: actual live qualifier standings from 100100..100105 (CAF & other confeds untouched!)
+        // Pass 3a: actual live qualifier standings from 100100..100105 (playoff losers strictly excluded!)
         RankedGroupTeam wcq_cands[64]{};
-        int n_wcq = wc48_collect_live_wcq_standings(cu, cyc, sel, n_sel, wcq_cands, 64);
+        int n_wcq = wc48_collect_live_wcq_standings(cu, cyc, sel, n_sel, scan_blocked, n_scan_blocked, wcq_cands, 64);
         int wi = 0;
         while (c_got[cu] < want_dir[cu] && wi < n_wcq && n_sel < 46) {
             if (try_add(wcq_cands[wi++].team, false)) ++src_wcqt;
         }
         int ipo_got_cu = 0;
+        // For OFC IPO slot, prioritize the exact OFC Stage 0 Runner-Up (2nd place) if not already eliminated/picked!
+        if (cu == MF_CONT_OFC && want_ipo[cu] > 0 && is_plausible_ptr(ofc_runner_up_tm) &&
+            !is_po_loser(ofc_runner_up_tm) && !is_live_ipo_winner(ofc_runner_up_tm) && n_ipo < 6) {
+            RankedGroupTeam rt{};
+            rt.team     = ofc_runner_up_tm;
+            rt.team_uid = safe_get_uid(ofc_runner_up_tm);
+            rt.rep      = wc48_read_team_fifa_score_live(nullptr, ofc_runner_up_tm);
+            rt.pts      = rt.rep;
+            ipo6[n_ipo++] = rt;
+            ++ipo_got_cu;
+        }
         while (ipo_got_cu < want_ipo[cu] && wi < n_wcq && n_ipo < 6) {
             ipo6[n_ipo++] = wcq_cands[wi++];
             ++ipo_got_cu;
         }
 
         // Pass 3b: real FIFA Ranking (NATION+0x11E / TEAM+0x6C) fallback ONLY for any unfilled slots!
+        //          Playoff losers remain STRICTLY EXCLUDED (can NEVER sneak back in via FIFA fallback!).
         if (c_got[cu] < want_dir[cu] || ipo_got_cu < want_ipo[cu]) {
             RankedGroupTeam cands[64]{};
-            int nc = wc48_collect_confed_candidates(cu, sel, n_sel, cands, 64);
+            int nc = wc48_collect_confed_candidates(cu, sel, n_sel, scan_blocked, n_scan_blocked, cands, 64);
             int ci = 0;
             while (c_got[cu] < want_dir[cu] && ci < nc && n_sel < 46) {
                 if (try_add(cands[ci++].team, false)) ++src_fifa;
@@ -1286,21 +1673,33 @@ static void __cdecl wc48_pick_teams_inner(void* raw) {
         }
     }
 
-    // 4. Resolve 6-team -> 2-winner FIFA Intercontinental Play-off!
+    // 4. Fill the 2 Intercontinental Play-off spots (46 + 2 = 48):
+    //    FIRST honor ALL live pitch-won Intercontinental Playoff winners (WC_SA Stage 1 & WC_ASIA Stage 4),
+    //    then ONLY resolve any remaining IPO spot(s) if fewer than 2 live playoffs ran!
     int src_ipo = 0;
-    if (n_ipo == 6) {
+    for (int i = 0; i < n_live_ipo_win && src_ipo < 2 && n_sel < 48; ++i) {
+        if (try_add(live_ipo_win[i], false, true)) ++src_ipo;
+    }
+    if (src_ipo < 2 && n_ipo >= 2) {
+        // Pad ipo6 to 6 entries if fewer than 6 non-eliminated IPO candidates remain
         RankedGroupTeam ipo_win[2]{};
-        wc48_resolve_intercontinental_po(ipo6, static_cast<uint32_t>(yr * 7919u), ipo_win);
-        if (try_add(ipo_win[0].team, false)) ++src_ipo;
-        if (try_add(ipo_win[1].team, false)) ++src_ipo;
+        if (n_ipo == 6) {
+            wc48_resolve_intercontinental_po(ipo6, static_cast<uint32_t>(yr * 7919u), ipo_win);
+        } else {
+            mf_sort_ranked_teams(ipo6, n_ipo, false);
+            ipo_win[0] = ipo6[0];
+            ipo_win[1] = ipo6[1];
+        }
+        if (src_ipo < 2 && n_sel < 48 && try_add(ipo_win[0].team, false, true)) ++src_ipo;
+        if (src_ipo < 2 && n_sel < 48 && try_add(ipo_win[1].team, false, true)) ++src_ipo;
     }
 
-    // Top up to exact 48 if needed before confederation-balanced pot draw
+    // Top up to exact 48 if needed before confederation-balanced pot draw (playoff losers STILL excluded!)
     if (n_sel < 48) {
         RankedGroupTeam extra[64]{};
-        int ne = wc48_collect_confed_candidates(MF_CONT_UEFA, sel, n_sel, extra, 64);
+        int ne = wc48_collect_confed_candidates(MF_CONT_UEFA, sel, n_sel, global_po_los, n_global_po_los, extra, 64);
         for (int i = 0; i < ne && n_sel < 48; ++i) {
-            if (try_add(extra[i].team, false)) ++src_fifa;
+            if (try_add(extra[i].team, false, true)) ++src_fifa;
         }
     }
 
@@ -1744,10 +2143,12 @@ static void* __fastcall hook_wc48_sa_slot71(void* comp, void* /*edx*/, uint8_t s
         uint16_t pyr = is_plausible_ptr(parent) ? mf_comp_year(parent) : (mf_comp_year(comp) + 2u);
         MultiHostCycle cyc = mh_resolve_cycle(MF_UID_WORLD_CUP, pyr);
         Wc48QuotaPlan q = wc48_compute_quotas(cyc);
-        // Single 10-team league settings: [lss + 0x11] = direct qualifiers (6 - auto_conmebol)
+        // Single 10-team league settings: [lss + 0x11] = direct qualifiers (6 - auto_conmebol),
+        // [lss + 0x12] = 1 (7th place -> live WC_SA Stage 1 Intercontinental Playoff vs CONCACAF!)
         uint8_t* lss = reinterpret_cast<uint8_t*>(res);
         if (lss[0x0B] >= 7u && lss[0x0B] <= 10u) {
             lss[0x11] = static_cast<uint8_t>(q.direct_conmebol);
+            lss[0x12] = (static_cast<int>(lss[0x11]) + 1 <= static_cast<int>(lss[0x0B])) ? 1u : 0u;
         }
     }
     return res;
@@ -2049,6 +2450,8 @@ static void* __fastcall hook_wc48_concacaf_slot71(void* comp, void* /*edx*/, uin
     }
     void* res = g_orig_wc48_cc_slot71 ? g_orig_wc48_cc_slot71(comp, stg_idx, p_cnt) : nullptr;
     // Also update Stage 2 (Hexagonal 6-team final group) direct spots for WC-48 so 3 hosts don't yield 3-3=0!
+    // v0.5.12 Bug 4 Fix: ALWAYS set lss[0x12] = 1 (exact 1 Hexagonal playoff spot -> matches WC_SA Stage 1
+    // CONMEBOL 7th vs CONCACAF Playoff 1-to-1 with ZERO dangling flag and ZERO NULL return from 0x00C41810!)
     if (mf_wc48_active() && stg_idx == 2u && is_plausible_ptr(res) && is_plausible_ptr(comp)) {
         uint8_t* wb = reinterpret_cast<uint8_t*>(comp);
         void* parent = *reinterpret_cast<void* const*>(wb + 0xD4);
@@ -2060,10 +2463,317 @@ static void* __fastcall hook_wc48_concacaf_slot71(void* comp, void* /*edx*/, uin
             int dir = q.direct_concacaf;
             if (dir < 1) dir = 1;
             if (dir > 5) dir = 5;
-            int po = q.ipo_entrants_nam;
-            if (dir + po > 6) po = 6 - dir;
             lss[0x11] = static_cast<uint8_t>(dir);
-            lss[0x12] = static_cast<uint8_t>(po);
+            lss[0x12] = 1u; // Exact 1 live intercontinental playoff berth (vs CONMEBOL 7th!)
+        }
+    }
+    return res;
+}
+
+// =============================================================================
+// 3h. v0.5.12 Live Confederation Qualifier Hooks (OFC, AFC, UEFA, CONMEBOL/CONCACAF, CAF)
+// =============================================================================
+using Wc48AsiaInterconfFn = void  (__thiscall*)(void* comp);
+using Wc48ConcGetPoFn     = void* (__thiscall*)(void* comp);
+
+static Wc48Slot71Fn        g_orig_wc48_ofc_slot71    = nullptr;
+static Wc48Slot71Fn        g_orig_wc48_asia_slot71   = nullptr;
+static Wc48AsiaInterconfFn g_orig_wc48_asia_interconf= nullptr;
+static Wc48Slot71Fn        g_orig_wc48_caf_slot71    = nullptr;
+static Wc48ConcGetPoFn     g_orig_wc48_cc_get_po     = nullptr;
+
+// Helper: resolve WC cycle year from any WC_* qualifier comp
+static inline uint16_t wc48_resolve_parent_wc_year(void* qcomp) {
+    if (!is_plausible_ptr(qcomp)) return 2026u;
+    uint8_t* wb = reinterpret_cast<uint8_t*>(qcomp);
+    void* parent = *reinterpret_cast<void* const*>(wb + 0xD4);
+    if (is_plausible_ptr(parent) && safe_get_uid(parent) == MF_UID_WORLD_CUP) {
+        uint16_t py = mf_comp_year(parent);
+        if (py >= 2026u) return py;
+    }
+    uint16_t qy = mf_comp_year(qcomp);
+    return (qy >= 2023u) ? static_cast<uint16_t>(((qy + 3u) / 4u) * 4u + 2u) : 2026u;
+}
+
+// --- Bug 1 Fix: WC_OCEANIA::slot71 (0x00C44D20) ---
+// OFC Stage 0 Final WINNER (e.g. New Zealand) -> DIRECT TO WORLD_CUP (1301385)!
+// OFC Stage 0 Final LOSER  (2nd place)        -> cond 0x15 (Intercontinental Playoff vs AFC PO Winner)!
+static void* __fastcall hook_wc48_ofc_slot71(void* comp, void* /*edx*/, uint8_t stg_idx, uint16_t* p_cnt) {
+    void* res = g_orig_wc48_ofc_slot71 ? g_orig_wc48_ofc_slot71(comp, stg_idx, p_cnt) : nullptr;
+    if (mf_wc48_active() && stg_idx == 0u && is_plausible_ptr(res) && is_plausible_ptr(comp)) {
+        uint8_t* css = reinterpret_cast<uint8_t*>(res);
+        // Flip the single vanilla outcome [css+0x18] (rid=0x14, is_loser=0 -> cond 0x15) to is_loser=1 (OFC 2nd -> IPO!)
+        uint8_t ocnt = css[0x20];
+        uint8_t** odata = *reinterpret_cast<uint8_t***>(css + 0x1C);
+        if (ocnt >= 1u && ocnt <= 8u && is_plausible_ptr(odata) && is_plausible_ptr(odata[0])) {
+            if (odata[0][0x08] == 0u && odata[0][0x09] == 0u) {
+                odata[0][0x09] = 1u; // OFC 2nd place -> Intercontinental Playoff (cond 0x15)!
+            }
+        }
+        // Register OFC Stage 0 Final WINNER (is_loser=0) DIRECTLY to WORLD_CUP (1301385)!
+        using CssQualDestFn = void (__thiscall*)(void*, uint8_t, uint8_t, int32_t, int32_t, int32_t);
+        reinterpret_cast<CssQualDestFn>(VA_WC48_CSS_ADD_QUAL_DEST)(css, 0x14u, 0u, MF_UID_WORLD_CUP, 1, 2);
+        if (g_mf_cfg.log_events) {
+            log_newgame_diag("WC48_OFC_SLOT71: yr=%u -> OFC 1st=DIRECT WORLD_CUP, OFC 2nd=IPO (0 OFC-winner-vs-AFC!)",
+                             static_cast<unsigned>(wc48_resolve_parent_wc_year(comp)));
+        }
+    }
+    return res;
+}
+
+// Guard WC_ASIA::start_interconf_po (0x00C429E0): ensure OFC Stage 0's outcome targets OFC 2nd (loser), NEVER OFC 1st!
+struct Wc48OfcGuardCtx { void* asi; };
+static void __cdecl wc48_ensure_ofc_stg0_ipo_is_loser_inner(void* /*raw*/) {
+    void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
+    if (!is_plausible_ptr(comp_mgr)) return;
+    using FindCompFn = void* (__thiscall*)(void*, int32_t);
+    void* ofc = reinterpret_cast<FindCompFn>(0x00582440u)(comp_mgr, MF_UID_WC_QUAL_OFC);
+    if (!is_plausible_ptr(ofc)) return;
+    void* s0 = mf_comp_get_stage_safe(ofc, 0u);
+    if (!is_plausible_ptr(s0) || *reinterpret_cast<const uintptr_t*>(s0) != VA_WC48_CUP_STAGE_VT) return;
+    // CUP_STAGE + 0x24 -> CUP_STAGE_SETTINGS* (patch legacy saves before 0x00B3E6E0 queries cond 0x15!)
+    uint8_t* css = *reinterpret_cast<uint8_t* const*>(reinterpret_cast<const uint8_t*>(s0) + 0x24);
+    if (!is_plausible_ptr(css)) return;
+    uint8_t ocnt = css[0x20];
+    uint8_t** odata = *reinterpret_cast<uint8_t***>(css + 0x1C);
+    if (ocnt >= 1u && ocnt <= 8u && is_plausible_ptr(odata) && is_plausible_ptr(odata[0])) {
+        if (odata[0][0x08] == 0u && odata[0][0x09] == 0u) {
+            odata[0][0x09] = 1u; // Retroactively fix legacy save so OFC 2nd (NOT OFC 1st!) enters Stage 4!
+        }
+    }
+}
+
+static void __fastcall hook_wc48_asia_interconf(void* comp, void* /*edx*/) {
+    if (mf_wc48_active() && is_plausible_ptr(comp)) {
+        Wc48OfcGuardCtx ctx{ comp };
+        run_guarded_call(&wc48_ensure_ofc_stg0_ipo_is_loser_inner, &ctx);
+    }
+    if (g_orig_wc48_asia_interconf) g_orig_wc48_asia_interconf(comp);
+}
+
+// --- Bug 2 Fix: WC_ASIA::slot71 (0x00C43640) ---
+//   * Stage 1 (8x4): Top 2 per group (lss[0x11]=2) -> 16 teams advance to Stage 2!
+//   * Stage 2 (4x4 = 16 teams, same 6 native dates!): 8 direct (or 7 when 1 AFC host) + 2 best 3rd -> Stage 3 AFC PO!
+//   * Stage 3 (2-team AFC PO): ALWAYS Winner -> Stage 4 IPO (vs OFC 2nd), Loser -> ELIMINATED!
+static void* __fastcall hook_wc48_asia_slot71(void* comp, void* /*edx*/, uint8_t stg_idx, uint16_t* p_cnt) {
+    if (!mf_wc48_active() || !is_plausible_ptr(comp)) {
+        return g_orig_wc48_asia_slot71 ? g_orig_wc48_asia_slot71(comp, stg_idx, p_cnt) : nullptr;
+    }
+
+    // Stage 2: upgrade 2 groups -> 4 groups ONLY when not loading a legacy 8-team Stage 2!
+    bool patched_ngrp = false;
+    bool legacy_8team_s2 = (stg_idx == 2u && p_cnt && *p_cnt > 0u && *p_cnt <= 8u);
+    if (stg_idx == 2u && !legacy_8team_s2) {
+        static const uint8_t exp_ng[4] = { 0xC6, 0x46, 0x08, 0x02 };
+        static const uint8_t rep_ng[4] = { 0xC6, 0x46, 0x08, 0x04 };
+        if (verify_bytes(VA_WC48_ASIA_STG2_NGRP, exp_ng, sizeof(exp_ng))) {
+            patch_code_bytes(VA_WC48_ASIA_STG2_NGRP, rep_ng, sizeof(rep_ng));
+            patched_ngrp = true;
+        }
+    }
+
+    // Stage 3: force Winner -> Stage 4 IPO and Loser -> ELIMINATED even when auto_afc == 1 (2034 KSA)!
+    uint8_t saved_afc_hosts = 0u;
+    bool spoofed_s3_hosts = false;
+    if (stg_idx == 3u) {
+        uint8_t* cb = reinterpret_cast<uint8_t*>(comp);
+        if (cb[0x190] == 1u) {
+            saved_afc_hosts = cb[0x190];
+            cb[0x190] = 0u;
+            spoofed_s3_hosts = true;
+        }
+    }
+
+    void* res = g_orig_wc48_asia_slot71 ? g_orig_wc48_asia_slot71(comp, stg_idx, p_cnt) : nullptr;
+
+    if (spoofed_s3_hosts) {
+        reinterpret_cast<uint8_t*>(comp)[0x190] = saved_afc_hosts;
+    }
+    if (patched_ngrp) {
+        static const uint8_t orig_ng[4] = { 0xC6, 0x46, 0x08, 0x02 };
+        patch_code_bytes(VA_WC48_ASIA_STG2_NGRP, orig_ng, sizeof(orig_ng));
+    }
+
+    if (!is_plausible_ptr(res)) return res;
+
+    if (stg_idx == 1u) {
+        // Stage 1 (8x4): lss[0x11] = 2 -> 16 teams advance to Stage 2 (4x4)!
+        uint8_t* gss = reinterpret_cast<uint8_t*>(res);
+        uint8_t ng = gss[0x14];
+        uint8_t** grps = *reinterpret_cast<uint8_t***>(gss + 0x10);
+        if (ng == 8u && is_plausible_ptr(grps)) {
+            for (uint8_t g = 0; g < ng; ++g) {
+                if (is_plausible_ptr(grps[g]) && grps[g][0x0B] == 4u) {
+                    grps[g][0x11] = 2u;
+                }
+            }
+        }
+    } else if (stg_idx == 2u && patched_ngrp) {
+        // Stage 2 (4x4 = 16 teams): configure exact WC-48 direct spots + 2 best 3rd -> Stage 3 AFC Playoff!
+        uint16_t pyr = wc48_resolve_parent_wc_year(comp);
+        MultiHostCycle cyc = mh_resolve_cycle(MF_UID_WORLD_CUP, pyr);
+        Wc48QuotaPlan q = wc48_compute_quotas(cyc);
+        Wc48AfcStage2Plan ap = wc48_plan_afc_stage2(q.direct_afc);
+
+        uint8_t* gss = reinterpret_cast<uint8_t*>(res);
+        uint8_t ng = gss[0x14];
+        uint8_t** grps = *reinterpret_cast<uint8_t***>(gss + 0x10);
+        if (ng == 4u && is_plausible_ptr(grps)) {
+            for (uint8_t g = 0; g < ng; ++g) {
+                if (is_plausible_ptr(grps[g]) && grps[g][0x0B] == 4u) {
+                    grps[g][0x11] = static_cast<uint8_t>(ap.direct_per_grp);
+                    grps[g][0x12] = 0u; // Cross-group best-placed picks exact 2 teams for Stage 3!
+                }
+            }
+            using AddBestFn = void (__thiscall*)(void*, uint8_t, int8_t, uint8_t, int8_t, uint8_t);
+            auto add_best = reinterpret_cast<AddBestFn>(VA_MF_GS_ADD_BEST_PLACED);
+            if (ap.best_ru_direct > 0) {
+                add_best(gss, static_cast<uint8_t>(ap.best_ru_direct), -1, 0u /*direct*/, -1, 1u);
+            }
+            add_best(gss, static_cast<uint8_t>(ap.best_po_count), -1, 1u /*playoff*/, -1,
+                     static_cast<uint8_t>(ap.best_po_rank_arg));
+            if (g_mf_cfg.log_events) {
+                log_newgame_diag("WC48_AFC_SLOT71_S2: yr=%u -> 4x4 groups, direct_per_grp=%d best_ru=%d best_po=%d (total_dir=%d)",
+                                 static_cast<unsigned>(pyr), ap.direct_per_grp, ap.best_ru_direct,
+                                 ap.best_po_count, q.direct_afc);
+            }
+        }
+    }
+    return res;
+}
+
+// --- Bug 3 Fix: WC_EUROPE::slot71 callbacks (invoked cleanly from hook_wc_eur_slot71 in fm2006_speedup.cpp) ---
+static bool g_wc48_eur_s2_patched = false;
+
+static void mf_wc48_pre_wc_eur_slot71(void* comp, uint8_t stg_idx) {
+    g_wc48_eur_s2_patched = false;
+    if (!mf_wc48_active() || stg_idx != 2u || !is_plausible_ptr(comp)) return;
+    uint16_t pyr = wc48_resolve_parent_wc_year(comp);
+    MultiHostCycle cyc = mh_resolve_cycle(MF_UID_WORLD_CUP, pyr);
+    int h_uefa = mh_count_auto_hosts_in_cont(cyc, MF_CONT_UEFA);
+    uint8_t comp_hosts = reinterpret_cast<const uint8_t*>(comp)[0x190];
+    int ng = (comp_hosts == 1u) ? 8 : 9;
+    Wc48UefaQualPlan up = wc48_plan_uefa_qual(ng, h_uefa);
+    if (!up.valid || up.po_teams < 2 || up.po_teams > 8) return;
+
+    static const uint8_t exp_a[2] = { 0xB0, 0x06 };
+    static const uint8_t exp_b[4] = { 0x8D, 0x44, 0x00, 0x06 };
+    if (verify_bytes(VA_WC48_EUR_S2_CNT_A, exp_a, sizeof(exp_a)) &&
+        verify_bytes(VA_WC48_EUR_S2_CNT_B, exp_b, sizeof(exp_b))) {
+        uint8_t rep_a[2] = { 0xB0, static_cast<uint8_t>(up.po_teams) };
+        uint8_t rep_b[4] = { 0xB0, static_cast<uint8_t>(up.po_teams), 0x90, 0x90 };
+        patch_code_bytes(VA_WC48_EUR_S2_CNT_A, rep_a, sizeof(rep_a));
+        patch_code_bytes(VA_WC48_EUR_S2_CNT_B, rep_b, sizeof(rep_b));
+        g_wc48_eur_s2_patched = true;
+    }
+}
+
+static void mf_wc48_post_wc_eur_slot71(void* comp, uint8_t stg_idx, void* res) {
+    if (g_wc48_eur_s2_patched) {
+        static const uint8_t orig_a[2] = { 0xB0, 0x06 };
+        static const uint8_t orig_b[4] = { 0x8D, 0x44, 0x00, 0x06 };
+        patch_code_bytes(VA_WC48_EUR_S2_CNT_A, orig_a, sizeof(orig_a));
+        patch_code_bytes(VA_WC48_EUR_S2_CNT_B, orig_b, sizeof(orig_b));
+        g_wc48_eur_s2_patched = false;
+    }
+    if (!mf_wc48_active() || stg_idx != 1u || !is_plausible_ptr(comp) || !is_plausible_ptr(res)) return;
+
+    uint16_t pyr = wc48_resolve_parent_wc_year(comp);
+    MultiHostCycle cyc = mh_resolve_cycle(MF_UID_WORLD_CUP, pyr);
+    int h_uefa = mh_count_auto_hosts_in_cont(cyc, MF_CONT_UEFA);
+    uint8_t* lss = reinterpret_cast<uint8_t*>(res);
+    int ng = static_cast<int>(lss[0x0B]); // 9 runners-up (hosts != 1) or 8 runners-up (hosts == 1)
+    if (ng != 8 && ng != 9) return;
+
+    Wc48UefaQualPlan up = wc48_plan_uefa_qual(ng, h_uefa);
+    if (up.valid) {
+        lss[0x11] = static_cast<uint8_t>(up.direct_ru);
+        lss[0x12] = static_cast<uint8_t>(up.po_teams);
+        if (g_mf_cfg.log_events) {
+            log_newgame_diag("WC48_UEFA_SLOT71_S1: yr=%u hosts=%d ng=%d -> direct_ru=%d po_teams=%d (po_win=%d -> exact %d UEFA quals!)",
+                             static_cast<unsigned>(pyr), h_uefa, ng, up.direct_ru, up.po_teams,
+                             up.po_winners, up.target_quals);
+        }
+    }
+}
+
+// --- Bug 4 Fix: WC_CONCACAF::get_po_team (0x00C41810) ---
+// Vanilla 0x00C41810 returned NULL whenever CONCACAF Stage 2 had count != 1, aborting WC_SA Stage 1
+// and leaving CONMEBOL 7th (e.g. Paraguay) with a dangling "Playoff" badge!
+// Return vec[0] cleanly whenever count >= 1 so CONMEBOL 7th ALWAYS gets its live 2-legged IPO!
+struct Wc48ConcPoCtx { void* comp; void* out_team; };
+static void __cdecl wc48_concacaf_get_po_inner(void* raw) {
+    auto* c = reinterpret_cast<Wc48ConcPoCtx*>(raw);
+    c->out_team = nullptr;
+    if (!is_plausible_ptr(c->comp)) return;
+    using GetLeagueFn = void* (__thiscall*)(void*, uint8_t, int32_t, uint8_t);
+    void* ls = reinterpret_cast<GetLeagueFn>(VA_WC48_COMP_GET_LEAGUE)(c->comp, 2u, -1, 0u);
+    if (!is_plausible_ptr(ls)) return;
+    void** lvt = *reinterpret_cast<void***>(ls);
+    if (!is_plausible_ptr(lvt)) return;
+    using IsDoneFn = uint8_t (__thiscall*)(void*, uint8_t);
+    if (reinterpret_cast<IsDoneFn>(lvt[2])(ls, 0u) == 0u) return;
+
+    FmTeamVec vec;
+    fm_team_vec_init(&vec);
+    uint32_t cond[4] = { 0x01117604u, 0x011175F8u, 0x15u, 0xFFFFFFFFu };
+    using CollectFn = void (__thiscall*)(void*, const void*, void*, int32_t);
+    reinterpret_cast<CollectFn>(VA_WC48_LS_COLLECT_QUAL)(ls, cond, &vec, -1);
+    if (vec.count >= 1u && is_plausible_ptr(vec.data) && is_plausible_ptr(vec.data[0])) {
+        c->out_team = vec.data[0];
+    }
+    fm_team_vec_destroy(&vec);
+}
+
+static void* __fastcall hook_wc48_concacaf_get_po(void* comp, void* /*edx*/) {
+    if (mf_wc48_active() && is_plausible_ptr(comp)) {
+        Wc48ConcPoCtx ctx{ comp, nullptr };
+        if (run_guarded_call(&wc48_concacaf_get_po_inner, &ctx) && ctx.out_team) {
+            return ctx.out_team;
+        }
+    }
+    return g_orig_wc48_cc_get_po ? g_orig_wc48_cc_get_po(comp) : nullptr;
+}
+
+// --- Bug 5 Fix: WC_AFRICA::slot71 (0x00C45B50) ---
+// Mark ALL qualifying African runners-up as Qualified (Q) natively in CAF group tables!
+//   * hosts=0 (2026, 2034): 5 groups -> 5 winners + 4 best runners-up via VA_MF_GS_ADD_BEST_PLACED(4, direct)!
+//   * hosts=1 (2030 MAR):   4 groups -> Top 2 per group (lss[0x11]=2 -> 8 direct + 1 host = 9)!
+//   * hosts=2/3:            lss[0x11]=1 + VA_MF_GS_ADD_BEST_PLACED(1/2, direct) + WORLD_CUP qual dest!
+static void* __fastcall hook_wc48_caf_slot71(void* comp, void* /*edx*/, uint8_t stg_idx, uint16_t* p_cnt) {
+    void* res = g_orig_wc48_caf_slot71 ? g_orig_wc48_caf_slot71(comp, stg_idx, p_cnt) : nullptr;
+    if (mf_wc48_active() && stg_idx == 1u && is_plausible_ptr(res) && is_plausible_ptr(comp)) {
+        uint16_t pyr = wc48_resolve_parent_wc_year(comp);
+        MultiHostCycle cyc = mh_resolve_cycle(MF_UID_WORLD_CUP, pyr);
+        Wc48QuotaPlan q = wc48_compute_quotas(cyc);
+
+        uint8_t* gss = reinterpret_cast<uint8_t*>(res);
+        uint8_t ng = gss[0x14];
+        uint8_t** grps = *reinterpret_cast<uint8_t***>(gss + 0x10);
+        if (ng >= 4u && ng <= 6u && is_plausible_ptr(grps)) {
+            Wc48CafQualPlan cp = wc48_plan_caf_qual(static_cast<int>(ng), q.direct_caf);
+            uint8_t comp_hosts = reinterpret_cast<const uint8_t*>(comp)[0x190];
+            using LssQualDestFn = void (__thiscall*)(void*, uint8_t, int32_t, int32_t, int32_t);
+            for (uint8_t g = 0; g < ng; ++g) {
+                if (!is_plausible_ptr(grps[g])) continue;
+                grps[g][0x11] = static_cast<uint8_t>(cp.direct_per_grp);
+                grps[g][0x12] = 0u;
+                // When hosts==2 or 3, vanilla CAF didn't attach WORLD_CUP qual dest to Stage 1 groups — add it!
+                if (comp_hosts == 2u || comp_hosts == 3u) {
+                    reinterpret_cast<LssQualDestFn>(VA_WC48_LSS_ADD_QUAL_DEST)(
+                        grps[g], 5u, MF_UID_WORLD_CUP, 1, 2);
+                }
+            }
+            if (cp.best_ru_direct > 0) {
+                using AddBestFn = void (__thiscall*)(void*, uint8_t, int8_t, uint8_t, int8_t, uint8_t);
+                reinterpret_cast<AddBestFn>(VA_MF_GS_ADD_BEST_PLACED)(
+                    gss, static_cast<uint8_t>(cp.best_ru_direct), -1, 0u /*direct Q!*/, -1, 1u);
+            }
+            if (g_mf_cfg.log_events) {
+                log_newgame_diag("WC48_CAF_SLOT71_S1: yr=%u ng=%u direct_caf=%d -> per_grp=%d best_ru_Q=%d (100%% runners-up marked Q!)",
+                                 static_cast<unsigned>(pyr), static_cast<unsigned>(ng), q.direct_caf,
+                                 cp.direct_per_grp, cp.best_ru_direct);
+            }
         }
     }
     return res;
@@ -2112,15 +2822,37 @@ static void install_modern_wc48_hooks() {
         }
     }
 
-    // Hook WC_CONCACAF::stage0 (0x00C40FF0) and WC_CONCACAF::slot71 (0x00C43FE0) for multi-host safe Stage 0/2
+    // Hook WC_CONCACAF::stage0 (0x00C40FF0), slot71 (0x00C43FE0), and get_po_team (0x00C41810)
     static const uint8_t exp_cc_s0[7]  = { 0x6A, 0xFF, 0x68, 0x13, 0xB4, 0xDF, 0x00 };
     static const uint8_t exp_cc_s71[7] = { 0x6A, 0xFF, 0x68, 0xA1, 0xB6, 0xDF, 0x00 };
+    static const uint8_t exp_cc_po[7]  = { 0x6A, 0xFF, 0x68, 0x30, 0xB4, 0xDF, 0x00 };
     g_orig_wc48_cc_stage0 = reinterpret_cast<Wc48ConcacafStg0Fn>(
         install_hook(VA_WC48_CONCACAF_STAGE0, exp_cc_s0, sizeof(exp_cc_s0),
                      reinterpret_cast<void*>(&hook_wc48_concacaf_stage0), true));
     g_orig_wc48_cc_slot71 = reinterpret_cast<Wc48ConcacafSlot71Fn>(
         install_hook(VA_WC48_CONCACAF_SLOT71, exp_cc_s71, sizeof(exp_cc_s71),
                      reinterpret_cast<void*>(&hook_wc48_concacaf_slot71), true));
+    g_orig_wc48_cc_get_po = reinterpret_cast<Wc48ConcGetPoFn>(
+        install_hook(VA_WC48_CONCACAF_GET_PO, exp_cc_po, sizeof(exp_cc_po),
+                     reinterpret_cast<void*>(&hook_wc48_concacaf_get_po), true));
+
+    // v0.5.12: Hook WC_OCEANIA::slot71, WC_ASIA::slot71 + interconf, WC_AFRICA::slot71
+    static const uint8_t exp_ofc_s71[8]  = { 0x6A, 0xFF, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
+    static const uint8_t exp_asi_s71[7]  = { 0x6A, 0xFF, 0x68, 0x20, 0xB6, 0xDF, 0x00 };
+    static const uint8_t exp_asi_ipo[7]  = { 0x6A, 0xFF, 0x68, 0xC3, 0xB4, 0xDF, 0x00 };
+    static const uint8_t exp_caf_s71[8]  = { 0x6A, 0xFF, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
+    g_orig_wc48_ofc_slot71 = reinterpret_cast<Wc48Slot71Fn>(
+        install_hook(VA_WC48_OFC_SLOT71, exp_ofc_s71, sizeof(exp_ofc_s71),
+                     reinterpret_cast<void*>(&hook_wc48_ofc_slot71), true));
+    g_orig_wc48_asia_slot71 = reinterpret_cast<Wc48Slot71Fn>(
+        install_hook(VA_WC48_ASIA_SLOT71, exp_asi_s71, sizeof(exp_asi_s71),
+                     reinterpret_cast<void*>(&hook_wc48_asia_slot71), true));
+    g_orig_wc48_asia_interconf = reinterpret_cast<Wc48AsiaInterconfFn>(
+        install_hook(VA_WC48_ASIA_INTERCONF, exp_asi_ipo, sizeof(exp_asi_ipo),
+                     reinterpret_cast<void*>(&hook_wc48_asia_interconf), true));
+    g_orig_wc48_caf_slot71 = reinterpret_cast<Wc48Slot71Fn>(
+        install_hook(VA_WC48_CAF_SLOT71, exp_caf_s71, sizeof(exp_caf_s71),
+                     reinterpret_cast<void*>(&hook_wc48_caf_slot71), true));
 
     // Patch WC_WORLD_CUP vtable slot[72] (0x0115F85C + 0x120, orig 0x007560A0 stub)
     bool vt72_ok = false;
@@ -2132,9 +2864,12 @@ static void install_modern_wc48_hooks() {
         vt72_ok = true;
     }
 
-    log_newgame_diag("ModernFormats Phase 2 (WC-48): installed (pick=%d stg1=%d s71=%d s72_vt=%d s108=%d sa=%d cc_s0=%d cc_s71=%d)",
+    log_newgame_diag("ModernFormats Phase 2 (WC-48 v0.5.12): installed (pick=%d stg1=%d s71=%d s72_vt=%d s108=%d sa=%d cc=%d/%d/%d ofc=%d asi=%d/%d caf=%d)",
                      g_orig_wc48_pick ? 1 : 0, g_orig_wc48_stg1_ph ? 1 : 0,
                      g_orig_wc48_slot71 ? 1 : 0, vt72_ok ? 1 : 0,
                      g_orig_wc48_slot108 ? 1 : 0, g_orig_wc48_sa_s71 ? 1 : 0,
-                     g_orig_wc48_cc_stage0 ? 1 : 0, g_orig_wc48_cc_slot71 ? 1 : 0);
+                     g_orig_wc48_cc_stage0 ? 1 : 0, g_orig_wc48_cc_slot71 ? 1 : 0,
+                     g_orig_wc48_cc_get_po ? 1 : 0, g_orig_wc48_ofc_slot71 ? 1 : 0,
+                     g_orig_wc48_asia_slot71 ? 1 : 0, g_orig_wc48_asia_interconf ? 1 : 0,
+                     g_orig_wc48_caf_slot71 ? 1 : 0);
 }

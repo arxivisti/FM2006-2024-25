@@ -1527,6 +1527,7 @@ static void match3d_compute_kinematics_and_events(Fm3dMatchFrame* f, int32_t cur
     g_match3d_kin.ball_vy         = f->ball.vy;
     g_match3d_kin.ball_vz         = f->ball.vz;
     g_match3d_kin.ball_valid      = f->ball.valid;
+    g_match3d_kin.has_prev_frame  = 1u;
 }
 
 // Called from hd2d_on_mc_master_step_post (60 Hz primary!) & hook_pwp_render on FM 2006 UI thread.

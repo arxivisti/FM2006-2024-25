@@ -2146,11 +2146,152 @@ struct UefaUclAllocPlan {
     bool po_is_cp[8];
 };
 
+// =============================================================================
+// Authentic Season 1 (2024/25) UEFA Entrants Tables (yr == 2024 ONLY!)
+//   - Guarantees 100% authentic 2024/25 UCL (81: 29 Direct + 52 Qual) &
+//     UEL (13 Direct + 32 Direct Qual + 20 UCL drop-down slots) on Season 1
+//     (including Ferencvaros in UCL Q2 CP and all real UEL clubs incl. D2
+//      domestic cup winners Wisla Krakow & Corvinul Hunedoara, plus Botev
+//      Plovdiv, Sheriff, Maribor, Elfsborg, Pafos, Rijeka, Vojvodina,
+//      Servette, Silkeborg, Paksi).
+//   - Seasons 2025/26+ remain 100% dynamic Living World.
+//   - Falls back smoothly to dynamic ranking if any UID is absent in a
+//     synthetic unit-test pool.
+// =============================================================================
+static constexpr int UEFA_S1_2024_UCL_DIR_CNT  = 29;
+static constexpr int UEFA_S1_2024_UCL_PO_CNT   = 4;
+static constexpr int UEFA_S1_2024_UCL_Q3_CNT   = 6;
+static constexpr int UEFA_S1_2024_UCL_Q2CP_CNT = 10;
+static constexpr int UEFA_S1_2024_UCL_Q2LP_CNT = 4;
+static constexpr int UEFA_S1_2024_UCL_Q1_CNT   = 28;
+
+static const int32_t kUcl2024Direct[UEFA_S1_2024_UCL_DIR_CNT] = {
+    602, 603, 676, 679,                 // ENG: Arsenal, Aston Villa, Liverpool, Man City
+    1687, 1708, 814089, 1736,           // ESP: Atletico, Barcelona, Girona, Real Madrid
+    1099, 1106, 1111, 1135, 1139,       // ITA: Milan, Atalanta, Bologna, Inter, Juventus
+    901, 907, 915, 91013388, 960,       // GER: Leverkusen, Dortmund, Bayern, RB Leipzig, Stuttgart
+    826, 868, 2061,                     // FRA: Monaco, PSG, Brest
+    1013, 1028,                         // NED: Feyenoord, PSV
+    1487, 1489,                         // POR: Benfica, Sporting CP
+    186,                                // BEL: Club Brugge
+    1569,                               // SCO: Celtic
+    156,                                // AUT: Sturm Graz
+    1895                                // UKR: Shakhtar Donetsk
+};
+static const int32_t kUcl2024PO_CP[UEFA_S1_2024_UCL_PO_CNT] = {
+    432, 1955, 1847, 1871               // Dinamo Zagreb, Crvena zvezda, Young Boys, Galatasaray
+};
+static const int32_t kUcl2024Q3_LP[UEFA_S1_2024_UCL_Q3_CNT] = {
+    858, 1009, 158, 1570, 288, 474      // Lille, Twente, RB Salzburg, Rangers, Union SG, Slavia Prague
+};
+static const int32_t kUcl2024Q2_CP[UEFA_S1_2024_UCL_Q2CP_CNT] = {
+    476, 1293, 526, 982, 1097,          // Sparta Prague, Bodo/Glimt, Midtjylland, PAOK, Maccabi Tel Aviv
+    1055, 1816, 710052, 451, 127787     // Ferencvaros (HUN!), Malmo, Jagiellonia, APOEL, Qarabag
+};
+static const int32_t kUcl2024Q2_LP[UEFA_S1_2024_UCL_Q2LP_CNT] = {
+    1870, 1885, 1952, 1850              // Fenerbahce, Dynamo Kyiv, Partizan, Lugano
+};
+static const int32_t kUcl2024Q1_CP[UEFA_S1_2024_UCL_Q1_CNT] = {
+    1622, 1513, 1822003969, 1637,       // Slovan Bratislava, FCSB, Ludogorets, Celje
+    1857117818, 8351453, 483762, 816,   // Petrocub, Ballkani, Ordabasy, HJK
+    596, 102, 1847024031, 806,          // Shamrock Rovers, Pyunik, RFS, KI
+    1104133, 1283, 1228, 1847053668,    // Borac Banja Luka, Larne, Differdange 03, Panevezys
+    1242, 891, 746, 303,                // Hamrun Spartans, Dinamo Batumi, Flora, Dinamo Minsk
+    1101637, 8350953, 1847075718, 1940, // Vikingur Reykjavik, Egnatia, Struga, The New Saints
+    5773564, 1836500004, 1847000014, 1301139 // Decic, Lincoln Red Imps, UE Santa Coloma, Virtus
+};
+
+static constexpr int UEFA_S1_2024_UEL_DIR_CNT = 13;
+static constexpr int UEFA_S1_2024_UEL_PO_CNT  = 5;
+static constexpr int UEFA_S1_2024_UEL_Q3_CNT  = 3;
+static constexpr int UEFA_S1_2024_UEL_Q2_CNT  = 12;
+static constexpr int UEFA_S1_2024_UEL_Q1_CNT  = 12;
+
+static const int32_t kUel2024Direct[UEFA_S1_2024_UEL_DIR_CNT] = {
+    680, 728,                           // ENG: Man Utd, Tottenham
+    1664, 1742,                         // ESP: Athletic Club, Real Sociedad
+    1100, 1140,                         // ITA: AS Roma, Lazio
+    912, 879226,                        // GER: Eintracht Frankfurt, Hoffenheim
+    865, 862,                           // FRA: Lyon, Nice
+    991, 1478, 981                      // NED: AZ, POR: Porto, GRE: Olympiacos (UECL holder)
+};
+static const int32_t kUel2024PO_Dir[UEFA_S1_2024_UEL_PO_CNT] = {
+    154, 256, 1866, 1573, 5747642       // LASK, Anderlecht, Besiktas, Hearts, TSC Backa Topola
+};
+static const int32_t kUel2024Q3_Dir[UEFA_S1_2024_UEL_Q3_CNT] = {
+    477, 1858, 1900028043               // Viktoria Plzen, Servette FC, Kryvbas
+};
+static const int32_t kUel2024Q2_Dir[UEFA_S1_2024_UEL_Q2_CNT] = {
+    992, 1488, 1353, 155,               // Ajax, Braga, Molde, Rapid Wien
+    441, 1879, 184, 1580,               // HNK Rijeka, Trabzonspor, Cercle Brugge, Kilmarnock
+    983, 1096, 551, 1957                // Panathinaikos, Maccabi Petah Tikva, Silkeborg IF, FK Vojvodina
+};
+static const int32_t kUel2024Q1_Dir[UEFA_S1_2024_UEL_Q1_CNT] = {
+    1802, 1857153289, 1822033833, 1859091534, // IF Elfsborg, Corvinul Hunedoara (D2), Botev Plovdiv, Zira
+    130873, 7521327, 478105, 1629,            // Ruzomberok, Paksi FC, Sheriff Tiraspol, NK Maribor
+    484610, 1300881, 1826031118, 8351581      // Tobol, Wisla Krakow (D2), Pafos FC, KF Llapi
+};
+
+static inline bool uefa_uid_in_arr_pure(int32_t cuid, const int32_t* arr, int n) {
+    if (cuid <= 0 || !arr || n <= 0) return false;
+    for (int i = 0; i < n; ++i) if (arr[i] == cuid) return true;
+    return false;
+}
+
+static inline bool uefa_is_s1_2024_ucl_club_pure(int32_t cuid) {
+    return uefa_uid_in_arr_pure(cuid, kUcl2024Direct, UEFA_S1_2024_UCL_DIR_CNT) ||
+           uefa_uid_in_arr_pure(cuid, kUcl2024PO_CP,  UEFA_S1_2024_UCL_PO_CNT)  ||
+           uefa_uid_in_arr_pure(cuid, kUcl2024Q3_LP,  UEFA_S1_2024_UCL_Q3_CNT)  ||
+           uefa_uid_in_arr_pure(cuid, kUcl2024Q2_CP,  UEFA_S1_2024_UCL_Q2CP_CNT)||
+           uefa_uid_in_arr_pure(cuid, kUcl2024Q2_LP,  UEFA_S1_2024_UCL_Q2LP_CNT)||
+           uefa_uid_in_arr_pure(cuid, kUcl2024Q1_CP,  UEFA_S1_2024_UCL_Q1_CNT);
+}
+
+static inline bool uefa_is_s1_2024_uel_club_pure(int32_t cuid) {
+    return uefa_uid_in_arr_pure(cuid, kUel2024Direct, UEFA_S1_2024_UEL_DIR_CNT) ||
+           uefa_uid_in_arr_pure(cuid, kUel2024PO_Dir, UEFA_S1_2024_UEL_PO_CNT)  ||
+           uefa_uid_in_arr_pure(cuid, kUel2024Q3_Dir, UEFA_S1_2024_UEL_Q3_CNT)  ||
+           uefa_uid_in_arr_pure(cuid, kUel2024Q2_Dir, UEFA_S1_2024_UEL_Q2_CNT)  ||
+           uefa_uid_in_arr_pure(cuid, kUel2024Q1_Dir, UEFA_S1_2024_UEL_Q1_CNT);
+}
+
+static inline void uefa_collect_s1_2024_ucl_uids_pure(int32_t* out, int& n_out, int cap) {
+    auto add_arr = [&](const int32_t* arr, int n) {
+        for (int i = 0; i < n && n_out < cap; ++i) {
+            bool dup = false;
+            for (int k = 0; k < n_out; ++k) if (out[k] == arr[i]) { dup = true; break; }
+            if (!dup) out[n_out++] = arr[i];
+        }
+    };
+    add_arr(kUcl2024Direct, UEFA_S1_2024_UCL_DIR_CNT);
+    add_arr(kUcl2024PO_CP,  UEFA_S1_2024_UCL_PO_CNT);
+    add_arr(kUcl2024Q3_LP,  UEFA_S1_2024_UCL_Q3_CNT);
+    add_arr(kUcl2024Q2_CP,  UEFA_S1_2024_UCL_Q2CP_CNT);
+    add_arr(kUcl2024Q2_LP,  UEFA_S1_2024_UCL_Q2LP_CNT);
+    add_arr(kUcl2024Q1_CP,  UEFA_S1_2024_UCL_Q1_CNT);
+}
+
+static inline void uefa_collect_s1_2024_uel_uids_pure(int32_t* out, int& n_out, int cap) {
+    auto add_arr = [&](const int32_t* arr, int n) {
+        for (int i = 0; i < n && n_out < cap; ++i) {
+            bool dup = false;
+            for (int k = 0; k < n_out; ++k) if (out[k] == arr[i]) { dup = true; break; }
+            if (!dup) out[n_out++] = arr[i];
+        }
+    };
+    add_arr(kUel2024Direct, UEFA_S1_2024_UEL_DIR_CNT);
+    add_arr(kUel2024PO_Dir, UEFA_S1_2024_UEL_PO_CNT);
+    add_arr(kUel2024Q3_Dir, UEFA_S1_2024_UEL_Q3_CNT);
+    add_arr(kUel2024Q2_Dir, UEFA_S1_2024_UEL_Q2_CNT);
+    add_arr(kUel2024Q1_Dir, UEFA_S1_2024_UEL_Q1_CNT);
+}
+
 static inline UefaUclAllocPlan uefa36_plan_ucl_alloc_pure(const UefaPoolClub* pool, int n_pool,
                                                           const uint8_t* prev_ucl_round,
                                                           int32_t ucl_holder_uid,
                                                           int32_t uel_holder_uid,
-                                                          bool suspend_rus = g_mf_cfg.suspend_russian_clubs_uefa) {
+                                                          bool suspend_rus = g_mf_cfg.suspend_russian_clubs_uefa,
+                                                          uint16_t season_yr = 0u) {
     UefaUclAllocPlan plan{};
     if (!pool || n_pool <= 0) return plan;
 
@@ -2162,6 +2303,14 @@ static inline UefaUclAllocPlan uefa36_plan_ucl_alloc_pure(const UefaPoolClub* po
         const auto& c = pool[idx];
         if (c.nat_uid == MF_NAT_LIE) return false;
         return uefa_is_valid_euro_team_pure(c.elig, 0, false, suspend_rus);
+    };
+
+    auto find_by_uid = [&](int32_t cuid) -> int {
+        if (cuid <= 0) return -1;
+        for (int i = 0; i < cap_n; ++i) {
+            if (is_valid_ucl(i) && pool[i].club_uid == cuid) return i;
+        }
+        return -1;
     };
 
     // Domestic ranking score within a single nation:
@@ -2201,13 +2350,55 @@ static inline UefaUclAllocPlan uefa36_plan_ucl_alloc_pure(const UefaPoolClub* po
     };
 
     int nat_direct_cnt[64] = {};
+    bool nat_champ_used[64] = {};
+    auto mark_champ = [&](int idx) {
+        if (idx < 0 || idx >= cap_n) return;
+        int rk = pool[idx].nat_rank_1based;
+        if (rk >= 1 && rk < 64) nat_champ_used[rk] = true;
+    };
+    auto pick_best_champ_for_rank = [&](int rank_1based) -> int {
+        if (rank_1based >= 1 && rank_1based < 64 && nat_champ_used[rank_1based]) return -1;
+        return pick_best_for_rank(rank_1based);
+    };
     auto add_direct = [&](int idx) {
         if (idx < 0 || idx >= cap_n || used[idx] || plan.n_direct >= 29) return;
         used[idx] = true;
         plan.direct_idx[plan.n_direct++] = idx;
         int rk = pool[idx].nat_rank_1based;
-        if (rk >= 1 && rk < 64) ++nat_direct_cnt[rk];
+        if (rk >= 1 && rk < 64) { ++nat_direct_cnt[rk]; nat_champ_used[rk] = true; }
     };
+    auto add_q1 = [&](int idx) {
+        if (idx < 0 || idx >= cap_n || used[idx] || plan.n_q1 >= 28) return;
+        used[idx] = true; plan.q1_idx[plan.n_q1++] = idx;
+        mark_champ(idx);
+    };
+    auto add_q2 = [&](int idx, bool is_cp) {
+        if (idx < 0 || idx >= cap_n || used[idx] || plan.n_q2 >= 14) return;
+        used[idx] = true; plan.q2_is_cp[plan.n_q2] = is_cp; plan.q2_idx[plan.n_q2++] = idx;
+        if (is_cp) mark_champ(idx);
+    };
+    auto add_q3 = [&](int idx, bool is_cp) {
+        if (idx < 0 || idx >= cap_n || used[idx] || plan.n_q3 >= 6) return;
+        used[idx] = true; plan.q3_is_cp[plan.n_q3] = is_cp; plan.q3_idx[plan.n_q3++] = idx;
+        if (is_cp) mark_champ(idx);
+    };
+    auto add_po = [&](int idx, bool is_cp) {
+        if (idx < 0 || idx >= cap_n || used[idx] || plan.n_po >= 4) return;
+        used[idx] = true; plan.po_is_cp[plan.n_po] = is_cp; plan.po_idx[plan.n_po++] = idx;
+        if (is_cp) mark_champ(idx);
+    };
+
+    // 0. Season 1 (2024/25) Authentic UEFA Champions League Entrants (exact 81: 29 Direct + 52 Qual)
+    //    Guarantees Ferencvaros (1055) in UCL Q2 CP and exact 2024/25 real entrants;
+    //    falls back seamlessly to dynamic ranking if any UID is missing in synthetic test pools.
+    if (season_yr == 2024u) {
+        for (int i = 0; i < UEFA_S1_2024_UCL_DIR_CNT;  ++i) add_direct(find_by_uid(kUcl2024Direct[i]));
+        for (int i = 0; i < UEFA_S1_2024_UCL_PO_CNT;   ++i) add_po(find_by_uid(kUcl2024PO_CP[i]), true);
+        for (int i = 0; i < UEFA_S1_2024_UCL_Q3_CNT;   ++i) add_q3(find_by_uid(kUcl2024Q3_LP[i]), false);
+        for (int i = 0; i < UEFA_S1_2024_UCL_Q2CP_CNT; ++i) add_q2(find_by_uid(kUcl2024Q2_CP[i]), true);
+        for (int i = 0; i < UEFA_S1_2024_UCL_Q2LP_CNT; ++i) add_q2(find_by_uid(kUcl2024Q2_LP[i]), false);
+        for (int i = 0; i < UEFA_S1_2024_UCL_Q1_CNT;   ++i) add_q1(find_by_uid(kUcl2024Q1_CP[i]));
+    }
 
     // 1. Direct spots for Top-10 nations + 2 EPS nations (4/4/4/4/3/2/1/1/1/1 + 2 EPS = 27 direct!)
     for (int rank = 1; rank <= 10 && plan.n_direct < 29; ++rank) {
@@ -2219,7 +2410,7 @@ static inline UefaUclAllocPlan uefa36_plan_ucl_alloc_pure(const UefaPoolClub* po
             }
         }
         int need = uefa36_direct_slots_for_rank(rank, has_eps);
-        for (int k = 0; k < need && plan.n_direct < 29; ++k) {
+        while (nat_direct_cnt[rank] < need && plan.n_direct < 29) {
             int idx = pick_best_for_rank(rank);
             if (idx < 0) break;
             add_direct(idx);
@@ -2242,31 +2433,14 @@ static inline UefaUclAllocPlan uefa36_plan_ucl_alloc_pure(const UefaPoolClub* po
     // 3. Rebalancing spots (if UCL/UEL holders already qualified domestically -> top-coeff #7/#11/#12!)
     //    Specifically: UEL TH vacancy -> highest-coeff qualifying club (e.g. Benfica 2nd POR), UCL TH vacancy -> champ #11/#12 (e.g. Shakhtar)!
     for (int rank = 11; rank <= 18 && plan.n_direct < 29; ++rank) {
-        int idx = pick_best_for_rank(rank);
+        int idx = pick_best_champ_for_rank(rank);
         if (idx >= 0) add_direct(idx);
     }
 
     // 4. Stage 0 Qualifying — EXACT 52 clubs: [28 Q1 CP, 14 Q2 (10 CP + 4 LP), 6 Q3 (6 LP), 4 PO (4 CP)] -> 7 PO winners!
-    auto add_q1 = [&](int idx) {
-        if (idx < 0 || idx >= cap_n || used[idx] || plan.n_q1 >= 28) return;
-        used[idx] = true; plan.q1_idx[plan.n_q1++] = idx;
-    };
-    auto add_q2 = [&](int idx, bool is_cp) {
-        if (idx < 0 || idx >= cap_n || used[idx] || plan.n_q2 >= 14) return;
-        used[idx] = true; plan.q2_is_cp[plan.n_q2] = is_cp; plan.q2_idx[plan.n_q2++] = idx;
-    };
-    auto add_q3 = [&](int idx, bool is_cp) {
-        if (idx < 0 || idx >= cap_n || used[idx] || plan.n_q3 >= 6) return;
-        used[idx] = true; plan.q3_is_cp[plan.n_q3] = is_cp; plan.q3_idx[plan.n_q3++] = idx;
-    };
-    auto add_po = [&](int idx, bool is_cp) {
-        if (idx < 0 || idx >= cap_n || used[idx] || plan.n_po >= 4) return;
-        used[idx] = true; plan.po_is_cp[plan.n_po] = is_cp; plan.po_idx[plan.n_po++] = idx;
-    };
-
-    // 4a. PO Champions Path (4 clubs): Champions of #11..#16 (those not promoted by holder rebalance)
+    // 4a. PO Champions Path (4 clubs): Champions of #11..#18 not yet consumed (NEVER picks runners-up!)
     for (int rank = 11; rank <= 18 && plan.n_po < 4; ++rank) {
-        int idx = pick_best_for_rank(rank);
+        int idx = pick_best_champ_for_rank(rank);
         if (idx >= 0) add_po(idx, true);
     }
 
@@ -2278,13 +2452,15 @@ static inline UefaUclAllocPlan uefa36_plan_ucl_alloc_pure(const UefaPoolClub* po
 
     // 4c. Q2 (10 Champions Path + 4 League Path = 14 clubs):
     //     v0.4.1.4 Save/Load-Invariant Layout: store EXACTLY [10 CP first (slots 28..37), 4 LP second (slots 38..41)]!
-    //     First pick 10 Champions Path champions (#15..#27), then 4 League Path runners-up (#11..#16)!
+    //     Fix Bug A: use pick_best_champ_for_rank so #15/#16 runners-up NEVER steal Champions Path slots from #17..#27 champions (e.g. Hungary/Ferencvaros)!
     int q2_cp_added = 0;
-    for (int rank = 15; rank <= 27 && q2_cp_added < 10 && plan.n_q2 < 14; ++rank) {
-        int idx = pick_best_for_rank(rank);
+    for (int i = 0; i < plan.n_q2; ++i) if (plan.q2_is_cp[i]) ++q2_cp_added;
+    for (int rank = 15; rank <= 28 && q2_cp_added < 10 && plan.n_q2 < 14; ++rank) {
+        int idx = pick_best_champ_for_rank(rank);
         if (idx >= 0) { add_q2(idx, true); ++q2_cp_added; }
     }
     int q2_lp_added = 0;
+    for (int i = 0; i < plan.n_q2; ++i) if (!plan.q2_is_cp[i]) ++q2_lp_added;
     for (int rank = 11; rank <= 16 && q2_lp_added < 4 && plan.n_q2 < 14; ++rank) {
         // Pick 2nd-best club in nation (since champion was picked in PO/Direct!)
         int idx = pick_best_for_rank(rank);
@@ -2295,11 +2471,11 @@ static inline UefaUclAllocPlan uefa36_plan_ucl_alloc_pure(const UefaPoolClub* po
     //     so bottom-tier associations #52 WAL, #53 MNE, #54 GIB & #55 SMR are 100% GUARANTEED UCL Q1!
     //     STRICT: 0 Top-15 clubs, 0 Top-5 clubs, 0 non-champions in Q1!
     for (int rank = 55; rank >= 25 && plan.n_q1 < 28; --rank) {
-        int idx = pick_best_for_rank(rank);
+        int idx = pick_best_champ_for_rank(rank);
         if (idx >= 0) add_q1(idx);
     }
     for (int rank = 24; rank >= 16 && plan.n_q1 < 28; --rank) {
-        int idx = pick_best_for_rank(rank);
+        int idx = pick_best_champ_for_rank(rank);
         if (idx >= 0) add_q1(idx);
     }
 
@@ -2480,7 +2656,8 @@ struct UefaUelAllocPlan {
 
 static inline UefaUelAllocPlan uefa36_plan_uel_alloc_pure(const UefaPoolClub* pool, int n_pool,
                                                           const int32_t* locked_ucl_uids, int n_locked,
-                                                          bool suspend_rus = g_mf_cfg.suspend_russian_clubs_uefa) {
+                                                          bool suspend_rus = g_mf_cfg.suspend_russian_clubs_uefa,
+                                                          uint16_t season_yr = 0u) {
     UefaUelAllocPlan plan{};
     if (!pool || n_pool <= 0) return plan;
 
@@ -2497,7 +2674,15 @@ static inline UefaUelAllocPlan uefa36_plan_uel_alloc_pure(const UefaPoolClub* po
         const auto& c = pool[idx];
         if (c.nat_uid == MF_NAT_LIE) return false; // Liechtenstein: strictly 0 UEL!
         if (is_locked(c.club_uid)) return false;
-        return uefa_is_valid_euro_team_pure(c.elig, 1, false, suspend_rus);
+        // Fix Bug B: allow domestic D2 cup winners (e.g. Wisla Krakow, Corvinul Hunedoara) into UEL!
+        return uefa_is_valid_euro_team_pure(c.elig, 1, c.is_cup_winner, suspend_rus);
+    };
+    auto find_by_uid = [&](int32_t cuid) -> int {
+        if (cuid <= 0) return -1;
+        for (int i = 0; i < cap_n; ++i) {
+            if (is_valid_uel(i) && pool[i].club_uid == cuid) return i;
+        }
+        return -1;
     };
     auto dom_score = [&](int idx) -> double {
         const auto& c = pool[idx];
@@ -2517,17 +2702,41 @@ static inline UefaUelAllocPlan uefa36_plan_uel_alloc_pure(const UefaPoolClub* po
         }
         return best;
     };
-    auto add_dir = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_direct < 13) { used[idx] = true; plan.direct_idx[plan.n_direct++] = idx; } };
+    int nat_dir_cnt[64] = {};
+    auto add_dir = [&](int idx) {
+        if (idx >= 0 && !used[idx] && plan.n_direct < 13) {
+            used[idx] = true; plan.direct_idx[plan.n_direct++] = idx;
+            int rk = pool[idx].nat_rank_1based;
+            if (rk >= 1 && rk < 64) ++nat_dir_cnt[rk];
+        }
+    };
     auto add_po  = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_po < 11)     { used[idx] = true; plan.po_idx[plan.n_po++] = idx; } };
     auto add_q3  = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_q3 < 17)     { used[idx] = true; plan.q3_idx[plan.n_q3++] = idx; } };
     auto add_q2  = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_q2 < 12)     { used[idx] = true; plan.q2_idx[plan.n_q2++] = idx; } };
     auto add_q1  = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_q1 < 12)     { used[idx] = true; plan.q1_idx[plan.n_q1++] = idx; } };
 
-    // 1. Direct UEL League Phase (13): Top-5 x2 (10) + #6, #7, #8 x1 (3) -> ZERO Top-5 clubs in qualifying!
-    for (int r = 1; r <= 5; ++r) {
-        for (int k = 0; k < 2 && plan.n_direct < 13; ++k) add_dir(pick_best_for_rank(r));
+    // 0. Season 1 (2024/25) Authentic UEFA Europa League Entrants (13 Direct + 32 Direct Qualifiers)
+    //    Placed FIRST so NONE of the 45 real 2024/25 UEL clubs can ever land in the 20 UCL drop-down placeholder slots!
+    //    PO[0..4] = 5 direct PO, Q3[0..2] = 3 direct Q3 (Servette/Plzen/Kryvbas), Q2[0..11] = 12 direct Q2, Q1[0..11] = 12 direct Q1!
+    if (season_yr == 2024u) {
+        for (int i = 0; i < UEFA_S1_2024_UEL_DIR_CNT; ++i) add_dir(find_by_uid(kUel2024Direct[i]));
+        for (int i = 0; i < UEFA_S1_2024_UEL_PO_CNT;  ++i) add_po(find_by_uid(kUel2024PO_Dir[i]));
+        for (int i = 0; i < UEFA_S1_2024_UEL_Q3_CNT;  ++i) add_q3(find_by_uid(kUel2024Q3_Dir[i]));
+        for (int i = 0; i < UEFA_S1_2024_UEL_Q2_CNT;  ++i) add_q2(find_by_uid(kUel2024Q2_Dir[i]));
+        for (int i = 0; i < UEFA_S1_2024_UEL_Q1_CNT;  ++i) add_q1(find_by_uid(kUel2024Q1_Dir[i]));
     }
-    for (int r = 6; r <= 8 && plan.n_direct < 13; ++r) add_dir(pick_best_for_rank(r));
+
+    // 1. Direct UEL League Phase (13): Top-5 x2 (10) + #6, #7, #8 x1 (3) -> ZERO Top-5 clubs in qualifying!
+    for (int r = 1; r <= 5 && plan.n_direct < 13; ++r) {
+        while (nat_dir_cnt[r] < 2 && plan.n_direct < 13) {
+            int idx = pick_best_for_rank(r);
+            if (idx < 0) break;
+            add_dir(idx);
+        }
+    }
+    for (int r = 6; r <= 8 && plan.n_direct < 13; ++r) {
+        if (nat_dir_cnt[r] < 1) add_dir(pick_best_for_rank(r));
+    }
 
     // 2. PO (11 initial slots: first 5 are direct PO #6..#12, remaining 6 are placeholders replaced live by UCL Q3 CP losers!)
     for (int r = 6; r <= 16 && plan.n_po < 11; ++r) add_po(pick_best_for_rank(r));
@@ -2582,8 +2791,20 @@ static inline UefaUelAllocPlan uefa36_plan_uel_alloc_pure(const UefaPoolClub* po
     };
     sort_b(plan.q1_idx, plan.n_q1);
     sort_b(plan.q2_idx, plan.n_q2);
-    sort_b(plan.q3_idx, plan.n_q3);
-    sort_b(plan.po_idx, plan.n_po);
+    // Keep Direct Q3 [0..2] & Direct PO [0..4] strictly in front of live UCL drop-down slots
+    // (uel36_slot115_inner overwrites Q3 slots 27..40 = q3_idx[3..16] and PO slots 46..51 = po_idx[5..10])!
+    if (plan.n_q3 > 3) {
+        sort_b(plan.q3_idx, 3);
+        sort_b(plan.q3_idx + 3, plan.n_q3 - 3);
+    } else {
+        sort_b(plan.q3_idx, plan.n_q3);
+    }
+    if (plan.n_po > 5) {
+        sort_b(plan.po_idx, 5);
+        sort_b(plan.po_idx + 5, plan.n_po - 5);
+    } else {
+        sort_b(plan.po_idx, plan.n_po);
+    }
     return plan;
 }
 
@@ -3128,7 +3349,8 @@ static inline int uefa36_rebalance_ucl_alloc(void* es_opt, void* ucl_comp, FmTea
         s_upool[n_pool++]  = pc;
     }
 
-    UefaUclAllocPlan plan = uefa36_plan_ucl_alloc_pure(s_upool, n_pool, s_prev_rnd, ucl_holder, uel_holder);
+    UefaUclAllocPlan plan = uefa36_plan_ucl_alloc_pure(s_upool, n_pool, s_prev_rnd, ucl_holder, uel_holder,
+                                                       g_mf_cfg.suspend_russian_clubs_uefa, yr);
 
     using SetContFn = void (__thiscall*)(void*, void*);
     using SetRndFn  = void (__thiscall*)(void*, uint8_t);
@@ -3245,6 +3467,9 @@ static inline bool uefa36_launch_uel_stage0_qual(void* uel_comp) {
     };
     for (int i = 0; i < g_uefa_qual_reg.n_ucl_dir; ++i) push_lk(g_uefa_qual_reg.ucl_dir_uids[i]);
     for (int i = 0; i < g_uefa_qual_reg.n_ucl_q;   ++i) push_lk(g_uefa_qual_reg.ucl_q_uids[i]);
+    if (yr == 2024u) {
+        uefa_collect_s1_2024_ucl_uids_pure(locked, n_locked, 256);
+    }
 
     void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
     void* ucl_comp = is_plausible_ptr(comp_mgr)
@@ -3275,20 +3500,23 @@ static inline bool uefa36_launch_uel_stage0_qual(void* uel_comp) {
         if (!uefa_extract_live_eligibility(tm, pc.elig)) continue;
         int32_t ils_cup_w = ils_get_inactive_cup_winner_uid(pc.elig.nat_uid, yr);
         bool is_ils_cup_w = (ils_cup_w > 0 && ils_cup_w == cuid);
-        if (!uefa_is_valid_euro_team_pure(pc.elig, 1, is_ils_cup_w)) continue;
+        bool is_s1_uel_w  = (yr == 2024u && uefa_is_s1_2024_uel_club_pure(cuid));
+        bool allow_d2_cw  = is_ils_cup_w || is_s1_uel_w;
+        if (!uefa_is_valid_euro_team_pure(pc.elig, 1, allow_d2_cw)) continue;
         pc.team_ptr        = tm;
         pc.club_uid        = cuid;
         pc.nat_uid         = pc.elig.nat_uid;
         pc.nat_rank_1based = get_nat_rank(pc.nat_uid);
         int8_t lpos        = static_cast<int8_t>(tb[0x60]);
         pc.last_pos        = (lpos >= 1 && lpos <= 24) ? static_cast<int>(lpos) : 0;
-        pc.is_cup_winner   = is_ils_cup_w;
+        pc.is_cup_winner   = allow_d2_cw;
         pc.uefa_coeff      = uefa36_get_club_coeff(tm);
         pc.team_rep        = pc.elig.team_rep;
         s_epool[n_pool++]  = pc;
     }
 
-    UefaUelAllocPlan plan = uefa36_plan_uel_alloc_pure(s_epool, n_pool, locked, n_locked);
+    UefaUelAllocPlan plan = uefa36_plan_uel_alloc_pure(s_epool, n_pool, locked, n_locked,
+                                                       g_mf_cfg.suspend_russian_clubs_uefa, yr);
     if (plan.n_q1 + plan.n_q2 + plan.n_q3 + plan.n_po != 52) return false;
 
     using SetContFn = void (__thiscall*)(void*, void*);
@@ -3375,7 +3603,8 @@ static inline void uefa36_fill_to_36(void* comp, int tier, FmTeamVec* vec) {
         int8_t lpos         = static_cast<int8_t>(tb[0x60]);
         out.last_pos        = (lpos >= 1 && lpos <= 24) ? static_cast<int>(lpos) : 0;
         int32_t ils_cup_w   = ils_get_inactive_cup_winner_uid(out.nat_uid, yr);
-        out.is_cup_winner   = (ils_cup_w > 0 && ils_cup_w == out.club_uid);
+        bool is_s1_uel_cw   = (yr == 2024u && tier == 1 && uefa_is_s1_2024_uel_club_pure(out.club_uid));
+        out.is_cup_winner   = (ils_cup_w > 0 && ils_cup_w == out.club_uid) || is_s1_uel_cw;
         out.uefa_coeff      = uefa36_get_club_coeff(tm);
         out.team_rep        = out.elig.team_rep;
         out.has_nat_eps     = (out.nat_uid == eps_uids[0] || out.nat_uid == eps_uids[1]);
@@ -3414,7 +3643,7 @@ static inline void uefa36_fill_to_36(void* comp, int tier, FmTeamVec* vec) {
         if (tb[0x40] != 0u || *reinterpret_cast<const int32_t*>(tb + 0x3C) != 0) continue;
         UefaPoolClub pc{};
         if (!make_pool_entry(tm, pc)) continue;
-        if (!uefa_is_valid_euro_team_pure(pc.elig, tier, false)) continue;
+        if (!uefa_is_valid_euro_team_pure(pc.elig, tier, pc.is_cup_winner)) continue;
         s_pool[n_pool++] = pc;
     }
 

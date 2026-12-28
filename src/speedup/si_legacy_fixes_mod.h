@@ -54,6 +54,10 @@ static constexpr uintptr_t VA_SI_CHAIRMAN_OPEN_GATE = 0x0050733Bu; // 15B: 8B 4C
 static constexpr uintptr_t VA_SI_PERSON_IS_LINK     = 0x008B6370u; // 7B:  53 8A 1D B8 28 32 01 (PERSON::is_link)
 static constexpr uintptr_t VA_SI_PERSON_PPIN_HIDE   = 0x008BAB20u; // 48B: is_director||is_chairman -> hide 'Ppin'
 static constexpr uintptr_t VA_SI_LINKS_ACTIVE_FLAG  = 0x013228B8u; // byte: global UI links-enabled flag
+// v0.5.10 Main Menu Check For Updates ('CHUP' button) -> GitHub Releases redirect:
+//   Single caller at 0x004CB261 (button click ONLY; 0 startup network calls!).
+static constexpr uintptr_t VA_SI_CHECK_FOR_UPDATE   = 0x004BE4C0u; // 7B: 6A FF 68 A0 E3 D9 00 (__thiscall u8(void*), ret 0)
+static constexpr wchar_t   kGithubReleasesUrlW[]    = L"https://github.com/arxivisti/FM2006-2024-25/releases";
 
 static constexpr int32_t UID_NAT_JAPAN = 116;
 
@@ -65,10 +69,11 @@ struct LegacyFixesConfig {
     int  nt_min_players_threshold;// Default 100 (configurable 25..127!)
     bool fix_config_xml_16bit;    // Default 1 (32,767 -> 65,535 unsigned!)
     bool unlock_chairman_click;   // Default 1 (v0.4.1.6: clickable Chairman / Director!)
+    bool redirect_si_updates;     // Default 1 (v0.5.10: Main Menu CHUP -> GitHub Releases)
     bool log_events;              // Default 1
 };
 
-static LegacyFixesConfig g_lf_cfg = { true, true, true, true, 100, true, true, true };
+static LegacyFixesConfig g_lf_cfg = { true, true, true, true, 100, true, true, true, true };
 static bool g_lf_cfg_loaded = false;
 
 static std::atomic<uint32_t> g_lf_hof_rescues{ 0u };
@@ -76,6 +81,7 @@ static std::atomic<uint32_t> g_lf_retire_flushes{ 0u };
 static std::atomic<uint32_t> g_lf_chairman_unlock_hits{ 0u };
 static std::atomic<uint32_t> g_lf_chairman_null_blocks{ 0u };
 static std::atomic<uint32_t> g_lf_chairman_is_link_hits{ 0u };
+static std::atomic<uint32_t> g_lf_github_update_clicks{ 0u };
 
 // =============================================================================
 // 1. Pure Unit-Testable Logic for All 4 Legacy Fixes
@@ -282,6 +288,57 @@ static uint8_t __fastcall hook_lf_person_is_link(void* pers, void* /*edx*/) {
     return 0u;
 }
 
+// 1F. v0.5.10 Pure SI Update URL -> GitHub Releases Redirector (case-insensitive)
+//     Matches any sigames.com / update.sigames.com URL and rewrites to GitHub Releases.
+//     Leaves non-SI URLs untouched; performs ZERO network I/O!
+static inline bool lf_redirect_si_url_pure(const wchar_t* in_url, wchar_t* out_url, size_t out_cap) {
+    if (!in_url || !out_url || out_cap < 8u) return false;
+    out_url[0] = L'\0';
+    // Lowercase copy for case-insensitive substring check
+    wchar_t low[512];
+    size_t n = 0u;
+    while (in_url[n] && n + 1u < 512u) {
+        wchar_t c = in_url[n];
+        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+        low[n++] = c;
+    }
+    low[n] = L'\0';
+    bool is_si = (wcsstr(low, L"sigames.com") != nullptr) ||
+                 (wcsstr(low, L"check_for_update.php") != nullptr) ||
+                 (wcsstr(low, L"sigames.co.uk") != nullptr);
+    const wchar_t* src = is_si ? kGithubReleasesUrlW : in_url;
+    size_t sn = wcslen(src);
+    if (sn + 1u > out_cap) return false;
+    memcpy(out_url, src, (sn + 1u) * sizeof(wchar_t));
+    return is_si;
+}
+
+using CheckForUpdateFn = uint8_t (__thiscall*)(void* screen);
+static CheckForUpdateFn g_orig_check_for_update = nullptr;
+
+static bool lf_open_github_releases_browser() {
+    using ShellExecuteWFn = HINSTANCE (WINAPI*)(HWND, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, INT);
+    HMODULE hsh = GetModuleHandleA("shell32.dll");
+    if (!hsh) hsh = LoadLibraryA("shell32.dll");
+    if (!hsh) return false;
+    auto fn = reinterpret_cast<ShellExecuteWFn>(GetProcAddress(hsh, "ShellExecuteW"));
+    if (!fn) return false;
+    HINSTANCE r = fn(nullptr, L"open", kGithubReleasesUrlW, nullptr, nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<uintptr_t>(r) > 32u;
+}
+
+static uint8_t __fastcall hook_lf_check_for_update(void* screen, void* /*edx*/) {
+    if (g_lf_cfg.enabled && g_lf_cfg.redirect_si_updates) {
+        g_lf_github_update_clicks.fetch_add(1u, std::memory_order_relaxed);
+        bool opened = lf_open_github_releases_browser();
+        if (g_lf_cfg.log_events) {
+            log_newgame_diag("SI_UPDATE_REDIRECT: CHUP clicked -> opened GitHub Releases (ok=%d)", opened ? 1 : 0);
+        }
+        return 1u;
+    }
+    return g_orig_check_for_update ? g_orig_check_for_update(screen) : 0u;
+}
+
 // =============================================================================
 // 2. Runtime Hooks & Verified Byte Patches
 // =============================================================================
@@ -349,7 +406,7 @@ static void __fastcall hook_lf_hof_add_trophy(void* hof_mgr, void* /*edx*/, void
 static void legacy_fixes_load_ini_config() {
     if (g_lf_cfg_loaded) return;
     g_lf_cfg_loaded = true;
-    g_lf_cfg = { true, true, true, true, 100, true, true, true };
+    g_lf_cfg = { true, true, true, true, 100, true, true, true, true };
 
     char env_buf[16];
     if (GetEnvironmentVariableA("FM2006_NO_LEGACY_FIXES", env_buf, sizeof(env_buf)) > 0 && env_buf[0] == '1') {
@@ -373,6 +430,7 @@ static void legacy_fixes_load_ini_config() {
                 g_lf_cfg.nt_min_players_threshold = static_cast<int>(GetPrivateProfileIntA("LegacyFixes", "nt_min_players_threshold", 100, ini_path));
                 g_lf_cfg.fix_config_xml_16bit     = GetPrivateProfileIntA("LegacyFixes", "fix_config_xml_16bit", 1, ini_path) != 0;
                 g_lf_cfg.unlock_chairman_click    = GetPrivateProfileIntA("LegacyFixes", "unlock_chairman_click", 1, ini_path) != 0;
+                g_lf_cfg.redirect_si_updates      = GetPrivateProfileIntA("LegacyFixes", "redirect_si_updates", 1, ini_path) != 0;
                 g_lf_cfg.log_events               = GetPrivateProfileIntA("LegacyFixes", "log_events", 1, ini_path) != 0;
                 if (g_lf_cfg.nt_min_players_threshold < 20)  g_lf_cfg.nt_min_players_threshold = 20;
                 if (g_lf_cfg.nt_min_players_threshold > 127) g_lf_cfg.nt_min_players_threshold = 127;
@@ -498,11 +556,23 @@ static void install_si_legacy_fixes_hooks() {
     }
 
     bool ok_chair = (ok_chair_is_link && ok_chair_pkt && ok_chair_open && ok_chair_ppin);
-    log_newgame_diag("SI Legacy Fixes (Module 37): installed (hof_dual=%d retire_hist=%d japan_unlock=%d nt_thr=%d(%d) cfg_xml_65k=%d chairman_click=%d[is_link=%d pkt=%d open=%d ppin=%d])",
+
+    // 5. v0.5.10 Main Menu Check For Updates ('CHUP' -> 0x004BE4C0) redirect to GitHub Releases
+    bool ok_gh_upd = false;
+    if (g_lf_cfg.redirect_si_updates) {
+        static const uint8_t exp_chup[7] = { 0x6A, 0xFF, 0x68, 0xA0, 0xE3, 0xD9, 0x00 };
+        g_orig_check_for_update = reinterpret_cast<CheckForUpdateFn>(
+            install_hook(VA_SI_CHECK_FOR_UPDATE, exp_chup, sizeof(exp_chup),
+                         reinterpret_cast<void*>(&hook_lf_check_for_update), true));
+        ok_gh_upd = (g_orig_check_for_update != nullptr);
+    }
+
+    log_newgame_diag("SI Legacy Fixes (Module 37): installed (hof_dual=%d retire_hist=%d japan_unlock=%d nt_thr=%d(%d) cfg_xml_65k=%d chairman_click=%d[is_link=%d pkt=%d open=%d ppin=%d] gh_update=%d)",
                      ok_hof ? 1 : 0, g_lf_cfg.fix_retiring_history ? 1 : 0,
                      g_lf_cfg.unlock_japan_nt ? 1 : 0,
                      g_lf_cfg.nt_min_players_threshold, ok_nt_thr ? 1 : 0,
                      ok_cfg16 ? 1 : 0, ok_chair ? 1 : 0,
                      ok_chair_is_link ? 1 : 0, ok_chair_pkt ? 1 : 0,
-                     ok_chair_open ? 1 : 0, ok_chair_ppin ? 1 : 0);
+                     ok_chair_open ? 1 : 0, ok_chair_ppin ? 1 : 0,
+                     ok_gh_upd ? 1 : 0);
 }

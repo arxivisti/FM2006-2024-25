@@ -11,8 +11,9 @@ static const WorldLeagueEntry* find_wl_by_nat(uint32_t nat_uid) {
     return nullptr;
 }
 
-static const WorldLeagueEntry* find_wl_by_comp(uint32_t comp_uid, bool* out_is_d2 = nullptr) {
+static const WorldLeagueEntry* find_wl_by_comp(uint32_t comp_uid, bool* out_is_d2 = nullptr, bool* out_is_d3 = nullptr) {
     if (out_is_d2) *out_is_d2 = false;
+    if (out_is_d3) *out_is_d3 = false;
     if (!comp_uid) return nullptr;
     for (uint32_t i = 0; i < WORLD_LEAGUE_COUNT; ++i) {
         if (g_world_leagues[i].d1_uid == comp_uid) return &g_world_leagues[i];
@@ -20,9 +21,72 @@ static const WorldLeagueEntry* find_wl_by_comp(uint32_t comp_uid, bool* out_is_d
             if (out_is_d2) *out_is_d2 = true;
             return &g_world_leagues[i];
         }
+        if (g_world_leagues[i].d3_uid != 0u && g_world_leagues[i].d3_uid == comp_uid) {
+            if (out_is_d3) *out_is_d3 = true;
+            return &g_world_leagues[i];
+        }
         if (g_world_leagues[i].cup_uid == comp_uid) return &g_world_leagues[i];
     }
     return nullptr;
+}
+
+// Pure unit-testable helper: resolve tier (0=D1, 1=D2, 2=D3), promo/releg counts, tie-breaker
+// mode (0=GD->GF, 1=H2H->GD->GF), sub quota (5-in-3), and tier-scaled cup winner prize.
+struct WorldTierRulesSummary {
+    uint8_t tier;
+    uint8_t team_cnt;
+    uint8_t meetings;
+    uint8_t promo_up;
+    uint8_t releg_down;
+    uint8_t tie_first_code;  // 0=GD, 3=H2H (binary-verified from ESP/ITA)
+    uint8_t subs_allowed;    // 5 (synced with 5-in-3 +1 ET)
+    uint8_t cal_profile;     // 0=Aug-May std, 1=Winter-Break, 2=Warm/No-Snow
+    uint8_t foreign_lim;
+    uint8_t yellow_ban;
+    uint8_t rules_src;       // 1=FM24 explicit, 0=Clean Standard Fallback
+    int32_t cup_final_win_prize;
+};
+
+static inline int32_t wl_cup_prize_scale_pure(uint8_t prize_tier, int32_t base_prize) {
+    switch (prize_tier) {
+        case 4u: return base_prize * 3;
+        case 3u: return base_prize;
+        case 2u: return (base_prize * 4) / 10;
+        default: return (base_prize * 15) / 100;
+    }
+}
+
+static inline WorldTierRulesSummary wl_compute_tier_rules_pure(const WorldLeagueEntry& e, uint8_t tier) {
+    WorldTierRulesSummary r{};
+    r.tier           = tier;
+    bool has_d2      = (e.d2_uid != 0u && e.d2_cnt >= 6u);
+    bool has_d3      = (has_d2 && e.d3_uid != 0u && e.d3_cnt >= 6u);
+    uint8_t r12      = has_d2 ? ((e.d1_cnt >= 10u && e.d2_cnt >= 10u) ? 2u : 1u) : 0u;
+    uint8_t r23      = has_d3 ? ((e.d2_cnt >= 10u && e.d3_cnt >= 10u) ? 2u : 1u) : 0u;
+    if (tier == 0u) {
+        r.team_cnt   = e.d1_cnt;
+        r.meetings   = (e.d1_meets == 4u) ? 4u : 2u;
+        r.promo_up   = 0u;
+        r.releg_down = r12;
+    } else if (tier == 1u) {
+        r.team_cnt   = e.d2_cnt;
+        r.meetings   = (e.d2_meets == 4u) ? 4u : 2u;
+        r.promo_up   = r12;
+        r.releg_down = r23;
+    } else {
+        r.team_cnt   = e.d3_cnt;
+        r.meetings   = (e.d3_meets == 4u) ? 4u : 2u;
+        r.promo_up   = r23;
+        r.releg_down = 0u;
+    }
+    r.tie_first_code      = (e.tie_mode == 1u) ? 3u : 0u;
+    r.subs_allowed        = 5u;
+    r.cal_profile         = e.cal_profile;
+    r.foreign_lim         = e.foreign_lim;
+    r.yellow_ban          = (e.yellow_ban >= 3u && e.yellow_ban <= 10u) ? e.yellow_ban : 5u;
+    r.rules_src           = e.rules_src;
+    r.cup_final_win_prize = wl_cup_prize_scale_pure(e.prize_tier, 100000);
+    return r;
 }
 
 static const char g_code_scg[] = "SCG";
@@ -131,6 +195,7 @@ static_assert(sizeof(RttiVtable) == 4 + 0xC0 * 4, "RttiVtable layout mismatch");
 static const WorldLeagueEntry* g_cur_wl_entry = nullptr;
 static RttiVtable g_comp_d1_vt_wrap  = {};
 static RttiVtable g_comp_d2_vt_wrap  = {};
+static RttiVtable g_comp_d3_vt_wrap  = {};
 static RttiVtable g_comp_cup_vt_wrap = {};
 static bool       g_wl_vt_init       = false;
 
@@ -235,12 +300,17 @@ static void* __cdecl wl_get_settings() {
     reinterpret_cast<RgsSetDateFn>(VA_RGS_SET_START_DATE)(rgs, 20, 5);
     reinterpret_cast<RgsAddDivFn>(VA_RGS_ADD_DIV)(rgs, e->d1_uid, 0, 0);
     bool has_d2 = (e->d2_uid != 0 && e->d2_cnt >= 6);
+    bool has_d3 = (has_d2 && e->d3_uid != 0 && e->d3_cnt >= 6);
     if (has_d2) {
         reinterpret_cast<RgsAddDivFn>(VA_RGS_ADD_DIV)(rgs, e->d2_uid, 1, 0);
     }
+    if (has_d3) {
+        reinterpret_cast<RgsAddDivFn>(VA_RGS_ADD_DIV)(rgs, e->d3_uid, 2, 0);
+    }
 
-    rgs[0x09] = has_d2 ? 1 : 0;
-    rgs[0x0A] = has_d2 ? 1 : 0;
+    uint8_t max_lvl = has_d3 ? 2u : (has_d2 ? 1u : 0u);
+    rgs[0x09] = max_lvl;
+    rgs[0x0A] = max_lvl;
     *reinterpret_cast<uint16_t*>(rgs + 0x12) = 0x78A;
     *reinterpret_cast<uint16_t*>(rgs + 0x14) = 0x596;
     rgs[0x18] = 0x42;
@@ -275,13 +345,16 @@ static void __cdecl wl_get_min_div_teams(uint32_t /*max_lvl*/, void* validator) 
     if (e->d2_uid != 0 && e->d2_cnt >= 6) {
         check(validator, e->d2_uid, 0, 6u, -1, 0);
     }
+    if (e->d2_uid != 0 && e->d2_cnt >= 6 && e->d3_uid != 0 && e->d3_cnt >= 6) {
+        check(validator, e->d3_uid, 0, 6u, -1, 0);
+    }
     // Note: Do NOT check e->cup_uid via VA_VAL_CHECK_MIN! Domestic cups have 0 clubs assigned
     // via team.division_rid in server_db.dat (cup participants are drawn dynamically at season start),
     // so checking cup_uid sets validator[0x28]=1 -> rg[0x58]=1 (inactive), hiding all nations in UI!
     uint8_t failed = *reinterpret_cast<const uint8_t*>(reinterpret_cast<const uint8_t*>(validator) + 0x28);
     if (failed != 0) {
-        log_newgame_diag("WARN wl_get_min_div_teams failed: nat_uid=%u d1=%u (cnt=%u) d2=%u (cnt=%u)",
-                         e->nat_uid, e->d1_uid, e->d1_cnt, e->d2_uid, e->d2_cnt);
+        log_newgame_diag("WARN wl_get_min_div_teams failed: nat_uid=%u d1=%u (cnt=%u) d2=%u (cnt=%u) d3=%u (cnt=%u)",
+                         e->nat_uid, e->d1_uid, e->d1_cnt, e->d2_uid, e->d2_cnt, e->d3_uid, e->d3_cnt);
     }
 }
 
@@ -301,11 +374,11 @@ static void __cdecl build_league_stage_settings_inner(void* raw_arg) {
     if (!is_plausible_ptr(a->comp) || a->is_backup != 0 || !is_plausible_ptr(a->p_team_cnt)) return;
 
     int32_t comp_uid = call_get_uid(a->comp);
-    bool is_d2 = false;
-    const WorldLeagueEntry* e = find_wl_by_comp(static_cast<uint32_t>(comp_uid), &is_d2);
+    bool is_d2 = false, is_d3 = false;
+    const WorldLeagueEntry* e = find_wl_by_comp(static_cast<uint32_t>(comp_uid), &is_d2, &is_d3);
     if (!e) return;
 
-    uint16_t default_cnt = is_d2 ? e->d2_cnt : e->d1_cnt;
+    uint16_t default_cnt = is_d3 ? e->d3_cnt : (is_d2 ? e->d2_cnt : e->d1_cnt);
     if (default_cnt < 4) default_cnt = 10;
     if (*a->p_team_cnt == 0xFFFFu) *a->p_team_cnt = default_cnt;
 
@@ -326,49 +399,90 @@ static void __cdecl build_league_stage_settings_inner(void* raw_arg) {
 
     void* tie_vec = lss + 0x1C;
     using TieVecFn = void (__thiscall*)(void*, int32_t);
+    if (e->tie_mode == 1u) {
+        // Binary-verified FM 2006 Head-to-Head (3) -> GD (0) -> GF (1) (matches ESP LaLiga & ITA Serie A)
+        reinterpret_cast<TieVecFn>((*reinterpret_cast<void***>(tie_vec))[0])(tie_vec, 3);
+    }
     reinterpret_cast<TieVecFn>((*reinterpret_cast<void***>(tie_vec))[0])(tie_vec, 0);
     reinterpret_cast<TieVecFn>((*reinterpret_cast<void***>(tie_vec))[0])(tie_vec, 1);
 
-    uint8_t meetings = is_d2 ? e->d2_meets : e->d1_meets;
+    uint8_t meetings = is_d3 ? e->d3_meets : (is_d2 ? e->d2_meets : e->d1_meets);
     if (meetings != 2 && meetings != 4) meetings = 2;
 
     bool has_active_d2 = (e->d2_uid != 0 && e->d2_cnt >= 6);
+    bool has_active_d3 = (has_active_d2 && e->d3_uid != 0 && e->d3_cnt >= 6);
     uint8_t d1_d2_releg = 0;
     if (has_active_d2) {
         d1_d2_releg = (!g_no_balanced_releg && e->is_stock == 0)
             ? calc_d1_d2_parity_releg(e->d1_cnt, e->d2_cnt)
             : e->releg_cnt;
     }
+    uint8_t d2_d3_releg = 0;
+    if (has_active_d3) {
+        d2_d3_releg = (!g_no_balanced_releg && e->is_stock == 0)
+            ? calc_d1_d2_parity_releg(e->d2_cnt, e->d3_cnt)
+            : e->releg23_cnt;
+    }
+
+    uint8_t promo_spots = is_d3 ? d2_d3_releg : (is_d2 ? d1_d2_releg : 0u);
+    uint8_t releg_spots = is_d3 ? 0u : (is_d2 ? d2_d3_releg : d1_d2_releg);
 
     *reinterpret_cast<uint32_t*>(lss + 0x04) = 0;
     *reinterpret_cast<uint16_t*>(lss + 0x08) = 0;
     lss[0x0A] = meetings;
     lss[0x0B] = static_cast<uint8_t>(*a->p_team_cnt);
-    *reinterpret_cast<uint16_t*>(lss + 0x0C) = is_d2 ? 3u : 1u;
-    lss[0x11] = (is_d2 && d1_d2_releg > 0) ? d1_d2_releg : 0;
-    lss[0x12] = (is_d2 && d1_d2_releg > 0) ? d1_d2_releg : 0;
+    *reinterpret_cast<uint16_t*>(lss + 0x0C) = (is_d2 || is_d3) ? 3u : 1u;
+    lss[0x11] = promo_spots;
+    lss[0x12] = promo_spots;
     lss[0x13] = 0;
-    lss[0x14] = (!is_d2 && has_active_d2 && d1_d2_releg > 0) ? d1_d2_releg : 0;
-    lss[0x15] = 3;
+    lss[0x14] = releg_spots;
+    lss[0x15] = 5; // Aligned with 5-in-3 (+1 ET) substitution rules (match_rules_v04_mod.h)
     lss[0x18] = 1;
     lss[0x2C] = 2;
-    lss[0x2D] = is_d2 ? 0 : 2;
+    lss[0x2D] = (is_d2 || is_d3) ? 0 : 2;
     lss[0x2E] = 0;
 
-    if (is_d2 && e->d1_uid != 0 && d1_d2_releg > 0) {
-        reinterpret_cast<LssLinkDivFn>(VA_LSS_ADD_PROMO)(lss, e->d1_uid, d1_d2_releg, -1);
-    } else if (!is_d2 && has_active_d2 && d1_d2_releg > 0) {
+    if (is_d3 && e->d2_uid != 0 && d2_d3_releg > 0) {
+        reinterpret_cast<LssLinkDivFn>(VA_LSS_ADD_PROMO)(lss, e->d2_uid, d2_d3_releg, -1);
+    } else if (is_d2) {
+        if (e->d1_uid != 0 && d1_d2_releg > 0) {
+            reinterpret_cast<LssLinkDivFn>(VA_LSS_ADD_PROMO)(lss, e->d1_uid, d1_d2_releg, -1);
+        }
+        if (has_active_d3 && d2_d3_releg > 0) {
+            reinterpret_cast<LssLinkDivFn>(VA_LSS_ADD_RELEG)(lss, e->d3_uid, d2_d3_releg, -1);
+        }
+    } else if (!is_d2 && !is_d3 && has_active_d2 && d1_d2_releg > 0) {
         reinterpret_cast<LssLinkDivFn>(VA_LSS_ADD_RELEG)(lss, e->d2_uid, d1_d2_releg, -1);
     }
 
     *reinterpret_cast<void**>(sched) = ls;
-    reinterpret_cast<LssDatesFn>(VA_LSS_SET_START)(sched, 1, 13, 7, 2000);
-    reinterpret_cast<LssDatesFn>(VA_LSS_SET_END)(sched, 1, 27, 4, 2001);
-    reinterpret_cast<LssMeetFn>(VA_LSS_SET_MEETINGS)(sched, lss[0x0A]);
-    sched[0x1E] = 1; // WAL_DIV1 0x00B98C7C: [esp+0x62] after 2 pushes = sched+0x1E (NOT +0x26 which corrupted sched+0x24!)
-    reinterpret_cast<LssEvDateFn>(VA_LSS_SET_EVENT_DATE)(sched, 1, -1);
-    reinterpret_cast<LssEvDateFn>(VA_LSS_SET_EVENT_DATE)(sched, 4, -1);
-    reinterpret_cast<LssWinterBrkFn>(VA_LSS_SET_WINTER_BRK)(sched, 2, 20, 10, 2000, 6, 9, 2, 2001);
+    if (e->cal_profile == 1u) {
+        // Winter-break profile (CIS/Baltic/Balkan/Central Europe): mid-Jul -> late May, Dec-Feb break
+        reinterpret_cast<LssDatesFn>(VA_LSS_SET_START)(sched, 1, 20, 6, 2000);
+        reinterpret_cast<LssDatesFn>(VA_LSS_SET_END)(sched, 1, 27, 4, 2001);
+        reinterpret_cast<LssMeetFn>(VA_LSS_SET_MEETINGS)(sched, lss[0x0A]);
+        sched[0x1E] = 1;
+        reinterpret_cast<LssEvDateFn>(VA_LSS_SET_EVENT_DATE)(sched, 1, -1);
+        reinterpret_cast<LssEvDateFn>(VA_LSS_SET_EVENT_DATE)(sched, 4, -1);
+        reinterpret_cast<LssWinterBrkFn>(VA_LSS_SET_WINTER_BRK)(sched, 2, 10, 11, 2000, 6, 20, 1, 2001);
+    } else if (e->cal_profile == 2u) {
+        // Warm / No-Snow profile (MENA/Africa/Asia/Americas/Oceania): Aug -> May without 2-month frost break
+        reinterpret_cast<LssDatesFn>(VA_LSS_SET_START)(sched, 1, 13, 7, 2000);
+        reinterpret_cast<LssDatesFn>(VA_LSS_SET_END)(sched, 1, 27, 4, 2001);
+        reinterpret_cast<LssMeetFn>(VA_LSS_SET_MEETINGS)(sched, lss[0x0A]);
+        sched[0x1E] = 1;
+        reinterpret_cast<LssEvDateFn>(VA_LSS_SET_EVENT_DATE)(sched, 1, -1);
+        reinterpret_cast<LssEvDateFn>(VA_LSS_SET_EVENT_DATE)(sched, 4, -1);
+    } else {
+        // Standard Aug-May profile with short holiday winter break
+        reinterpret_cast<LssDatesFn>(VA_LSS_SET_START)(sched, 1, 13, 7, 2000);
+        reinterpret_cast<LssDatesFn>(VA_LSS_SET_END)(sched, 1, 27, 4, 2001);
+        reinterpret_cast<LssMeetFn>(VA_LSS_SET_MEETINGS)(sched, lss[0x0A]);
+        sched[0x1E] = 1; // WAL_DIV1 0x00B98C7C: [esp+0x62] after 2 pushes = sched+0x1E
+        reinterpret_cast<LssEvDateFn>(VA_LSS_SET_EVENT_DATE)(sched, 1, -1);
+        reinterpret_cast<LssEvDateFn>(VA_LSS_SET_EVENT_DATE)(sched, 4, -1);
+        reinterpret_cast<LssWinterBrkFn>(VA_LSS_SET_WINTER_BRK)(sched, 2, 20, 11, 2000, 6, 10, 0, 2001);
+    }
 
     auto add_md = reinterpret_cast<LsAddMdFn>(VA_LS_ADD_MATCHDAY);
     add_md(ls, 29, 11, 2000, 0x596, 1);
@@ -394,9 +508,9 @@ static void __cdecl build_league_stage_settings_fallback(void* raw_arg) {
     if (!is_plausible_ptr(a->comp) || !is_plausible_ptr(a->p_team_cnt)) return;
 
     int32_t comp_uid = call_get_uid(a->comp);
-    bool is_d2 = false;
-    const WorldLeagueEntry* e = find_wl_by_comp(static_cast<uint32_t>(comp_uid), &is_d2);
-    uint16_t cnt = (e ? (is_d2 ? e->d2_cnt : e->d1_cnt) : 10u);
+    bool is_d2 = false, is_d3 = false;
+    const WorldLeagueEntry* e = find_wl_by_comp(static_cast<uint32_t>(comp_uid), &is_d2, &is_d3);
+    uint16_t cnt = (e ? (is_d3 ? e->d3_cnt : (is_d2 ? e->d2_cnt : e->d1_cnt)) : 10u);
     if (cnt < 4u) cnt = 10u;
     if (*a->p_team_cnt == 0xFFFFu) *a->p_team_cnt = cnt;
 
@@ -407,21 +521,24 @@ static void __cdecl build_league_stage_settings_fallback(void* raw_arg) {
 
     void* tie_vec = lss + 0x1C;
     using TieVecFn = void (__thiscall*)(void*, int32_t);
+    if (e && e->tie_mode == 1u) {
+        reinterpret_cast<TieVecFn>((*reinterpret_cast<void***>(tie_vec))[0])(tie_vec, 3);
+    }
     reinterpret_cast<TieVecFn>((*reinterpret_cast<void***>(tie_vec))[0])(tie_vec, 0);
     reinterpret_cast<TieVecFn>((*reinterpret_cast<void***>(tie_vec))[0])(tie_vec, 1);
 
-    uint8_t meetings = (e ? (is_d2 ? e->d2_meets : e->d1_meets) : 2u);
+    uint8_t meetings = (e ? (is_d3 ? e->d3_meets : (is_d2 ? e->d2_meets : e->d1_meets)) : 2u);
     if (meetings != 2 && meetings != 4) meetings = 2;
 
     *reinterpret_cast<uint32_t*>(lss + 0x04) = 0;
     *reinterpret_cast<uint16_t*>(lss + 0x08) = 0;
     lss[0x0A] = meetings;
     lss[0x0B] = static_cast<uint8_t>(*a->p_team_cnt);
-    *reinterpret_cast<uint16_t*>(lss + 0x0C) = is_d2 ? 3u : 1u;
-    lss[0x15] = 3;
+    *reinterpret_cast<uint16_t*>(lss + 0x0C) = (is_d2 || is_d3) ? 3u : 1u;
+    lss[0x15] = 5;
     lss[0x18] = 1;
     lss[0x2C] = 2;
-    lss[0x2D] = is_d2 ? 0 : 2;
+    lss[0x2D] = (is_d2 || is_d3) ? 0 : 2;
     lss[0x2E] = 0;
     lss[0x49] = 1;
     reinterpret_cast<LssFinFn>(VA_LSS_FINALIZE)(lss);
@@ -508,6 +625,9 @@ static void __cdecl build_cup_setup_stages_inner(void* raw_arg) {
     collect_div(e->d1_uid, &vec, target_cnt, 0, 1);
     if (e->d2_uid != 0 && static_cast<int32_t>(vec.count & 0xFFFFu) < target_cnt) {
         collect_div(e->d2_uid, &vec, target_cnt - static_cast<int32_t>(vec.count & 0xFFFFu), 0, 1);
+    }
+    if (e->d3_uid != 0 && static_cast<int32_t>(vec.count & 0xFFFFu) < target_cnt) {
+        collect_div(e->d3_uid, &vec, target_cnt - static_cast<int32_t>(vec.count & 0xFFFFu), 0, 1);
     }
     if (static_cast<int32_t>(vec.count & 0xFFFFu) < target_cnt) {
         pick_nat(-1, &vec, target_cnt - static_cast<int32_t>(vec.count & 0xFFFFu), e->nat_uid, 1, -1, 0);
@@ -634,7 +754,7 @@ static void __cdecl build_cup_stage_settings_inner(void* raw_arg) {
     // cs+0x7C/0x84=SI_DATE vtables (0x00E31320) before VA_CS_DTOR.
     *reinterpret_cast<uint16_t*>(cs + 0x20) = 0;
     *reinterpret_cast<uint16_t*>(cs + 0x22) = 3;
-    cs[0x25] = 3;
+    cs[0x25] = 5; // 5 subs (aligned with 5-in-3 +1 ET rules)
     *reinterpret_cast<uint16_t*>(cs + 0x2E) = 0;
     *reinterpret_cast<uint16_t*>(cs + 0x30) = 0;
     cs[0x32] = 0;
@@ -659,7 +779,9 @@ static void __cdecl build_cup_stage_settings_inner(void* raw_arg) {
         *reinterpret_cast<uint16_t*>(cs + 0x28) = r.ties;
         *reinterpret_cast<uint16_t*>(cs + 0x2A) = r.newly_entered;
         cs[0x32] = (i + 1 == n_rnds) ? 1 : 0;
-        reinterpret_cast<CsRndPrizeFn>(VA_CS_SET_ROUND_PRIZE)(cs, r.prize_win, r.prize_lose, 0);
+        int32_t pw = wl_cup_prize_scale_pure(e->prize_tier, r.prize_win);
+        int32_t pl = wl_cup_prize_scale_pure(e->prize_tier, r.prize_lose);
+        reinterpret_cast<CsRndPrizeFn>(VA_CS_SET_ROUND_PRIZE)(cs, pw, pl, 0);
         reinterpret_cast<CsZeroFn>(VA_CS_COMMIT_ROUND)(cs);
     }
 
@@ -698,6 +820,11 @@ static void init_world_league_vtables() {
     g_comp_d2_vt_wrap.funcs[0x114 / 4] = reinterpret_cast<void*>(&hook_wl_league_setup_stages);
     g_comp_d2_vt_wrap.funcs[0x11C / 4] = reinterpret_cast<void*>(&hook_wl_league_create_stage_settings);
     g_comp_d2_vt_wrap.funcs[0x120 / 4] = reinterpret_cast<void*>(0x007560A0u); // avoid Slovenia D1-hardcoded 0x00B75650 playoff
+
+    memcpy(&g_comp_d3_vt_wrap, reinterpret_cast<const void*>(VA_SVN_DIV2_VT - 4), sizeof(RttiVtable));
+    g_comp_d3_vt_wrap.funcs[0x114 / 4] = reinterpret_cast<void*>(&hook_wl_league_setup_stages);
+    g_comp_d3_vt_wrap.funcs[0x11C / 4] = reinterpret_cast<void*>(&hook_wl_league_create_stage_settings);
+    g_comp_d3_vt_wrap.funcs[0x120 / 4] = reinterpret_cast<void*>(0x007560A0u);
 
     memcpy(&g_comp_cup_vt_wrap, reinterpret_cast<const void*>(VA_WAL_CUP16_VT - 4), sizeof(RttiVtable));
     g_comp_cup_vt_wrap.funcs[0x114 / 4] = reinterpret_cast<void*>(&hook_wl_cup_setup_stages);
@@ -746,6 +873,13 @@ static void __cdecl wl_setup_comps_inner(void* raw_arg) {
         if (d2) {
             reinterpret_cast<CompInitFlagsFn>(VA_COMP_INIT_FLAGS)(d2, 1);
             add_comp(a->rg, d2);
+        }
+        if (e->d3_uid != 0 && e->d3_cnt >= 6) {
+            void* d3 = spawn_world_comp(e->d3_uid, 2, 2, g_comp_d3_vt_wrap.funcs, d2_sub, 0, 0, 6, 5, 1);
+            if (d3) {
+                reinterpret_cast<CompInitFlagsFn>(VA_COMP_INIT_FLAGS)(d3, 1);
+                add_comp(a->rg, d3);
+            }
         }
     }
     if (e->cup_uid != 0 && e->cup_size > 0) {
@@ -2560,6 +2694,7 @@ static void install_italy_pyramid();
 static void install_serbia_pyramid();
 static void install_ukraine_pyramid();
 static void install_russia_pyramid_hooks();
+static void install_fra_esp_modern_hooks();
 static void install_league_stage_sanitizer() {
     static const uint8_t exp_ls_sort[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8 };
     g_orig_ls_sort_table = reinterpret_cast<LsSortTableFn>(
@@ -2667,6 +2802,7 @@ static void install_group_draw_and_asi_safety_hooks() {
     install_serbia_pyramid();
     install_ukraine_pyramid();
     install_russia_pyramid_hooks();
+    install_fra_esp_modern_hooks();
 }
 
 static void __fastcall hook_asi_region_ctor(void* asi_reg, void* /*edx*/) {
@@ -4603,6 +4739,8 @@ static bool is_active_world_div_uid(uint32_t comp_uid) {
         if (g_world_leagues[i].d1_uid == comp_uid) return true;
         if (g_world_leagues[i].d2_uid != 0u && g_world_leagues[i].d2_cnt >= 6u &&
             g_world_leagues[i].d2_uid == comp_uid) return true;
+        if (g_world_leagues[i].d3_uid != 0u && g_world_leagues[i].d3_cnt >= 6u &&
+            g_world_leagues[i].d3_uid == comp_uid) return true;
     }
     return false;
 }
@@ -5146,7 +5284,7 @@ static int collect_eligible_inactive_clubs(
         void* div = *reinterpret_cast<void**>(tb + 0x54);
         if (!is_plausible_ptr(div)) continue;
         uint32_t duid = static_cast<uint32_t>(call_get_uid(div));
-        if (div == lowest_div_comp || duid == e->d1_uid || (e->d2_uid != 0u && duid == e->d2_uid)) {
+        if (div == lowest_div_comp || duid == e->d1_uid || (e->d2_uid != 0u && duid == e->d2_uid) || (e->d3_uid != 0u && duid == e->d3_uid)) {
             read_club_best_name(club, active_names[active_name_cnt], sizeof(active_names[0]));
             if (active_names[active_name_cnt][0]) ++active_name_cnt;
         }
@@ -5184,7 +5322,7 @@ static int collect_eligible_inactive_clubs(
         if (is_plausible_ptr(div)) {
             if (div == lowest_div_comp) continue;
             uint32_t duid = static_cast<uint32_t>(call_get_uid(div));
-            if (duid == e->d1_uid || (e->d2_uid != 0u && duid == e->d2_uid)) continue;
+            if (duid == e->d1_uid || (e->d2_uid != 0u && duid == e->d2_uid) || (e->d3_uid != 0u && duid == e->d3_uid)) continue;
             if (is_active_world_div_uid(duid)) continue;
             // Also protect cross-border clubs playing inside a foreign nation's pyramid (e.g. Vaduz/Andorra/San Marino)
             void* dnat = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(div) + 0x58);
@@ -5454,7 +5592,8 @@ static void maybe_swap_lowest_div_with_inactive(void* comp, const WorldLeagueEnt
     // Check that comp is strictly the LOWEST active division of this non-stock nation
     uint32_t comp_uid = static_cast<uint32_t>(call_get_uid(comp));
     bool has_d2 = (e->d2_uid != 0u && e->d2_cnt >= 6u);
-    uint32_t lowest_uid = has_d2 ? e->d2_uid : e->d1_uid;
+    bool has_d3 = (has_d2 && e->d3_uid != 0u && e->d3_cnt >= 6u);
+    uint32_t lowest_uid = has_d3 ? e->d3_uid : (has_d2 ? e->d2_uid : e->d1_uid);
     if (comp_uid == 0u || comp_uid != lowest_uid) return;
 
     // Trigger ONLY on summer rollovers starting year >= 2025 (never alter Season 1 2024/25)
@@ -6221,6 +6360,223 @@ static void __fastcall hook_bra_santa_strip_extinct_and_setup(void* comp, void* 
     reinterpret_cast<BraSantaSetupFn>(0x00BB7430u)(comp);
 }
 
+// v0.5.10 Brazil State Championships hard-bound crash & backfill guard:
+// Root cause (2026-12-28 live crash @ EIP=0x00BB7490 when starting Brazil lowest tier):
+//   BRA_STATE_SANTA (0x00BB7430) calls 0x00AC6F70 (collect_sec_div_teams) for Santa Catarina (309688)
+//   and then loops `for (si = 0; si < 12; ++si)` calling STEP_ARRAY::operator[](si) and dereferencing
+//   [eax] WITHOUT checking `team_arr.count >= 12` (unlike sibling Paraná 0x00BB6CEC and Rio 0x00BB8AAC).
+//   In the 2024/25 DB, extinct 2005 clubs left Santa Catarina with 7 live clubs (< 12), causing NULL
+//   dereference at 0x00BB7490, and Paraná with 9 live clubs (< 16), silently skipping the competition.
+// Defense-in-depth:
+//   1) Hook 0x00AC6F70 (collect_sec_div_teams): if a Brazilian state championship collects fewer than
+//      its native expected team count, backfill with live non-extinct clubs (same-state Lower Division
+//      first, then unassigned / lower-tier Brazilian clubs, sorted by reputation descending, deduplicated).
+//   2) Binary NULL-guard at 0x00BB748D..0x00BB7492 (BRA_STATE_SANTA): test eax, eax after operator[]
+//      so 0x00BB7490 can never dereference NULL even on an extreme minimal/custom DB.
+struct BraStateTarget {
+    uint32_t comp_uid;
+    uint32_t lower_div_uid;
+    uint16_t min_teams;
+};
+static constexpr BraStateTarget kBraStateTargets[] = {
+    { 309688u, 309689u, 12u }, // Santa Catarina (0x00BB7430 hardcodes 12!)
+    { 309686u, 309687u, 16u }, // Parana (0x00BB6CEC requires == 16)
+    { 102424u, 314731u, 12u }, // Rio de Janeiro (0x00BB8AAC requires == 12)
+    { 309678u, 309679u, 13u }, // Bahia (4+4+5 group stage)
+    { 302205u, 302206u, 18u }, // Gaucho
+    { 309680u, 309681u, 12u }, // Goias
+    { 309682u, 309683u, 12u }, // Minas Gerais
+    { 309684u, 309685u, 10u }, // Pernambuco
+    { 102426u, 314732u, 20u }, // Sao Paulo
+    { 313194u, 313195u, 10u }, // Ceara
+    { 313196u, 313197u, 12u }, // Brasiliense
+    { 313198u, 313199u, 10u }, // Espirito Santo
+    { 313200u, 313201u,  8u }, // Maranhao
+    { 313202u, 313203u,  8u }, // Mato Grosso do Sul
+    { 313204u, 313205u, 14u }, // Mato Grosso (0x00BB2964 = 14)
+    { 313206u, 313207u, 10u }, // Paraiba
+    { 313208u, 313209u,  8u }, // Piaui
+    { 313210u, 313211u, 14u }, // Potiguar (0x00BB2A04 = 14)
+    { 313212u, 313213u,  8u }, // Rondonia
+    { 313214u, 313215u,  8u }, // Roraima
+    { 313216u, 313217u, 10u }, // Sergipe
+    { 313218u, 313219u, 10u }, // Tocantins
+    { 313220u, 313221u, 14u }, // Para (0x00BB29A0 = 14)
+    { 107185u, 107187u, 10u }, // Alagoas
+    { 107186u, 107188u,  6u }, // Acre
+    { 302207u, 302208u,  8u }, // Amazonas
+    { 313192u, 313193u,  8u }, // Amapa
+};
+
+static inline const BraStateTarget* find_bra_state_target(uint32_t comp_uid) {
+    for (size_t i = 0; i < sizeof(kBraStateTargets) / sizeof(kBraStateTargets[0]); ++i) {
+        if (kBraStateTargets[i].comp_uid == comp_uid) return &kBraStateTargets[i];
+    }
+    return nullptr;
+}
+
+static inline bool is_bra_top_state_comp_uid(uint32_t comp_uid) {
+    return find_bra_state_target(comp_uid) != nullptr;
+}
+
+struct BraBackfillCand {
+    void*    team;
+    uint32_t uid;
+    uint8_t  tier; // 0 = same-state lower div, 1 = no sec_div, 2 = other lower div, 3 = other live BRA club
+    int32_t  rep;
+};
+
+// Pure deterministic candidate selector (also exercised directly by x86 regression test #188)
+static inline uint32_t bra_state_select_backfill_candidates(
+    const BraBackfillCand* pool, uint32_t pool_cnt,
+    const uint32_t* existing_uids, uint32_t existing_cnt,
+    uint32_t needed, BraBackfillCand* out_picked, uint32_t out_cap) {
+    if (!pool || pool_cnt == 0u || needed == 0u || !out_picked || out_cap == 0u) return 0u;
+    uint32_t want = (needed < out_cap) ? needed : out_cap;
+    uint32_t picked = 0u;
+    bool used[512] = {};
+    uint32_t lim = (pool_cnt < 512u) ? pool_cnt : 512u;
+    while (picked < want) {
+        int best_idx = -1;
+        for (uint32_t i = 0; i < lim; ++i) {
+            if (used[i]) continue;
+            bool dup = false;
+            for (uint32_t e = 0; e < existing_cnt; ++e) {
+                if (existing_uids[e] == pool[i].uid) { dup = true; break; }
+            }
+            if (!dup) {
+                for (uint32_t p = 0; p < picked; ++p) {
+                    if (out_picked[p].uid == pool[i].uid) { dup = true; break; }
+                }
+            }
+            if (dup) { used[i] = true; continue; }
+            if (best_idx < 0 ||
+                pool[i].tier < pool[best_idx].tier ||
+                (pool[i].tier == pool[best_idx].tier && pool[i].rep > pool[best_idx].rep)) {
+                best_idx = static_cast<int>(i);
+            }
+        }
+        if (best_idx < 0) break;
+        used[best_idx] = true;
+        out_picked[picked++] = pool[best_idx];
+    }
+    return picked;
+}
+
+using CollectSecDivTeamsFn = uint16_t (__cdecl*)(uint32_t comp_uid, void* team_arr);
+static CollectSecDivTeamsFn g_orig_collect_sec_div_teams = nullptr;
+static volatile uint32_t    g_bra_state_backfill_hits    = 0;
+
+struct BraStateBackfillCtx {
+    uint32_t              comp_uid;
+    const BraStateTarget* target;
+    void*                 team_arr;
+    uint16_t              before_cnt;
+    uint16_t              after_cnt;
+    uint32_t              added;
+};
+
+static void __cdecl bra_state_backfill_inner(void* raw_arg) {
+    auto* ctx = reinterpret_cast<BraStateBackfillCtx*>(raw_arg);
+    ctx->after_cnt = ctx->before_cnt;
+    ctx->added = 0u;
+    if (!ctx->target || !is_plausible_ptr(ctx->team_arr)) return;
+    uint8_t* ab = reinterpret_cast<uint8_t*>(ctx->team_arr);
+    void** arr_vt = *reinterpret_cast<void***>(ab);
+    if (!is_plausible_ptr(arr_vt)) return;
+    uint16_t cur = *reinterpret_cast<const uint16_t*>(ab + 0x08);
+    ctx->before_cnt = cur;
+    ctx->after_cnt  = cur;
+    if (cur >= ctx->target->min_teams) return;
+
+    uint32_t existing_uids[64] = {};
+    uint32_t existing_cnt = 0u;
+    void** data = *reinterpret_cast<void***>(ab + 0x04);
+    if (is_plausible_ptr(data) && cur <= 64u) {
+        for (uint16_t i = 0; i < cur; ++i) {
+            if (is_plausible_ptr(data[i]) && existing_cnt < 64u) {
+                existing_uids[existing_cnt++] = static_cast<uint32_t>(call_get_uid(data[i]));
+            }
+        }
+    }
+
+    DbTable* team_db = *reinterpret_cast<DbTable**>(VA_TEAM_DB_PTR);
+    if (!is_plausible_ptr(team_db) || !is_plausible_ptr(team_db->arr) || !is_plausible_ptr(team_db->arr->data)) return;
+    uint32_t tcnt = static_cast<uint32_t>(team_db->arr->count);
+    void** tdata = team_db->arr->data;
+
+    BraBackfillCand pool[512];
+    uint32_t pool_cnt = 0u;
+    for (uint32_t i = 0; i < tcnt && pool_cnt < 512u; ++i) {
+        void* tm = tdata[i];
+        if (!is_plausible_ptr(tm)) continue;
+        const uint8_t* tb = reinterpret_cast<const uint8_t*>(tm);
+        if (tb[0x40] != 0u) continue; // skip national teams
+        if (is_extinct_or_nationless_club_team(tm)) continue;
+        const uint8_t* club = *reinterpret_cast<const uint8_t* const*>(tb + 0x38);
+        if (!is_plausible_ptr(club)) continue;
+        void* nat = *reinterpret_cast<void* const*>(club + 0xDC);
+        if (!is_plausible_ptr(nat)) continue;
+        if (static_cast<uint32_t>(call_get_uid(nat)) != 1651u) continue; // Brazil only
+
+        void* sec_comp = *reinterpret_cast<void* const*>(tb + 0x64);
+        uint32_t sec_uid = is_plausible_ptr(sec_comp) ? static_cast<uint32_t>(call_get_uid(sec_comp)) : 0u;
+        uint8_t tier = 3u;
+        if (sec_uid == ctx->target->lower_div_uid) tier = 0u;
+        else if (sec_uid == 0u) tier = 1u;
+        else if (!is_bra_top_state_comp_uid(sec_uid)) tier = 2u;
+        else tier = 3u;
+
+        int32_t rep = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(tb + 0x4E));
+        uint32_t tuid = static_cast<uint32_t>(call_get_uid(tm));
+        pool[pool_cnt++] = { tm, tuid, tier, rep };
+    }
+
+    uint32_t needed = static_cast<uint32_t>(ctx->target->min_teams - cur);
+    BraBackfillCand picked[32];
+    uint32_t npick = bra_state_select_backfill_candidates(pool, pool_cnt, existing_uids, existing_cnt, needed, picked, 32u);
+
+    using ArrPushFn = void (__thiscall*)(void* arr, void* elem);
+    auto push_fn = reinterpret_cast<ArrPushFn>(arr_vt[0]);
+    for (uint32_t k = 0; k < npick; ++k) {
+        push_fn(ctx->team_arr, picked[k].team);
+        ++ctx->added;
+    }
+    ctx->after_cnt = *reinterpret_cast<const uint16_t*>(ab + 0x08);
+}
+
+static uint16_t __cdecl hook_collect_sec_div_teams(uint32_t comp_uid, void* team_arr) {
+    uint16_t cnt = g_orig_collect_sec_div_teams ? g_orig_collect_sec_div_teams(comp_uid, team_arr) : 0u;
+    const BraStateTarget* target = find_bra_state_target(comp_uid);
+    if (target && cnt < target->min_teams && is_plausible_ptr(team_arr)) {
+        BraStateBackfillCtx ctx{ comp_uid, target, team_arr, cnt, cnt, 0u };
+        if (run_guarded_call(&bra_state_backfill_inner, &ctx) && ctx.added > 0u) {
+            uint32_t n = ++g_bra_state_backfill_hits;
+            if (n <= 64u) {
+                log_newgame_diag("BRA_STATE_BACKFILL #%u: comp_uid=%u count=%u->%u (added=%u, target=%u)",
+                                 static_cast<unsigned>(n), static_cast<unsigned>(comp_uid),
+                                 static_cast<unsigned>(ctx.before_cnt), static_cast<unsigned>(ctx.after_cnt),
+                                 static_cast<unsigned>(ctx.added), static_cast<unsigned>(target->min_teams));
+            }
+            return ctx.after_cnt;
+        }
+    }
+    return cnt;
+}
+
+extern "C" __attribute__((naked)) void bra_santa_elem_guard_stub(void) {
+    __asm__ volatile(
+        "calll *0x28(%eax)\n\t"
+        "testl %eax, %eax\n\t"
+        "jz 1f\n\t"
+        "movl (%eax), %edx\n\t"
+        "pushl $0x00BB7492\n\t"
+        "ret\n"
+        "1:\n\t"
+        "pushl $0x00BB74B5\n\t"
+        "ret\n\t");
+}
+
 static inline void* resolve_comp_nation_from_match_team(const void* match_team, const void* match_obj_opt) {
     const void* m = match_obj_opt;
     if (!is_plausible_ptr(m) && is_plausible_ptr(match_team)) {
@@ -6506,6 +6862,22 @@ static void install_extinct_club_and_match_nation_guards() {
     bool bra_ok = patch_rel32_call(0x00BBA0B8u, exp_bra,
                                    reinterpret_cast<void*>(&hook_bra_santa_strip_extinct_and_setup));
 
+    // Layer 1E: 0x00AC6F70 collect_sec_div_teams -> backfill Brazilian state championships up to native team count
+    static const uint8_t exp_sec_collect[8] = { 0x83, 0xEC, 0x08, 0xA1, 0x84, 0xAA, 0x4E, 0x01 };
+    g_orig_collect_sec_div_teams = reinterpret_cast<CollectSecDivTeamsFn>(
+        install_hook(0x00AC6F70u, exp_sec_collect, sizeof(exp_sec_collect),
+                     reinterpret_cast<void*>(&hook_collect_sec_div_teams), true));
+    bool bra_sec_ok = (g_orig_collect_sec_div_teams != nullptr);
+
+    // Layer 1F: 0x00BB748D BRA_STATE_SANTA NULL-deref guard (defends 0x00BB7490 even if < 12 teams exist)
+    static const uint8_t exp_santa_el[5] = { 0xFF, 0x50, 0x28, 0x8B, 0x10 };
+    uint8_t pat_santa_el[5] = { 0xE9, 0, 0, 0, 0 };
+    int32_t rel_santa_el = static_cast<int32_t>(
+        reinterpret_cast<uintptr_t>(&bra_santa_elem_guard_stub) - (0x00BB748Du + 5u));
+    memcpy(pat_santa_el + 1, &rel_santa_el, 4);
+    bool bra_null_ok = verify_bytes(0x00BB748Du, exp_santa_el, sizeof(exp_santa_el)) &&
+                       patch_code_bytes(0x00BB748Du, pat_santa_el, sizeof(pat_santa_el));
+
     // Layer 2A: 0x00637E89 -> 0x00637EDC (MATCH_TEAM::setup)
     static const uint8_t exp_mt_call[5] = { 0xE8, 0x52, 0x0E, 0x3E, 0x00 };
     static const uint8_t exp_mt_res[5]  = { 0x8B, 0x47, 0x10, 0x55, 0x68 };
@@ -6535,13 +6907,15 @@ static void install_extinct_club_and_match_nation_guards() {
                   patch_code_bytes(0x00635546u, pat_mp2, sizeof(pat_mp2));
 
     int ok_cnt = (g_orig_retain_club_uid ? 1 : 0) + (ire_ok ? 1 : 0) + (wal_ok ? 1 : 0) + (bra_ok ? 1 : 0) +
+                 (bra_sec_ok ? 1 : 0) + (bra_null_ok ? 1 : 0) +
                  (mt_ok ? 1 : 0) + (mp1_ok ? 1 : 0) + (mp2_ok ? 1 : 0);
-    if (ok_cnt == 7) {
-        log_newgame_diag("Extinct-club & Match Engine nation guards v45 installed (7/7: retain=0x00AA7C90 ire=0x00BAFB1A wal=0x00B98F8F bra=0x00BBA0B8 mt=0x00637E89 mp1=0x0063538A mp2=0x00635546)");
+    if (ok_cnt == 9) {
+        log_newgame_diag("Extinct-club & Match Engine nation guards v46 installed (9/9: retain=0x00AA7C90 ire=0x00BAFB1A wal=0x00B98F8F bra=0x00BBA0B8 sec=0x00AC6F70 santa_null=0x00BB748D mt=0x00637E89 mp1=0x0063538A mp2=0x00635546)");
     } else {
-        log_gfx_error("Extinct-club & Match Engine nation guards v45 partial (%d/7: retain=%d ire=%d wal=%d bra=%d mt=%d mp1=%d mp2=%d)",
+        log_gfx_error("Extinct-club & Match Engine nation guards v46 partial (%d/9: retain=%d ire=%d wal=%d bra=%d sec=%d santa_null=%d mt=%d mp1=%d mp2=%d)",
                       ok_cnt, g_orig_retain_club_uid != nullptr ? 1 : 0, ire_ok ? 1 : 0, wal_ok ? 1 : 0,
-                      bra_ok ? 1 : 0, mt_ok ? 1 : 0, mp1_ok ? 1 : 0, mp2_ok ? 1 : 0);
+                      bra_ok ? 1 : 0, bra_sec_ok ? 1 : 0, bra_null_ok ? 1 : 0,
+                      mt_ok ? 1 : 0, mp1_ok ? 1 : 0, mp2_ok ? 1 : 0);
     }
 }
 
@@ -7487,6 +7861,7 @@ static void ger_refresh_flags();
 static void ukr_refresh_flags();
 static void ukr_format_pyramid_audit(char* audit_out, size_t audit_cap, char* diag_out, size_t diag_cap, uint32_t* out_crit_errors);
 static void rus_refresh_flags();
+static void fra_esp_refresh_flags();
 static void rus_format_pyramid_audit(char* audit_out, size_t audit_cap, char* diag_out, size_t diag_cap, uint32_t* out_crit_errors);
 static inline int inactive_sim_format_audit(char* buf, int cap);
 
@@ -8081,7 +8456,10 @@ static void install_season_audit_hooks() {
     }
 }
 
+static std::atomic<uint32_t> g_rgm_save_load_gen{ 0u };
+
 static void reset_on_rgm_load_enter() {
+    g_rgm_save_load_gen.fetch_add(1u, std::memory_order_release);
     g_rgs_playable_call_cnt = 0;
     reset_virtual_league_state();
 }
@@ -8104,6 +8482,7 @@ static void on_rgm_load_success() {
     ger_refresh_flags();
     ukr_refresh_flags();
     rus_refresh_flags();
+    fra_esp_refresh_flags();
     {
         char ukr_diag[384] = {};
         ukr_format_pyramid_audit(nullptr, 0u, ukr_diag, sizeof(ukr_diag), nullptr);
@@ -8172,3 +8551,4 @@ static int write_synthetic_season_audit_for_test(const char* out_path, bool incl
 #include "germany_pyramid.h"
 #include "italy_pyramid.h"
 #include "russia_pyramid.h"
+#include "fra_esp_modern_mod.h"

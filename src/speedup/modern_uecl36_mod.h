@@ -551,6 +551,10 @@ static inline bool uecl36_launch_stage0_qual(void* comp) {
     for (int i = 0; i < g_uefa_qual_reg.n_ucl_q;   ++i) push_lk(g_uefa_qual_reg.ucl_q_uids[i]);
     for (int i = 0; i < g_uefa_qual_reg.n_uel_dir; ++i) push_lk(g_uefa_qual_reg.uel_dir_uids[i]);
     for (int i = 0; i < g_uefa_qual_reg.n_uel_q;   ++i) push_lk(g_uefa_qual_reg.uel_q_uids[i]);
+    if (yr == 2024u) {
+        uefa_collect_s1_2024_ucl_uids_pure(locked, n_locked, 320);
+        uefa_collect_s1_2024_uel_uids_pure(locked, n_locked, 320);
+    }
 
     static UefaPoolClub s_cpool[2048];
     int n_pool = 0;

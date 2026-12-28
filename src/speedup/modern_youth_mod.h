@@ -36,14 +36,23 @@
 static constexpr int32_t  MF_UID_U21_EURO      = 150783;  // 0x024CFF INTER_U21_EURO_CHAMP
 static constexpr int32_t  MF_UID_U21_EURO_QUAL = 150784;  // 0x024D00 INTER_U21_EURO_CHAMP_QUAL
 static constexpr int32_t  MF_UID_U19_EURO      = 150786;  // 0x024D02 INTER_U19_EURO_CHAMP
+static constexpr int32_t  MF_UID_OLYMPICS      = 1301387; // 0x13DB8B INTER_OLYMPICS
 static constexpr int32_t  MF_UID_SUDAM_U20     = 8830770; // Campeonato Sudamericano Sub-20 (mislabeled Sub-17)
 
-static constexpr uintptr_t VA_U21_EURO_VTBL    = 0x0115C174u;
-static constexpr uintptr_t VA_U21_EURO_SLOT69  = VA_U21_EURO_VTBL + 69u * 4u; // orig 0x00C30430 (setup Stage 0 + Stage 1)
-static constexpr uintptr_t VA_U21_EURO_SLOT71  = VA_U21_EURO_VTBL + 71u * 4u; // orig 0x00C329C0 (stage settings)
-static constexpr uintptr_t VA_U21_EURO_SLOT72  = VA_U21_EURO_VTBL + 72u * 4u; // orig 0x00C29B70 (on_stage_done -> Olympics)
-static constexpr uintptr_t VA_U21_SETUP_STAGE0 = 0x00C2AD90u;                 // void __thiscall(comp*) — Stage 0 4x4 setup
-static constexpr uintptr_t VA_U21_QUAL_VTBL    = 0x0115E7DCu;
+static constexpr uintptr_t VA_U21_EURO_VTBL        = 0x0115C174u;
+static constexpr uintptr_t VA_U21_EURO_SLOT69      = VA_U21_EURO_VTBL + 69u * 4u; // orig 0x00C30430 (setup Stage 0 + Stage 1)
+static constexpr uintptr_t VA_U21_EURO_SLOT71      = VA_U21_EURO_VTBL + 71u * 4u; // orig 0x00C329C0 (stage settings)
+static constexpr uintptr_t VA_U21_EURO_SLOT72      = VA_U21_EURO_VTBL + 72u * 4u; // orig 0x00C29B70 (on_stage_done -> Olympics)
+static constexpr uintptr_t VA_U21_SETUP_STAGE0     = 0x00C2AD90u;                 // void __thiscall(comp*) — Stage 0 4x4 setup
+static constexpr uintptr_t VA_U21_QUAL_VTBL        = 0x0115E7DCu;
+// v0.5.12 Odd-Year Euro U-21 Binary Anchors (verified directly from fm2006_2024.exe):
+//   * 0x00C263FA (9B): 66 C7 86 AA 00 00 00 D0 07  -> mov word ptr [esi+0xAA], 2000 (EVEN!) -> patch to 2001 (ODD!)
+//   * 0x00C29607 (9B): 66 C7 86 AA 00 00 00 D2 07  -> mov word ptr [esi+0xAA], 2002 (EVEN!) -> patch to 2001 (ODD!)
+//   * 0x00C29F20 (9B): 56 8B F1 8B 86 90 01 00 00  -> U21Q::get_senior_qual() (hook so odd-year U21Q pairs cleanly!)
+static constexpr uintptr_t VA_U21_CTOR_BASE_YR     = 0x00C263FAu;
+static constexpr uintptr_t VA_U21Q_CTOR_BASE_YR    = 0x00C29607u;
+static constexpr uintptr_t VA_U21Q_GET_SENIOR_QUAL = 0x00C29F20u;
+static constexpr uint16_t  MF_U21_ODD_BASE_YEAR    = 2001u; // 2001 + 2*k -> 2025, 2027, 2029, 2031, ...!
 
 struct YouthModConfig {
     bool youth_intl;         // Phase Y1 (default 1, 100% native .sav safe!)
@@ -108,6 +117,47 @@ struct U21HostCycle {
     int32_t  host_nat_uids[2];
     int      qual_slots; // 16 - num_hosts (15 for single host, 14 for co-hosts!)
 };
+
+// Pure v0.5.12 Odd-Year Schedule Helpers (mirrors COMP::init_year @ 0x00AC2D27..0x00AC2D76):
+static inline uint16_t youth_u21_next_scheduled_year(uint16_t from_year,
+                                                     uint16_t base_year = MF_U21_ODD_BASE_YEAR,
+                                                     uint8_t  interval  = 2u) {
+    if (interval == 0u) interval = 2u;
+    uint16_t yr = from_year;
+    while (static_cast<int>(yr) < static_cast<int>(base_year) ||
+           ((static_cast<int>(yr) - static_cast<int>(base_year)) % static_cast<int>(interval)) != 0) {
+        ++yr;
+    }
+    return yr;
+}
+
+// Under UEFA's modern odd-year schedule (2007+), the Euro U-21 held in the year BEFORE
+// the Summer Olympics (2023->2024, 2027->2028, 2031->2032, i.e. yr % 4 == 3) serves as
+// Europe's Olympic qualifier for the 4 semi-finalists!
+static inline bool youth_u21_is_olympic_qual_year(uint16_t u21_year) {
+    return (u21_year >= 2007u) && ((u21_year % 4u) == 3u);
+}
+
+// Pure senior-qualifier selector for odd-year U21Q (0x00C29F20):
+//   * U21Q 2025 (for 2027 finals) -> pairs with live WC_EUROPE (100105, yr=2024)
+//   * U21Q 2027 (for 2029 finals) -> pairs with live EURO_QUAL (100109, yr=2026)
+//   * U21Q 2029 (for 2031 finals) -> pairs with live WC_EUROPE (100105, yr=2028)
+//   * U21Q 2031 (for 2033 finals) -> pairs with live EURO_QUAL (100109, yr=2030)
+static inline int32_t youth_pick_u21q_senior_uid_pure(uint16_t u21q_year,
+                                                      uint16_t euroq_year, bool euroq_has_stg0,
+                                                      uint16_t wceur_year, bool wceur_has_stg0) {
+    if (euroq_has_stg0 && (euroq_year == u21q_year || static_cast<uint16_t>(euroq_year + 1u) == u21q_year)) {
+        return MF_UID_EURO_QUAL; // 100109
+    }
+    if (wceur_has_stg0 && (wceur_year == u21q_year || static_cast<uint16_t>(wceur_year + 1u) == u21q_year)) {
+        return MF_UID_WC_QUAL_EUR; // 100105
+    }
+    if (euroq_has_stg0 && !wceur_has_stg0) return MF_UID_EURO_QUAL;
+    if (wceur_has_stg0 && !euroq_has_stg0) return MF_UID_WC_QUAL_EUR;
+    // Fallback by cycle parity when both or neither have Stage 0 yet:
+    //   2027/2031 (yr % 4 == 3) -> EURO_QUAL (2026/2030); 2025/2029 (yr % 4 == 1) -> WC_EUROPE (2024/2028)
+    return ((u21q_year % 4u) == 3u) ? MF_UID_EURO_QUAL : MF_UID_WC_QUAL_EUR;
+}
 
 static inline U21HostCycle youth_resolve_u21_hosts(uint16_t year) {
     U21HostCycle c{};
@@ -312,23 +362,81 @@ static inline void* youth_build_u21_16_stage1_ko_settings(void* comp) {
         cb[0x34] = 1u; // 1 leg
         cb[0x4D] = (r == 2) ? 0xFEu : 0xFFu; // QF & SF winners advance; Final winner concludes!
         cb[0x4E] = 0xFEu;
+        // Finish positions matching vanilla U-21 (0x00C32D9C..0x00C32E2F):
+        //   QF (r==0): loser = 4 (eliminated in QF)
+        //   SF (r==1): loser = 2 (semi-finalist -> eligible for Olympic qual on yr%4==3!)
+        //   Final (r==2): winner = 0, runner-up = 1
+        uint8_t lose_pos = (r == 2) ? 1u : ((r == 1) ? 2u : 4u);
         reinterpret_cast<CsSetETFn>(VA_MF_CS_SET_EXTRA_TIME)(cb, 0u, 0u, (r == 2) ? -1 : 3, (r == 2) ? -1 : 0);
-        reinterpret_cast<CsSetETFn>(VA_MF_CS_SET_EXTRA_TIME)(cb, 1u, (r == 2) ? 1u : 3u, -1, -1);
+        reinterpret_cast<CsSetETFn>(VA_MF_CS_SET_EXTRA_TIME)(cb, 1u, lose_pos, -1, -1);
         reinterpret_cast<CsCommitFn>(VA_CS_COMMIT_ROUND)(cb);
     }
     reinterpret_cast<CssFlagsFn>(VA_CSS_SET_FLAGS)(css, 0u, 0u);
     for (int r = 0; r < 3; ++r) reinterpret_cast<CssOutcomeFn>(VA_CSS_ADD_OUTCOME)(css, kR[r].rid, 1u, -1, -1);
     reinterpret_cast<CssOutcomeFn>(VA_CSS_ADD_OUTCOME)(css, 0x14u, 0u, -1, -1);
+    // v0.5.12: On pre-Olympic odd years (2027 -> 2028 Olympics, 2031 -> 2032 Olympics),
+    // mark all 4 semi-finalists (Final W/L + SF Losers) as Olympic qualifiers in UI bracket!
+    if (is_plausible_ptr(comp) && youth_u21_is_olympic_qual_year(mf_comp_year(comp))) {
+        using CssQualDestFn = void (__thiscall*)(void*, uint8_t, uint8_t, int32_t, int32_t, int32_t);
+        auto add_qdest = reinterpret_cast<CssQualDestFn>(VA_WC48_CSS_ADD_QUAL_DEST);
+        add_qdest(css, 0x14u, 0u, MF_UID_OLYMPICS, 1, 3);
+        add_qdest(css, 0x14u, 1u, MF_UID_OLYMPICS, 1, 3);
+        add_qdest(css, 0x12u, 1u, MF_UID_OLYMPICS, 1, 3);
+    }
     reinterpret_cast<CsDtorFn>(VA_CS_DTOR)(cb);
     return css;
 }
 
-using U21Slot69Fn = void (__thiscall*)(void* comp, uint32_t arg);
-using U21Slot72Fn = void (__thiscall*)(void* comp, void* stage);
+using U21Slot69Fn        = void  (__thiscall*)(void* comp, uint32_t arg);
+using U21Slot72Fn        = void  (__thiscall*)(void* comp, void* stage);
+using U21QGetSeniorFn    = void* (__thiscall*)(void* u21q_comp);
 
-static U21Slot69Fn  g_orig_u21_euro_slot69 = nullptr;
-static UefaSlot71Fn g_orig_u21_euro_slot71 = nullptr;
-static U21Slot72Fn  g_orig_u21_euro_slot72 = nullptr;
+static U21Slot69Fn     g_orig_u21_euro_slot69    = nullptr;
+static UefaSlot71Fn    g_orig_u21_euro_slot71    = nullptr;
+static U21Slot72Fn     g_orig_u21_euro_slot72    = nullptr;
+static U21QGetSeniorFn g_orig_u21q_get_senior    = nullptr;
+static bool            g_youth_u21_odd_patched   = false;
+
+// Hook INTER_U21_EURO_CHAMP_QUAL::get_senior_qual (0x00C29F20):
+// Enables odd-year U21Q (2025, 2027, 2029, 2031...) to borrow groups cleanly from the active
+// senior European qualifier (WC_EUROPE 2024->U21Q 2025, EURO_QUAL 2026->U21Q 2027, ...)
+// without ever hitting NULL Stage 0!
+struct U21QSeniorCtx { void* u21q; void* out_senior; };
+static void __cdecl u21q_get_senior_qual_inner(void* raw) {
+    auto* c = reinterpret_cast<U21QSeniorCtx*>(raw);
+    c->out_senior = nullptr;
+    if (!is_plausible_ptr(c->u21q)) return;
+    void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
+    if (!is_plausible_ptr(comp_mgr)) return;
+    using FindCompFn = void* (__thiscall*)(void*, int32_t);
+    auto find_comp = reinterpret_cast<FindCompFn>(0x00582440u);
+
+    void* euro_q = find_comp(comp_mgr, MF_UID_EURO_QUAL);
+    void* wc_eur = find_comp(comp_mgr, MF_UID_WC_QUAL_EUR);
+    uint16_t uyr = mf_comp_year(c->u21q);
+    uint16_t eyr = is_plausible_ptr(euro_q) ? mf_comp_year(euro_q) : 0u;
+    uint16_t wyr = is_plausible_ptr(wc_eur) ? mf_comp_year(wc_eur) : 0u;
+    bool e_has0  = is_plausible_ptr(euro_q) && is_plausible_ptr(mf_comp_get_stage_safe(euro_q, 0u));
+    bool w_has0  = is_plausible_ptr(wc_eur) && is_plausible_ptr(mf_comp_get_stage_safe(wc_eur, 0u));
+
+    int32_t pick_uid = youth_pick_u21q_senior_uid_pure(uyr, eyr, e_has0, wyr, w_has0);
+    void* picked = (pick_uid == MF_UID_EURO_QUAL) ? euro_q : wc_eur;
+    if (!is_plausible_ptr(picked)) picked = is_plausible_ptr(euro_q) ? euro_q : wc_eur;
+    if (is_plausible_ptr(picked)) {
+        *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(c->u21q) + 0x190) = picked;
+        c->out_senior = picked;
+    }
+}
+
+static void* __fastcall hook_u21q_get_senior_qual(void* u21q_comp, void* /*edx*/) {
+    if (g_youth_cfg.youth_intl && g_youth_u21_odd_patched && is_plausible_ptr(u21q_comp)) {
+        U21QSeniorCtx ctx{ u21q_comp, nullptr };
+        if (run_guarded_call(&u21q_get_senior_qual_inner, &ctx) && ctx.out_senior) {
+            return ctx.out_senior;
+        }
+    }
+    return g_orig_u21q_get_senior ? g_orig_u21q_get_senior(u21q_comp) : nullptr;
+}
 
 // Hook INTER_U21_EURO_CHAMP::slot[69] (0x00C30430):
 //   Run native Stage 0 setup (0x00C2AD90 -> 16 teams via fixed COMP::fill_teams),
@@ -384,7 +492,14 @@ static void __cdecl u21_euro_slot72_inner(void* raw) {
     uint8_t stg_idx = reinterpret_cast<const uint8_t*>(c->stage)[0x08];
     if (stg_idx == 1u) {
         mf_record_cup_stage_winner_once(c->comp, c->stage);
-        return; // still let g_orig_u21_euro_slot72 run Olympic qualification!
+        // v0.5.12: On pre-Olympic odd years (2027 -> 2028 Olympics, 2031 -> 2032 Olympics),
+        // Stage 1 CUP_STAGE_SETTINGS already registered native CSS::add_qual_dest (0x00B45640)
+        // for all 4 semi-finalists (Final W/L + SF Losers -> INTER_OLYMPICS 1301387)!
+        if (youth_u21_is_olympic_qual_year(mf_comp_year(c->comp))) {
+            c->handled = true;
+            return;
+        }
+        return; // still let g_orig_u21_euro_slot72 run if legacy even-year save!
     }
     if (stg_idx != 0u) return;
 
@@ -766,17 +881,60 @@ static inline bool youth_y3_load_sidecar(const char* path, YouthLeagueU19Season&
     return true;
 }
 
+// Enforce odd-year base_year (2001) on live INTER_U21_EURO_CHAMP (150783) & QUAL (150784) objects
+// (handles both new games and already-created saves without touching .fm binary format!)
+static void __cdecl youth_enforce_u21_odd_years_inner(void* /*arg*/) {
+    void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
+    if (!is_plausible_ptr(comp_mgr)) return;
+    using FindCompFn = void* (__thiscall*)(void*, int32_t);
+    auto find_comp = reinterpret_cast<FindCompFn>(0x00582440u);
+
+    uint16_t cur_yr = *reinterpret_cast<const uint16_t*>(0x014EAB3Au);
+    if (void* u21 = find_comp(comp_mgr, MF_UID_U21_EURO); is_plausible_ptr(u21)) {
+        uint8_t* b = reinterpret_cast<uint8_t*>(u21);
+        *reinterpret_cast<uint16_t*>(b + 0xAA) = MF_U21_ODD_BASE_YEAR; // 2001 (odd!)
+        b[0xA9] = 2u;
+        uint16_t syr = *reinterpret_cast<uint16_t*>(b + 0x9C);
+        if (b[0x98] == 0u && syr >= 2024u && (syr % 2u) == 0u) {
+            uint16_t ny = (cur_yr > 0u && syr > cur_yr + 1u) ? static_cast<uint16_t>(syr - 1u)
+                                                             : static_cast<uint16_t>(syr + 1u);
+            *reinterpret_cast<uint16_t*>(b + 0x9C) = ny;
+            if (g_youth_cfg.log_events) {
+                log_newgame_diag("YOUTH_U21_ODD_SHIFT: 150783 base=2001, shifted idle season_year %u -> %u",
+                                 static_cast<unsigned>(syr), static_cast<unsigned>(ny));
+            }
+        }
+    }
+    if (void* u21q = find_comp(comp_mgr, MF_UID_U21_EURO_QUAL); is_plausible_ptr(u21q)) {
+        uint8_t* b = reinterpret_cast<uint8_t*>(u21q);
+        *reinterpret_cast<uint16_t*>(b + 0xAA) = MF_U21_ODD_BASE_YEAR; // 2001 (odd!)
+        b[0xA9] = 2u;
+        uint16_t syr = *reinterpret_cast<uint16_t*>(b + 0x9C);
+        if (b[0x98] == 0u && syr >= 2024u && (syr % 2u) == 0u) {
+            uint16_t ny = static_cast<uint16_t>(syr + 1u);
+            *reinterpret_cast<uint16_t*>(b + 0x9C) = ny;
+            if (g_youth_cfg.log_events) {
+                log_newgame_diag("YOUTH_U21Q_ODD_SHIFT: 150784 base=2001, shifted idle season_year %u -> %u",
+                                 static_cast<unsigned>(syr), static_cast<unsigned>(ny));
+            }
+        }
+    }
+}
+
 static void youth_on_db_ready() {
     if (!g_in_fm2006_host) return;
     mf_v02_apply_runtime_ui_strings();
     if (g_youth_cfg.youth_intl || g_youth_cfg.youth_club_balance) {
         run_guarded_call(&youth_apply_runtime_names_inner, nullptr);
     }
+    if (g_youth_cfg.youth_intl && g_youth_u21_odd_patched) {
+        run_guarded_call(&youth_enforce_u21_odd_years_inner, nullptr);
+    }
 }
 
 static void install_modern_youth_hooks() {
     youth_load_ini_config();
-    int vt_u21_71 = 0, vt_u21_69 = 0, vt_u21_72 = 0;
+    int vt_u21_71 = 0, vt_u21_69 = 0, vt_u21_72 = 0, odd_u21 = 0, odd_u21q = 0, hk_u21q_sen = 0;
     if (g_youth_cfg.youth_intl) {
         auto patch_vt = [](uintptr_t slot_va, uintptr_t expected_orig, uintptr_t new_fn, uintptr_t* out_orig) -> int {
             DWORD old_prot = 0;
@@ -800,10 +958,33 @@ static void install_modern_youth_hooks() {
         if (vt_u21_69) g_orig_u21_euro_slot69 = reinterpret_cast<U21Slot69Fn>(orig69);
         vt_u21_72 = patch_vt(VA_U21_EURO_SLOT72, 0x00C29B70u, reinterpret_cast<uintptr_t>(&hook_u21_euro_slot72), &orig72);
         if (vt_u21_72) g_orig_u21_euro_slot72 = reinterpret_cast<U21Slot72Fn>(orig72);
+
+        // v0.5.12: Shift INTER_U21_EURO_CHAMP (150783) & INTER_U21_EURO_CHAMP_QUAL (150784) from even to ODD years!
+        //   0x00C263FA: mov word ptr [esi+0xAA], 2000 (0x07D0) -> 2001 (0x07D1) => 2025, 2027, 2029, 2031...
+        //   0x00C29607: mov word ptr [esi+0xAA], 2002 (0x07D2) -> 2001 (0x07D1) => qual 2025->2027, 2027->2029...
+        static const uint8_t exp_u21_yr[9]  = { 0x66, 0xC7, 0x86, 0xAA, 0x00, 0x00, 0x00, 0xD0, 0x07 };
+        static const uint8_t rep_u21_yr[9]  = { 0x66, 0xC7, 0x86, 0xAA, 0x00, 0x00, 0x00, 0xD1, 0x07 };
+        static const uint8_t exp_u21q_yr[9] = { 0x66, 0xC7, 0x86, 0xAA, 0x00, 0x00, 0x00, 0xD2, 0x07 };
+        static const uint8_t rep_u21q_yr[9] = { 0x66, 0xC7, 0x86, 0xAA, 0x00, 0x00, 0x00, 0xD1, 0x07 };
+        if (verify_bytes(VA_U21_CTOR_BASE_YR, exp_u21_yr, sizeof(exp_u21_yr))) {
+            patch_code_bytes(VA_U21_CTOR_BASE_YR, rep_u21_yr, sizeof(rep_u21_yr));
+            odd_u21 = 1;
+        }
+        if (verify_bytes(VA_U21Q_CTOR_BASE_YR, exp_u21q_yr, sizeof(exp_u21q_yr))) {
+            patch_code_bytes(VA_U21Q_CTOR_BASE_YR, rep_u21q_yr, sizeof(rep_u21q_yr));
+            odd_u21q = 1;
+        }
+        static const uint8_t exp_u21q_sen[9] = { 0x56, 0x8B, 0xF1, 0x8B, 0x86, 0x90, 0x01, 0x00, 0x00 };
+        g_orig_u21q_get_senior = reinterpret_cast<U21QGetSeniorFn>(
+            install_hook(VA_U21Q_GET_SENIOR_QUAL, exp_u21q_sen, sizeof(exp_u21q_sen),
+                         reinterpret_cast<void*>(&hook_u21q_get_senior_qual), true));
+        hk_u21q_sen = g_orig_u21q_get_senior ? 1 : 0;
+        g_youth_u21_odd_patched = (odd_u21 != 0 && odd_u21q != 0);
     }
     g_youth_u21_16_active.store(vt_u21_71 != 0, std::memory_order_relaxed);
-    log_newgame_diag("Youth Package (Module 30 v0.2-exp): installed (Y1_intl=%d u21_16_vt=%d/%d/%d | Y2_club=%d cap=%d | Y3_uyl=%d Y3_u20wc=%d [Save/Load gated])",
+    log_newgame_diag("Youth Package (Module 30 v0.5.12): installed (Y1_intl=%d u21_16_vt=%d/%d/%d u21_odd=%d/%d sen=%d | Y2_club=%d cap=%d | Y3_uyl=%d Y3_u20wc=%d)",
                      g_youth_cfg.youth_intl ? 1 : 0, vt_u21_71, vt_u21_69, vt_u21_72,
+                     odd_u21, odd_u21q, hk_u21q_sen,
                      g_youth_cfg.youth_club_balance ? 1 : 0, g_youth_cfg.youth_soft_cap,
                      g_youth_cfg.youth_league_u19 ? 1 : 0, g_youth_cfg.fifa_u20_wc ? 1 : 0);
 }

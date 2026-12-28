@@ -31,6 +31,9 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
+#include <wchar.h>
+#include <atomic>
+#include "bteams_links_data.h"
 
 static constexpr uintptr_t VA_BT_TEAM_GET_PARENT    = 0x00A1E0B0u; // 6B: 83 EC 08 56 8B F1
 static constexpr uintptr_t VA_BT_TEAM_GET_CHILD     = 0x00A1E140u; // 6B: 83 EC 08 56 8B F1
@@ -38,6 +41,9 @@ static constexpr uintptr_t VA_BT_TEAM_GET_CHILD     = 0x00A1E140u; // 6B: 83 EC 
 // showing legacy modal popup "B team relegated to actual division after league has finished"
 // right before cleanly calling stage->update_table(1) at 0x00B0A527.
 static constexpr uintptr_t VA_BT_LATE_RELEG_CALL    = 0x00B0A519u; // 5B: E8 42 7A 15 00 -> call 0x00C61F60
+// v0.5.10: Native graphics picture resource hooks for B-team/U23 -> parent_club logo fallback
+static constexpr uintptr_t VA_BT_HAS_PICTURE        = 0x00CAE6E0u; // 7B: 6A FF 68 0B 26 E0 00
+static constexpr uintptr_t VA_BT_LOAD_PICTURE       = 0x00CAE860u; // 7B: 6A FF 68 54 26 E0 00
 
 struct BTeamsConfig {
     bool enabled;
@@ -45,118 +51,29 @@ struct BTeamsConfig {
     bool enforce_parent_gap;
     bool block_euro_slots;
     bool block_cup_where_needed;
+    bool logo_fallback;
     bool log_events;
 };
 
-static BTeamsConfig g_bteams_cfg = { true, true, true, true, true, true };
+static BTeamsConfig g_bteams_cfg = { true, true, true, true, true, true, true };
 static bool g_bteams_cfg_loaded  = false;
 static volatile uint32_t g_bteams_parent_hits      = 0;
 static volatile uint32_t g_bteams_promo_blocks     = 0;
 static volatile uint32_t g_bteams_euro_blocks      = 0;
 static volatile uint32_t g_bteams_popup_suppressed = 0;
+static std::atomic<uint32_t> g_bteams_logo_fallbacks{ 0u };
 static bool              g_bteams_popup_patched    = false;
 
-struct BTeamLinkEntry {
-    int32_t b_club_uid;
-    int32_t parent_club_uid;
-    int32_t nat_uid;
-    uint8_t min_allowed_lvl_0based; // e.g. 1 = max D2 (BEL/POR/ESP/RUS/AUT/NED/ITA), 2 = max D3 (GER)
-};
-
-// 56 binary-audited independent-CLUB B-teams from server_db.dat (0 false positives!)
-static const BTeamLinkEntry kGlobalBTeamLinks[] = {
-    // --- ITALY (776): Serie C U23 / Second Teams (max tier Serie B = 1; NEVER Serie A or Europe!) ---
-    { 1900334077,       1106, 776, 1 }, // Atalanta U23 -> Atalanta BC
-    { 1900334078,       1099, 776, 1 }, // Milan Futuro -> AC Milan
-    { 1900334079,       1139, 776, 1 }, // Juventus Next Gen -> Juventus
-
-    // --- BELGIUM (757): Challenger Pro League (D2, max tier D2 = 1) ---
-    { 1900022413,        186, 757, 1 }, // Club NXT -> Club Brugge KV
-    { 1900173149,        258, 757, 1 }, // KRC Jong Genk -> KRC Genk
-    { 1900173150,        256, 757, 1 }, // RSC Anderlecht Futures -> RSC Anderlecht
-    { 1900173154,        250, 757, 1 }, // Standard de Liege 16 FC (SL16) -> Royal Standard de Liege
-
-    // --- NETHERLANDS (784): Keuken Kampioen Divisie (D2, max tier D2 = 1 -> NEVER Eredivisie/KNVB Beker/Europe!) ---
-    {     102884,        992, 784, 1 }, // Jong Ajax -> AFC Ajax
-    {     100729,       1028, 784, 1 }, // Jong PSV -> PSV Eindhoven
-    {    3700360,        991, 784, 1 }, // Jong AZ -> AZ Alkmaar
-    {     100988,       1010, 784, 1 }, // Jong FC Utrecht -> FC Utrecht
-
-    // --- PORTUGAL (788): Liga Portugal 2 / D3 (max tier D2 = 1) ---
-    { 1855000306,       1487, 788, 1 }, // SL Benfica B -> SL Benfica
-    { 1855000308,       1478, 788, 1 }, // FC do Porto B -> FC Porto
-    { 1855000307,       1488, 788, 1 }, // SC Braga B -> SC Braga
-    { 1855056835,       1489, 788, 1 }, // Sporting CP B -> Sporting CP
-    { 1855056925,       1494, 788, 1 }, // Vitoria SC B -> Vitoria SC
-
-    // --- RUSSIA (791): Second Division / LFL (max tier D2 = 1; complete 19-pair audit!) ---
-    { 1858052123, 1858029064, 791, 1 }, // FC Krasnodar-2 -> FC Krasnodar
-    { 1858098003,       1529, 791, 1 }, // Spartak Moscow 2 -> FC Spartak Moscow
-    {    8075498,       1529, 791, 1 }, // Spartak-2 Moscow -> FC Spartak Moscow
-    {    8066949,       1529, 791, 1 }, // Spartak-2-M Moscow -> FC Spartak Moscow
-    { 1900032541, 1858126754, 791, 1 }, // Rodina-2 Moscow -> Rodina Moscow
-    {     495359,    1301108, 791, 1 }, // Zenit-2 St. Petersburg -> FC Zenit
-    {     479504,       1520, 791, 1 }, // Dynamo-2 Moscow -> FC Dynamo Moscow
-    {    8064339,     130509, 791, 1 }, // Rubin-2 Kazan -> FC Rubin Kazan
-    {    8066991,    1301106, 791, 1 }, // Baltika-BFU (Baltika-2) -> FC Baltika Kaliningrad
-    { 1858126843,       1533, 791, 1 }, // Ural-2 Yekaterinburg -> FC Ural
-    { 1858035028,       1525, 791, 1 }, // Lokomotiv-2 Moscow -> FC Lokomotiv Moscow
-    { 1858060761,       1525, 791, 1 }, // Lokomotiv-2-M Moscow -> FC Lokomotiv Moscow
-    {     476302,     130501, 791, 1 }, // Arsenal-2 Tula -> FC Arsenal Tula
-    {    8064416,       1527, 791, 1 }, // Rotor-2 Volgograd -> Rotor Volgograd
-    {    8066912,       1530, 791, 1 }, // Alania-2 Vladikavkaz -> Alania Vladikavkaz
-    {    8071655,     130510, 791, 1 }, // Shinnik-2 Yaroslavl -> Shinnik Yaroslavl
-    {    8073895,     130550, 791, 1 }, // Neftekhimik-2 Nizhnekamsk -> Neftekhimik
-    {     130528,     130497, 791, 1 }, // Saturn-2 -> Saturn Ramenskoe
-    {    8067075,       1519, 791, 1 }, // FC Tyumen-2 -> FC Tyumen
-
-    // --- SPAIN (796): Primera/Segunda/Tercera RFEF (max tier D2 = 1) ---
-    {       1740,       1741, 796, 1 }, // Real Oviedo Vetusta -> Real Oviedo
-    { 1867040821,       1714, 796, 1 }, // Club Recreativo Granada -> Granada CF
-    {    1503260,       1742, 796, 1 }, // Real Sociedad C -> Real Sociedad
-    { 1867100034, 1900006329, 796, 1 }, // Aviles B -> Aviles Stadium
-    { 1867271736,       1767, 796, 1 }, // Langreo B -> UP Langreo
-
-    // --- GERMANY (771): Oberliga / Verbandsliga / Landesliga II & III (max tier D3 = 2!) ---
-    // NOTE: SSV Jeddeloh II (1835116398) intentionally EXCLUDED (village name, NOT a B-team!)
-    { 1835007252,    8714658, 771, 2 }, // FC Ingolstadt 04 II -> FC Ingolstadt 04
-    {     879390,   91016562, 771, 2 }, // SC Weiche Flensburg 08 II -> SC Weiche Flensburg 08
-    { 1900186069,        919, 771, 2 }, // SV Meppen II -> SV Meppen
-    {   91148586,        922, 771, 2 }, // S.C. Fortuna Koln II -> SC Fortuna Koln
-    {   91147972,    8700485, 771, 2 }, // FC Astoria Walldorf II -> FC Astoria Walldorf
-    {   91100715,     877106, 771, 2 }, // FC Memmingen II -> FC Memmingen
-    {   91016864,    6000000, 771, 2 }, // FC Oberneuland II -> FC Oberneuland
-    {   91149875,    8709077, 771, 2 }, // FC Wurzburger Kickers II -> FC Wurzburger Kickers
-    {   91148404,     121205, 771, 2 }, // FK 03 Pirmasens II -> FK 03 Pirmasens
-    {   91147792,    6002590, 771, 2 }, // FSV Wacker Nordhausen II -> FSV Wacker Nordhausen
-    {   91135516, 1835022130, 771, 2 }, // FV Illertissen II -> FV Illertissen
-    {   91156990,        947, 771, 2 }, // Hamburger SV III -> Hamburger SV
-    {    8709408,     877202, 771, 2 }, // KSV Hessen Kassel II -> KSV Hessen Kassel
-    {   91183019, 1835024601, 771, 2 }, // Niendorfer TSV II -> Niendorfer TSV
-    {   91100749,     121196, 771, 2 }, // SC Verl II -> SC Verl
-    { 1835120647,    8712353, 771, 2 }, // SV Eichede II -> SV Eichede
-    { 1900076598, 1835130696, 771, 2 }, // TSV Steinbach Haiger II -> TSV Steinbach Haiger
-    { 1900073882, 1835120645, 771, 2 }, // VfB 03 Hilden II -> VfB 03 Hilden
-    {    8712328,     879276, 771, 2 }, // VfR Neumunster II -> VfR Neumunster
-
-    // --- AUSTRIA (755): Regionalliga (skipping independent FC Liefering!) ---
-    { 1816238407,        159, 755, 1 }, // SV Ried II -> SV Ried
-    { 1816116685, 1816034828, 755, 1 }, // Wolfsberger AC II -> Wolfsberger Athletik Club
-
-    // --- FINLAND (768), USA (390), MEXICO (379) ---
-    {     519798,     129181, 768, 1 }, // Kaarinan Pojat 2 -> Kaarinan Pojat
-    {   72043487,     975489, 390, 1 }, // Portland Timbers 2 -> Portland Timbers
-    {    5661065,     136013, 379, 1 }, // Correcaminos de la UAT B -> Correcaminos UAT
-};
-
-static constexpr int kGlobalBTeamLinkCount =
-    static_cast<int>(sizeof(kGlobalBTeamLinks) / sizeof(kGlobalBTeamLinks[0]));
-
-// Pure lookup helpers (100% unit-testable!)
+// O(log N) pure binary search lookup on sorted kGlobalBTeamLinks[] (457 verified FM24 pairs)
 static inline const BTeamLinkEntry* bteams_find_by_b_uid(int32_t b_club_uid) {
     if (b_club_uid <= 0) return nullptr;
-    for (int i = 0; i < kGlobalBTeamLinkCount; ++i) {
-        if (kGlobalBTeamLinks[i].b_club_uid == b_club_uid) return &kGlobalBTeamLinks[i];
+    int lo = 0, hi = kGlobalBTeamLinkCount - 1;
+    while (lo <= hi) {
+        int mid = lo + ((hi - lo) >> 1);
+        int32_t v = kGlobalBTeamLinks[mid].b_club_uid;
+        if (v == b_club_uid) return &kGlobalBTeamLinks[mid];
+        if (v < b_club_uid) lo = mid + 1;
+        else                hi = mid - 1;
     }
     return nullptr;
 }
@@ -226,11 +143,11 @@ static inline bool bteams_should_block_euro_pure(bool has_parent_link, int32_t t
 static void bteams_load_ini_config() {
     if (g_bteams_cfg_loaded) return;
     g_bteams_cfg_loaded = true;
-    g_bteams_cfg = { true, true, true, true, true, true };
+    g_bteams_cfg = { true, true, true, true, true, true, true };
 
     char env_buf[16];
     if (GetEnvironmentVariableA("FM2006_NO_BTEAMS", env_buf, sizeof(env_buf)) > 0 && env_buf[0] == '1') {
-        g_bteams_cfg = { false, false, false, false, false, false };
+        g_bteams_cfg = { false, false, false, false, false, false, false };
         return;
     }
 
@@ -249,6 +166,7 @@ static void bteams_load_ini_config() {
                 g_bteams_cfg.enforce_parent_gap    = GetPrivateProfileIntA("BTeams", "enforce_parent_gap",    1, ini_path) != 0;
                 g_bteams_cfg.block_euro_slots      = GetPrivateProfileIntA("BTeams", "block_euro_slots",      1, ini_path) != 0;
                 g_bteams_cfg.block_cup_where_needed= GetPrivateProfileIntA("BTeams", "block_cup_where_needed",1, ini_path) != 0;
+                g_bteams_cfg.logo_fallback         = GetPrivateProfileIntA("BTeams", "logo_fallback",         1, ini_path) != 0;
                 g_bteams_cfg.log_events            = GetPrivateProfileIntA("BTeams", "log_events",            1, ini_path) != 0;
             }
         }
@@ -435,6 +353,206 @@ static inline bool bteams_patch_late_releg_popup_site() {
     return true;
 }
 
+// =============================================================================
+// Native B-Team / U23 Parent-Club Logo Fallback (v0.5.10 — ZERO PNGs added!)
+// =============================================================================
+// Hooks SIOS::has_picture (0x00CAE6E0) & SIOS::load_picture (0x00CAE860).
+// Calls original FIRST so ordinary clubs AND B-teams with own custom logos are
+// 100% untouched. Only when the lookup FAILS for a club logo/icon/background
+// path ("pictures/club/<b_uid>/logo|icon|...") does it rewrite <b_uid> to
+// <parent_club_uid> and retry once with zero heap allocations.
+
+static inline wchar_t bt_ascii_lower(wchar_t c) {
+    return (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c + (L'a' - L'A')) : c;
+}
+
+static inline bool bt_wstarts_ci(const wchar_t* s, const wchar_t* prefix, size_t* out_len = nullptr) {
+    size_t i = 0;
+    while (prefix[i] != 0) {
+        if (s[i] == 0) return false;
+        wchar_t a = bt_ascii_lower(s[i]);
+        wchar_t b = bt_ascii_lower(prefix[i]);
+        if (a == L'\\') a = L'/';
+        if (a != b) return false;
+        ++i;
+    }
+    if (out_len) *out_len = i;
+    return true;
+}
+
+// Pure unit-testable path rewriter:
+//   "pictures/club/1900334077/logo"           -> "pictures/club/1106/logo" (Atalanta U23 -> Atalanta BC)
+//   "pictures/club/1900022413/icon"           -> "pictures/club/186/icon"  (Club NXT -> Club Brugge)
+//   "pictures/club/1900173150/logo/huge"      -> "pictures/club/256/logo/huge" (RSCA Futures -> Anderlecht)
+//   "pictures/club/1106/logo" (normal club)   -> false (untouched!)
+//   "pictures/club/1900334077/kits/home"      -> false (only logo/icon/background!)
+static inline bool bteams_rewrite_logo_path_pure(const wchar_t* in_path, size_t in_len,
+                                                 wchar_t* out_path, size_t out_cap,
+                                                 int32_t* out_club_uid = nullptr,
+                                                 int32_t* out_parent_uid = nullptr,
+                                                 int32_t  override_parent_uid = 0) {
+    if (out_club_uid)   *out_club_uid = 0;
+    if (out_parent_uid) *out_parent_uid = 0;
+    if (!in_path || in_len < 18u || in_len > 220u || !out_path || out_cap < 32u) return false;
+
+    wchar_t norm[240];
+    if (in_len >= sizeof(norm) / sizeof(norm[0])) return false;
+    for (size_t i = 0; i < in_len; ++i) norm[i] = in_path[i];
+    norm[in_len] = 0;
+
+    size_t pfx_len = 0;
+    if (bt_wstarts_ci(norm, L"pictures/club/", &pfx_len)) {
+        // ok
+    } else if (bt_wstarts_ci(norm, L"graphics/pictures/club/", &pfx_len)) {
+        // ok
+    } else {
+        return false;
+    }
+
+    // Parse decimal club UID immediately after "pictures/club/"
+    size_t dig_start = pfx_len;
+    size_t p = dig_start;
+    uint64_t val = 0;
+    while (p < in_len && norm[p] >= L'0' && norm[p] <= L'9') {
+        val = val * 10u + static_cast<uint64_t>(norm[p] - L'0');
+        if (val > 2147483647ull) return false;
+        ++p;
+    }
+    if (p == dig_start || p >= in_len || (norm[p] != L'/' && norm[p] != L'\\')) return false;
+
+    const wchar_t* suffix = norm + p; // starts with '/'
+    if (!bt_wstarts_ci(suffix, L"/logo") &&
+        !bt_wstarts_ci(suffix, L"/icon") &&
+        !bt_wstarts_ci(suffix, L"/background")) {
+        return false;
+    }
+
+    int32_t club_uid = static_cast<int32_t>(val);
+    int32_t parent_uid = (override_parent_uid > 0) ? override_parent_uid : bteams_lookup_parent_uid(club_uid);
+    if (parent_uid <= 0 || parent_uid == club_uid) return false;
+
+    wchar_t puid_buf[16];
+    int puid_len = swprintf(puid_buf, 16, L"%d", parent_uid);
+    if (puid_len <= 0) return false;
+
+    size_t suf_len = in_len - p;
+    size_t total_len = pfx_len + static_cast<size_t>(puid_len) + suf_len;
+    if (total_len + 1u > out_cap) return false;
+
+    memcpy(out_path, norm, pfx_len * sizeof(wchar_t));
+    memcpy(out_path + pfx_len, puid_buf, static_cast<size_t>(puid_len) * sizeof(wchar_t));
+    memcpy(out_path + pfx_len + puid_len, suffix, (suf_len + 1u) * sizeof(wchar_t));
+
+    if (out_club_uid)   *out_club_uid   = club_uid;
+    if (out_parent_uid) *out_parent_uid = parent_uid;
+    return true;
+}
+
+#pragma pack(push, 1)
+struct BtSiStringData {
+    uint16_t       ref_cnt;
+    uint16_t       pool_idx;
+    uint16_t       len;
+    uint16_t       cap;
+    const wchar_t* wbuf;
+};
+struct BtFakePathNode {
+    uint32_t        pad0;
+    uint32_t        pad4;
+    BtSiStringData* str_data; // [node + 8] read by 0x00CAE718 / 0x00CAE8A6 -> 0x00C50C90
+};
+struct BtSiImageHandle {
+    uint32_t vt;
+    void*    img;
+};
+#pragma pack(pop)
+
+using BtHasPictureFn  = uint8_t          (__cdecl*)(const void* const* node_handle);
+using BtLoadPictureFn = BtSiImageHandle* (__cdecl*)(BtSiImageHandle* out_ret, const void* const* node_handle,
+                                                    int32_t a3, int32_t a4, uint32_t a5);
+
+static BtHasPictureFn  g_orig_bt_has_picture  = nullptr;
+static BtLoadPictureFn g_orig_bt_load_picture = nullptr;
+
+static inline bool bt_extract_node_path_view(const void* const* node_handle,
+                                             const wchar_t** out_wbuf, uint16_t* out_len) {
+    if (!is_plausible_ptr(const_cast<void*>(reinterpret_cast<const void*>(node_handle)))) return false;
+    const uint8_t* node = reinterpret_cast<const uint8_t*>(*node_handle);
+    if (!is_plausible_ptr(const_cast<uint8_t*>(node))) return false;
+    const BtSiStringData* sd = *reinterpret_cast<const BtSiStringData* const*>(node + 8u);
+    if (!is_plausible_ptr(const_cast<BtSiStringData*>(sd))) return false;
+    if (sd->len == 0u || sd->len > 220u || !is_plausible_ptr(const_cast<wchar_t*>(sd->wbuf))) return false;
+    *out_wbuf = sd->wbuf;
+    *out_len  = sd->len;
+    return true;
+}
+
+static uint8_t __cdecl hook_bt_has_picture(const void* const* node_handle) {
+    uint8_t ok = g_orig_bt_has_picture ? g_orig_bt_has_picture(node_handle) : 0u;
+    if (ok != 0u || !g_bteams_cfg.enabled || !g_bteams_cfg.logo_fallback || !g_orig_bt_has_picture) return ok;
+
+    static thread_local bool t_in_has = false;
+    if (t_in_has) return 0u;
+
+    const wchar_t* wbuf = nullptr;
+    uint16_t wlen = 0;
+    if (!bt_extract_node_path_view(node_handle, &wbuf, &wlen)) return 0u;
+
+    wchar_t fb_buf[256];
+    int32_t cuid = 0, puid = 0;
+    if (!bteams_rewrite_logo_path_pure(wbuf, wlen, fb_buf, 256, &cuid, &puid)) return 0u;
+
+    BtSiStringData sd{ 0xFFFFu, 0u, static_cast<uint16_t>(wcslen(fb_buf)), 256u, fb_buf };
+    BtFakePathNode fn{ 0u, 0u, &sd };
+    const void* fn_ptr = &fn;
+    t_in_has = true;
+    uint8_t res = g_orig_bt_has_picture(&fn_ptr);
+    t_in_has = false;
+    if (res != 0u) {
+        uint32_t n = g_bteams_logo_fallbacks.fetch_add(1u, std::memory_order_relaxed) + 1u;
+        if (g_bteams_cfg.log_events && n <= 24u) {
+            log_newgame_diag("BTEAMS_LOGO_FALLBACK #%u (has_picture): club_uid=%d -> parent_uid=%d",
+                             static_cast<unsigned>(n), cuid, puid);
+        }
+    }
+    return res;
+}
+
+static BtSiImageHandle* __cdecl hook_bt_load_picture(BtSiImageHandle* out_ret, const void* const* node_handle,
+                                                     int32_t a3, int32_t a4, uint32_t a5) {
+    BtSiImageHandle* res = g_orig_bt_load_picture
+        ? g_orig_bt_load_picture(out_ret, node_handle, a3, a4, a5) : out_ret;
+    if (!res || res->img != nullptr || !g_bteams_cfg.enabled || !g_bteams_cfg.logo_fallback || !g_orig_bt_load_picture) {
+        return res;
+    }
+
+    static thread_local bool t_in_load = false;
+    if (t_in_load) return res;
+
+    const wchar_t* wbuf = nullptr;
+    uint16_t wlen = 0;
+    if (!bt_extract_node_path_view(node_handle, &wbuf, &wlen)) return res;
+
+    wchar_t fb_buf[256];
+    int32_t cuid = 0, puid = 0;
+    if (!bteams_rewrite_logo_path_pure(wbuf, wlen, fb_buf, 256, &cuid, &puid)) return res;
+
+    BtSiStringData sd{ 0xFFFFu, 0u, static_cast<uint16_t>(wcslen(fb_buf)), 256u, fb_buf };
+    BtFakePathNode fn{ 0u, 0u, &sd };
+    const void* fn_ptr = &fn;
+    t_in_load = true;
+    res = g_orig_bt_load_picture(out_ret, &fn_ptr, a3, a4, a5);
+    t_in_load = false;
+    if (res && res->img != nullptr) {
+        uint32_t n = g_bteams_logo_fallbacks.fetch_add(1u, std::memory_order_relaxed) + 1u;
+        if (g_bteams_cfg.log_events && n <= 24u) {
+            log_newgame_diag("BTEAMS_LOGO_FALLBACK #%u (load_picture): club_uid=%d -> parent_uid=%d",
+                             static_cast<unsigned>(n), cuid, puid);
+        }
+    }
+    return res;
+}
+
 static void install_bteams_global_hooks() {
     bteams_load_ini_config();
     if (!g_bteams_cfg.enabled) {
@@ -451,10 +569,22 @@ static void install_bteams_global_hooks() {
                      reinterpret_cast<void*>(&hook_bt_team_get_child), true));
     bool popup_ok = bteams_patch_late_releg_popup_site();
 
-    log_newgame_diag("BTeams Global (Module 29): installed (%d verified independent pairs | parent=%d child=%d popup_guard=%d promo=%d gap=%d euro=%d cup=%d)",
+    if (g_bteams_cfg.logo_fallback) {
+        static const uint8_t exp_has[7]  = { 0x6A, 0xFF, 0x68, 0x0B, 0x26, 0xE0, 0x00 };
+        static const uint8_t exp_load[7] = { 0x6A, 0xFF, 0x68, 0x54, 0x26, 0xE0, 0x00 };
+        g_orig_bt_has_picture = reinterpret_cast<BtHasPictureFn>(
+            install_hook(VA_BT_HAS_PICTURE, exp_has, sizeof(exp_has),
+                         reinterpret_cast<void*>(&hook_bt_has_picture), true));
+        g_orig_bt_load_picture = reinterpret_cast<BtLoadPictureFn>(
+            install_hook(VA_BT_LOAD_PICTURE, exp_load, sizeof(exp_load),
+                         reinterpret_cast<void*>(&hook_bt_load_picture), true));
+    }
+
+    log_newgame_diag("BTeams Global (Module 29): installed (%d verified FM24 pairs | parent=%d child=%d popup_guard=%d logo_fb=%d/%d promo=%d gap=%d euro=%d cup=%d)",
                      kGlobalBTeamLinkCount,
                      g_orig_bt_get_parent ? 1 : 0, g_orig_bt_get_child ? 1 : 0,
                      popup_ok ? 1 : 0,
+                     g_orig_bt_has_picture ? 1 : 0, g_orig_bt_load_picture ? 1 : 0,
                      g_bteams_cfg.block_promotion ? 1 : 0, g_bteams_cfg.enforce_parent_gap ? 1 : 0,
                      g_bteams_cfg.block_euro_slots ? 1 : 0, g_bteams_cfg.block_cup_where_needed ? 1 : 0);
 }
