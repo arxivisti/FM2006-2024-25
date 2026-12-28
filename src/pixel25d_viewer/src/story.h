@@ -1,0 +1,192 @@
+// =============================================================================
+// story.h - six more passages of play, the ones an attack does not have: a corner
+// with a header and a save, a late tackle and a card, an offside, a throw-in, a
+// penalty, a keeper's busy minute. Like the attack of demo_match.h it speaks the
+// contract of the real game and nothing else: that it is a throw-in, a flag, a card
+// or a punch, the view finds out.
+//
+//    0.0 corner from the far side      7.5 foul and yellow card
+//   16.0 offside                      23.5 throw-in         29.0 penalty, goal
+//   43.0 cross punched away, shot caught, carried and punted, duel in the air
+// CC0-1.0.
+// =============================================================================
+#pragma once
+
+#include "demo_match.h"
+
+namespace px {
+
+class StoryMatch final : public ScriptedMatch {
+public:
+    enum Passage : int { Corner, Foul, Offside, ThrowIn, Penalty, Keeper, kPassages };
+    static constexpr float  kStart[kPassages + 1] = { 0.0f, 7.5f, 16.0f, 23.5f, 29.0f, 43.0f, 54.5f };
+    static constexpr double kLoop = 54.5;
+    static constexpr int    kTakesIt = 6; // the penalty
+    bool red = false; // the tackle was worse than that
+
+protected:
+    double length() const override { return kLoop; }
+    int passage(float t) const override { int p = 0; while (p + 1 < kPassages && t >= kStart[p + 1]) ++p; return p; }
+
+    // ---- the ball ---------------------------------------------------------------
+    enum Way : uint8_t { Still, Fly, Roll, Carry, Hold };
+    struct Leg { int in; float t0, t1; Way way; Vec3 a, b; int man; };
+    static constexpr float kKickAt = 2.25f, kHeadAt = 3.75f, kSaveAt = 4.15f, kFoulAt = 1.75f, kPassAt = 1.1f, kThrowAt = 2.3f, kShotAt = 3.3f, kInAt = 3.72f;
+    static constexpr float kCrossAt = 0.9f, kPunchAt = 2.15f, kAgainAt = 3.35f, kCatchAt = 4.15f, kPuntAt = 7.5f, kDuelAt = 9.9f;
+    static constexpr Leg kBall[] = {
+        { Corner, 0.0f, kKickAt, Still, { 52.2f, -33.7f, 0 }, {}, -1 },
+        { Corner, kKickAt, kHeadAt, Fly, { 52.2f, -33.7f, 0.1f }, { 43.3f, 0.7f, 2.30f }, -1 },
+        { Corner, kHeadAt, kSaveAt, Fly, { 43.3f, 0.7f, 2.30f }, { 51.3f, -2.85f, 1.95f }, -1 },
+        { Corner, kSaveAt, 4.85f, Fly, { 51.3f, -2.85f, 1.95f }, { 54.4f, -9.0f, 0.0f }, -1 },
+        { Corner, 4.85f, 6.4f, Roll, { 54.4f, -9.0f, 0.0f }, { 56.0f, -12.6f, 0.0f }, -1 },
+        { Foul, 0.0f, kFoulAt, Carry, {}, {}, 20 },
+        { Foul, kFoulAt, 2.7f, Roll, { -0.7f, -15.3f, 0 }, { -3.4f, -13.6f, 0 }, -1 },
+        { Offside, 0.0f, kPassAt, Carry, {}, {}, 7 },
+        { Offside, kPassAt, 2.5f, Roll, { 15.4f, 3.7f, 0 }, { 43.4f, -12.5f, 0 }, -1 },
+        { ThrowIn, 0.0f, kThrowAt, Still, { 18.0f, -33.95f, 0 }, {}, -1 },
+        { ThrowIn, kThrowAt, 3.15f, Fly, { 18.0f, -33.95f, 2.0f }, { 26.6f, -24.4f, 0.25f }, -1 },
+        { ThrowIn, 3.15f, 5.5f, Carry, {}, {}, 9 },
+        { Penalty, 0.0f, kShotAt, Still, { 41.5f, 0.0f, 0 }, {}, -1 },
+        { Penalty, kShotAt, kInAt, Fly, { 41.5f, 0.0f, 0.1f }, { 52.5f, -2.75f, 0.90f }, -1 },
+        { Penalty, kInAt, 3.80f, Fly, { 52.5f, -2.75f, 0.90f }, { 54.65f, -3.0f, 0.65f }, -1 },
+        { Penalty, 3.80f, 4.3f, Fly, { 54.65f, -3.0f, 0.65f }, { 54.40f, -2.9f, 0.0f }, -1 },
+        { Keeper, 0.0f, kCrossAt, Carry, {}, {}, 9 },
+        { Keeper, kCrossAt, kPunchAt, Fly, { 44.4f, -24.4f, 0.1f }, { 47.9f, -1.4f, 2.50f }, -1 },
+        { Keeper, kPunchAt, 2.95f, Fly, { 47.9f, -1.4f, 2.50f }, { 36.6f, 2.5f, 0.0f }, -1 },
+        { Keeper, 2.95f, kAgainAt, Roll, { 36.6f, 2.5f, 0.0f }, { 35.2f, 3.0f, 0.0f }, -1 },
+        { Keeper, kAgainAt, kCatchAt, Fly, { 35.2f, 3.0f, 0.1f }, { 50.4f, 1.2f, 1.05f }, -1 },
+        { Keeper, kCatchAt, kPuntAt, Hold, {}, {}, kAway }, // the game lays it on the grass beside a keeper who has it
+        { Keeper, kPuntAt, kDuelAt, Fly, { 40.7f, 3.1f, 0.4f }, { 2.0f, -6.0f, 2.35f }, -1 },
+        { Keeper, kDuelAt, 10.8f, Fly, { 2.0f, -6.0f, 2.35f }, { 13.0f, -10.4f, 0.0f }, -1 },
+        { Keeper, 10.8f, 11.5f, Roll, { 13.0f, -10.4f, 0.0f }, { 15.6f, -11.4f, 0.0f }, -1 },
+    };
+    Vec3 ball_path(double td) const override {
+        const float t = static_cast<float>(td);
+        const int   e = passage(t);
+        const float u = t - kStart[e];
+        const Leg*  l = nullptr;
+        for (const Leg& q : kBall) if (q.in == e && u >= q.t0) l = &q;
+        if (!l) for (const Leg& q : kBall) if (q.in == e) { l = &q; break; }
+        const float s = clampv(u - l->t0, 0.0f, l->t1 - l->t0), dur = l->t1 - l->t0, k = s / dur;
+        switch (l->way) {
+            case Still: return l->a;
+            case Fly: {
+                constexpr float g = 9.81f;
+                const float vz = (l->b.z - l->a.z + 0.5f * g * dur * dur) / dur;
+                return { lerpf(l->a.x, l->b.x, k), lerpf(l->a.y, l->b.y, k), std::max(0.0f, l->a.z + vz * s - 0.5f * g * s * s) };
+            }
+            case Roll: { const float r = 1.0f - std::pow(1.0f - k, 1.6f); return { lerpf(l->a.x, l->b.x, r), lerpf(l->a.y, l->b.y, r), 0.0f }; }
+            case Hold: { Vec2 p; leads(l->man, t, p); return { p.x - 0.7f, p.y, 0.0f }; }
+            default: { // at his feet
+                Vec2 p, q;
+                leads(l->man, t, p); leads(l->man, t + 0.05f, q);
+                const Vec2  d = q - p;
+                const float n = std::max(d.len(), 1.0e-3f);
+                return { p.x + d.x / n * 0.9f, p.y + d.y / n * 0.9f, 0.0f };
+            }
+        }
+    }
+
+    // ---- those who matter -------------------------------------------------------------
+    static constexpr Key kTaker[]    = { { -1, 54.3f, -36.1f }, { 1.40f, 54.3f, -36.1f }, { 1.75f, 53.8f, -35.4f }, { 2.25f, 52.75f, -34.35f }, { 2.7f, 51.6f, -33.0f }, { 3.6f, 49.4f, -29.4f }, { 7.5f, 45, -21 } };
+    static constexpr Key kAttacker[] = { { -1, 36, 7 }, { 1.5f, 37.2f, 5.6f }, { 2.7f, 39.3f, 3.8f }, { 3.6f, 42.4f, 1.1f }, { 3.8f, 42.9f, 0.8f }, { 4.6f, 44.6f, -0.4f }, { 7.5f, 44, -3 } };
+    static constexpr Key kDefender[] = { { -1, 42, 5 }, { 1.5f, 42.6f, 4.6f }, { 2.9f, 42.8f, 3.2f }, { 3.6f, 43.6f, 1.9f }, { 3.8f, 43.8f, 1.7f }, { 4.6f, 45.4f, 0.8f }, { 7.5f, 47, -1 } };
+    static constexpr Key kSaver[]    = { { -1, 51.2f, 0.4f }, { 2.6f, 51.2f, 0.5f }, { 3.5f, 51.0f, 0.7f }, { 3.82f, 51.0f, 0.2f }, { 4.15f, 51.0f, -1.9f }, { 4.4f, 50.9f, -2.7f }, { 5.6f, 50.9f, -2.7f }, { 7.5f, 51.0f, -1.6f } };
+    static constexpr Key kDribbler[] = { { -1, 15.5f, -18.2f }, { 0, 10.0f, -17.3f }, { 1.0f, 4.2f, -16.4f }, { 1.75f, 0.2f, -15.6f }, { 2.05f, -0.9f, -15.2f }, { 2.6f, -1.5f, -14.9f }, { 8.5f, -1.7f, -14.7f } };
+    static constexpr Key kTackler[]  = { { -1, -13, -5.6f }, { 0.6f, -8.6f, -8.7f }, { 1.35f, -3.2f, -12.9f }, { 1.80f, -0.2f, -15.4f }, { 2.25f, 1.7f, -17.0f }, { 2.7f, 2.3f, -17.4f }, { 3.6f, 1.9f, -16.8f }, { 8.5f, 1.3f, -16.0f } };
+    static constexpr Key kJudge[]    = { { -1, -8, 1.5f }, { 1.6f, -6.5f, -4.2f }, { 3.1f, -3.4f, -11.2f }, { 3.6f, -3.0f, -11.9f }, { 8.5f, -3.0f, -12.0f } };
+    static constexpr Key kPasser[]   = { { -1, 7.5f, 5.2f }, { 0, 10.2f, 4.6f }, { 1.1f, 14.5f, 3.9f }, { 1.9f, 16.8f, 3.2f }, { 7.5f, 21, 1 } };
+    static constexpr Key kRunner[]   = { { -1, 24.5f, -8.6f }, { 1.1f, 33.4f, -9.9f }, { 2.2f, 41.4f, -12.0f }, { 2.6f, 43.6f, -12.4f }, { 3.1f, 45.6f, -11.8f }, { 4.0f, 45.4f, -9.6f }, { 7.5f, 38, -5 } };
+    static constexpr Key kLineA[]    = { { -1, 31.6f, -17 }, { 1.1f, 29.8f, -17.4f }, { 2.2f, 31.6f, -17.2f }, { 3.6f, 36, -15 }, { 7.5f, 37, -15 } };
+    static constexpr Key kLineB[]    = { { -1, 31.8f, 12 }, { 1.1f, 30.2f, 12.2f }, { 2.4f, 32.0f, 11 }, { 7.5f, 33, 9 } };
+    static constexpr Key kLineC[]    = { { -1, 31.4f, 3.4f }, { 1.1f, 29.9f, 3.2f }, { 2.3f, 32.6f, 1.6f }, { 7.5f, 35, -1 } };
+    static constexpr Key kLineD[]    = { { -1, 32.0f, -5.4f }, { 1.1f, 30.4f, -5.8f }, { 2.0f, 32.8f, -7.6f }, { 3.1f, 41.4f, -11.8f }, { 3.6f, 42.7f, -12.4f }, { 7.5f, 42.8f, -12.4f } };
+    static constexpr Key kThrower[]  = { { -1, 18.0f, -34.25f }, { 2.3f, 18.0f, -34.25f }, { 2.9f, 18.4f, -33.9f }, { 4.0f, 20.5f, -31.0f }, { 5.5f, 25, -28 } };
+    static constexpr Key kCatcher[]  = { { -1, 30, -20 }, { 1.8f, 29.0f, -21.6f }, { 2.7f, 27.4f, -23.8f }, { 3.15f, 27.0f, -24.0f }, { 3.6f, 28.6f, -22.6f }, { 4.4f, 32.6f, -20.4f }, { 5.5f, 38.6f, -17.6f } };
+    static constexpr Key kShooter[]  = { { -1, 36.3f, 1.9f }, { 2.30f, 36.3f, 1.9f }, { 2.7f, 37.8f, 1.35f }, { 3.3f, 40.95f, 0.22f }, { 3.7f, 42.4f, -0.5f }, { 4.4f, 44.2f, -3.2f }, { 5.4f, 46.9f, -11.0f }, { 6.4f, 48.6f, -19.6f }, { 7.1f, 49.2f, -25.6f }, { 7.6f, 49.4f, -28.4f }, { 8.2f, 49.5f, -29.6f }, { 14, 49.5f, -29.8f } };
+    static constexpr Key kGuesser[]  = { { -1, 52.0f, 0.0f }, { 3.15f, 52.0f, 0.0f }, { 3.32f, 51.8f, 0.35f }, { 3.72f, 51.2f, 2.1f }, { 4.0f, 51.1f, 2.6f }, { 5.4f, 51.1f, 2.6f }, { 8.0f, 51.3f, 1.6f }, { 14, 51.3f, 1.2f } };
+    static constexpr Key kCrosser[]  = { { -1, 33.0f, -23.0f }, { 0, 38.6f, -24.3f }, { 0.9f, 43.5f, -24.5f }, { 1.6f, 45.4f, -23.6f }, { 3, 45, -20 }, { 6, 33, -17 }, { 11.5f, 14, -17 } };
+    static constexpr Key kGloves[]   = { { -1, 51.3f, -0.6f }, { 0.9f, 51.2f, -1.0f }, { 1.6f, 49.6f, -1.3f }, { 2.15f, 48.4f, -1.4f }, { 2.5f, 48.3f, -1.3f }, { 3.3f, 50.0f, 0.4f }, { 3.9f, 51.0f, 1.15f }, { 4.3f, 51.1f, 1.2f }, { 4.9f, 51.0f, 1.2f }, { 5.5f, 49.2f, 1.6f }, { 7.0f, 43.0f, 2.8f }, { 7.5f, 41.4f, 3.1f }, { 7.9f, 41.0f, 3.2f }, { 9, 42, 3 }, { 11.5f, 46.5f, 1.5f } };
+    static constexpr Key kSecond[]   = { { -1, 28.0f, 5.4f }, { 1.6f, 30.2f, 4.6f }, { 2.6f, 32.4f, 3.7f }, { 3.35f, 34.5f, 3.2f }, { 3.8f, 35.9f, 2.7f }, { 5, 36, 2 }, { 7.5f, 26, 1 }, { 11.5f, 14, -2 } };
+    static constexpr Key kBack[]     = { { -1, 6, -8.4f }, { 5, 5, -8 }, { 8.5f, 3.3f, -7.4f }, { 9.6f, 2.6f, -6.5f }, { 10.0f, 2.2f, -6.2f }, { 11.5f, 1.5f, -7 } };
+    static constexpr Key kTarget[]   = { { -1, 7, -4 }, { 5, 5, -4.4f }, { 8.5f, 0.6f, -4.7f }, { 9.6f, 1.2f, -5.5f }, { 10.0f, 1.5f, -5.7f }, { 11.5f, -1.5f, -7.4f } };
+    static constexpr Key kWhistler[] = { { -1, 37.6f, 9.6f }, { 3.3f, 37.6f, 9.6f }, { 6, 30, 7 }, { 14, 18, 3 } };
+    struct Part { int in, man; const Key* k; size_t n; };
+#define PX_PART(in, man, keys) Part{ in, man, keys, sizeof(keys) / sizeof(Key) }
+    static constexpr Part kParts[] = {
+        PX_PART(Corner, 9, kTaker), PX_PART(Corner, 10, kAttacker), PX_PART(Corner, kAway + 3, kDefender), PX_PART(Corner, kAway, kSaver),
+        PX_PART(Foul, kAway + 9, kDribbler), PX_PART(Foul, 5, kTackler), PX_PART(Foul, kRef, kJudge),
+        PX_PART(Offside, 7, kPasser), PX_PART(Offside, 10, kRunner), PX_PART(Offside, kAway + 1, kLineA), PX_PART(Offside, kAway + 2, kLineB), PX_PART(Offside, kAway + 3, kLineC), PX_PART(Offside, kAway + 4, kLineD),
+        PX_PART(ThrowIn, 2, kThrower), PX_PART(ThrowIn, 9, kCatcher),
+        PX_PART(Penalty, kTakesIt, kShooter), PX_PART(Penalty, kAway, kGuesser), PX_PART(Penalty, kRef, kWhistler),
+        PX_PART(Keeper, 9, kCrosser), PX_PART(Keeper, kAway, kGloves), PX_PART(Keeper, 8, kSecond), PX_PART(Keeper, 4, kBack), PX_PART(Keeper, kAway + 10, kTarget),
+    };
+#undef PX_PART
+    bool leads(int man, float t, Vec2& at) const override {
+        const int   in = passage(std::max(t, 0.0f));
+        for (const Part& p : kParts) if (p.in == in && p.man == man) { at = path(p.k, p.n, t - kStart[in]); return true; }
+        return false;
+    }
+
+    // ---- and the others ----------------------------------------------------------------------
+    Vec2 station(int i, float t, Vec3 b) const override {
+        const int  e = passage(std::max(t, 0.0f));
+        const Vec2 drift = { 0.6f * std::sin(t * 0.8f + static_cast<float>(i) * 1.7f), 0.6f * std::cos(t * 0.63f + static_cast<float>(i) * 2.3f) };
+        if (e == Corner) { // a full penalty area
+            static constexpr float at[22][2] = { { -40, 0 }, { 6, 14 }, { 4, -12 }, { 41, -4.5f }, { 45.5f, 5.5f }, { 30, 3 }, { 33.5f, 13 }, { 34, -9 }, { 47.6f, -1.8f }, { 0, 0 }, { 0, 0 },
+                                                 { 0, 0 }, { 50.6f, -4.4f }, { 50.4f, 4.0f }, { 0, 0 }, { 46.4f, 4.2f }, { 42.4f, -3.2f }, { 47.4f, -3.4f }, { 38, 9 }, { 37, -6 }, { 16, 4 }, { 12, -8 } };
+            return Vec2{ at[i][0], at[i][1] } + drift * 0.6f;
+        }
+        if (e == Penalty) { // everybody waits behind the arc, then half of them run
+            static constexpr float at[22][2] = { { -38, 0 }, { 4, 15 }, { 2, -14 }, { 33.5f, -11.5f }, { 6, 2 }, { 32.6f, 7.2f }, { 0, 0 }, { 31.4f, -4.6f }, { 34.4f, 13.4f }, { 34.6f, -15 }, { 31.0f, 3.4f },
+                                                 { 0, 0 }, { 34.8f, -13 }, { 34.6f, 15.4f }, { 32.2f, -8.8f }, { 32.4f, 9.6f }, { 31.0f, -1.6f }, { 33.6f, 11.2f }, { 31.2f, 5.4f }, { 33.0f, -6.8f }, { 12, 3 }, { 10, -9 } };
+            const float u = t - kStart[Penalty] - 4.2f;
+            if (u > 0.0f && i < kAway && i != 0) {
+                Vec2 s; leads(kTakesIt, t, s);
+                const float a = kPi * (0.16f + 0.115f * static_cast<float>(i));
+                return { s.x - 3.2f * std::cos(a * 0.8f) - 1.2f, s.y + 1.0f + 2.9f * std::sin(a) };
+            }
+            return Vec2{ at[i][0], at[i][1] } + drift * 0.5f;
+        }
+        static constexpr struct { float kx, ox, ky, oy; } S[22] = {
+            { 0.10f, -44.5f, 0.06f, 0 }, { 0.72f, -10, 0.12f, 21 }, { 0.72f, -9, 0.12f, -16.0f }, { 0.62f, -21, 0.18f, 7.5f }, { 0.62f, -22, 0.18f, -7 }, { 0.74f, -7, 0.20f, -1 },
+            { 0.78f, 3, 0.10f, 20 }, { 0.80f, 2, 0.16f, 8 }, { 0.78f, -2, 0.22f, -6.5f }, { 0.80f, 8, 0.14f, -19 }, { 0.62f, 16, 0.12f, 3 },
+            { 0.10f, 46.0f, 0.06f, 0 }, { 0.50f, 20, 0.12f, -17 }, { 0.50f, 21, 0.10f, 18 }, { 0.50f, 20, 0.12f, 5 }, { 0.50f, 20.5f, 0.12f, -5 }, { 0.58f, 13, 0.12f, -9.5f },
+            { 0.58f, 12, 0.14f, 6 }, { 0.60f, 11, 0.20f, -3 }, { 0.58f, 10, 0.12f, 14.5f }, { 0.36f, -7, 0.14f, 6 }, { 0.36f, -11, 0.14f, -7 },
+        };
+        const auto& s = S[i];
+        return Vec2{ clampv(b.x * s.kx + s.ox, -47.5f, 47.0f), clampv(b.y * s.ky + s.oy, -32.0f, 32.0f) } + drift;
+    }
+
+    static float leap(float u, float at, float dur, float top) { const float k = (u - at) / dur; return k > 0.0f && k < 1.0f ? top * 4.0f * k * (1.0f - k) : 0.0f; }
+
+    void tell(Fm3dMatchFrame& f, float t) const override {
+        const int   e = passage(t);
+        const float u = t - kStart[e];
+        f.match_clock_sec = 71u * 60u + static_cast<uint32_t>(t) * 6u;
+        auto touch = [&](float at) { if (u > at && u <= at + 1.0f / 15.0f + 0.002f) f.event_flags |= FM3D_EV_KICK; };
+        for (const Leg& l : kBall) if (l.in == e && l.way >= Carry && u >= l.t0 && u < l.t1) f.ball.owner_slot = l.man;
+        if (e == Corner) {
+            touch(kKickAt); touch(kHeadAt);
+            if (u > 3.50f && u < 3.95f) f.players[10].anim_hint = f.players[kAway + 3].anim_hint = FM3D_ANIM_HEADER;
+            f.players[kAway].z = leap(u, 3.86f, 0.46f, 1.2f);
+        }
+        if (e == Foul && u > 1.30f && u < 1.85f) f.players[5].anim_hint = FM3D_ANIM_TACKLE;
+        if (t >= kStart[Foul] + 3.6f) f.players[5].role_flags |= red ? FM3D_ROLE_RED : FM3D_ROLE_YELLOW;
+        if (e == Offside) touch(kPassAt);
+        if (e == ThrowIn) touch(kThrowAt);
+        if (e == Penalty) {
+            touch(kShotAt);
+            f.players[kAway].z = leap(u, 3.34f, 0.46f, 1.0f);
+            if (u >= kInAt) f.score_home = 2u;
+            if (u >= kInAt + 0.1f) { f.match_phase = static_cast<uint8_t>(FM3D_PHASE_GOAL); f.event_flags |= FM3D_EV_GOAL_HOME; for (int i = 1; i < kAway; ++i) f.players[i].anim_hint = FM3D_ANIM_CELEBRATE; }
+        }
+        if (e == Keeper) {
+            f.score_home = 2u;
+            for (float at : { kCrossAt, kPunchAt, kAgainAt, kPuntAt, kDuelAt }) touch(at);
+        }
+        if (f.players[kAway].z >= 0.30f) f.players[kAway].anim_hint = FM3D_ANIM_GK_DIVE;
+    }
+};
+
+} // namespace px

@@ -1,0 +1,675 @@
+// =============================================================================
+// app.h - window, keyboard, the main loop and the unattended modes.
+// CC0-1.0.
+// =============================================================================
+#pragma once
+
+#include <memory>
+
+#include "extra.h"
+#include "gpu.h"
+#include "overlay.h"
+#include "png.h"
+#include "sample.h"
+#include "scene.h"
+#include "sheet.h"
+#include "shm_client.h"
+#include "story.h"
+
+#include <mmsystem.h>
+#include <shellapi.h>
+
+namespace px {
+
+struct AppOptions {
+    bool         demo = false, attach = false, bench = false, warp = false, claim = true, hidden = false, behind = false, bad = false;
+    int          russian = -1; // -1: whatever the game says
+    std::wstring self_test, anchors;
+    std::wstring capture, shm = FM3D_SHM_NAME, extra = PX25_NAME, appearance, traits, report, sequence, waiting, shots;
+    std::string  home = "HOME", away = "AWAY";
+    int          frames = 0, weather = -1, zoom = 0, mode = 0;
+    double       from = 0.0, to = 0.0;
+    int          width = 0, height = 0;
+};
+
+inline std::string narrow(const wchar_t* w) {
+    char buf[128] = {};
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, buf, sizeof(buf) - 1, nullptr, nullptr);
+    return buf;
+}
+
+inline AppOptions parse_options(const wchar_t* line) {
+    AppOptions o;
+    int        n    = 0;
+    LPWSTR*    argv = CommandLineToArgvW(line, &n);
+    for (int i = 1; argv && i < n; ++i) {
+        const std::wstring a = argv[i];
+        auto next = [&]() -> const wchar_t* { if (i + 1 < n) return argv[++i]; o.bad = true; return L""; };
+        if (a == L"--demo") o.demo = true;
+        else if (a == L"--attach") o.attach = true; // the game starts us like this on F10
+        else if (a == L"--capture") o.capture = next();
+        else if (a == L"--bench") o.bench = true;
+        else if (a == L"--home") o.home = narrow(next()).substr(0, 14);
+        else if (a == L"--away") o.away = narrow(next()).substr(0, 14);
+        else if (a == L"--lang") { const std::wstring l = next(); o.russian = l == L"ru"; o.bad = o.bad || (l != L"ru" && l != L"en"); }
+        else if (a == L"--self-test") { o.self_test = i + 1 < n && argv[i + 1][0] != L'-' ? argv[++i] : L"self_test"; }
+        else if (a == L"--anchors") o.anchors = next();
+        else if (a == L"--appearance") o.appearance = next();
+        else if (a == L"--traits") o.traits = next();
+        else if (a == L"--no-claim") o.claim = false;
+        else if (a == L"--zoom") o.zoom = clampv(_wtoi(next()), 2, 4);
+        else if (a == L"--camera") o.mode = clampv(_wtoi(next()), 0, 2);
+        else if (a == L"--weather") o.weather = clampv(_wtoi(next()), 0, kDemoWeatherCount - 1);
+        // Below: for tests only.
+        else if (a == L"--shm") o.shm = next();
+        else if (a == L"--extra") o.extra = next();
+        else if (a == L"--frames") o.frames = _wtoi(next());
+        else if (a == L"--hidden") o.hidden = true;
+        else if (a == L"--behind") o.behind = true; // a real window, but under all others and without the focus
+        else if (a == L"--warp") o.warp = true;
+        else if (a == L"--report") o.report = next();
+        else if (a == L"--sequence") o.sequence = next();
+        else if (a == L"--waiting") o.waiting = next();
+        else if (a == L"--from") o.from = _wtof(next());
+        else if (a == L"--to") o.to = _wtof(next());
+        else if (a == L"--size") { o.width = _wtoi(next()); o.height = _wtoi(next()); }
+        else o.bad = true;
+    }
+    if (argv) LocalFree(argv);
+    if (o.attach) { // the game passes no options on, so the rehearsal leaves its wishes in the environment
+        wchar_t v[MAX_PATH] = {};
+        if (GetEnvironmentVariableW(L"PIXEL25D_REPORT", v, MAX_PATH)) o.report = v;
+        if (GetEnvironmentVariableW(L"PIXEL25D_SHOTS", v, MAX_PATH)) o.shots = v;
+    }
+    return o;
+}
+
+inline std::wstring exe_dir() {
+    wchar_t p[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, p, MAX_PATH - 1);
+    std::wstring s(p);
+    return s.substr(0, s.find_last_of(L'\\') + 1);
+}
+
+inline void load_looks(Scene& scene, const AppOptions& o) {
+    if (!o.traits.empty()) scene.traits.load(o.traits);
+    else if (!scene.traits.load(exe_dir() + L"assets\\pixel25d_player_traits.bin")) scene.traits.load(exe_dir() + L"pixel25d_player_traits.bin");
+    if (!o.appearance.empty()) { scene.looks.load(o.appearance); return; }
+    if (!scene.looks.load(exe_dir() + L"assets\\player_appearance.bin")) scene.looks.load(exe_dir() + L"player_appearance.bin");
+}
+
+struct WaitWords { const char *title, *hint, *hidden, *odd, *reads; };
+inline constexpr WaitWords kWait[2] = {
+    { "Waiting for FM 2006 match", "In the match press F10 to send telemetry", "Connected. The pitch is hidden right now", "Unknown telemetry version", "This viewer reads version 2" },
+    { "Жду матча FM 2006", "В матче нажмите F10, чтобы пошла телеметрия", "Связь есть. Поле сейчас скрыто", "Неизвестная версия телеметрии", "Эта программа читает версию 2" },
+};
+
+inline void dress_demo(Scene& s) {
+    s.options.cast = true;
+    s.options.home = "PIXELTON";
+    s.options.away = "BYTEHAM";
+    s.options.home_pattern = KitPattern::Stripes;
+}
+
+// Runs a scripted match through the whole pipeline at a fixed rate, without a clock.
+template <class Match> struct Runner {
+    Match          match;
+    SnapshotBuffer buffer;
+    World          world;
+    double         t = 0.0;
+
+    void restart(Scene& scene, int weather) { match.weather = weather; match.restart(); buffer.reset(); scene.reset(); t = 0.0; }
+    void step(Scene& scene, double dt, int w, int h) {
+        t += dt;
+        match.advance(t, [&](const Fm3dMatchFrame& f, double at) { buffer.push(f, at); });
+        if (buffer.sample(t, dt, world)) scene.update(static_cast<float>(dt), world, w, h);
+    }
+    void run_to(Scene& scene, double until, int w, int h) { while (t + 1.0e-9 < until) step(scene, 1.0 / 60.0, w, h); }
+};
+using DemoRunner  = Runner<DemoMatch>;
+using StoryRunner = Runner<StoryMatch>;
+
+// What the window shows with --demo: the attack, then the six other passages, and round again.
+struct Show {
+    DemoRunner  attack;
+    StoryRunner story;
+    bool        second = false;
+    int         weather = 0;
+    void restart(Scene& s, int w) { weather = w; second = false; attack.restart(s, w); }
+    void step(Scene& s, double dt, int w, int h, bool changing) { // changing: another weather every time
+        if (!second && attack.t + dt >= DemoMatch::kLoop) { second = true; if (changing) weather = (weather + 1) % kDemoWeatherCount; story.restart(s, weather); }
+        else if (second && story.t + dt >= StoryMatch::kLoop) { if (changing) weather = (weather + 1) % kDemoWeatherCount; second = false; attack.restart(s, weather); }
+        attack.match.weather = story.match.weather = weather;
+        if (second) story.step(s, dt, w, h); else attack.step(s, dt, w, h);
+    }
+};
+
+inline int run_capture(const AppOptions& o) {
+    constexpr int W = 1920, H = 1080;
+    Gpu   gpu;
+    auto  scene = std::make_unique<Scene>();
+    CreateDirectoryW(o.capture.c_str(), nullptr);
+    if (!gpu.init(o.warp, false) || !gpu.offscreen(W, H)) { std::printf("Direct3D failed: 0x%08lX\n%s\n", static_cast<unsigned long>(gpu.last_error()), gpu.compile_log().c_str()); return 2; }
+    scene->build_art();
+    dress_demo(*scene);
+    scene->finish_art();
+    scene->options.snap = true;
+    if (scene->atlas.overflow || scene->people.overflow() || !scene->upload(gpu)) return 3;
+
+    int  failed = 0;
+    auto save = [&](const wchar_t* name) {
+        ImageRgba img;
+        const bool ok = gpu.read_back(img) && write_png(o.capture + L"\\" + name, img);
+        failed += !ok;
+        std::printf("%s %ls\n", ok ? "saved" : "FAILED", name);
+    };
+    draw_sprite_sheet(gpu, *scene, W, H, 3);
+    save(L"shot1_sprite_sheet.png");
+    draw_sprite_sheet(gpu, *scene, W, H, 3, 1);
+    save(L"shot5_who_is_who.png");
+    if (!scene->upload(gpu)) return 3;
+
+    DemoRunner run;
+    struct Shot { const wchar_t* name; int weather; double at; Camera::Mode mode; int zoom; };
+    static constexpr Shot kShots[] = {
+        { L"shot2_broadcast_action.png", 0, 2.62, Camera::Wide, 3 },
+        { L"shot3_goal_moment.png", 0, 8.25, Camera::Broadcast, 4 },
+        { L"shot4_night_rain.png", 1, 5.75, Camera::Broadcast, 3 },
+    };
+    for (const Shot& s : kShots) {
+        scene->camera.mode = s.mode;
+        scene->camera.base_zoom = s.zoom;
+        run.restart(*scene, s.weather);
+        run.run_to(*scene, s.at, W, H);
+        scene->draw(gpu, W, H);
+        save(s.name);
+    }
+    std::printf("device: %ls\n", gpu.adapter_name().c_str());
+    return failed ? 4 : 0;
+}
+
+// Numbered frames of any stretch of the demo: for film strips and clips.
+inline int run_sequence(const AppOptions& o) {
+    const int W = o.width ? o.width : 1280, H = o.height ? o.height : 720;
+    Gpu       gpu;
+    auto      scene = std::make_unique<Scene>();
+    CreateDirectoryW(o.sequence.c_str(), nullptr);
+    if (!gpu.init(o.warp, false) || !gpu.offscreen(W, H)) return 2;
+    scene->build_art();
+    dress_demo(*scene);
+    scene->finish_art();
+    scene->options.snap = true;
+    if (!scene->upload(gpu)) return 3;
+    scene->camera.mode = static_cast<Camera::Mode>(o.mode);
+    scene->camera.base_zoom = o.zoom ? o.zoom : Camera::natural_zoom(H);
+    DemoRunner run;
+    run.restart(*scene, std::max(o.weather, 0));
+    run.run_to(*scene, o.from, W, H);
+    const int every = std::max(1, o.frames);
+    for (int n = 0, k = 0; run.t <= o.to; ++k) {
+        if (k % every == 0) {
+            wchar_t name[32];
+            std::swprintf(name, 32, L"\\f%04d.png", n++);
+            scene->draw(gpu, W, H);
+            ImageRgba img;
+            if (!gpu.read_back(img) || !write_png(o.sequence + name, img)) return 4;
+        }
+        run.step(*scene, 1.0 / 60.0, W, H);
+    }
+    return 0;
+}
+
+// The waiting screen as a picture.
+inline int run_waiting(const AppOptions& o) {
+    const int W = o.width ? o.width : 1920, H = o.height ? o.height : 1080;
+    Gpu       gpu;
+    auto      scene = std::make_unique<Scene>();
+    if (!gpu.init(o.warp, false) || !gpu.offscreen(W, H)) return 2;
+    scene->build_art();
+    if (!scene->upload(gpu)) return 3;
+    scene->camera.base_zoom = Camera::natural_zoom(H);
+    const WaitWords& words = kWait[o.russian == 1];
+    scene->draw_waiting(gpu, W, H, static_cast<float>(o.from), pixel_text(words.title).c_str(), pixel_text(words.hint).c_str());
+    ImageRgba img;
+    return gpu.read_back(img) && write_png(o.waiting, img) ? 0 : 4;
+}
+
+struct Stats {
+    std::vector<double> v;
+    void   add(double x) { v.push_back(x); }
+    double mean() const { double s = 0; for (double x : v) s += x; return v.empty() ? 0.0 : s / static_cast<double>(v.size()); }
+    double pct(double q) { if (v.empty()) return 0.0; std::sort(v.begin(), v.end()); return v[static_cast<size_t>(q * static_cast<double>(v.size() - 1))]; }
+};
+
+inline int run_bench(const AppOptions& o) {
+    const int W = o.width ? o.width : 1920, H = o.height ? o.height : 1080;
+    Gpu       gpu;
+    auto      scene = std::make_unique<Scene>();
+    if (!gpu.init(o.warp, false) || !gpu.offscreen(W, H)) return 2;
+    const double a0 = now_seconds();
+    scene->build_art();
+    const double art = (now_seconds() - a0) * 1000.0;
+    dress_demo(*scene);
+    scene->finish_art();
+    const double all = (now_seconds() - a0) * 1000.0;
+    if (!scene->upload(gpu)) return 3;
+    std::string json = "{\n  \"device\": \"" + narrow(gpu.adapter_name().c_str()) + "\", \"width\": " + std::to_string(W) + ", \"height\": " + std::to_string(H) + ", \"art_ms\": " + std::to_string(art) + ", \"all_figures_ms\": " + std::to_string(all) + ",\n  \"scenes\": [\n";
+    struct Case { const char* name; int weather; Camera::Mode mode; };
+    static constexpr Case kCases[] = { { "day, broadcast", 0, Camera::Broadcast }, { "night rain, broadcast", 1, Camera::Broadcast }, { "night rain, wide", 1, Camera::Wide }, { "snow, close", 2, Camera::Close } };
+    DemoRunner run;
+    bool       first = true;
+    for (const Case& c : kCases) {
+        scene->camera.mode = c.mode;
+        scene->camera.base_zoom = Camera::natural_zoom(H);
+        run.restart(*scene, c.weather);
+        Stats  cpu, card;
+        size_t most = 0;
+        for (int i = 0; i < 900; ++i) { // the whole episode
+            const double t0 = now_seconds();
+            run.step(*scene, 1.0 / 60.0, W, H);
+            scene->draw(gpu, W, H);
+            gpu.flush();
+            const double t1 = now_seconds();
+            most = std::max(most, scene->sprites());
+            if (i > 20) cpu.add((t1 - t0) * 1000.0);
+            Gpu::Timing g = gpu.gpu_time();
+            for (int spin = 0; !g.valid && spin < 20000; ++spin) { YieldProcessor(); g = gpu.gpu_time(); } // one frame in flight, like a real display
+            if (g.valid && i > 20) card.add(g.gpu_ms);
+        }
+        char line[400];
+        std::snprintf(line, sizeof(line), "    %s{\"scene\": \"%s\", \"cpu_ms\": %.3f, \"cpu_p99\": %.3f, \"cpu_max\": %.3f, \"gpu_ms\": %.3f, \"gpu_p99\": %.3f, \"sprites\": %zu}\n",
+                      first ? "" : ",", c.name, cpu.mean(), cpu.pct(0.99), cpu.pct(1.0), card.mean(), card.pct(0.99), most);
+        json += line;
+        first = false;
+    }
+    json += "  ]\n}\n";
+    std::fputs(json.c_str(), stdout);
+    if (!o.report.empty()) write_file(o.report, json.data(), json.size());
+    return 0;
+}
+
+// -----------------------------------------------------------------------------
+class App {
+public:
+    struct Numbers { int frames = 0, shows = 0, folds = 0, stadiums = 0; } numbers; // of the mode in the game, once it has ended
+
+    int run(HINSTANCE inst, const AppOptions& o) {
+        opt_ = o;
+        const ViewerFlag flag(!o.demo && o.claim && o.shm == FM3D_SHM_NAME);
+        scene_->build_art();
+        scene_->options.russian = o.russian == 1;
+        if (o.demo) { // the statistics are there, but folded away: Tab brings them
+            dress_demo(*scene_);
+            *numbers_ = sample_extra(sample_ground(52000, 3, 7, 2, 11), o.russian == 1);
+            scene_->extra = numbers_.get();
+            scene_->options.stats = false;
+        } else { scene_->options.home = o.home; scene_->options.away = o.away; load_looks(*scene_, o); }
+        scene_->camera.mode = static_cast<Camera::Mode>(o.mode);
+        if (!open_window(inst)) return 1;
+        int code = start_graphics() ? 0 : 2;
+        if (code) {
+            if (!o.hidden) MessageBoxW(hwnd_, L"Direct3D 11 could not be started.", kTitle, MB_ICONERROR | MB_OK);
+        } else { scene_->people.start_rest(); loop(); }
+        gpu_.shutdown();
+        if (hwnd_) DestroyWindow(hwnd_);
+        UnregisterClassW(kClass, inst);
+        return code;
+    }
+
+    // Over the pitch in the game's own window. The game starts and stops the show; we only follow.
+    int run_attached(HINSTANCE inst, const AppOptions& o) {
+        opt_ = o;
+        const bool       real = o.shm == FM3D_SHM_NAME;
+        const ViewerFlag flag(o.claim && real);
+        if (o.claim && real && !flag.held()) return 0; // somebody shows this match already
+        scene_->build_art();
+        scene_->options.in_game = true;
+        load_looks(*scene_, o);
+        OverlayWindow win;
+        if (!win.create(inst, &App::overlay_proc, this)) return 1;
+        hwnd_ = win.hwnd();
+        const int code = start_graphics() ? 0 : 2;
+        if (!code) { scene_->people.start_rest(); attached_loop(win); }
+        gpu_.shutdown();
+        win.destroy(inst);
+        return code;
+    }
+
+private:
+    static constexpr const wchar_t* kClass = L"FM2006PixelMatchViewer";
+    static constexpr const wchar_t* kTitle = L"FM2006 Pixel 2.5D Match Viewer";
+
+    bool open_window(HINSTANCE inst) {
+        WNDCLASSEXW wc{};
+        wc.cbSize        = sizeof(wc);
+        wc.lpfnWndProc   = &App::proc;
+        wc.hInstance     = inst;
+        wc.hCursor       = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
+        wc.lpszClassName = kClass;
+        if (!RegisterClassExW(&wc)) return false;
+        RECT r{ 0, 0, opt_.width ? opt_.width : 1280, opt_.height ? opt_.height : 720 };
+        AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForSystem());
+        const DWORD ex = opt_.hidden ? WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW : (opt_.behind ? WS_EX_NOACTIVATE : 0);
+        hwnd_ = CreateWindowExW(ex, kClass, kTitle, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, this);
+        if (hwnd_ && opt_.behind) SetWindowPos(hwnd_, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        else if (hwnd_ && !opt_.hidden) ShowWindow(hwnd_, SW_SHOW);
+        return hwnd_ != nullptr;
+    }
+
+    bool start_graphics() {
+        if (!gpu_.init(opt_.warp, false) || !gpu_.attach(hwnd_) || !scene_->upload(gpu_)) return false;
+        fit();
+        return true;
+    }
+    void fit() { if (!chose_zoom_) scene_->camera.base_zoom = opt_.zoom ? opt_.zoom : Camera::natural_zoom(gpu_.height()); }
+
+    void loop() {
+        timeBeginPeriod(1);
+        ShmClient      shm(opt_.shm.c_str());
+        ExtraClient    extra(opt_.extra.c_str()); // only for the language and the names of the clubs
+        SnapshotBuffer buffer;
+        World          world;
+        Fm3dMatchFrame frame;
+        double         last = now_seconds(), first = last;
+        bool           playing = false;
+        int            shown = 0, revived = 0, live_frames = 0, waiting_frames = 0, cuts = 0;
+        double         live_time = 0.0;
+        if (opt_.demo) demo_.restart(*scene_, std::max(opt_.weather, 0));
+        while (!quit_) {
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+                if (m.message == WM_QUIT) quit_ = true;
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+            if (quit_) break;
+            if (IsIconic(hwnd_)) { MsgWaitForMultipleObjects(0, nullptr, FALSE, 100, QS_ALLINPUT); last = now_seconds(); if (!opt_.demo) shm.poll(last, frame); continue; }
+            if (new_w_ > 0 && new_h_ > 0) { gpu_.resize(new_w_, new_h_); new_w_ = new_h_ = 0; fit(); }
+            const int    w = gpu_.width(), h = gpu_.height();
+            const double now = now_seconds(), dt = clampv(now - last, 0.0, 0.1);
+            last = now;
+
+            if (opt_.demo) {
+                if (!paused_) demo_.step(*scene_, dt, w, h, opt_.weather < 0 && !chose_weather_);
+                scene_->draw(gpu_, w, h);
+            } else {
+                if (shm.poll(now, frame)) { to_metres(frame); buffer.push(frame, now); }
+                if (extra.poll(now) && extra.get()) {
+                    if (opt_.russian < 0) scene_->options.russian = extra.get()->russian != 0;
+                    if (opt_.home == "HOME") if (const Line n = pixel_text(extra.get()->home_name, 14); !n.empty()) scene_->options.home = n.c_str();
+                    if (opt_.away == "AWAY") if (const Line n = pixel_text(extra.get()->away_name, 14); !n.empty()) scene_->options.away = n.c_str();
+                }
+                const bool live = shm.status() == ShmClient::Status::Live && !buffer.empty();
+                if (live) {
+                    if (!playing) { scene_->reset(); playing = true; }
+                    buffer.sample(now, dt, world);
+                    cuts += world.cut;
+                    scene_->update(static_cast<float>(dt), world, w, h);
+                    scene_->draw(gpu_, w, h);
+                    ++live_frames; live_time += dt;
+                } else {
+                    if (playing) { buffer.reset(); playing = false; }
+                    const bool       odd = shm.status() == ShmClient::Status::WrongVersion;
+                    const WaitWords& words = kWait[scene_->options.russian];
+                    scene_->draw_waiting(gpu_, w, h, static_cast<float>(now - first), pixel_text(odd ? words.odd : words.title).c_str(),
+                                         pixel_text(odd ? words.reads : (shm.attached() ? words.hidden : words.hint)).c_str());
+                    ++waiting_frames;
+                }
+            }
+            const HRESULT hr = gpu_.present(!opt_.hidden);
+            if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || lost_) { // driver update, sleep, card switched off
+                gpu_.shutdown();
+                Sleep(200);
+                lost_ = false;
+                ++revived;
+                if (!start_graphics()) break;
+            } else if (opt_.hidden) Sleep(4);
+            else if (hr == DXGI_STATUS_OCCLUDED) Sleep(30); // nobody can see the window
+            ++shown;
+            if (opt_.frames && shown >= opt_.frames) break;
+        }
+        timeEndPeriod(1);
+        if (!opt_.report.empty()) {
+            char text[400];
+            std::snprintf(text, sizeof(text), "{\"frames\": %d, \"live\": %d, \"waiting\": %d, \"cuts\": %d, \"stadiums\": %d, \"camera\": %d, \"zoom\": %d, \"hud\": %d, \"stats\": %d, \"weather\": %d, \"protect\": %lu, \"revived\": %d, \"live_seconds\": %.2f, \"seconds\": %.2f}\n",
+                          shown, live_frames, waiting_frames, cuts, scene_->stadium_builds(), static_cast<int>(scene_->camera.mode), scene_->camera.base_zoom, scene_->options.show_hud ? 1 : 0, scene_->options.stats ? 1 : 0, demo_.weather,
+                          static_cast<unsigned long>(shm.protection()), revived, live_time, now_seconds() - first);
+            write_file(opt_.report, text, std::strlen(text));
+        }
+    }
+
+    void attached_loop(OverlayWindow& win) {
+        timeBeginPeriod(1);
+        ShmClient      shm(opt_.shm.c_str());
+        ExtraClient    extra(opt_.extra.c_str());
+        SnapshotBuffer buffer;
+        SidePeople     side;
+        World          world;
+        PitchPlace     place;
+        Fm3dMatchFrame frame;
+        const double   first = now_seconds();
+        double         last = first, busy = first, shot = 0.0, since = first;
+        uint32_t       keys = 0;
+        double         begun = first;
+        bool           told = true; // the second channel has spoken about this match
+        bool           met = false, stale = true; // stale: what we hold is older than the last interruption
+        int            shown = 0, shows = 0, revived = 0, shots = 0, extras = 0;
+        while (!quit_) {
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { if (m.message == WM_QUIT) quit_ = true; DispatchMessageW(&m); }
+            const double now = now_seconds(), dt = clampv(now - last, 0.0, 0.1);
+            last = now;
+            if (shm.poll(now, frame)) {
+                if (stale) { count_drama(); buffer.reset(); scene_->reset(); side.reset(); stale = false; told = false; begun = now; } // another highlight, maybe another match
+                to_metres(frame);
+                buffer.push(frame, now);
+                place.learn(frame.viewport, frame.viewport.game_pid);
+            }
+            if (!shm.attached()) {
+                if (met || now - first > 30.0) break; // the game has ended, or there is none
+                Sleep(20);
+                continue;
+            }
+            if (!met) { met = true; keys = shm.commands(); }
+            game_keys(shm.commands(), keys);
+            if (extra.poll(now)) { side.push(*extra.get(), now); ++extras; told = !stale; }
+            fold_key(extra.get(), win, place);
+            if (!told && now - begun < 0.25) { Sleep(2); continue; } // the ground of this match is on its way
+
+            RECT       r{};
+            const bool on = shm.enabled();
+            if (!on) { since = now; stale = true; }
+            // A window of the mod was open and is closed again: play may be paused, so
+            // after a moment the picture from before comes back by itself.
+            if (!on || buffer.empty() || (stale && now - since < 0.25) || !place.now(r)) {
+                win.hide();
+                Sleep(now - busy > 3.0 ? 25 : 5); // between highlights be ready, between matches be quiet
+                continue;
+            }
+            busy = now;
+            win.move(r);
+            const int w = static_cast<int>(r.right - r.left), h = static_cast<int>(r.bottom - r.top);
+            if (w != gpu_.width() || h != gpu_.height()) { gpu_.resize(w, h); fit(); }
+            buffer.sample(now, dt, world);
+            side.add_to(world, world.time, dt, scene_->stadium.medic_station);
+            scene_->extra = extra.get();
+            scene_->update(static_cast<float>(dt), world, w, h);
+            scene_->draw(gpu_, w, h);
+            if (!opt_.shots.empty() && now - shot > 1.0) { // rehearsal: one picture a second
+                wchar_t name[32];
+                ImageRgba img;
+                std::swprintf(name, 32, L"\\attached_%03d.png", shots++);
+                if (gpu_.read_back(img)) write_png(opt_.shots + name, img);
+                shot = now;
+            }
+            const bool    fresh = !win.shown();
+            const HRESULT hr    = gpu_.present(!fresh); // the first picture is ready before the window appears
+            if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || lost_) {
+                win.hide();
+                gpu_.shutdown();
+                Sleep(200);
+                lost_ = false;
+                ++revived;
+                if (!start_graphics()) break;
+                continue;
+            }
+            shows += fresh;
+            if (fresh) win.show(place.game()); else win.stack(place.game());
+            if (hr == DXGI_STATUS_OCCLUDED) Sleep(15);
+            ++shown;
+        }
+        timeEndPeriod(1);
+        count_drama();
+        numbers = { shown, shows, folds_, scene_->stadium_builds() };
+        if (!opt_.report.empty()) {
+            char text[600];
+            std::snprintf(text, sizeof(text), "{\"frames\": %d, \"shows\": %d, \"folds\": %d, \"camera\": %d, \"zoom\": %d, \"revived\": %d, \"extras\": %d, \"stadiums\": %d, \"told\": %d, \"told_restarts\": %d, \"penalties\": %d, \"throws\": %d, \"corners\": %d, \"offsides\": %d, \"width\": %d, \"height\": %d, \"seconds\": %.2f}\n",
+                          shown, shows, folds_, static_cast<int>(scene_->camera.mode), scene_->camera.base_zoom, revived, extras, scene_->stadium_builds(), told_, told_restarts_, penalties_, throws_, corners_, offsides_, gpu_.width(), gpu_.height(), now_seconds() - first);
+            write_file(opt_.report, text, std::strlen(text));
+        }
+    }
+
+    // The game keeps C, F11 and F12 to itself while the mode is on and counts them for us.
+    void game_keys(uint32_t now, uint32_t& before) {
+        if (now == before) return;
+        int c = static_cast<uint16_t>(now - before), z = static_cast<uint16_t>((now >> 16) - (before >> 16)); // presses since the last look
+        for (c %= Camera::ModeCount; c > 0; --c) key('C');
+        for (z %= 3; z > 0; --z) key(static_cast<WPARAM>('1' + (scene_->camera.base_zoom - 1) % 3)); // 2x, 3x, 4x and round again
+        before = now;
+    }
+
+    // Tab, or a click on the small button of the statistics. The game's own thread takes the key
+    // for us and counts it; an older DLL does not, then we look at the keyboard ourselves. The
+    // window lets every click through to the game, so the button is watched the same way.
+    void fold_key(const Px25Extra* e, const OverlayWindow& win, const PitchPlace& place) {
+        const bool ours = place.game() && GetForegroundWindow() == place.game();
+        bool       press = false;
+        const uint8_t count = e ? e->panel_key : uint8_t{ 0 };
+        const bool    tab = ours && (GetAsyncKeyState(VK_TAB) & 0x8000) && !(GetAsyncKeyState(VK_MENU) & 0x8000) && !(GetAsyncKeyState(VK_CONTROL) & 0x8000);
+        if (count) { press = tab_count_ && ((count - tab_count_ + 255) % 255 & 1); } // 1..255, and 1 again
+        else press = tab && !tab_down_;
+        tab_count_ = count; tab_down_ = tab;
+        const bool button = ours && (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000);
+        if (button && !button_down_ && win.shown()) {
+            RECT  r{};
+            POINT c{};
+            if (place.now(r) && GetCursorPos(&c) && inside(scene_->fold_button(gpu_.width(), gpu_.height()), c.x - r.left, c.y - r.top)) press = true;
+        }
+        button_down_ = button;
+        if (press) { scene_->fold_stats(); ++folds_; }
+    }
+    void count_drama() { const Drama& d = scene_->drama; told_ += d.told; told_restarts_ += d.told_restarts; penalties_ += d.penalties; throws_ += d.throws; corners_ += d.corners; offsides_ += d.offsides; } // before it forgets
+    static bool inside(const Px25Box& b, LONG x, LONG y) { return b.w > 0 && x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h; }
+
+    static LRESULT CALLBACK overlay_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+        if (msg == WM_NCCREATE) SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams));
+        App* a = reinterpret_cast<App*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+        switch (msg) {
+            case WM_NCHITTEST: return HTTRANSPARENT;
+            case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+            case WM_ERASEBKGND: return 1;
+            case WM_CLOSE: if (a) a->quit_ = true; return 0;
+            case WM_APP + 1: if (a) a->lost_ = true; return 0; // tests: behave as if the graphics device had gone
+            default: return DefWindowProcW(h, msg, wp, lp);
+        }
+    }
+
+    void key(WPARAM k) {
+        Camera& c = scene_->camera;
+        switch (k) {
+            case 'C':
+                c.mode = static_cast<Camera::Mode>((c.mode + 1) % Camera::ModeCount);
+                if (opt_.attach) { static const char* const ru[3] = { "КАМЕРА: ТРАНСЛЯЦИЯ", "КАМЕРА: ВСЁ ПОЛЕ", "КАМЕРА: ВБЛИЗИ" }; scene_->say((std::string("CAMERA: ") + Camera::name(c.mode)).c_str(), ru[c.mode]); }
+                else scene_->say(std::string("CAMERA: ") + Camera::name(c.mode));
+                break;
+            case '1': case '2': case '3':
+                c.base_zoom  = static_cast<int>(k - '1') + 2;
+                chose_zoom_  = true;
+                scene_->say(("PIXELS: " + std::to_string(c.base_zoom) + "x").c_str(), ("ПИКСЕЛИ: " + std::to_string(c.base_zoom) + "x").c_str());
+                break;
+            case 'H': scene_->options.show_hud = !scene_->options.show_hud; break;
+            case VK_TAB: if (scene_->has_stats()) { scene_->fold_stats(); ++folds_; } break;
+            case VK_F12:
+                if (!opt_.demo) break;
+                chose_weather_      = true;
+                demo_.weather = (demo_.weather + 1) % kDemoWeatherCount;
+                { const DemoWeather& w = kDemoWeather[demo_.weather]; scene_->say(std::string("WEATHER: ") + make_ambience(daytime_of(w.hour, w.month, 4000u), w.type).name); }
+                break;
+            case VK_SPACE: if (opt_.demo) paused_ = !paused_; break;
+            case VK_F11: full_screen(); break;
+            case VK_ESCAPE: if (full_) full_screen(); else quit_ = true; break;
+            default: break;
+        }
+    }
+
+    void full_screen() { // a borderless window: whole pixels stay whole
+        if (!full_) {
+            GetWindowRect(hwnd_, &before_);
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi);
+            SetWindowLongPtrW(hwnd_, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+            SetWindowPos(hwnd_, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_FRAMECHANGED);
+        } else {
+            SetWindowLongPtrW(hwnd_, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+            SetWindowPos(hwnd_, nullptr, before_.left, before_.top, before_.right - before_.left, before_.bottom - before_.top, SWP_FRAMECHANGED | SWP_NOZORDER);
+        }
+        full_ = !full_;
+    }
+
+    static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+        if (msg == WM_NCCREATE) SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams));
+        App* a = reinterpret_cast<App*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+        if (!a) return DefWindowProcW(h, msg, wp, lp);
+        switch (msg) {
+            case WM_SIZE: if (wp != SIZE_MINIMIZED) { a->new_w_ = LOWORD(lp); a->new_h_ = HIWORD(lp); } return 0;
+            case WM_KEYDOWN: if (!(lp & 0x40000000)) a->key(wp); return 0;
+            case WM_LBUTTONDOWN: if (inside(a->scene_->fold_button(a->gpu_.width(), a->gpu_.height()), static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)))) a->key(VK_TAB); return 0;
+            case WM_ERASEBKGND: return 1;
+            case WM_GETMINMAXINFO: reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = { 480, 320 }; return 0;
+            case WM_DPICHANGED: {
+                const RECT* r = reinterpret_cast<const RECT*>(lp);
+                SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+                return 0;
+            }
+            case WM_CLOSE: a->quit_ = true; return 0;
+            case WM_APP + 1: a->lost_ = true; return 0; // tests: behave as if the graphics device had gone
+            default: return DefWindowProcW(h, msg, wp, lp);
+        }
+    }
+
+    AppOptions             opt_;
+    Gpu                    gpu_;
+    std::unique_ptr<Scene> scene_ = std::make_unique<Scene>();
+    std::unique_ptr<Px25Extra> numbers_ = std::make_unique<Px25Extra>(); // made up, for the demo
+    Show                   demo_;
+    HWND                   hwnd_ = nullptr;
+    RECT                   before_{};
+    int                    new_w_ = 0, new_h_ = 0;
+    int                    folds_ = 0, told_ = 0, told_restarts_ = 0, penalties_ = 0, throws_ = 0, corners_ = 0, offsides_ = 0;
+    uint8_t                tab_count_ = 0;
+    bool                   tab_down_ = false, button_down_ = false;
+    bool                   lost_ = false, quit_ = false, paused_ = false, full_ = false, chose_zoom_ = false, chose_weather_ = false;
+};
+
+inline int run_self_test(HINSTANCE inst, const AppOptions& o); // selftest.h
+
+inline int run_app(HINSTANCE inst, const AppOptions& o) {
+    if (o.bad) {
+        const wchar_t* help = L"--demo            the built-in match\n--self-test [DIR]     the viewer examines itself, unseen\n--capture DIR     four showcase PNGs\n--bench           frame times\n\n"
+                              L"--lang ru, --lang en   language of the lettering\n--home NAME, --away NAME   club names for the live scoreboard\n--appearance FILE   another player_appearance.bin\n--no-claim   let the game start its own 3D viewer on F10\n"
+                              L"--zoom 2..4, --camera 0..2, --weather 0..4";
+        if (o.hidden) { std::printf("%ls\n", help); return 64; }
+        MessageBoxW(nullptr, help, L"FM2006 Pixel 2.5D Match Viewer", MB_OK);
+        return 64;
+    }
+    if (!o.self_test.empty()) return run_self_test(inst, o);
+    if (!o.capture.empty()) return run_capture(o);
+    if (!o.sequence.empty()) return run_sequence(o);
+    if (!o.waiting.empty()) return run_waiting(o);
+    if (o.bench) return run_bench(o);
+    App app;
+    return o.attach ? app.run_attached(inst, o) : app.run(inst, o);
+}
+
+} // namespace px
