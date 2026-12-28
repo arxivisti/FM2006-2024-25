@@ -1,4 +1,4 @@
-# FM 2006 (2024/25) - Modern Conversion Mod (`v0.5.9.3` Full Ecosystem + Pixel 2.5D | `v0.4.1.12` Base + Pixel 2.5D)
+# FM 2006 (2024/25) - Modern Conversion Mod (`v0.5.9.4` Full Ecosystem + Pixel 2.5D | `v0.4.1.13` Base + Pixel 2.5D)
 
 > English | Русский: [README_RU.md](README_RU.md) | Install: [INSTALL_EN.md](INSTALL_EN.md) | Changelog: [CHANGELOG_EN.md](CHANGELOG_EN.md) | Open Source (CC0 1.0): [`src/speedup/`](src/speedup/)
 
@@ -6,43 +6,44 @@ A total-conversion mod that brings **Football Manager 2006** into the **2024/25*
 
 ---
 
-## Choose Your Separate Release Track: `v0.5.9.3` (Full Ecosystem) vs `v0.4.1.12` (Base DB + Engine Fixes)
+## Choose Your Separate Release Track: `v0.5.9.4` (Full Ecosystem) vs `v0.4.1.13` (Base DB + Engine Fixes)
 
-Both releases share the verified **`182/182`** x86 test suite (solo run), **`8/8`** Dual Live Smoke (`VEH=0`, `dGDI=+0`, `dUSER=+0`), **`31/31`** DB integrity audit (`0 B delta`, `0 UID drift`), **3-Season Reference Harness (`PASS`, `0` errors, `7/7` negative detectors)**, **3-Season Italy 5-Tier + Cups Rollover Harness (`PASS`, `22,224` matches, July 20 draws 2024/2025/2026 OK, `Coppa=72`, `CoppaC=90`)**, **Pixel 2.5D Self-Test (`5/5 PASS`, `0.33 ms/frame`)**, and **`100% opt-in` vanilla-safe defaults** (`Mode=manager`, all 5 optional Ecosystem modules `Enabled=0`, `[LegacyFixes] unlock_chairman_click=1`, `[BalanceHooks] ukr_rus_filter=1`, `[Match3D] pixel25d=1` in `fm2006_speedup.ini`):
+Both releases share the audited **2024/25 database** (`0 B delta`, `0 UID drift`, playable 5-tier Italy pyramid with crash-proof Coppa Italia & Coppa Italia Serie C draws, 15,023-club FM24 Youth/Training sync, 375 cleaned cross-border Reserve Stadiums), smooth **60 FPS HD 2D++ (`F9`) and Pixel 2.5D (`F10`)** match playback, complete **5-in-3 / Extra Time / Friendly** substitution rules, and **`100% opt-in` vanilla-safe defaults** (`Mode=manager`, all 5 optional Ecosystem modules `Enabled=0`, `unlock_chairman_click=1`, `ukr_rus_filter=1`, `pixel25d=1` in `fm2006_speedup.ini`):
 
 | Release Track | Status | What's Inside | Best For |
 |---|---|---|---|
-| **[`v0.5.9.3`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.5.9.3)** *(Full Ecosystem + Native Modern Wide v3.2 + HD 2D++ & Pixel 2.5D `F10`)* | **Latest - Full Ecosystem** | **Everything in `v0.4.1.12` plus the complete opt-in v0.5.x Ecosystem and UI Overhaul:** HD 2D++ 2nd-goal stutter root-cause fix (`60 FPS` pacing + `70 Hz` Pixel 2.5D pump), Save / Load Last Game / Cyrillic save-path `.fm.ecosystem.json` persistence fix, Half-Time free substitution window & `Player Ratings` idle fast-path fix, Training Studio 24 custom schedules & ID writeback, Merch & Sponsors 3-ledger `ACTUAL_CLUB_FINANCE` writeback + gradual weekly sales + Serie D calibration + 14-day Board auto-signing + 250k native sponsor scan, Scouting Center 2.0 Realistic Targets filter + Country selector + CP1251/Cyrillic/diacritics search, Campus 2.0 3-ledger `Ground Maintenance` + legacy v0.5.0 cleanup, DoF 2.0, Owner 2.0 + Financial Cockpit, Personal Life 2.0, Medical Center, and 60-year anti-inflation balance | Players who want the full modern UI overhaul, Italy 5-tier pyramid, Pixel 2.5D (`F10`), every match and DB fix, and the optional Club/Career Ecosystem (`182/182` x86 PASS, `8/8` Dual Live Smoke PASS, `100%` vanilla parity when left off) |
-| **[`v0.4.1.12`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.4.1.12)** *(Base Branch - Engine & Match Fixes + Italy 5-Tier + HD 2D++ & Pixel 2.5D `F10`)* | **Stable - Base Branch** | **Focused Base DB and Engine Release (no Ecosystem catalogs):** HD 2D++ 2nd-goal stutter root-cause fix (`PWP::recalc_layout` 4 FPS collapse resolved, `60 FPS` pacing, `0` mid-match RT allocations, `108 ms` replay freeze removed, `70 Hz` coordinate pump for Pixel 2.5D), Half-Time free substitution window (`5-in-3`) across `Player Ratings` / `45+X'` stoppage / save switches + `Player Ratings` idle fast-paths, playable 5-tier Italy 2024/25 pyramid & July 20 Coppa Italia Serie C fix, 15,023-club FM24 Youth/Training sync, 375 cross-border Reserve Stadium cleanup, MatchAnalytics `xG` fix, WC-2026 confederation-separated draw & AFC fix, RUS-UKR friendly separation, clickable Chairman & Directors, Turbo Instant Result | Players who want the classic Manager experience with the playable 5-tier Italy 2024/25 pyramid, audited FM24 youth and stadium DB, smooth HD 2D++ (`F9`) & Pixel 2.5D (`F10`), fixed xG and 5-in-3 subs, and all engine bugfixes |
+| **[`v0.5.9.4`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.5.9.4)** *(Full Ecosystem + Native Modern Wide v3.2 + HD 2D++ & Pixel 2.5D `F10`)* | **Latest - Full Ecosystem** | **Everything in `v0.4.1.13` plus the complete opt-in v0.5.x Ecosystem and UI Overhaul:** Pixel 2.5D (`F10`) & HD 2D++ (`F9`) 60 FPS post-goal/replay smoothness (zero 4 Hz drop, zero duplicate-frame jitter, clean replay boundaries, zero double GPU rendering, 60 Hz extra channel), complete 5-in-3 / Extra Time 6th sub / free breaks / Friendly 12-sub / Player Ratings fixes, Save / Load Last Game / Cyrillic save-path ecosystem sidecar persistence, Training Studio 24 custom schedules & live writeback, Merch & Sponsors 3-ledger accounting + gradual weekly sales + Serie D calibration + Board auto-signing, Scouting Center 2.0 Realistic Targets + Country + Cyrillic search, Campus 2.0 3-ledger Ground Maintenance, DoF 2.0, Owner 2.0 + Financial Cockpit, Personal Life 2.0, and Medical Center | Players who want the full modern UI overhaul, Italy 5-tier pyramid, smooth Pixel 2.5D (`F10`) & HD 2D++ (`F9`), every match and DB fix, and the optional Club/Career Ecosystem (`100%` vanilla parity when left off) |
+| **[`v0.4.1.13`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.4.1.13)** *(Base Branch - Engine & Match Fixes + Italy 5-Tier + HD 2D++ & Pixel 2.5D `F10`)* | **Stable - Base Branch** | **Focused Base DB and Engine Release (no Ecosystem catalogs):** Pixel 2.5D (`F10`) & HD 2D++ (`F9`) 60 FPS post-goal/replay fix (zero post-goal 4 Hz starvation, zero duplicate-frame jitter, clean replay transitions, hidden GDI turf rebuild bypass, zero double GPU contention, 60 Hz extra telemetry, HiDPI viewport fix), complete 5-in-3 / Extra Time +1 sub & +1 window / free Half-Time & ET breaks / Friendly 12-sub / Player Ratings clock fixes, Save / Load Last Game Unicode hardening, playable 5-tier Italy 2024/25 pyramid & Coppa Italia Serie C fix, 15,023-club FM24 Youth/Training sync, 375 cross-border Reserve Stadium cleanup, MatchAnalytics `xG` fix, WC-2026 confederation-separated draw & AFC fix, RUS-UKR friendly separation, clickable Chairman & Directors, Turbo Instant Result | Players who want the classic Manager experience with the playable 5-tier Italy 2024/25 pyramid, audited FM24 youth and stadium DB, smooth 60 FPS HD 2D++ (`F9`) & Pixel 2.5D (`F10`), complete 5-in-3 / ET / Friendly subs, and all engine bugfixes |
 | **[`Beta 0.1.33`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.33)** *(Legacy Classic Formats)* | **Classic Formats** | Traditional 2006 UCL/UEL group stages, 32-team WC, 16-team Euro with the 2024/25 DB and speedups | Players who prefer traditional 2006 tournament structures |
 
 ---
 
-## What's New in `v0.5.9.3` & `v0.4.1.12`
+## What's New in `v0.5.9.4` & `v0.4.1.13`
 
-- **HD 2D++ (`F9`) 2nd-Goal Stutter Root-Cause Fix (`hd2d_overlay_mod.h`):** Fixed the `PWP::recalc_layout` 4 FPS collapse that occurred starting from the 2nd goal in live matches, restoring rock-solid 60 FPS pacing with `0` mid-match RenderTarget allocations, eliminating the `108 ms` replay freeze, and adding a `70 Hz` post-step coordinate pump that also smooths Pixel 2.5D (`F10`) playback.
-- **Half-Time Free Substitution Window (`5-in-3`) & `Player Ratings` Idle Fast-Paths (`match_rules_v04_mod.h`, `var_mod.h`, `instant_result_mod.h`):**
-  - Fixed the intermittent bug where a Half-Time substitution via `"Return to match? Yes"` on `Player Ratings` or after switching saves (`Save A -> Save B`) was counted as a live window. Added full sub-tracker reset on `DATABASE::clear` (`0x00A04860`) and save load, screen-independent `10 Hz` clock/HT sync via `MATCH_CONTROLLER::tick` (`0x0064A0F0`), and `45+X'` 1st-half stoppage protection so `45+1'`/`45+2'` stays paid without poisoning the 2nd-half latch.
-  - Eliminated per-step background overhead on `Player Ratings` (pitch hidden): moved the VAR `ev_slice > cur_slice + 3` check ahead of the yellow-card scan loop, added idle peek throttling (`25 ms` VAR / `250 ms` non-VAR), added a `2 ns` Instant Result idle fast-skip on `MATCH_CONTROLLER::tick`, and paused ecosystem background scans during live matches.
-- **Save / Load Last Game / Cyrillic Save-Path Persistence Fix (`v0.5.9.3`, `dof_mode_mod.h`, `save_armor_mod.h`):** Fixed `.fm.ecosystem.json` sidecar persistence across Save, Rolling Save V2, Load Last Game, and Cyrillic/Unicode save paths via `SAVE_PACKER` hooking, full Unicode path handling, and MSLU hook chaining.
-- **Ecosystem Polish (`v0.5.9.3`):**
-  - **Training Studio (`training_medical_v2_mod.h`):** Up to 24 custom/imported schedules with paging, auto-pick, and stable schedule-ID writeback to `TRAINING_MGR`.
-  - **Merch & Sponsors (`merch_sponsors_v2_mod.h`):** 3-ledger `ACTUAL_CLUB_FINANCE` writeback, gradual weekly merch sales, Serie D sponsor calibration, 14-day Board auto-signing in Manager mode, and 250k native sponsor scan.
-  - **Scouting Center 2.0 (`scouting_center_v2_mod.h`):** Realistic Targets filter, Country selector sync, and CP1251/Cyrillic/diacritics search.
-  - **Campus 2.0 (`campus_native_v2_mod.h`):** 3-ledger `Ground Maintenance` accounting, expired native sponsor filter, and legacy v0.5.0 tick cleanup.
-
-### Verification Summary (`v0.5.9.3` / `v0.4.1.12`)
-- **`182/182`** x86 automated engine, GPU smoothness, UI, and regression tests **PASS** (solo run, `0` failures, `0` skips)
-- **`8/8`** Dual Live Smoke **PASS** (Vanilla Parity `4/4` + Full Ecosystem `4/4`, `VEH=0`, `dGDI=+0`, `dUSER=+0`)
-- **`11/11`** Protected SHA-256 check **PASS** (3 immutable anchors + 8 database files unchanged, `0 B delta`)
-- **Opt-in INI Defaults Verified:** `Mode=manager`, all 5 optional ecosystem modules `Enabled=0`, `unlock_chairman_click=1`, `pixel25d=1`
+- **Pixel 2.5D (`F10`) & HD 2D++ (`F9`) 60 FPS After Goals & Replays (Base + Full):**
+  - Fixed post-goal telemetry starvation in Pixel 2.5D where updates could drop to 4 Hz after the 1st or 2nd goal replay, keeping both HD 2D++ and Pixel 2.5D locked to smooth 60 FPS across all goals and highlights.
+  - Eliminated duplicate-frame coordinate jitter ("players and camera jerking"), replay-boundary velocity spikes, goal celebration states bleeding into live kickoff, hidden GDI turf rebuild stalls, double GPU rendering underneath Pixel 2.5D, and HiDPI viewport flicker.
+  - Synced the Pixel 2.5D auxiliary telemetry channel (officials, medics, bench, events, VAR, and live stats) to 60 Hz.
+- **5-in-3 Substitutions, Extra Time (6th Sub), Free Breaks, Friendlies & Player Ratings (Base + Full):**
+  - Extra Time now properly unlocks the native +1 bonus substitution (up to 6 total) and +1 Extra Time window across modern cups and knockout rounds.
+  - Pre-Extra-Time break (`90'->91'`) and Extra-Time Half-Time (`105'`) are strictly free breaks and no longer consume the Extra Time window.
+  - Fixed double-counting on repeated Half-Time confirm, multi-edit Half-Time substitutions after 3 first-half windows, `"Return to match? Yes"` on Player Ratings, `45+X'` stoppage protection, and clean save-to-save counter resets.
+  - Fixed Friendly match competition detection so club friendlies keep their full 12-sub limit instead of capping at 6, while lower-reputation official leagues keep strict 5-in-3 rules.
+  - Kept Player Ratings match-clock pacing fast with zero pitch-hidden GPU overhead and immediate first-tick VAR eligibility caching.
+- **Save / Load Last Game & Cyrillic/Unicode Save Paths (Base + Full):**
+  - Hardened atomic Save Armor handling, Unicode/Cyrillic save paths, and reliable Ecosystem sidecar persistence across Save, Rolling Save V2, and Load Last Game (`v0.5.9.4`).
+- **Full Ecosystem Additions & Polish (`v0.5.9.4` only):**
+  - **Training Studio:** Up to 24 custom/imported schedules with paging, auto-pick, and stable schedule-ID writeback.
+  - **Merch & Sponsors 2.0:** 3-ledger club finance accounting, gradual weekly merch sales, Serie D sponsor calibration, 14-day automatic Board sponsor signing in Manager mode, and full native sponsor scanning.
+  - **Scouting Center 2.0:** Realistic Targets filter, Country selector sync, 8-column Fog-of-War sorting, and Cyrillic/diacritics search.
+  - **Club Campus 2.0:** 3-ledger Ground Maintenance accounting, expired native sponsor cleanup, and clean opt-in vanilla parity when left disabled.
 
 ---
 
 ## Previous Highlights (`v0.5.9` & `v0.4.1.10`)
 
-- **Coppa Italia Serie C July 20 Crash Fix (`0x00C0C210` -> `0x0079F636`):** Fixed the live `ACCESS_VIOLATION` on July 20 in `ITA_C_CUP::split_coppa_byes` via an inline hook guaranteeing `byes = 30, groups = 60 (12x5)` and exact `Coppa Italia` entrant count `20 Serie A + 20 Serie B + 30 Serie C + 2 Serie D = 72`.
-- **Global FM 2024 Club Youth Academy / Youth Setup / Training Sync (`15,023` Clubs, `0 B delta`):** Corrected the 1-column FM24 `table_extra_3.dat` offset across `Training (+0xEB)`, `Youth Academy (+0xE0)`, and `Youth Setup (+0xE1)` without inflating global regen averages.
+- **Coppa Italia Serie C July 20 Crash Fix:** Fixed the live July 20 crash in Coppa Italia Serie C bye splitting, guaranteeing `byes = 30, groups = 60 (12x5)` and exact `Coppa Italia` entrant count `20 Serie A + 20 Serie B + 30 Serie C + 2 Serie D = 72`.
+- **Global FM 2024 Club Youth Academy / Youth Setup / Training Sync (`15,023` Clubs, `0 B delta`):** Corrected the FM24 Youth/Training alignment across Training Facilities, Youth Academy, and Youth Setup without inflating global regen averages.
 - **Global Cross-Border Reserve Stadium & Nearby Stadium Cleanup (`0 B delta`):** Preserved 3 legitimate cross-border clubs (Cardiff City, Wrexham, The New Saints FC) and reset 375 erroneous foreign Reserve Stadiums plus 87 intercontinental Nearby Stadium links in-place.
 - **Italy 2024/25 Playable 5-Tier Pyramid (Serie A to Eccellenza):** Serie A (`20`), Serie B (`20`), Serie C (`3x20 = 60`, incl. `Atalanta U23`, `Milan Futuro`, `Juventus Next Gen`), playable Serie D (`9x18 = 162`), playable Eccellenza (`9x18 = 162`), and Promozione Pool (`260`).
 - **MatchAnalytics `xG = 0.01` Bug Fix & ~18% Smaller HD 2D++ Ball:** Instant 2nd-half goal-side flip, header/cross striker snap, goal-line angle preservation, and sleeker ball radius (`0.56x -> 0.46x`).
@@ -75,7 +76,7 @@ Press **`F10`** during any live 2D match to toggle the retro **Pixel 2.5D** broa
 - **RUS (791) / UKR (800) Friendly Separation (`balance_hooks_mod.h`):** Hooked all 4 native club and national team friendly scheduling chokepoints under `[BalanceHooks] ukr_rus_filter=1`.
 
 ### 3. Clickable Chairman & Directors Across All Screens (Default ON)
-Unlocked all 4 native binary link gates (`0x008B6370`, `0x004F282A`, `0x0050733B`, `0x008BAB20`) and added the native clickable Chairman row on Club Information (`team information.xml`), opening `PERSON_SCREEN (0x00EAC244)` with the Personal tab visible (`[LegacyFixes] unlock_chairman_click=1` enabled by default).
+Unlocked all native boardroom link gates and added the native clickable Chairman row on Club Information, opening the native Person profile with the Personal tab visible (`unlock_chairman_click=1` enabled by default).
 
 <p align="center">
 <img src="docs/screenshots/v056/chairman_clubinfo.png" alt="Club Information - Native Clickable Chairman Row" width="49%">
@@ -134,16 +135,17 @@ All panels render directly in FM 2006's native color palette and section-list ar
 
 ---
 
-## Release Checksums (`v0.5.9.3` / `v0.4.1.12`)
+## Release Checksums (`v0.5.9.4` / `v0.4.1.13`)
 
 **Modular 3-Part Install:** Extract Part 1, Part 2 (`lang_db.dat`), and Part 3 (`people_db.dat`) into your FM 2006 folder (overwriting when prompted).
 
 | Package | Size | SHA-256 |
 |---|---|---|
-| `FM2006_v0.5.9.3_Part1_Engine_ServerClientDB_Ecosystem.zip` | `23.78 MiB` | `27E97313A2E6EB62875192F08ABF30720BA17111FEDAB2CDECBFA3E7D7D8B677` |
-| `FM2006_v0.4.1.12_Part1_Engine_ServerClientDB.zip` | `23.67 MiB` | `39348AE79F7A4EBCE6172B98C3F59788ECD3B7AB7B0269024D2DBC0872B4C779` |
-| `FM2006_v0.4.1.12_v0.5.9.3_Part2_LangDB_Italy2425.zip` | `31.42 MiB` | `1361763B2F79E24BC2EFA7D1387BEE32EA77C9936DCDB415F9C5ADD29D3B4EB4` |
-| `FM2006_v0.4.1.12_v0.5.9.3_Part3_PeopleDB_Italy2425.zip` | `47.17 MiB` | `DB3C3A42A3EC1EFC58A41DD1888B1159F0E391A67F2C3278817F37A066DAC354` |
+| `FM2006_v0.5.9.4_Part1_Engine_ServerClientDB_Ecosystem.zip` | `23.78 MiB` | `CAAA0BA70F02C9A3ADA5807F3583D2915938179F76A7156760B5FCF7FAE251B8` |
+| `FM2006_v0.4.1.13_Part1_Engine_ServerClientDB.zip` | `23.68 MiB` | `14FA8416E51668B51848A06B9AEF4337E54BE32BBCD78061099B1CF3F8414B07` |
+| `FM2006_v0.4.1.13_v0.5.9.4_Part2_LangDB_Italy2425.zip` | `31.42 MiB` | `F60C4337FEB793742E38503C2892145BE952DCD3C1FEB32E34CC08CA6C29E61E` |
+| `FM2006_v0.4.1.13_v0.5.9.4_Part3_PeopleDB_Italy2425.zip` | `47.17 MiB` | `8A2CD09F9501DDBD31FE5564B9EC0F3530D83C11C9DD6EF257EEAC163D727E3F` |
+| `fm2006_speedup.dll` *(inside Part 1)* | `3,441,152 B` | `DE251B96A39ABFFEEEDC6B1C124F1EDA3118F5BEB28D378AF9F23CC2E88BAFE4` |
 
 ---
 
@@ -159,7 +161,7 @@ All panels render directly in FM 2006's native color palette and section-list ar
 | **`Ctrl+Shift+S`** | Export `1600x960` Dark Broadcast PNG + JSON Post-Match Report |
 | **`Ctrl+Shift+I`** | Native Turbo **Instant Result** with smart auto-subs (`ESC` to abort cleanly) |
 | **`Ctrl+Alt+=`** / **`-`** / **`0`** | Adjust HiDPI UI scaling (1080p / 1440p / 4K / 8K) |
-| **Main Menu Card** *(v0.5.9.3)* | Select Career Mode (`Manager` / `Director of Football` / `Club Owner`) and opt-in Ecosystem modules before New Game (locked per-save in atomic sidecar JSON) |
+| **Main Menu Card** *(v0.5.9.4)* | Select Career Mode (`Manager` / `Director of Football` / `Club Owner`) and opt-in Ecosystem modules before New Game (locked per-save in atomic sidecar JSON) |
 
 ---
 
