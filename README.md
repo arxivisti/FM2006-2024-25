@@ -1,62 +1,65 @@
-# FM 2006 (2024/25) - Modern Conversion Mod (`v0.6.1` Full Ecosystem + Pixel 2.5D v2 | `v0.4.3` Base)
+# FM 2006 (2024/25) - Modern Conversion Mod (`v0.6.2` Full Ecosystem + Pixel 2.5D v2 | `v0.4.4` Base)
 
 > English | Русский: [README_RU.md](README_RU.md) | Install: [INSTALL_EN.md](INSTALL_EN.md) | Changelog: [CHANGELOG_EN.md](CHANGELOG_EN.md) | Open Source (CC0 1.0): [`src/speedup/`](src/speedup/), [`src/pixel25d_viewer/`](src/pixel25d_viewer/) & [`src/patcher/`](src/patcher/)
 
-A total-conversion mod that brings **Football Manager 2006** into the **2024/25** era and beyond: an expanded, audited modern world database (**+48 new playable divisions**, **204/204 playable nations** including England D1-D6 and 23 Brazilian states, **193,762** FM24 player heights/weights, **245,182** FM24 places of birth, **455** verified B-team/U23 links with native parent-club logo fallback, **authentic Season 1 2024/25 UEFA qualifiers** across UCL/UEL/UECL with Sheriff Tiraspol restored in Moldova Super Liga and UEL Q1, modernized **France** and **Spain** formats, **15,023-club** FM24 Youth/Training sync, **375** cross-border Reserve Stadiums cleaned, and playable **5-tier Italy** pyramid with multi-season promotion/relegation), a clean-room **CC0 1.0** local executable patcher (`create_fm2006_2024_exe.exe` that creates Large-Address-Aware `fm2006_2024.exe` from your own `fm.exe` without distributing any third-party `.exe`), an open-source **CC0 1.0** C++ engine extension (`fm2006_speedup.dll`) with **Huge-DB & Save/Load Performance Acceleration (Module 45A+45B)**, the **Pixel 2.5D v2 Broadcast Match Viewer (`F10`)** alongside smooth **60 FPS HD 2D++ (`F9`)** with fuller goals, **World Cup 2026 / 2030 / 2034 (48 teams)** multi-day knockout scheduling, **June odd-year UEFA Euro U-21**, calibrated **xG v2**, **5-in-3 / Extra Time / Friendly** substitution rules, **Native Modern Wide v3.2 UI** (with fixed recent attribute changes layout and safe fallback font config), and the **100% opt-in Club & Career Ecosystem**.
+A total-conversion mod that brings **Football Manager 2006** into the **2024/25** era and beyond: an expanded, audited modern world database (**+48 new playable divisions**, **204/204 playable nations** including England D1-D6 and 23 Brazilian states, **193,762** FM24 player heights/weights, **245,182** FM24 places of birth, **455** verified B-team/U23 links with native parent-club logo fallback, **445 multi-Chairman club boards normalized** so every club has strictly 1 Chairman, **authentic Season 1 2024/25 UEFA qualifiers** across UCL/UEL/UECL with Sheriff Tiraspol restored in Moldova Super Liga and UEL Q1, modernized **France** and **Spain** formats, **15,023-club** FM24 Youth/Training sync, **375** cross-border Reserve Stadiums cleaned, and playable **5-tier Italy** pyramid with multi-season promotion/relegation), a clean-room **CC0 1.0** local executable patcher (`create_fm2006_2024_exe.exe` that creates Large-Address-Aware `fm2006_2024.exe` from your own `fm.exe` without distributing any third-party `.exe`), an open-source **CC0 1.0** C++ engine extension (`fm2006_speedup.dll`) with **freeze-free Huge-DB & Save/Load Performance Acceleration (Module 45A+45B)**, the **Pixel 2.5D v2 Broadcast Match Viewer (`F10`)** alongside smooth **60 FPS HD 2D++ (`F9`)** with fuller goals, **World Cup 2026 / 2030 / 2034 (48 teams)** with full AFC vs OFC playoff advancement and locked Final stadiums, **June odd-year UEFA Euro U-21**, calibrated **xG v2**, **5-in-3 / Extra Time / Friendly** substitution rules, **Native Modern Wide v3.2 UI**, and the **100% opt-in Club & Career Ecosystem**.
 
 ---
 
-## Choose Your Separate Release Track: `v0.6.1` (Full) vs `v0.4.3` (Base)
+## Choose Your Separate Release Track: `v0.6.2` (Full) vs `v0.4.4` (Base)
 
-Both releases share the audited **2024/25 world database** (Part 2 `lang_db.dat` and Part 3 `people_db.dat` are unchanged from `v0.6.0` / `v0.4.2`, so upgrading players only need Part 1), **fm2006_speedup.dll** (Huge-DB speedup Module 45A+45B, Italy 5-tier promotion/relegation fix, UEL Q1 Sheriff fix, June Euro U-21, WC-48 5-day Round of 32 spread, HD 2D++ bolder goals, optional `[Speedup] include_russia_in_europe=0` toggle, Club Fixtures pre-2024 season filter), full fixed `fm2006_modern_wide` v3.2 skin + safe `data/settings/settings.xml`, clean-room `create_fm2006_2024_exe.exe`, and **100% opt-in vanilla-safe defaults** (`Mode=manager`, all 5 optional Ecosystem modules `Enabled=0`, `include_russia_in_europe=0`, `unlock_chairman_click=1` in `fm2006_speedup.ini`):
+Both releases share the audited **2024/25 world database** (Part 2 `lang_db.dat` is unchanged from `v0.6.1` / `v0.4.3`, while **Part 3 `people_db.dat` is UPDATED** with normalized single-Chairman club boards across 445 clubs), **fm2006_speedup.dll** (UI/match stutter fix with `throttle_ui_on_continue=0` default and asynchronous `GfxDirIdx`, World Cup 48 AFC vs OFC playoff fix, locked WC 2026/2030/2034 Final stadiums, plus all Module 45A+45B speedups and Italy/UEL/U21/HD2D/Fixtures fixes), full fixed `fm2006_modern_wide` v3.2 skin + safe `data/settings/settings.xml`, clean-room `create_fm2006_2024_exe.exe`, and **100% opt-in vanilla-safe defaults** (`Mode=manager`, all 5 optional Ecosystem modules `Enabled=0`, `throttle_ui_on_continue=0`, `include_russia_in_europe=0`, `unlock_chairman_click=1` in `fm2006_speedup.ini`):
 
 | Release Track | Status | What's Inside | Best For |
 |---|---|---|---|
-| **[`v0.6.1`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.6.1)** *(Full Ecosystem + Pixel 2.5D v2 + Huge-DB Speedup + 2024/25 World DB)* | **Latest - Full** | **Everything in `v0.4.3` (Base) plus Pixel 2.5D v2 (`F10`) and the complete opt-in Career Ecosystem:** 16 body types (6 heights x 3 widths driven by real FM24 height/weight), 13 hairstyles, 5 facial hair styles, 8 skin tones, 9 hair colors, compact 1.9 MB `pixel25d_player_traits.bin` (232,408 players), 8-frame run/sprint cycles + 8 animation groups (0.5-0.8 ms per 1080p frame), plus opt-in DoF 2.0, Club Owner 2.0 + Financial Cockpit, Club Campus CAD, Personal Life 2.0, Merch & Sponsors 2.0, Training Studio live writeback, Medical Center, Scouting Center 2.0, and Save Armor | Players who want the full modern conversion with Pixel 2.5D v2 (`F10`), HD 2D++ (`F9`), Huge-DB performance acceleration, the 2024/25 world database, and the optional Career Ecosystem (`100%` vanilla parity when left off) |
-| **[`v0.4.3`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.4.3)** *(Base - Huge-DB Speedup + 2024/25 World DB + Engine Fixes + HD 2D++ `F9`)* | **Stable - Base** | **Focused Base release (no Ecosystem catalogs or Pixel 2.5D viewer payload):** Huge-DB & Save/Load speedup (Module 45A+45B), Italy 5-tier promotion/relegation fix, UEL Q1 Sheriff fix, June odd-year Euro U-21, WC-48 5-day R32 schedule, fixed `player profile.xml` attribute changes checkbox, HD 2D++ enhanced goals, optional `include_russia_in_europe=0` toggle, Club Fixtures pre-2024 season filter, plus all 2024/25 DB, xG v2, and 5-in-3/ET substitution features | Players who want the classic Manager experience with Huge-DB performance speedup, the full 2024/25 world database, HD 2D++ (`F9`), modern tournaments, and every engine fix |
+| **[`v0.6.2`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.6.2)** *(Full Ecosystem + Pixel 2.5D v2 + Freeze Fix + WC-48 & Boardroom Fixes)* | **Latest - Full** | **Everything in `v0.4.4` (Base) plus Pixel 2.5D v2 (`F10`) and the complete opt-in Career Ecosystem:** 16 body types (6 heights x 3 widths driven by real FM24 height/weight), 13 hairstyles, 5 facial hair styles, 8 skin tones, 9 hair colors, compact 1.9 MB `pixel25d_player_traits.bin` (232,408 players), 8-frame run/sprint cycles + 8 animation groups (0.5-0.8 ms per 1080p frame), plus opt-in DoF 2.0, Club Owner 2.0 + Financial Cockpit, Club Campus CAD, Personal Life 2.0, Merch & Sponsors 2.0, Training Studio live writeback, Medical Center, Scouting Center 2.0, and Save Armor | Players who want the full modern conversion with Pixel 2.5D v2 (`F10`), HD 2D++ (`F9`), freeze-free Huge-DB acceleration, the 2024/25 world database, and the optional Career Ecosystem (`100%` vanilla parity when left off) |
+| **[`v0.4.4`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.4.4)** *(Base - Freeze Fix + WC-48 & Boardroom Fixes + Huge-DB Speedup + HD 2D++ `F9`)* | **Stable - Base** | **Focused Base release (no Ecosystem catalogs or Pixel 2.5D viewer payload):** UI/match stutter elimination (`throttle_ui_on_continue=0` default, async non-blocking graphics directory index, zero false invalidations), World Cup 2026/2030/2034 AFC vs OFC playoff (IPO #2) fix, locked WC Final stadiums (2026 East Rutherford NJ, 2030 Santiago Bernabeu, 2034 King Fahd Riyadh), normalized 445 multi-Chairman clubs in `people_db.dat`, plus all Huge-DB speedups, 2024/25 DB, xG v2, and 5-in-3/ET substitution features | Players who want the classic Manager experience with smooth Huge-DB performance, the full 2024/25 world database, HD 2D++ (`F9`), modern tournaments, and every engine fix |
 | **[`Beta 0.1.33`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.33)** *(Legacy Classic Formats)* | **Classic Formats** | Traditional 2006 UCL/UEL group stages, 32-team WC, 16-team Euro with the 2024/25 DB and speedups | Players who prefer traditional 2006 tournament structures |
 
 ---
 
-## What's New in `v0.6.1` (Full) & `v0.4.3` (Base)
+## What's New in `v0.6.2` (Full) & `v0.4.4` (Base)
 
-### Huge-DB & Save/Load Performance Acceleration (Module 45A+45B, 100% Save-Compatible)
-- **Fast Compressed Saves (~15x faster in benchmarks):** 256 KB write-coalescing stream buffer, 512 KB save packer buffer, and reusable `zlib` stream pool cut `WriteFile` syscall storms during compressed saves while producing bit-compatible `.fm` files.
-- **Directory-Entry Index for Large Graphics Packs:** Fast O(1) lookup across hundreds of thousands of facepack/logo/kit files (`~100x` faster probes, bounded memory, automatic freshness checks), avoiding disk stalls on Continue and screen navigation.
-- **Universal 256 KB Read Buffering + RAM Cache:** Buffers sequential `.dat` / save reads and caches hot match-engine offset/kit files in RAM, paired with O(1) B-team lookup, lock-free UID cache, and bit-exact SSE2 integer square-root acceleration (`0` mismatches across 1.5M checked inputs).
-
-### Critical Gameplay, Tournament, Skin & Visual Fixes (`v0.4.3` Base + `v0.6.1` Full)
-- **Italy Serie A / Serie B / Serie C / Serie D / Eccellenza Promotion & Relegation Fixed:** Restored the native promotion flag on rebuilt Italian league stages and re-synchronized all 16 Italian pyramid hooks on save reload (also heals existing Season 1 saves automatically on load so Serie A <-> B and lower-tier swaps execute normally every summer).
-- **Europa League Q1 Entrants Fixed (Sheriff Tiraspol Restored, No Extra Swedish Club):** Moved Sheriff Tiraspol and Zimbru Chisinau into Moldova Super Liga in `server_db.dat` (0-byte delta in-place fix) and added a per-nation Q1 fallback cap so Sheriff enters UEL Q1 cleanly and no duplicate second Swedish club (such as Halmstad alongside Elfsborg) leaks into Q1.
-- **UEFA Euro U-21 Moved to June:** Shifted Group Stage (`Jun 11-18`), Quarter-Finals (`Jun 21-22`), Semi-Finals (`Jun 25`), and Final (`Jun 28`) cleanly into June while keeping odd-year scheduling (`2025, 2027, 2029, 2031`) and pre-Olympic qualification intact.
-- **World Cup 2026 / 2030 / 2034 (48 Teams) Knockout Pacing:** Spread Round of 32 (16 matches) across **5 matchdays** (`3+3+4+3+3`) with an exact **3-day rest gap** between Group MD3 end and R32 kickoff, followed by 2-day R16, 2-day QF, 2-day SF, Saturday 3rd Place, and Sunday Final.
-- **Skin `fm2006_modern_wide` v3.2 Fix (`Show recent attribute changes`):** Fixed the vertical container layout in `panels/player profile.xml` and attribute table column widths so enabling `"Show recent attribute changes"` keeps Technical, Mental, and Physical columns fully visible with values and training arrows (no bottom panel overlap). Also ships the safe fallback `data/settings/settings.xml` (`fonts/fm main`, preventing `Did not find font resource: vag rounded bt`).
-- **HD 2D++ (`F9`) Fuller, Clearer Goals:** Slightly larger, bolder goalposts, crossbar, stanchions, and denser net weave while preserving exact match-engine goal-line geometry and 60 FPS stability.
-- **Optional Russian Clubs in Europe Toggle (`[Speedup] include_russia_in_europe=0`):** Suspended by default (`0`). Setting `include_russia_in_europe=1` in `fm2006_speedup.ini` cleanly includes Russian clubs in UCL/UEL/UECL in both Season 1 (`2024/25`) and `2025+` with valid UEFA quotas, 0 duplicates, and active UKR-RUS draw separation.
-- **Club Fixtures Season Selector Cleanup:** UI-only filter hides empty pre-2024/25 seasons in the Club Fixtures dropdown (`[LegacyFixes] filter_pre2024_fixtures=1`) without modifying match history or `.fm` saves.
+- **Eliminated UI & Match Micro-Freezes (Module 45A+45B Hardening):**
+  - Switched `[Speedup] throttle_ui_on_continue` to **`0` (OFF) by default** so normal Continue clicks and UI scrolling stay at full native responsiveness. Even if enabled manually for multi-day Holiday runs, it now requires 2+ consecutive rapid date ticks, drops immediately on mouse move/wheel or any live match, and never triggers recursive repaints.
+  - Moved the Large Graphics Pack directory-entry index (`GfxDirIdx`, 696k+ files) to a **non-blocking low-priority background builder thread** with shared `SRWLOCK` reads (`~0.25 ms` main-thread return instead of synchronous 230-450 ms stalls), decoupled the stat cache onto its own lock, extended external freshness checks to 30s (skipped during live matches), and stopped non-graphics writes (`.log`, `.pks`, `.cmt`, `.fm`, `\cache\*.dat`) from triggering false index rebuilds (`0/100` false invalidations).
+  - Verified HD 2D++ (`F9`) 5-goal stress with enhanced goals: `Goal #2 p95 = 1.45 ms`, `max p95 = 1.49 ms`, `0` rebuilds, `dGDI = +0`, `dUSER = +0`.
+- **World Cup 2026 / 2030 / 2034 (48 Teams) AFC vs OFC Playoff Winner Fixed:**
+  - Replaced hardcoded cup finishing-position checks (`0/1`) with a universal finishing-position classifier across all 6 World Cup qualifier formats (`0/1`, `1/2`, `2/3`, `0/5`, plus multi-round OFC runner-up detection) and stage-ID lookup.
+  - Previously, intercontinental playoff winners whose native cup stage used finishing positions `1` (winner) and `2` (loser) were misclassified as losers and dropped from the 48-team finals. Now **both** live intercontinental playoff winners (CONMEBOL/CONCACAF IPO #1 and AFC/OFC IPO #2, whether AFC or OFC 2nd wins) advance cleanly into the exact 48-team tournament across 2026, 2030, and 2034 (`dropped_ipo = 0`, `po_losers_leaked = 0`, `dups = 0`).
+- **Locked World Cup Final Stadiums (No Random Venue Jumping):**
+  - Deterministically locked the World Cup Final venue per cycle while keeping group and earlier knockout fixtures spread across multiple host stadiums:
+    - **World Cup 2026 (USA / Mexico / Canada):** East Rutherford, NJ (Giants Stadium / MetLife site, cap 66,500)
+    - **World Cup 2030 (Spain / Portugal / Morocco):** Santiago Bernabeu, Madrid (cap 81,044)
+    - **World Cup 2034 (Saudi Arabia):** King Fahd International Stadium, Riyadh (cap 68,752)
+    - **World Cup 2038+:** Largest-capacity stadium in the primary host nation
+- **Normalized Multi-Chairman Club Boards (`people_db.dat`, 0-Byte Delta):**
+  - Eliminated duplicate Chairmen across all **445 multi-Chairman clubs** in `people_db.dat` (0-byte size delta, 0 deleted people, 0 broken foreign keys). Every club now has strictly **1 primary Chairman** matching `server_db.dat`, while **498** extra Chairmen were cleanly reassigned to **Managing Director** (`270`, where vacant) or **Director** (`228`).
+  - Example (**AC Milan**): Gerry Cardinale stays **Chairman**, Giorgio Furlani remains **Managing Director**, and Paolo Scaroni moves from duplicate Chairman to **Director** alongside Franco Baresi, Daniele Massaro, and Alberto Marangon.
 
 ---
 
-## Installation & Release Checksums (`v0.6.1` Full / `v0.4.3` Base)
+## Installation & Release Checksums (`v0.6.2` Full / `v0.4.4` Base)
 
 **Modular 3-Part Install + Clean-Room CC0 Patcher (no copyrighted `.exe` distributed):**
-1. Download **Part 1** for your chosen track (`v0.6.1` Full or `v0.4.3` Base), plus shared **Part 2** (`lang_db.dat`) and shared **Part 3** (`people_db.dat`), and extract all 3 into your FM 2006 (`6.0.2f72973`) directory (next to `fm.exe`), overwriting when prompted.
-   - *Upgrading from `v0.6.0` or `v0.4.2`? Part 2 (`lang_db.dat`) and Part 3 (`people_db.dat`) are byte-for-byte identical, so you only need to download and extract **Part 1**!*
+1. Download **Part 1** for your chosen track (`v0.6.2` Full or `v0.4.4` Base), shared **Part 2** (`lang_db.dat`), and the **UPDATED Part 3** (`people_db.dat`), and extract all 3 into your FM 2006 (`6.0.2f72973`) directory (next to `fm.exe`), overwriting when prompted.
+   - *Upgrading from `v0.6.1` or `v0.4.3`? Part 2 (`lang_db.dat`) is byte-for-byte unchanged, so you only need **Part 1** + the updated **Part 3 (`people_db.dat`)**! Existing saves remain compatible with Part 1 (the single-Chairman DB normalization takes effect on a New Game).*
 2. Double-click **`create_fm2006_2024_exe.exe`** once (included inside Part 1, or downloadable separately as the 48.3 KiB `FM2006_Create_2024_EXE_Patcher.zip`). It verifies your own `fm.exe` (`6.0.2f72973`) and creates **`fm2006_2024.exe`** locally without modifying `fm.exe`.
 3. Always launch the mod via **`fm2006_2024.exe`** (`fm.exe` remains vanilla and does not load `fm2006_speedup.dll`). Full source code for the patcher is in [`src/patcher/`](src/patcher/).
 
 | File / Package | Size | SHA-256 |
 |---|---|---|
-| `FM2006_v0.6.1_Part1_Engine_ServerClientDB_Ecosystem_Pixel25D.zip` *(full skin + patcher)* | `27.89 MiB` | `0540602B9FC862EEEDBCFC5C8B93A2AFE19540FC85B29B0B713C8F113A1CA6C7` |
-| `FM2006_v0.4.3_Part1_Engine_ServerClientDB_Base.zip` *(full skin + patcher)* | `25.33 MiB` | `7220161EDF13909C155ECD432C107119D412516A7B7EA58913800792D93C3E79` |
+| `FM2006_v0.6.2_Part1_Engine_ServerClientDB_Ecosystem_Pixel25D.zip` *(full skin + patcher)* | `27.90 MiB` | `B201903C79E73D4A52A2F641F4334F538FB492BEBFE68718D2B851A0E92075E1` |
+| `FM2006_v0.4.4_Part1_Engine_ServerClientDB_Base.zip` *(full skin + patcher)* | `25.33 MiB` | `87C9A00F7193EB265DB3E1BCBA50B3AB9F351A813DCA9D06F3AEC4A2EE13FE4B` |
 | `FM2006_Create_2024_EXE_Patcher.zip` *(standalone patcher for both tracks)* | `48.3 KiB` | `3FDAAA1F36D16FB1E4665B73731764DE49661BC530B3F3AC16BAAA134D6937A5` |
-| `FM2006_v0.4.3_v0.6.1_Part2_LangDB_2425.zip` *(shared, unchanged from v0.6.0/v0.4.2)* | `31.07 MiB` | `FDE91BABC4F882765BA52840195F2650CC9B961A9D328E00DFF95D3AA6A245C3` |
-| `FM2006_v0.4.3_v0.6.1_Part3_PeopleDB_2425.zip` *(shared, unchanged from v0.6.0/v0.4.2)* | `47.45 MiB` | `0D9130BF5F7B2876A0E6832C01373EEF7B0CA956669B303F25E9ABA0859551B5` |
+| `FM2006_v0.4.4_v0.6.2_Part2_LangDB_2425.zip` *(shared, unchanged from v0.6.1/v0.4.3)* | `31.07 MiB` | `FDE91BABC4F882765BA52840195F2650CC9B961A9D328E00DFF95D3AA6A245C3` |
+| `FM2006_v0.4.4_v0.6.2_Part3_PeopleDB_2425.zip` *(shared, UPDATED normalized Chairmen)* | `48.09 MiB` | `336AAED99D7EE54CDF8641A456E8C9139F0F66D6C3181ED375E31E2939B67F27` |
 | `create_fm2006_2024_exe.exe` *(inside Part 1 & Patcher ZIP)* | `87,552 B` | `E072FCCF7FA7CF3092017894591CD50974173E37125176B8C0336D4555758E46` |
-| `fm2006_speedup.dll` *(inside Part 1)* | `3,616,256 B` | `52C3C52039AD5991CD6FB78A7AC034050BB02287A29629DB1350608B29F94E44` |
+| `fm2006_speedup.dll` *(inside Part 1)* | `3,632,640 B` | `C6CE71976913E99F8A0C73766319CA8C9422F8CBDF2BA2BF4E86EC990DA159BD` |
+| `data/db/people_db.dat` *(inside Part 3)* | `200,715,101 B` | `40880F24C0A8B21BE6E55E9E7BF7373F8C89B20C9EB5BF720A810AA17ADCFD58` |
 | `data/db/server_db.dat` *(inside Part 1)* | `45,550,718 B` | `30E6EF5FD1E5756E62B24B6B728DAF5962234B02052460C0B1A6DBE8169A0BFF` |
-| `pixel25d/fm2006_pixel25d_viewer.exe` *(inside `v0.6.1` Part 1)* | `969,216 B` | `9F06598D3ABD639BC9CEBBB0FC1D44E878896E392C4FA8166BF31BCFBB18C0E7` |
-| `pixel25d/assets/pixel25d_player_traits.bin` *(inside `v0.6.1` Part 1)* | `1,907,136 B` | `F99AEB7903F734BD07A5F8BE5770C60489E9B0976F0DA2069FFE7497D456B00A` |
+| `pixel25d/fm2006_pixel25d_viewer.exe` *(inside `v0.6.2` Part 1)* | `969,216 B` | `9F06598D3ABD639BC9CEBBB0FC1D44E878896E392C4FA8166BF31BCFBB18C0E7` |
+| `pixel25d/assets/pixel25d_player_traits.bin` *(inside `v0.6.2` Part 1)* | `1,907,136 B` | `F99AEB7903F734BD07A5F8BE5770C60489E9B0976F0DA2069FFE7497D456B00A` |
 
 **Target game version:** Football Manager 2006 **`6.0.2f72973`** (32-bit Windows build, `fm.exe` = 15,904,768 bytes, SHA-256 `3C20470AE0C730D03EB548BC9A80B56E06AB653BBCA89C95F1BD38481FAE5B90` -> generated `fm2006_2024.exe` SHA-256 `B0D1597EC0D77726EBDFC3F6621C8FA16578955490F73EF65682BC2C5D67E5A9`).
 
@@ -117,7 +120,7 @@ Both releases share the audited **2024/25 world database** (Part 2 `lang_db.dat`
 
 | Key / Control | Action |
 |---|---|
-| **`F10`** *(in match, `v0.6.1` Full)* | Toggle **Pixel 2.5D v2** Broadcast Match Viewer (`C` = cycle camera, `F12` = cycle zoom, `Tab` = fold stats) |
+| **`F10`** *(in match, `v0.6.2` Full)* | Toggle **Pixel 2.5D v2** Broadcast Match Viewer (`C` = cycle camera, `F12` = cycle zoom, `Tab` = fold stats) |
 | **`F9`** *(in match)* | Toggle **HD 2D++** broadcast pitch vs native FM 2006 2D pitch |
 | **`F6`** / **`Shift+F6`** | Cycle **MatchAnalytics** overlays (Off -> Shot Map -> xG Timeline -> GPU Heatmap -> Pass Network) |
 | **`Alt+LMB`** | Click any player on pitch for personal GPU Heatmap |
@@ -125,7 +128,7 @@ Both releases share the audited **2024/25 world database** (Part 2 `lang_db.dat`
 | **`Ctrl+Shift+S`** | Export `1600x960` Dark Broadcast PNG + JSON Post-Match Report |
 | **`Ctrl+Shift+I`** | Native Turbo **Instant Result** with smart auto-subs (`ESC` to abort cleanly) |
 | **`Ctrl+Alt+=`** / **`-`** / **`0`** | Adjust HiDPI UI scaling (1080p / 1440p / 4K / 8K) |
-| **Main Menu Card** *(`v0.6.1` Full)* | Select Career Mode (`Manager` / `Director of Football` / `Club Owner`) and opt-in Ecosystem modules before New Game (locked per-save in atomic sidecar JSON) |
+| **Main Menu Card** *(`v0.6.2` Full)* | Select Career Mode (`Manager` / `Director of Football` / `Club Owner`) and opt-in Ecosystem modules before New Game (locked per-save in atomic sidecar JSON) |
 
 ---
 
