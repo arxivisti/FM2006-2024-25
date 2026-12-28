@@ -2690,7 +2690,15 @@ static void eco_poll_ui_from_wndproc(bool force) {
         return;
     }
     DWORD now = GetTickCount();
-    if (!force && (now - g_eco_rt.last_poll_ms) < 200u) return;
+    const bool quiet = !force && hdb_is_processing_quiet_live(
+        g_hd2d_pitch_visible.load(std::memory_order_acquire),
+        g_mbg_intro_active.load(std::memory_order_acquire),
+        g_disp_hwnd.load(std::memory_order_acquire));
+    const DWORD poll_iv = quiet ? HDB_PROC_POLL_INTERVAL_MS : 200u;
+    if (!force && (now - g_eco_rt.last_poll_ms) < poll_iv) {
+        if (quiet) g_hdb_stats.ui_polls_throttled.fetch_add(1u, std::memory_order_relaxed);
+        return;
+    }
     g_eco_rt.last_poll_ms = now;
 
     if (!g_mbg_intro_active.load(std::memory_order_acquire) &&

@@ -2784,7 +2784,15 @@ static void ir_sync_standalone_ui(bool force_repaint) {
 static void ir_poll_ui_from_wndproc(bool force) {
     if (!g_ir_cfg.enabled) return;
     DWORD now = GetTickCount();
-    if (!force && (now - g_ir_rt.last_scid_poll_ms) < 120u) return;
+    const bool quiet = !force && hdb_is_processing_quiet_live(
+        g_hd2d_pitch_visible.load(std::memory_order_acquire) || ir_is_simulating(),
+        g_mbg_intro_active.load(std::memory_order_acquire),
+        g_disp_hwnd.load(std::memory_order_acquire));
+    const DWORD min_iv = quiet ? HDB_PROC_POLL_INTERVAL_MS : 120u;
+    if (!force && (now - g_ir_rt.last_scid_poll_ms) < min_iv) {
+        if (quiet) g_hdb_stats.ui_polls_throttled.fetch_add(1u, std::memory_order_relaxed);
+        return;
+    }
     g_ir_rt.last_scid_poll_ms = now;
     ir_sync_standalone_ui(force);
 }

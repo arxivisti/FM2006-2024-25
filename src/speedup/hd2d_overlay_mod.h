@@ -562,13 +562,13 @@ static inline bool hd2d_clamp_ball_in_goal_net(
     return false;
 }
 
-// Pure helper 7e (v59 + Block 1.1): Trapezoidal broadcast goal geometry synced to ME 40.0 half-mouth & goal_depth_w!
+// Pure helper 7e (v59 + Block 1.1 + v0.6.1): Trapezoidal broadcast goal geometry synced to ME 40.0 half-mouth & goal_depth_w!
 struct HD2DGoalGeom {
     float mouth_half_w;   // exact FM 2006 ME half-mouth at goal line (40.0 * scale = 4 yards)
-    float back_half_w;    // perspective-tapered rear half-width (~87% of mouth)
-    float depth;          // goal depth in pixels (synced to max(goal_depth_w, 24.0) * scale)
-    float post_w;         // bold white front crossbar/post stroke [2.1, 3.0]
-    float rear_w;         // thin darker rear frame & stanchion stroke [0.85, 1.15]
+    float back_half_w;    // perspective-tapered rear half-width (~90% of mouth for fuller broadcast box)
+    float depth;          // goal depth in pixels (synced to max(goal_depth_w, 28.0) * scale)
+    float post_w;         // bold white front crossbar/post stroke [2.80, 4.00]
+    float rear_w;         // crisp rear frame & stanchion stroke [1.10, 1.60]
     int   mesh_along;     // adaptive mesh divisions along mouth [8, 22]
     int   mesh_depth;     // adaptive mesh divisions into depth [3, 7]
 };
@@ -577,20 +577,20 @@ static inline HD2DGoalGeom hd2d_compute_goal_geom(double scale, double goal_dept
     float sc = static_cast<float>(scale);
     if (!(sc > 0.05f && sc < 20.0f)) sc = 0.80f;
     double eff_dw = (goal_depth_w >= 14.0 && goal_depth_w <= 36.0) ? goal_depth_w : 18.0;
-    if (eff_dw < 24.0) eff_dw = 24.0; // generous visual pocket covering full ME goal depth!
+    if (eff_dw < 28.0) eff_dw = 28.0; // v0.6.1: slightly larger, fuller visual goal pocket (strictly synced to ME goal line!)
     HD2DGoalGeom gg{};
     gg.mouth_half_w = static_cast<float>(HD2D_ME_GOAL_HALF_W) * sc;
     if (gg.mouth_half_w < 14.0f) gg.mouth_half_w = 14.0f;
-    gg.back_half_w  = gg.mouth_half_w * 0.87f;
+    gg.back_half_w  = gg.mouth_half_w * 0.90f;
     gg.depth        = static_cast<float>(eff_dw) * sc;
-    if (gg.depth < 12.0f) gg.depth = 12.0f;
-    if (gg.depth > 38.0f) gg.depth = 38.0f;
-    gg.post_w = 2.55f * (sc / 0.85f);
-    if (gg.post_w < 2.15f) gg.post_w = 2.15f;
-    if (gg.post_w > 3.05f) gg.post_w = 3.05f;
-    gg.rear_w = 0.95f * (sc / 0.85f);
-    if (gg.rear_w < 0.85f) gg.rear_w = 0.85f;
-    if (gg.rear_w > 1.15f) gg.rear_w = 1.15f;
+    if (gg.depth < 14.0f) gg.depth = 14.0f;
+    if (gg.depth > 42.0f) gg.depth = 42.0f;
+    gg.post_w = 3.25f * (sc / 0.85f);
+    if (gg.post_w < 2.80f) gg.post_w = 2.80f;
+    if (gg.post_w > 4.00f) gg.post_w = 4.00f;
+    gg.rear_w = 1.25f * (sc / 0.85f);
+    if (gg.rear_w < 1.10f) gg.rear_w = 1.10f;
+    if (gg.rear_w > 1.60f) gg.rear_w = 1.60f;
     int ma = static_cast<int>(floorf((gg.mouth_half_w * 2.0f) / 5.0f + 0.5f));
     if (ma < 8)  ma = 8;
     if (ma > 22) ma = 22;
@@ -4490,7 +4490,7 @@ struct HD2DRenderer {
                 float vm = (v0 + v1) * 0.5f;
                 float back_hw = enh ? gg.back_half_w : gg.mouth_half_w;
                 float hw = gg.mouth_half_w + (back_hw - gg.mouth_half_w) * vm;
-                float va = 0.135f - vm * 0.065f;
+                float va = 0.170f - vm * 0.065f;
                 D2D1_COLOR_F veil = d2d_rgba(0.95f, 0.98f, 0.96f, va);
                 br->SetColor(&veil);
                 if (!g.is_vertical) {
@@ -4508,9 +4508,9 @@ struct HD2DRenderer {
                 }
             }
 
-            // 2) Crisp taut longitudinal mesh strands
+            // 2) Crisp taut longitudinal mesh strands (v0.6.1: clearer broadcast visibility)
             dst_rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-            D2D1_COLOR_F mesh_col = d2d_rgba(0.95f, 0.98f, 0.96f, enh ? 0.56f : 0.44f);
+            D2D1_COLOR_F mesh_col = d2d_rgba(0.96f, 0.99f, 0.97f, enh ? 0.66f : 0.52f);
             br->SetColor(&mesh_col);
             int eff_ma = waving ? ((ma > 8) ? 8 : ma) : ma;
             for (int i = 1; i < eff_ma; ++i) {
@@ -4518,13 +4518,13 @@ struct HD2DRenderer {
                 if (!waving) {
                     D2D1_POINT_2F p0 = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, 0.0f, hit_t, 0.0f, anim_time_s, enh, sym_depth));
                     D2D1_POINT_2F p1 = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, 1.0f, hit_t, 0.0f, anim_time_s, enh, sym_depth));
-                    dst_rt->DrawLine(p0, p1, br, 0.78f, nullptr);
+                    dst_rt->DrawLine(p0, p1, br, 0.92f, nullptr);
                 } else {
                     D2D1_POINT_2F p0 = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, 0.0f, hit_t, wave_amp, anim_time_s, enh, sym_depth));
                     D2D1_POINT_2F pm = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, 0.5f, hit_t, wave_amp, anim_time_s, enh, sym_depth));
                     D2D1_POINT_2F p1 = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, 1.0f, hit_t, wave_amp, anim_time_s, enh, sym_depth));
-                    dst_rt->DrawLine(p0, pm, br, 0.78f, nullptr);
-                    dst_rt->DrawLine(pm, p1, br, 0.78f, nullptr);
+                    dst_rt->DrawLine(p0, pm, br, 0.92f, nullptr);
+                    dst_rt->DrawLine(pm, p1, br, 0.92f, nullptr);
                 }
             }
 
@@ -4533,18 +4533,18 @@ struct HD2DRenderer {
             int wave_steps = 6;
             for (int j = 1; j < eff_md; ++j) {
                 float v = static_cast<float>(j) / static_cast<float>(eff_md);
-                D2D1_COLOR_F t_col = d2d_rgba(0.95f, 0.98f, 0.96f, (enh ? 0.56f : 0.44f) - v * 0.18f);
+                D2D1_COLOR_F t_col = d2d_rgba(0.96f, 0.99f, 0.97f, (enh ? 0.64f : 0.50f) - v * 0.18f);
                 br->SetColor(&t_col);
                 if (!waving) {
                     D2D1_POINT_2F p0 = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 0.0f, v, hit_t, 0.0f, anim_time_s, enh, sym_depth));
                     D2D1_POINT_2F p1 = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 1.0f, v, hit_t, 0.0f, anim_time_s, enh, sym_depth));
-                    dst_rt->DrawLine(p0, p1, br, 0.72f, nullptr);
+                    dst_rt->DrawLine(p0, p1, br, 0.85f, nullptr);
                 } else {
                     D2D1_POINT_2F prev_p = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 0.0f, v, hit_t, wave_amp, anim_time_s, enh, sym_depth));
                     for (int i = 1; i <= wave_steps; ++i) {
                         float u = static_cast<float>(i) / static_cast<float>(wave_steps);
                         D2D1_POINT_2F cur_p = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, v, hit_t, wave_amp, anim_time_s, enh, sym_depth));
-                        dst_rt->DrawLine(prev_p, cur_p, br, 0.72f, nullptr);
+                        dst_rt->DrawLine(prev_p, cur_p, br, 0.85f, nullptr);
                         prev_p = cur_p;
                     }
                 }
@@ -4562,17 +4562,17 @@ struct HD2DRenderer {
                     da1[i] = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u1, 0.0f, hit_t, wave_amp, anim_time_s, enh, sym_depth));
                     db0[i] = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u0, 1.0f, hit_t, wave_amp, anim_time_s, enh, sym_depth));
                 }
-                D2D1_COLOR_F diag_shd = d2d_rgba(0.06f, 0.10f, 0.08f, 0.16f);
+                D2D1_COLOR_F diag_shd = d2d_rgba(0.06f, 0.10f, 0.08f, 0.20f);
                 br->SetColor(&diag_shd);
                 for (int i = 0; i < diag_n; ++i) {
                     dst_rt->DrawLine(d2d_pt(da0[i].x + 0.6f, da0[i].y + 0.6f),
-                                     d2d_pt(db1[i].x + 0.6f, db1[i].y + 0.6f), br, 0.65f, nullptr);
+                                     d2d_pt(db1[i].x + 0.6f, db1[i].y + 0.6f), br, 0.72f, nullptr);
                 }
-                D2D1_COLOR_F diag_col = d2d_rgba(0.95f, 0.99f, 0.97f, 0.33f);
+                D2D1_COLOR_F diag_col = d2d_rgba(0.96f, 1.00f, 0.98f, 0.40f);
                 br->SetColor(&diag_col);
                 for (int i = 0; i < diag_n; ++i) {
-                    dst_rt->DrawLine(da0[i], db1[i], br, 0.68f, nullptr);
-                    dst_rt->DrawLine(da1[i], db0[i], br, 0.68f, nullptr);
+                    dst_rt->DrawLine(da0[i], db1[i], br, 0.78f, nullptr);
+                    dst_rt->DrawLine(da1[i], db0[i], br, 0.78f, nullptr);
                 }
             }
             dst_rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -4583,44 +4583,44 @@ struct HD2DRenderer {
             D2D1_POINT_2F r0 = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 0.0f, 1.0f, hit_t, 0.0f, anim_time_s, enh, sym_depth));
             D2D1_POINT_2F r1 = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, 1.0f, 1.0f, hit_t, 0.0f, anim_time_s, enh, sym_depth));
 
-            D2D1_COLOR_F side_hi  = d2d_rgba(0.86f, 0.90f, 0.89f, 0.84f);
-            D2D1_COLOR_F rear_col = d2d_rgba(0.66f, 0.72f, 0.74f, 0.88f);
+            D2D1_COLOR_F side_hi  = d2d_rgba(0.90f, 0.94f, 0.92f, 0.92f);
+            D2D1_COLOR_F rear_col = d2d_rgba(0.72f, 0.78f, 0.80f, 0.92f);
             br->SetColor(&side_hi);
-            dst_rt->DrawLine(f0, r0, br, gg.rear_w + 0.35f, stroke_round);
-            dst_rt->DrawLine(f1, r1, br, gg.rear_w + 0.35f, stroke_round);
+            dst_rt->DrawLine(f0, r0, br, gg.rear_w + 0.45f, stroke_round);
+            dst_rt->DrawLine(f1, r1, br, gg.rear_w + 0.45f, stroke_round);
             br->SetColor(&rear_col);
             if (!waving) {
-                dst_rt->DrawLine(r0, r1, br, gg.rear_w + 0.20f, nullptr);
+                dst_rt->DrawLine(r0, r1, br, gg.rear_w + 0.30f, nullptr);
             } else {
                 D2D1_POINT_2F prev_p = r0;
                 for (int i = 1; i <= wave_steps; ++i) {
                     float u = static_cast<float>(i) / static_cast<float>(wave_steps);
                     D2D1_POINT_2F cur_p = off_pt(eval_goal_pt(g, gg, pl, pt, pr, pb, first_end, u, 1.0f, hit_t, wave_amp, anim_time_s, enh, sym_depth));
-                    dst_rt->DrawLine(prev_p, cur_p, br, gg.rear_w + 0.25f, nullptr);
+                    dst_rt->DrawLine(prev_p, cur_p, br, gg.rear_w + 0.35f, nullptr);
                     prev_p = cur_p;
                 }
             }
 
-            // 6) Bold bright white front crossbar & round goalposts with crisp turf shadow
-            D2D1_COLOR_F xbar_shd = d2d_rgba(0.03f, 0.06f, 0.03f, 0.50f);
-            D2D1_COLOR_F xbar_col = d2d_rgba(0.99f, 1.00f, 0.99f, 0.99f);
-            D2D1_COLOR_F post_rim = d2d_rgba(0.14f, 0.18f, 0.16f, 0.52f);
+            // 6) Bold bright white front crossbar & round goalposts with crisp turf shadow (v0.6.1: solid readable frame)
+            D2D1_COLOR_F xbar_shd = d2d_rgba(0.03f, 0.06f, 0.03f, 0.56f);
+            D2D1_COLOR_F xbar_col = d2d_rgba(1.00f, 1.00f, 1.00f, 1.00f);
+            D2D1_COLOR_F post_rim = d2d_rgba(0.12f, 0.16f, 0.14f, 0.66f);
 
             br->SetColor(&xbar_shd);
-            dst_rt->DrawLine(d2d_pt(f0.x + 1.5f, f0.y + 1.7f), d2d_pt(f1.x + 1.5f, f1.y + 1.7f),
-                             br, gg.post_w + 0.95f, stroke_round);
+            dst_rt->DrawLine(d2d_pt(f0.x + 1.7f, f0.y + 1.9f), d2d_pt(f1.x + 1.7f, f1.y + 1.9f),
+                             br, gg.post_w + 1.25f, stroke_round);
 
             br->SetColor(&xbar_col);
             dst_rt->DrawLine(f0, f1, br, gg.post_w, stroke_round);
 
-            float pr_cap = gg.post_w * 0.72f;
+            float pr_cap = gg.post_w * 0.78f;
             D2D1_ELLIPSE cap0 = d2d_el(f0.x, f0.y, pr_cap, pr_cap);
             D2D1_ELLIPSE cap1 = d2d_el(f1.x, f1.y, pr_cap, pr_cap);
             dst_rt->FillEllipse(&cap0, br);
             dst_rt->FillEllipse(&cap1, br);
             br->SetColor(&post_rim);
-            dst_rt->DrawEllipse(&cap0, br, 0.65f, nullptr);
-            dst_rt->DrawEllipse(&cap1, br, 0.65f, nullptr);
+            dst_rt->DrawEllipse(&cap0, br, 0.85f, nullptr);
+            dst_rt->DrawEllipse(&cap1, br, 0.85f, nullptr);
         };
 
         auto draw_over_one = [&](bool first_end, float hit_t, float wave_amp) {
@@ -4630,18 +4630,18 @@ struct HD2DRenderer {
                 return;
             }
             int gi = first_end ? 0 : 1;
-            float max_hw = (gg.mouth_half_w > gg.back_half_w ? gg.mouth_half_w : gg.back_half_w) + 8.0f;
+            float max_hw = (gg.mouth_half_w > gg.back_half_w ? gg.mouth_half_w : gg.back_half_w) + 12.0f;
             float rx0, ry0, rx1, ry1;
             if (!g.is_vertical) {
-                rx0 = floorf(first_end ? (pls - sym_depth - 6.0f) : (prs - 6.0f));
-                rx1 = ceilf(first_end  ? (pls + 6.0f) : (prs + sym_depth + 6.0f));
+                rx0 = floorf(first_end ? (pls - sym_depth - 10.0f) : (prs - 10.0f));
+                rx1 = ceilf(first_end  ? (pls + 10.0f) : (prs + sym_depth + 10.0f));
                 ry0 = floorf(cy - max_hw);
                 ry1 = ceilf(cy + max_hw);
             } else {
                 rx0 = floorf(cx - max_hw);
                 rx1 = ceilf(cx + max_hw);
-                ry0 = floorf(first_end ? (pts - sym_depth - 6.0f) : (pbs - 6.0f));
-                ry1 = ceilf(first_end  ? (pts + 6.0f) : (pbs + sym_depth + 6.0f));
+                ry0 = floorf(first_end ? (pts - sym_depth - 10.0f) : (pbs - 10.0f));
+                ry1 = ceilf(first_end  ? (pts + 10.0f) : (pbs + sym_depth + 10.0f));
             }
             uint64_t gkey = (static_cast<uint64_t>(static_cast<int>(rx0)) << 48) ^
                             (static_cast<uint64_t>(static_cast<int>(ry0)) << 32) ^

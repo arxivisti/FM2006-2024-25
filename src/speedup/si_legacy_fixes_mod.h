@@ -57,6 +57,13 @@ static constexpr uintptr_t VA_SI_LINKS_ACTIVE_FLAG  = 0x013228B8u; // byte: glob
 // v0.5.10 Main Menu Check For Updates ('CHUP' button) -> GitHub Releases redirect:
 //   Single caller at 0x004CB261 (button click ONLY; 0 startup network calls!).
 static constexpr uintptr_t VA_SI_CHECK_FOR_UPDATE   = 0x004BE4C0u; // 7B: 6A FF 68 A0 E3 D9 00 (__thiscall u8(void*), ret 0)
+// v0.6.1 Club Fixtures Tab ('fxyr' season selector dropdown) pure UI filter:
+//   0x00818D60 = FIXTURES_PANEL::populate_fxyr (6B: 64 A1 00 00 00 00, calls 0x00818880 -> [fxtb+0x150]{cur,min,max} -> 0x0061D320)
+//   Temporarily clamps UI-only min_yr >= 2024 during dropdown population and restores original min_yr immediately
+//   afterward (0 mutation of match history, fixtures, or .fm saves!).
+static constexpr uintptr_t VA_SI_FIXTURES_POP_FXYR  = 0x00818D60u; // 6B: 64 A1 00 00 00 00
+static constexpr uintptr_t VA_SI_FIXTURES_GET_YINFO = 0x00818880u; // uint16_t* __thiscall(void* panel) -> {cur, min, max}
+static constexpr uint16_t  LF_FIXTURES_MIN_YEAR     = 2024u;
 static constexpr wchar_t   kGithubReleasesUrlW[]    = L"https://github.com/arxivisti/FM2006-2024-25/releases";
 
 static constexpr int32_t UID_NAT_JAPAN = 116;
@@ -70,10 +77,11 @@ struct LegacyFixesConfig {
     bool fix_config_xml_16bit;    // Default 1 (32,767 -> 65,535 unsigned!)
     bool unlock_chairman_click;   // Default 1 (v0.4.1.6: clickable Chairman / Director!)
     bool redirect_si_updates;     // Default 1 (v0.5.10: Main Menu CHUP -> GitHub Releases)
+    bool filter_pre2024_fixtures; // Default 1 (v0.6.1: hide empty pre-2024/25 seasons in Fixtures 'fxyr' dropdown)
     bool log_events;              // Default 1
 };
 
-static LegacyFixesConfig g_lf_cfg = { true, true, true, true, 100, true, true, true, true };
+static LegacyFixesConfig g_lf_cfg = { true, true, true, true, 100, true, true, true, true, true };
 static bool g_lf_cfg_loaded = false;
 
 static std::atomic<uint32_t> g_lf_hof_rescues{ 0u };
@@ -82,6 +90,22 @@ static std::atomic<uint32_t> g_lf_chairman_unlock_hits{ 0u };
 static std::atomic<uint32_t> g_lf_chairman_null_blocks{ 0u };
 static std::atomic<uint32_t> g_lf_chairman_is_link_hits{ 0u };
 static std::atomic<uint32_t> g_lf_github_update_clicks{ 0u };
+static std::atomic<uint32_t> g_lf_fxyr_clamps{ 0u };
+
+// Pure testable Fixtures 'fxyr' season-dropdown floor clamp (UI-only, zero history/save mutation):
+//   * If max_yr >= floor_yr (2024) and min_yr is an older pre-2024 season (1900 <= min_yr < floor_yr)
+//     and current viewed season cur_yr >= floor_yr (or cur_yr == 0), clamp dropdown min_yr up to floor_yr.
+//   * In Season 1 (cur=2024, min=2021, max=2024): clamped min=2024 == max=2024 -> FM hides redundant dropdown cleanly.
+//   * In Season 2+ (cur=2025, min=2021, max=2025): clamped min=2024 < max=2025 -> dropdown lists 2024/25, 2025/26...
+//   * Legacy 2005/06 saves (max_yr < 2024): 100% untouched!
+static inline uint16_t lf_clamp_fixtures_min_year_pure(uint16_t cur_yr, uint16_t min_yr,
+                                                       uint16_t max_yr, uint16_t floor_yr = LF_FIXTURES_MIN_YEAR) {
+    if (max_yr >= floor_yr && min_yr >= 1900u && min_yr < floor_yr &&
+        (cur_yr == 0u || cur_yr >= floor_yr)) {
+        return floor_yr;
+    }
+    return min_yr;
+}
 
 // =============================================================================
 // 1. Pure Unit-Testable Logic for All 4 Legacy Fixes
@@ -403,10 +427,53 @@ static void __fastcall hook_lf_hof_add_trophy(void* hof_mgr, void* /*edx*/, void
     }
 }
 
+using FixturesPopFxyrFn = void (__thiscall*)(void* panel);
+static FixturesPopFxyrFn g_orig_fixtures_pop_fxyr = nullptr;
+
+struct FixturesFxyrCtx {
+    void*    panel;
+    uint16_t* yinfo;
+    uint16_t old_min;
+    bool     clamped;
+};
+
+static void __cdecl lf_fixtures_fxyr_pre_inner(void* raw) {
+    auto* c = reinterpret_cast<FixturesFxyrCtx*>(raw);
+    c->yinfo = nullptr;
+    c->clamped = false;
+    if (!is_plausible_ptr(c->panel)) return;
+    using GetYInfoFn = uint16_t* (__thiscall*)(void*);
+    uint16_t* yi = reinterpret_cast<GetYInfoFn>(VA_SI_FIXTURES_GET_YINFO)(c->panel);
+    if (!is_plausible_ptr(yi)) return;
+    uint16_t cur_yr = yi[0];
+    uint16_t min_yr = yi[1];
+    uint16_t max_yr = yi[2];
+    uint16_t new_min = lf_clamp_fixtures_min_year_pure(cur_yr, min_yr, max_yr, LF_FIXTURES_MIN_YEAR);
+    if (new_min != min_yr) {
+        c->yinfo   = yi;
+        c->old_min = min_yr;
+        yi[1]      = new_min;
+        c->clamped = true;
+        g_lf_fxyr_clamps.fetch_add(1u, std::memory_order_relaxed);
+    }
+}
+
+static void __fastcall hook_lf_fixtures_pop_fxyr(void* panel, void* /*edx*/) {
+    FixturesFxyrCtx ctx{ panel, nullptr, 0u, false };
+    if (g_lf_cfg.enabled && g_lf_cfg.filter_pre2024_fixtures && is_plausible_ptr(panel)) {
+        run_guarded_call(&lf_fixtures_fxyr_pre_inner, &ctx);
+    }
+    if (g_orig_fixtures_pop_fxyr) g_orig_fixtures_pop_fxyr(panel);
+    // Immediately restore original engine field so ZERO engine/save state is ever mutated!
+    if (ctx.clamped && is_plausible_ptr(ctx.yinfo)) {
+        ctx.yinfo[1] = ctx.old_min;
+    }
+}
+
 static void legacy_fixes_load_ini_config() {
     if (g_lf_cfg_loaded) return;
     g_lf_cfg_loaded = true;
-    g_lf_cfg = { true, true, true, true, 100, true, true, true, true };
+    g_lf_cfg = { true, true, true, true, 100, true, true, true, true, true };
 
     char env_buf[16];
     if (GetEnvironmentVariableA("FM2006_NO_LEGACY_FIXES", env_buf, sizeof(env_buf)) > 0 && env_buf[0] == '1') {
@@ -431,6 +498,7 @@ static void legacy_fixes_load_ini_config() {
                 g_lf_cfg.fix_config_xml_16bit     = GetPrivateProfileIntA("LegacyFixes", "fix_config_xml_16bit", 1, ini_path) != 0;
                 g_lf_cfg.unlock_chairman_click    = GetPrivateProfileIntA("LegacyFixes", "unlock_chairman_click", 1, ini_path) != 0;
                 g_lf_cfg.redirect_si_updates      = GetPrivateProfileIntA("LegacyFixes", "redirect_si_updates", 1, ini_path) != 0;
+                g_lf_cfg.filter_pre2024_fixtures  = GetPrivateProfileIntA("LegacyFixes", "filter_pre2024_fixtures", 1, ini_path) != 0;
                 g_lf_cfg.log_events               = GetPrivateProfileIntA("LegacyFixes", "log_events", 1, ini_path) != 0;
                 if (g_lf_cfg.nt_min_players_threshold < 20)  g_lf_cfg.nt_min_players_threshold = 20;
                 if (g_lf_cfg.nt_min_players_threshold > 127) g_lf_cfg.nt_min_players_threshold = 127;
@@ -567,12 +635,22 @@ static void install_si_legacy_fixes_hooks() {
         ok_gh_upd = (g_orig_check_for_update != nullptr);
     }
 
-    log_newgame_diag("SI Legacy Fixes (Module 37): installed (hof_dual=%d retire_hist=%d japan_unlock=%d nt_thr=%d(%d) cfg_xml_65k=%d chairman_click=%d[is_link=%d pkt=%d open=%d ppin=%d] gh_update=%d)",
+    // 6. v0.6.1 Club Fixtures Tab ('fxyr' @ 0x00818D60) UI-only filter for pre-2024/25 empty seasons
+    bool ok_fxyr = false;
+    if (g_lf_cfg.filter_pre2024_fixtures) {
+        static const uint8_t exp_fxyr[6] = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
+        g_orig_fixtures_pop_fxyr = reinterpret_cast<FixturesPopFxyrFn>(
+            install_hook(VA_SI_FIXTURES_POP_FXYR, exp_fxyr, sizeof(exp_fxyr),
+                         reinterpret_cast<void*>(&hook_lf_fixtures_pop_fxyr), true));
+        ok_fxyr = (g_orig_fixtures_pop_fxyr != nullptr);
+    }
+
+    log_newgame_diag("SI Legacy Fixes (Module 37): installed (hof_dual=%d retire_hist=%d japan_unlock=%d nt_thr=%d(%d) cfg_xml_65k=%d chairman_click=%d[is_link=%d pkt=%d open=%d ppin=%d] gh_update=%d fxyr_2024=%d)",
                      ok_hof ? 1 : 0, g_lf_cfg.fix_retiring_history ? 1 : 0,
                      g_lf_cfg.unlock_japan_nt ? 1 : 0,
                      g_lf_cfg.nt_min_players_threshold, ok_nt_thr ? 1 : 0,
                      ok_cfg16 ? 1 : 0, ok_chair ? 1 : 0,
                      ok_chair_is_link ? 1 : 0, ok_chair_pkt ? 1 : 0,
                      ok_chair_open ? 1 : 0, ok_chair_ppin ? 1 : 0,
-                     ok_gh_upd ? 1 : 0);
+                     ok_gh_upd ? 1 : 0, ok_fxyr ? 1 : 0);
 }

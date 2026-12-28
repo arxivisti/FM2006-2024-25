@@ -1162,7 +1162,8 @@ struct UefaTeamEligibility {
 static inline bool uefa_is_valid_euro_team_pure(const UefaTeamEligibility& e,
                                                 int tier,
                                                 bool allow_cup_winner_d2,
-                                                bool suspend_rus = g_mf_cfg.suspend_russian_clubs_uefa) {
+                                                bool suspend_rus = g_mf_cfg.suspend_russian_clubs_uefa,
+                                                bool allow_s1_whitelist = false) {
     if (e.is_national) return false;
     if (e.team_type != 0) return false;
     if (e.is_extinct) return false;
@@ -1183,6 +1184,12 @@ static inline bool uefa_is_valid_euro_team_pure(const UefaTeamEligibility& e,
     // Allow active non-extinct non-reserve SMR clubs in UCL Q1 & UECL Q1 (never blocked by div_level == 0x64)!
     if (e.nat_uid == 792 /* MF_NAT_SMR */) {
         return (e.div_level == 0u || e.div_level == 0x64u || e.div_level == 0xFFu);
+    }
+
+    // v0.6.1 Fix: Explicitly whitelisted Season 1 (2024/25) UEFA entrants (e.g. Sheriff Tiraspol 478105
+    // in older saves where it sat in legacy lower division 1300021 lvl=0x64) stay eligible for their exact S1 slot!
+    if (allow_s1_whitelist) {
+        return true;
     }
 
     // Strict 0-based division level gate (verified COMP::load_server_db @ 0x00A8C241: b16 -> COMP+0x74!):
@@ -2389,9 +2396,10 @@ static inline UefaUclAllocPlan uefa36_plan_ucl_alloc_pure(const UefaPoolClub* po
     };
 
     // 0. Season 1 (2024/25) Authentic UEFA Champions League Entrants (exact 81: 29 Direct + 52 Qual)
-    //    Guarantees Ferencvaros (1055) in UCL Q2 CP and exact 2024/25 real entrants;
-    //    falls back seamlessly to dynamic ranking if any UID is missing in synthetic test pools.
-    if (season_yr == 2024u) {
+    //    Active ONLY when Russian clubs are suspended (default 54-association 2024/25 real list);
+    //    when [Speedup] include_russia_in_europe=1 (suspend_rus=false), runs the full 55-association
+    //    dynamic allocator so Russian clubs cleanly enter UCL/UEL/UECL from Season 1 onward!
+    if (season_yr == 2024u && suspend_rus) {
         for (int i = 0; i < UEFA_S1_2024_UCL_DIR_CNT;  ++i) add_direct(find_by_uid(kUcl2024Direct[i]));
         for (int i = 0; i < UEFA_S1_2024_UCL_PO_CNT;   ++i) add_po(find_by_uid(kUcl2024PO_CP[i]), true);
         for (int i = 0; i < UEFA_S1_2024_UCL_Q3_CNT;   ++i) add_q3(find_by_uid(kUcl2024Q3_LP[i]), false);
@@ -2674,8 +2682,9 @@ static inline UefaUelAllocPlan uefa36_plan_uel_alloc_pure(const UefaPoolClub* po
         const auto& c = pool[idx];
         if (c.nat_uid == MF_NAT_LIE) return false; // Liechtenstein: strictly 0 UEL!
         if (is_locked(c.club_uid)) return false;
-        // Fix Bug B: allow domestic D2 cup winners (e.g. Wisla Krakow, Corvinul Hunedoara) into UEL!
-        return uefa_is_valid_euro_team_pure(c.elig, 1, c.is_cup_winner, suspend_rus);
+        // Fix Bug B + v0.6.1 Sheriff fix: allow domestic D2 cup winners (Wisla Krakow, Corvinul) and S1 whitelisted clubs (Sheriff 478105)!
+        bool s1_wl = (season_yr == 2024u && suspend_rus && uefa_is_s1_2024_uel_club_pure(c.club_uid));
+        return uefa_is_valid_euro_team_pure(c.elig, 1, c.is_cup_winner, suspend_rus, s1_wl);
     };
     auto find_by_uid = [&](int32_t cuid) -> int {
         if (cuid <= 0) return -1;
@@ -2703,6 +2712,7 @@ static inline UefaUelAllocPlan uefa36_plan_uel_alloc_pure(const UefaPoolClub* po
         return best;
     };
     int nat_dir_cnt[64] = {};
+    int nat_q1_cnt[64]  = {};
     auto add_dir = [&](int idx) {
         if (idx >= 0 && !used[idx] && plan.n_direct < 13) {
             used[idx] = true; plan.direct_idx[plan.n_direct++] = idx;
@@ -2713,12 +2723,18 @@ static inline UefaUelAllocPlan uefa36_plan_uel_alloc_pure(const UefaPoolClub* po
     auto add_po  = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_po < 11)     { used[idx] = true; plan.po_idx[plan.n_po++] = idx; } };
     auto add_q3  = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_q3 < 17)     { used[idx] = true; plan.q3_idx[plan.n_q3++] = idx; } };
     auto add_q2  = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_q2 < 12)     { used[idx] = true; plan.q2_idx[plan.n_q2++] = idx; } };
-    auto add_q1  = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_q1 < 12)     { used[idx] = true; plan.q1_idx[plan.n_q1++] = idx; } };
+    auto add_q1  = [&](int idx) {
+        if (idx >= 0 && !used[idx] && plan.n_q1 < 12) {
+            used[idx] = true; plan.q1_idx[plan.n_q1++] = idx;
+            int rk = pool[idx].nat_rank_1based;
+            if (rk >= 1 && rk < 64) ++nat_q1_cnt[rk];
+        }
+    };
 
     // 0. Season 1 (2024/25) Authentic UEFA Europa League Entrants (13 Direct + 32 Direct Qualifiers)
-    //    Placed FIRST so NONE of the 45 real 2024/25 UEL clubs can ever land in the 20 UCL drop-down placeholder slots!
-    //    PO[0..4] = 5 direct PO, Q3[0..2] = 3 direct Q3 (Servette/Plzen/Kryvbas), Q2[0..11] = 12 direct Q2, Q1[0..11] = 12 direct Q1!
-    if (season_yr == 2024u) {
+    //    Active when suspend_rus=true (default 54-assoc 2024/25 list); when include_russia_in_europe=1,
+    //    runs the full 55-association dynamic UEL allocator cleanly!
+    if (season_yr == 2024u && suspend_rus) {
         for (int i = 0; i < UEFA_S1_2024_UEL_DIR_CNT; ++i) add_dir(find_by_uid(kUel2024Direct[i]));
         for (int i = 0; i < UEFA_S1_2024_UEL_PO_CNT;  ++i) add_po(find_by_uid(kUel2024PO_Dir[i]));
         for (int i = 0; i < UEFA_S1_2024_UEL_Q3_CNT;  ++i) add_q3(find_by_uid(kUel2024Q3_Dir[i]));
@@ -2747,9 +2763,10 @@ static inline UefaUelAllocPlan uefa36_plan_uel_alloc_pure(const UefaPoolClub* po
     // 4. Q2 (12 clubs): #10..#21 cup winners / runners-up
     for (int r = 10; r <= 21 && plan.n_q2 < 12; ++r) add_q2(pick_best_for_rank(r));
 
-    // 5. Q1 (12 clubs): #22..#33 cup winners (strictly excluding Top-15, LIE & suspended RUS!)
-    for (int r = 22; r <= 35 && plan.n_q1 < 12; ++r) add_q1(pick_best_for_rank(r));
-    for (int r = 36; r <= 55 && plan.n_q1 < 12; ++r) add_q1(pick_best_for_rank(r));
+    // 5. Q1 (12 clubs): #22..#33 cup winners (strictly excluding Top-15, LIE, suspended RUS, AND 1 club/nation!)
+    //    v0.6.1 Fix: guard nat_q1_cnt[r] == 0 so a fallback NEVER adds a 2nd Swedish club (e.g. Halmstad alongside Elfsborg)!
+    for (int r = 22; r <= 35 && plan.n_q1 < 12; ++r) if (nat_q1_cnt[r] == 0) add_q1(pick_best_for_rank(r));
+    for (int r = 36; r <= 55 && plan.n_q1 < 12; ++r) if (nat_q1_cnt[r] == 0) add_q1(pick_best_for_rank(r));
 
     // 6. Tier-guarded fallback for smaller DBs (strict rank floors: Q1>=16, Q2>=10, Q3>=7, PO>=6; NEVER Top-5!)
     int nat_cnt[64] = {};
@@ -3326,12 +3343,14 @@ static inline int uefa36_rebalance_ucl_alloc(void* es_opt, void* ucl_comp, FmTea
         if (!is_plausible_ptr(tm)) continue;
         const uint8_t* tb = reinterpret_cast<const uint8_t*>(tm);
         if (tb[0x40] != 0u || *reinterpret_cast<const int32_t*>(tb + 0x3C) != 0) continue;
+        void* cl = *reinterpret_cast<void* const*>(tb + 0x38);
+        int32_t cuid = is_plausible_ptr(cl) ? safe_get_uid(cl) : safe_get_uid(tm);
         UefaPoolClub pc{};
         if (!uefa_extract_live_eligibility(tm, pc.elig)) continue;
-        if (!uefa_is_valid_euro_team_pure(pc.elig, 0, false)) continue;
-        void* cl = *reinterpret_cast<void* const*>(tb + 0x38);
+        bool is_s1_ucl_wl = (yr == 2024u && g_mf_cfg.suspend_russian_clubs_uefa && uefa_is_s1_2024_ucl_club_pure(cuid));
+        if (!uefa_is_valid_euro_team_pure(pc.elig, 0, false, g_mf_cfg.suspend_russian_clubs_uefa, is_s1_ucl_wl)) continue;
         pc.team_ptr        = tm;
-        pc.club_uid        = is_plausible_ptr(cl) ? safe_get_uid(cl) : safe_get_uid(tm);
+        pc.club_uid        = cuid;
         pc.nat_uid         = pc.elig.nat_uid;
         pc.nat_rank_1based = get_nat_rank(pc.nat_uid);
         int8_t lpos        = static_cast<int8_t>(tb[0x60]);
@@ -3467,7 +3486,7 @@ static inline bool uefa36_launch_uel_stage0_qual(void* uel_comp) {
     };
     for (int i = 0; i < g_uefa_qual_reg.n_ucl_dir; ++i) push_lk(g_uefa_qual_reg.ucl_dir_uids[i]);
     for (int i = 0; i < g_uefa_qual_reg.n_ucl_q;   ++i) push_lk(g_uefa_qual_reg.ucl_q_uids[i]);
-    if (yr == 2024u) {
+    if (yr == 2024u && g_mf_cfg.suspend_russian_clubs_uefa) {
         uefa_collect_s1_2024_ucl_uids_pure(locked, n_locked, 256);
     }
 
@@ -3500,9 +3519,9 @@ static inline bool uefa36_launch_uel_stage0_qual(void* uel_comp) {
         if (!uefa_extract_live_eligibility(tm, pc.elig)) continue;
         int32_t ils_cup_w = ils_get_inactive_cup_winner_uid(pc.elig.nat_uid, yr);
         bool is_ils_cup_w = (ils_cup_w > 0 && ils_cup_w == cuid);
-        bool is_s1_uel_w  = (yr == 2024u && uefa_is_s1_2024_uel_club_pure(cuid));
+        bool is_s1_uel_w  = (yr == 2024u && g_mf_cfg.suspend_russian_clubs_uefa && uefa_is_s1_2024_uel_club_pure(cuid));
         bool allow_d2_cw  = is_ils_cup_w || is_s1_uel_w;
-        if (!uefa_is_valid_euro_team_pure(pc.elig, 1, allow_d2_cw)) continue;
+        if (!uefa_is_valid_euro_team_pure(pc.elig, 1, allow_d2_cw, g_mf_cfg.suspend_russian_clubs_uefa, is_s1_uel_w)) continue;
         pc.team_ptr        = tm;
         pc.club_uid        = cuid;
         pc.nat_uid         = pc.elig.nat_uid;

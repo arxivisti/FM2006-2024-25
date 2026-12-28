@@ -6127,6 +6127,16 @@ static LRESULT CALLBACK dof_standalone_wndproc(HWND hwnd, UINT msg, WPARAM wp, L
         case WM_TIMER:                                            // follows the native list when it grows, shrinks, scrolls or comes back
             if (g_mbg_intro_active.load(std::memory_order_acquire)) menu_bg_resync_if_active();
             else if (g_dof_rt.ui_mode != 0u || g_dof_cfg.active || eco_is_any_enabled()) {
+                if (hdb_is_processing_quiet_live(g_hd2d_pitch_visible.load(std::memory_order_acquire),
+                                                 false, g_disp_hwnd.load(std::memory_order_acquire))) {
+                    static DWORD s_last_quiet_tmr = 0u;
+                    DWORD now_t = GetTickCount();
+                    if ((now_t - s_last_quiet_tmr) < HDB_PROC_POLL_INTERVAL_MS) {
+                        g_hdb_stats.ui_polls_throttled.fetch_add(1u, std::memory_order_relaxed);
+                        return 0;
+                    }
+                    s_last_quiet_tmr = now_t;
+                }
                 if (dof_is_hub_open()) dof_poll_ui_from_wndproc(false);       // the game may change screens without a move of the mouse
                 if (eco_is_hub_open()) eco_poll_ui_from_wndproc(false);
                 dof_sync_standalone_ui(false);
@@ -6903,7 +6913,14 @@ static void dof_poll_ui_from_wndproc(bool force) {
         return;
     }
     DWORD now = GetTickCount();
-    if (!force && (now - g_dof_rt.last_poll_ms) < 160u) return;
+    const bool quiet = !force && hdb_is_processing_quiet_live(
+        g_hd2d_pitch_visible.load(std::memory_order_acquire), intro_vis,
+        g_disp_hwnd.load(std::memory_order_acquire));
+    const DWORD poll_iv = quiet ? HDB_PROC_POLL_INTERVAL_MS : 160u;
+    if (!force && (now - g_dof_rt.last_poll_ms) < poll_iv) {
+        if (quiet) g_hdb_stats.ui_polls_throttled.fetch_add(1u, std::memory_order_relaxed);
+        return;
+    }
     g_dof_rt.last_poll_ms = now;
     if (g_dof_cfg.active && !intro_vis && !g_hd2d_pitch_visible.load(std::memory_order_acquire)) {
         // Docked UI Auto-Dismiss: if FM 2006 changed active screen (Continue / hotkey / navigation), auto-close Hub!

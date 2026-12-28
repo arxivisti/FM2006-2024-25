@@ -64,6 +64,20 @@ static volatile uint32_t g_bteams_popup_suppressed = 0;
 static std::atomic<uint32_t> g_bteams_logo_fallbacks{ 0u };
 static bool              g_bteams_popup_patched    = false;
 
+// v0.6.1 O(1) static open-addressed hash table for ALL 457 B-team pairs (0 heap allocs, 0 O(N) scans!)
+static inline void bteams_ensure_o1_hash() {
+    if (g_hdb_bteam_hash_ready == 2) return;
+    if (InterlockedCompareExchange(&g_hdb_bteam_hash_ready, 1, 0) == 0) {
+        for (int i = 0; i < kGlobalBTeamLinkCount; ++i) {
+            hdb_bteam_hash_insert(g_hdb_b2p_hash, kGlobalBTeamLinks[i].b_club_uid, kGlobalBTeamLinks[i].parent_club_uid);
+            hdb_bteam_hash_insert(g_hdb_p2b_hash, kGlobalBTeamLinks[i].parent_club_uid, kGlobalBTeamLinks[i].b_club_uid);
+        }
+        InterlockedExchange(&g_hdb_bteam_hash_ready, 2);
+    } else {
+        while (g_hdb_bteam_hash_ready != 2) Sleep(0);
+    }
+}
+
 // O(log N) pure binary search lookup on sorted kGlobalBTeamLinks[] (457 verified FM24 pairs)
 static inline const BTeamLinkEntry* bteams_find_by_b_uid(int32_t b_club_uid) {
     if (b_club_uid <= 0) return nullptr;
@@ -79,12 +93,21 @@ static inline const BTeamLinkEntry* bteams_find_by_b_uid(int32_t b_club_uid) {
 }
 
 static inline int32_t bteams_lookup_parent_uid(int32_t b_club_uid) {
+    if (b_club_uid <= 0) return 0;
+    if (g_hdb_cfg.fast_bteam_cache) {
+        bteams_ensure_o1_hash();
+        return hdb_bteam_hash_probe(g_hdb_b2p_hash, b_club_uid);
+    }
     const BTeamLinkEntry* e = bteams_find_by_b_uid(b_club_uid);
     return e ? e->parent_club_uid : 0;
 }
 
 static inline int32_t bteams_lookup_child_uid(int32_t parent_club_uid) {
     if (parent_club_uid <= 0) return 0;
+    if (g_hdb_cfg.fast_bteam_cache) {
+        bteams_ensure_o1_hash();
+        return hdb_bteam_hash_probe(g_hdb_p2b_hash, parent_club_uid);
+    }
     for (int i = 0; i < kGlobalBTeamLinkCount; ++i) {
         if (kGlobalBTeamLinks[i].parent_club_uid == parent_club_uid) {
             return kGlobalBTeamLinks[i].b_club_uid;
@@ -228,6 +251,29 @@ static void __cdecl bt_get_child_inner(void* raw) {
 static void* __fastcall hook_bt_team_get_parent(void* team, void* /*edx*/) {
     void* orig = g_orig_bt_get_parent ? g_orig_bt_get_parent(team) : nullptr;
     if (orig || !g_bteams_cfg.enabled || !is_plausible_ptr(team)) return orig;
+    if (g_hdb_cfg.fast_bteam_cache) {
+        const uint8_t* tb = reinterpret_cast<const uint8_t*>(team);
+        if (tb[0x40] != 0u) return nullptr; // national team: O(1) instant exit!
+        void* club = *reinterpret_cast<void* const*>(tb + 0x38);
+        if (!is_plausible_ptr(club)) return nullptr;
+        const int32_t cuid = call_get_uid(club);
+        void* cached = nullptr;
+        if (hdb_bteam_ptr_cache_get(g_hdb_bt_parent_ptr, team, cuid, &cached)) {
+            if (cached) ++g_bteams_parent_hits;
+            return cached;
+        }
+        int32_t puid = bteams_lookup_parent_uid(cuid);
+        if (puid <= 0) {
+            hdb_bteam_ptr_cache_put(g_hdb_bt_parent_ptr, team, cuid, nullptr);
+            return nullptr;
+        }
+        BtRelCtx ctx{ team, nullptr };
+        if (run_guarded_call(&bt_get_parent_inner, &ctx)) {
+            hdb_bteam_ptr_cache_put(g_hdb_bt_parent_ptr, team, cuid, ctx.out);
+            return ctx.out;
+        }
+        return nullptr;
+    }
     BtRelCtx ctx{ team, nullptr };
     if (run_guarded_call(&bt_get_parent_inner, &ctx) && ctx.out) return ctx.out;
     return nullptr;
@@ -236,6 +282,28 @@ static void* __fastcall hook_bt_team_get_parent(void* team, void* /*edx*/) {
 static void* __fastcall hook_bt_team_get_child(void* team, void* /*edx*/) {
     void* orig = g_orig_bt_get_child ? g_orig_bt_get_child(team) : nullptr;
     if (orig || !g_bteams_cfg.enabled || !is_plausible_ptr(team)) return orig;
+    if (g_hdb_cfg.fast_bteam_cache) {
+        const uint8_t* tb = reinterpret_cast<const uint8_t*>(team);
+        if (tb[0x40] != 0u) return nullptr;
+        void* club = *reinterpret_cast<void* const*>(tb + 0x38);
+        if (!is_plausible_ptr(club)) return nullptr;
+        const int32_t puid = call_get_uid(club);
+        void* cached = nullptr;
+        if (hdb_bteam_ptr_cache_get(g_hdb_bt_child_ptr, team, puid, &cached)) {
+            return cached;
+        }
+        int32_t buid = bteams_lookup_child_uid(puid);
+        if (buid <= 0) {
+            hdb_bteam_ptr_cache_put(g_hdb_bt_child_ptr, team, puid, nullptr);
+            return nullptr;
+        }
+        BtRelCtx ctx{ team, nullptr };
+        if (run_guarded_call(&bt_get_child_inner, &ctx)) {
+            hdb_bteam_ptr_cache_put(g_hdb_bt_child_ptr, team, puid, ctx.out);
+            return ctx.out;
+        }
+        return nullptr;
+    }
     BtRelCtx ctx{ team, nullptr };
     if (run_guarded_call(&bt_get_child_inner, &ctx) && ctx.out) return ctx.out;
     return nullptr;

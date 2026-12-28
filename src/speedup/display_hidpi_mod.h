@@ -41,6 +41,7 @@ static constexpr uintptr_t VA_SI_SPLASH_SLIDE_COUNT  = 0x00470F56u;
 
 // Forward hooks implemented in sibling modules included right after display_hidpi_mod.h
 static void menu_bg_resync_if_active();
+static bool hdb_is_intro_menu_active();
 static inline void hd2d_audio_set_app_focused(bool focused);
 static void hd2d_resync_if_active();
 static bool hd2d_is_match_analytics_input_active();
@@ -387,6 +388,15 @@ static int WINAPI hook_iat_StretchDIBits(
     const void* lpBits, const BITMAPINFO* lpbmi, UINT iUsage, DWORD rop) {
     if (!g_orig_iat_StretchDIBits) return 0;
 
+    // v0.6.1 Safe Continue/Holiday Progress-Bar Blit Throttle (~15 FPS during rapid day processing;
+    // NEVER affects live matches, HD 2D++, Pixel 2.5D, Main Menu, or final stopped screen!)
+    if (g_hdb_cfg.throttle_ui_on_continue &&
+        hdb_should_skip_progress_blit_live(hd2d_is_match_analytics_input_active(),
+                                           hdb_is_intro_menu_active(),
+                                           g_disp_hwnd.load(std::memory_order_acquire))) {
+        return SrcHeight;
+    }
+
     int pw = g_disp_phys_w.load(std::memory_order_acquire);
     int ph = g_disp_phys_h.load(std::memory_order_acquire);
     int lw = g_disp_log_w.load(std::memory_order_acquire);
@@ -641,6 +651,7 @@ static LRESULT CALLBACK display_hidpi_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
         }
         case WM_ACTIVATE: {
             bool focused = (LOWORD(wp) != WA_INACTIVE);
+            if (focused) hdb_notify_user_input(hwnd);
             hd2d_audio_set_app_focused(focused);
             if (focused) {
                 hd2d_resync_if_active();
@@ -699,6 +710,9 @@ static LRESULT CALLBACK display_hidpi_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
             // (Top Header, Left Sidebar, Bottom Footer / Continue). Close Hub AND pass click straight
             // through to FM 2006 (including HiDPI scaling!) so navigation works seamlessly in 1 click!
             // The native Back arrows only leave the added screen, the game stays where it was.
+            if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) {
+                hdb_notify_user_input(hwnd);
+            }
             if (msg == WM_LBUTTONDOWN && dof_nav_back_click(static_cast<int16_t>(LOWORD(lp)), static_cast<int16_t>(HIWORD(lp)))) return 0;
             if (dof_is_hub_open() && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN)) {
                 dof_close_hub_from_outside_click();
@@ -745,6 +759,9 @@ static LRESULT CALLBACK display_hidpi_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
         case WM_SYSKEYDOWN:
         case WM_KEYUP:
         case WM_SYSKEYUP: {
+            if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+                hdb_notify_user_input(hwnd);
+            }
             // Swallow Director of Football Hub (F9 outside match / Ctrl+Shift+D anywhere), Instant Result & MatchAnalytics hotkeys!
             if (msg == WM_KEYDOWN && dof_handle_keydown(wp)) {
                 return 0;

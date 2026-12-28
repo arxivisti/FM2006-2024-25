@@ -2902,6 +2902,129 @@ int main(int argc, char** argv) {
         printf("         Euro U-21 Odd: odd_cycles=%.0f/4 | even=%.0f | clashes=%.0f | oly_qual=%.0f/2\n",
                m[0], m[1], m[2], m[3]);
     }
+
+    // 193. v0.6.1 Huge-DB Perf & Compressed Save/Load Roundtrip (BEFORE vs AFTER + Byte-Exact Parity + Invalidation)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v061_huge_db_perf_and_save_roundtrip"));
+        double m[16] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v061_huge_db_perf_and_save_roundtrip", rc);
+        printf("         Save 32MB: %.1fms (%.0f MB/s) -> %.1fms (%.0f MB/s, %.2fx) | WriteFile: %.0f -> %.0f\n",
+               m[0], (m[0] > 0.01 ? 32000.0 / m[0] : 0.0),
+               m[1], (m[1] > 0.01 ? 32000.0 / m[1] : 0.0),
+               (m[1] > 0.01 ? m[0] / m[1] : 0.0), m[10], m[11]);
+        printf("         Load 32MB: %.1fms (%.0f MB/s) -> %.1fms (%.0f MB/s, %.2fx) | BTeam 200k: %.2fms -> %.2fms (%.1fx)\n",
+               m[2], (m[2] > 0.01 ? 32000.0 / m[2] : 0.0),
+               m[3], (m[3] > 0.01 ? 32000.0 / m[3] : 0.0),
+               (m[3] > 0.01 ? m[2] / m[3] : 0.0),
+               m[4], m[5], (m[5] > 0.001 ? m[4] / m[5] : 0.0));
+        printf("         HugeDB UID 160k (8 tbls): %.2fms -> %.2fms (%.2fx) | Stat 10k: %.2fms -> %.2fms (%.1fx)\n",
+               m[6], m[7], (m[7] > 0.001 ? m[6] / m[7] : 0.0),
+               m[8], m[9], (m[9] > 0.001 ? m[8] / m[9] : 0.0));
+        printf("         Hits: UID_LF=%.2f%% | Stat=%.2f%% | ZlibPool=%.2f%% | MaxBoundedRAM=%.1f KB (%.2f MB)\n",
+               m[12], m[13], m[14], m[15], m[15] / 1024.0);
+    }
+
+    // 194. v0.6.1b Module 45B Suite (Graphics Dir Index 692k+ | 256KB FILE_STREAM::read | .pks/.mdt RAM Cache | SSE2 isqrt 0x98E100)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v061b_mod45b_suite"));
+        double m[16] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v061b_mod45b_suite", rc);
+        printf("         GfxDirIdx (%.0f entries, build=%.1fms, RAM=%.2fMB<=24MB): 4k probes %.2fms -> %.2fms (%.1fx)\n",
+               m[0], m[1], m[2], m[3], m[4], (m[4] > 0.001 ? m[3] / m[4] : 0.0));
+        printf("         ReadBuf256K (16MB): %.2fms -> %.2fms (%.2fx) | ReadFile: %.0f -> %.0f | PKS+MDT hits=%.0f/1100\n",
+               m[5], m[6], (m[6] > 0.001 ? m[5] / m[6] : 0.0), m[7], m[8], m[9]);
+        printf("         Match isqrt SSE2 (0x0098E100): checked=%.0f mismatches=%.0f | 10M calls: %.2fms -> %.2fms (%.2fx) | Mod45B_RAM=%.2fMB (cap=%.1fMB)\n",
+               m[10], m[11], m[12], m[13], (m[13] > 0.001 ? m[12] / m[13] : 0.0), m[14], m[15]);
+    }
+
+    // 195. v0.6.1 Fix #1: Italy Serie A <-> B <-> C <-> D <-> Eccellenza Promotion/Relegation (lss+0x0C bit 0x02 + 4-season rollover)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v061_italy_promo_releg_fix"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v061_italy_promo_releg_fix", rc);
+        printf("         Italy 4-Season (24/25..27/28): A<->B=%.0f | B<->C=%.0f | C<->D=%.0f | D<->Ecc=%.0f | unique=%.0f/424\n",
+               m[1], m[2], m[3], m[4], m[5]);
+    }
+
+    // 196. v0.6.1 Fix #2: Europa League Q1 Sheriff (478105) Inclusion & Zero Halmstad/Sweden Duplicate
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v061_uel_q1_sheriff_no_halmstad"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v061_uel_q1_sheriff_no_halmstad", rc);
+        printf("         UEL Q1: count=%.0f/12 | Sheriff(478105)=%.0f | SWE_cnt=%.0f (fallback_SWE=%.0f)\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 197. v0.6.1 Fix #3: UEFA Euro U-21 Moved Cleanly to June (Jun 11..28, Odd Years 2025/2027/2029/2031)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v061_euro_u21_june_dates"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v061_euro_u21_june_dates", rc);
+        printf("         Euro U-21 June: GS=Jun %.0f..%.0f | QF=Jun %.0f | SF=Jun %.0f | Final=Jun %.0f | OlyQual=%.0f/2\n",
+               m[0], m[1], m[2], m[3], m[4], m[5]);
+    }
+
+    // 198. v0.6.1 Fix #5: HD 2D++ (F9) Enhanced Solid Goals & Exact Goal-Line Alignment
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v061_hd2d_enhanced_goals"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v061_hd2d_enhanced_goals", rc);
+        printf("         HD2D Goals @0.88: mouth_hw=%.2fpx | depth=%.2fpx | post_w=%.2fpx | rear_w=%.2fpx\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 199. v0.6.1 Fix #6: [Speedup] include_russia_in_europe=0 (default) vs =1 (Season 1 + 2025+, 0 dups)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v061_russia_europe_flag"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v061_russia_europe_flag", rc);
+        printf("         RUS UEFA Flag: flag=0 -> %.0f clubs | flag=1 S1(24/25) -> %.0f clubs | 25/26+ -> %.0f clubs | dups=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 200. v0.6.1 Fix #7: World Cup 2026/2030/2034 (48 Teams) R32 5-Day Spread & 3-Day MD3->R32 Gap
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v061_wc48_r32_multiday_spread"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v061_wc48_r32_multiday_spread", rc);
+        printf("         WC-48 Schedule (%.0f cycles): R32=%.0f matchdays (16m) | MD3->R32 gap=%.0fd | R16=%.0f matchdays\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 201. v0.6.1 Fix #8: Club Fixtures Tab ('fxyr') Pre-2024/25 Season Filter (UI-Only, Zero History Mutation)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v061_fixtures_fxyr_filter"));
+        double m[2] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v061_fixtures_fxyr_filter", rc);
+        printf("         Fixtures 'fxyr' Filter: %.0f/7 boundary cases PASS | floor_year=%.0f\n", m[0], m[1]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

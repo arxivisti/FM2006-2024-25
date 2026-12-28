@@ -1813,10 +1813,12 @@ static FnCmtCopyFileW_t   g_orig_cmt_copy_file_w   = nullptr;
 static FnCmtMoveFileW_t   g_orig_cmt_move_file_w   = nullptr;
 
 static BOOL WINAPI hook_cmt_delete_file_w(LPCWSTR lpFileName) {
+    if (lpFileName) hdb_stat_cache_invalidate_path(lpFileName);
     if (g_cmt_file_cnt > 0 && lpFileName) cmt_ramdisk_sync_path(lpFileName, false, true);
     return g_orig_cmt_delete_file_w ? g_orig_cmt_delete_file_w(lpFileName) : DeleteFileW(lpFileName);
 }
 static BOOL WINAPI hook_cmt_copy_file_w(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName, BOOL bFailIfExists) {
+    if (lpNewFileName) hdb_stat_cache_invalidate_path(lpNewFileName);
     if (g_cmt_file_cnt > 0) {
         if (lpExistingFileName) cmt_ramdisk_sync_path(lpExistingFileName, true, false);
         if (lpNewFileName)      cmt_ramdisk_sync_path(lpNewFileName, false, true);
@@ -1826,6 +1828,8 @@ static BOOL WINAPI hook_cmt_copy_file_w(LPCWSTR lpExistingFileName, LPCWSTR lpNe
         : CopyFileW(lpExistingFileName, lpNewFileName, bFailIfExists);
 }
 static BOOL WINAPI hook_cmt_move_file_w(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName) {
+    if (lpExistingFileName) hdb_stat_cache_invalidate_path(lpExistingFileName);
+    if (lpNewFileName)      hdb_stat_cache_invalidate_path(lpNewFileName);
     if (g_cmt_file_cnt > 0) {
         if (lpExistingFileName) cmt_ramdisk_sync_path(lpExistingFileName, true, true);
         if (lpNewFileName)      cmt_ramdisk_sync_path(lpNewFileName, false, true);
@@ -1909,6 +1913,9 @@ static bool perf_cleanup_failed_datafile_stream(void* fs, void* dir, void* name,
 
 static uint32_t __fastcall hook_fs_raw_fwrite(void* fs, void* /*edx*/, void* buf, uint32_t size, uint32_t count) {
     if (!fs || !buf || size == 0u || count == 0u) return 0u;
+    if (g_hdb_rslot_active_cnt > 0) {
+        hdb_rstream_sync_if_attached(fs, reinterpret_cast<HdbCrtFseekFn>(0x00D80CA4u));
+    }
     void* fp = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(fs) + 0x10);
     if (fp == &g_virtual_cmt_fp_sentinel) {
         if (CmtOpenStream* cs = cmt_stream_find(fs)) {
@@ -1917,7 +1924,7 @@ static uint32_t __fastcall hook_fs_raw_fwrite(void* fs, void* /*edx*/, void* buf
         }
         return 0u;
     }
-    if (!fp || fp == &g_virtual_mmap_fp_sentinel) {
+    if (!fp || fp == &g_virtual_mmap_fp_sentinel || fp == &g_hdb_ro_fp_sentinel) {
         uint32_t n = ++g_stat_fs_null_fp_blocked;
         if (n <= 16u) {
             log_newgame_diag("FILESTREAM_NULL_FP_GUARD #%u [raw_fwrite]: fs=%p fp=%p size=%u count=%u -> returned 0",
@@ -1925,15 +1932,31 @@ static uint32_t __fastcall hook_fs_raw_fwrite(void* fs, void* /*edx*/, void* buf
         }
         return 0u;
     }
+    uint32_t wrc = 0u;
+    if (hdb_wstream_try_write(fs, buf, size, count, g_orig_fs_raw_fwrite, &wrc)) {
+        return wrc;
+    }
     return g_orig_fs_raw_fwrite ? g_orig_fs_raw_fwrite(fs, buf, size, count) : 0u;
 }
 
 static uint32_t __fastcall hook_fs_raw_fread(void* fs, void* /*edx*/, void* buf, uint32_t size, uint32_t count) {
     if (!fs || !buf || size == 0u || count == 0u) return 0u;
+    if (g_hdb_wslot_active_cnt > 0) {
+        hdb_wstream_flush_and_maybe_detach(fs, g_orig_fs_raw_fwrite, false);
+    }
+    if (g_hdb_rslot_active_cnt > 0) {
+        hdb_rstream_sync_if_attached(fs, reinterpret_cast<HdbCrtFseekFn>(0x00D80CA4u));
+    }
     void* fp = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(fs) + 0x10);
     if (fp == &g_virtual_cmt_fp_sentinel) {
         if (CmtOpenStream* cs = cmt_stream_find(fs)) {
             return cmt_stream_raw_fread_impl(cs, buf, size, count);
+        }
+        return 0u;
+    }
+    if (fp == &g_hdb_ro_fp_sentinel) {
+        if (HdbRoOpenStream* rs = hdb_ro_stream_find(fs)) {
+            return hdb_ro_stream_raw_fread(rs, buf, size, count);
         }
         return 0u;
     }
@@ -1956,17 +1979,55 @@ static ReadExactFn  g_orig_read_exact   = nullptr;
 
 static bool __fastcall hook_fs_open(void* fs, void* /*edx*/, void* dir, void* name,
                                     void* ext, void* mode_ptr, uint32_t ver) {
+    if (g_hdb_wslot_active_cnt > 0) {
+        hdb_wstream_flush_and_maybe_detach(fs, g_orig_fs_raw_fwrite, true);
+    }
+    if (g_hdb_rslot_active_cnt > 0) {
+        hdb_rstream_detach(fs);
+    }
+    if (g_hdb_ro_open_cnt > 0 && hdb_ro_stream_detach(fs)) {
+        perf_reset_closed_fs_fields(fs, g_in_fm2006_host ? *reinterpret_cast<const uint32_t*>(0x014EDB4Cu) : 0u);
+    }
     if (g_ram_active_cnt > 0) {
         bool was_virt = false;
         if (ram_stream_detach(fs, nullptr, &was_virt) && was_virt) {
-            perf_reset_closed_fs_fields(fs, *reinterpret_cast<const uint32_t*>(0x014EDB4Cu));
+            perf_reset_closed_fs_fields(fs, g_in_fm2006_host ? *reinterpret_cast<const uint32_t*>(0x014EDB4Cu) : 0u);
         }
     }
     if (g_cmt_open_cnt > 0 && cmt_stream_detach(fs)) {
-        perf_reset_closed_fs_fields(fs, *reinterpret_cast<const uint32_t*>(0x014EDB4Cu));
+        perf_reset_closed_fs_fields(fs, g_in_fm2006_host ? *reinterpret_cast<const uint32_t*>(0x014EDB4Cu) : 0u);
     }
 
     const bool is_main = (perf_fast_tid() == g_main_tid);
+    // Module 45B Fast-Path: Zero-syscall RAM-cache virtual open for ms_*.pks & static ball_at_feet_offsets.mdt
+    // (and immediate coherency eviction on wb/r+b opens so SAVE_PACKER always sees fresh disk files!)
+    if (g_in_fm2006_host && g_hdb_cfg.fast_pks_mdt_ramcache &&
+        (g_hdb_pks_file_cnt > 0 || g_hdb_mdt_ready != 0) &&
+        is_main && is_plausible_ptr(fs) && is_plausible_ptr(mode_ptr) && name && ext) {
+        const uint32_t req_mode     = *reinterpret_cast<const uint32_t*>(mode_ptr);
+        const uint32_t bin_rd_mode  = *reinterpret_cast<const uint32_t*>(0x014EDB38u);
+        const uint32_t bin_rd_alias = *reinterpret_cast<const uint32_t*>(0x014EDB4Cu);
+        const uint32_t bin_wr_mode  = *reinterpret_cast<const uint32_t*>(0x014EDB34u);
+        const uint32_t rpb_mode     = *reinterpret_cast<const uint32_t*>(0x014EDB30u);
+        if ((req_mode == bin_rd_mode || req_mode == bin_rd_alias) &&
+            *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(fs) + 0x10) == nullptr) {
+            wchar_t nw[96] = {}, ew[32] = {};
+            const void* ext_node = is_plausible_ptr(ext) ? *reinterpret_cast<const void* const*>(ext) : nullptr;
+            if (perf_extract_fm_wstr_lower(name, nw, 96, false) &&
+                perf_extract_fm_wstr_lower(ext_node, ew, 32, true)) {
+                if (hdb_ro_try_virtual_open(fs, nw, ew, ver, bin_rd_mode)) {
+                    return true;
+                }
+            }
+        } else if (req_mode == bin_wr_mode || req_mode == rpb_mode) {
+            wchar_t nw[96] = {}, ew[32] = {};
+            const void* ext_node = is_plausible_ptr(ext) ? *reinterpret_cast<const void* const*>(ext) : nullptr;
+            if (perf_extract_fm_wstr_lower(name, nw, 96, false) &&
+                perf_extract_fm_wstr_lower(ext_node, ew, 32, true)) {
+                hdb_pks_mdt_invalidate_by_name(nw, ew);
+            }
+        }
+    }
     // v55/v58 Fast-Path: Zero-syscall in-memory RAM-disk virtual open for cached temp .cmt DATA_FILEs (r+b AND rb)!
     // Eliminates 3,300+/week CreateFileW (0x00D8F8A4, 9-16% weekly CPU) + multi-MB dirty disk flushes on read_record!
     if (g_speedup_fast_cmt_ramdisk && g_cmt_file_cnt > 0 &&
@@ -1998,7 +2059,7 @@ static bool __fastcall hook_fs_open(void* fs, void* /*edx*/, void* dir, void* na
         }
     }
 
-    bool cap = (g_speedup_db_ram_cache || g_speedup_filestream_guard || g_speedup_fast_cmt_ramdisk) && is_main;
+    bool cap = (g_speedup_db_ram_cache || g_speedup_filestream_guard || g_speedup_fast_cmt_ramdisk || g_hdb_cfg.fast_pks_mdt_ramcache) && is_main;
     if (cap) {
         g_fs_open_captured_wpath[0] = L'\0';
         g_fs_open_last_attempted_wpath[0] = L'\0';
@@ -2166,11 +2227,90 @@ static bool __fastcall hook_fs_open(void* fs, void* /*edx*/, void* dir, void* na
                 }
             }
         }
+    } else if (ok && g_in_fm2006_host && is_main && is_plausible_ptr(fs)) {
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(fs);
+        const uint32_t mode_val     = *reinterpret_cast<const uint32_t*>(p + 0x18);
+        const uint32_t bin_wr_mode  = *reinterpret_cast<const uint32_t*>(0x014EDB34u);
+        const uint32_t bin_rd_mode  = *reinterpret_cast<const uint32_t*>(0x014EDB38u);
+        const uint32_t bin_rd_alias = *reinterpret_cast<const uint32_t*>(0x014EDB4Cu);
+        void* fp = *reinterpret_cast<void* const*>(p + 0x10);
+        const bool real_fp = (fp && fp != &g_virtual_cmt_fp_sentinel &&
+                              fp != &g_virtual_mmap_fp_sentinel && fp != &g_hdb_ro_fp_sentinel);
+        if (real_fp && mode_val == bin_wr_mode && g_hdb_cfg.fast_save_write_buf && g_orig_fs_raw_fwrite) {
+            // v0.6.1 256 KB write-coalescing buffer for writable non-CMT FILE_STREAMs (save temp files, .fm, unpack)!
+            hdb_wstream_attach(fs);
+        } else if (real_fp && (mode_val == bin_rd_mode || mode_val == bin_rd_alias) && g_orig_fs_raw_fread) {
+            bool ro_attached = false;
+            const bool is_mdt = g_hdb_cfg.fast_pks_mdt_ramcache && g_fs_open_captured_wpath[0] &&
+                                hdb_is_mdt_wpath(g_fs_open_captured_wpath);
+            const bool is_pks = !is_mdt && g_hdb_cfg.fast_pks_mdt_ramcache && g_fs_open_captured_wpath[0] &&
+                                hdb_is_pks_wpath(g_fs_open_captured_wpath);
+            if (is_mdt || is_pks) {
+                const uint8_t is_buf = *(p + 0x3C);
+                if (is_buf && g_orig_fs_reset_buf) g_orig_fs_reset_buf(fs);
+                const int32_t  header_base = *reinterpret_cast<const int32_t*>(p + 0x38);
+                const uint32_t flags_54    = *reinterpret_cast<const uint32_t*>(p + 0x54);
+                const uint32_t ext_hash    = *reinterpret_cast<const uint32_t*>(p + 0x30);
+                const uint16_t file_ver    = *reinterpret_cast<const uint16_t*>(p + 0x34);
+                const bool     big_endian  = (flags_54 & 1u) != 0u;
+                auto crt_ftell  = reinterpret_cast<CrtFtellFn>(0x00D810D7u);
+                auto crt_fseek  = reinterpret_cast<CrtFseekFn>(0x00D80CA4u);
+                auto crt_fclose = reinterpret_cast<CrtFcloseFn>(0x00D7F129u);
+                const int32_t cur_pos = crt_ftell(fp);
+                if (cur_pos >= 0 && header_base >= 0 && crt_fseek(fp, 0, 2 /*SEEK_END*/) == 0) {
+                    const int32_t fsz = crt_ftell(fp);
+                    const uint32_t max_lim = is_mdt ? HDB_MDT_MAX_FILE_BYTES : HDB_PKS_MAX_FILE_BYTES;
+                    if (fsz >= header_base && static_cast<uint32_t>(fsz) <= max_lim && cur_pos <= fsz) {
+                        uint8_t* tmp = (fsz > 0) ? reinterpret_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), 0, static_cast<SIZE_T>(fsz))) : nullptr;
+                        bool rd_ok = (fsz == 0);
+                        if (fsz > 0 && tmp && crt_fseek(fp, 0, 0 /*SEEK_SET*/) == 0) {
+                            rd_ok = (g_orig_fs_raw_fread(fs, tmp, 1u, static_cast<uint32_t>(fsz)) == static_cast<uint32_t>(fsz));
+                        }
+                        if (rd_ok) {
+                            wchar_t nw[96] = {}, ew[32] = {};
+                            const void* ext_node = is_plausible_ptr(ext) ? *reinterpret_cast<const void* const*>(ext) : nullptr;
+                            if (!perf_extract_fm_wstr_lower(name, nw, 96, false) ||
+                                !perf_extract_fm_wstr_lower(ext_node, ew, 32, true)) {
+                                perf_split_wpath_base_ext(g_fs_open_captured_wpath, nw, 96, ew, 32);
+                            }
+                            if (hdb_ro_cache_store_and_attach(fs, g_fs_open_captured_wpath, nw, ew,
+                                                              tmp, fsz, cur_pos, header_base, ext_hash,
+                                                              file_ver, flags_54, big_endian, bin_rd_mode, is_mdt)) {
+                                crt_fclose(fp);
+                                ro_attached = true;
+                            } else {
+                                crt_fseek(fp, cur_pos, 0 /*SEEK_SET*/);
+                            }
+                        } else {
+                            crt_fseek(fp, cur_pos, 0 /*SEEK_SET*/);
+                        }
+                        if (tmp) HeapFree(GetProcessHeap(), 0, tmp);
+                    } else {
+                        crt_fseek(fp, cur_pos, 0 /*SEEK_SET*/);
+                    }
+                }
+            }
+            if (!ro_attached && g_hdb_cfg.fast_read_buf_256k) {
+                // Module 45B: Universal 256 KB read buffer for unpacked temp subfiles (%TEMP%), XML, skin cache, etc.
+                const uint8_t is_buf = *(p + 0x3C);
+                if (is_buf && g_orig_fs_reset_buf) g_orig_fs_reset_buf(fs);
+                const int32_t  header_base = *reinterpret_cast<const int32_t*>(p + 0x38);
+                const uint32_t flags_54    = *reinterpret_cast<const uint32_t*>(p + 0x54);
+                const bool     big_endian  = (flags_54 & 1u) != 0u;
+                const int32_t  cur_pos     = reinterpret_cast<CrtFtellFn>(0x00D810D7u)(fp);
+                if (cur_pos >= 0 && header_base >= 0) {
+                    hdb_rstream_attach(fs, cur_pos, header_base, big_endian);
+                }
+            }
+        }
     }
     return ok;
 }
 
 static bool __fastcall hook_fs_read(void* fs, void* /*edx*/, void* dst, int32_t n, int32_t* out_got) {
+    if (g_hdb_wslot_active_cnt > 0) {
+        hdb_wstream_flush_and_maybe_detach(fs, g_orig_fs_raw_fwrite, false);
+    }
     if (g_ram_active_cnt > 0) {
         if (DbRamStream* rs = ram_stream_find(fs)) {
             return ram_stream_read_impl(rs, dst, n, out_got);
@@ -2181,12 +2321,39 @@ static bool __fastcall hook_fs_read(void* fs, void* /*edx*/, void* dst, int32_t 
             return cmt_stream_read_impl(cs, dst, n, out_got);
         }
     }
+    if (g_hdb_ro_open_cnt > 0) {
+        if (HdbRoOpenStream* ros = hdb_ro_stream_find(fs)) {
+            return hdb_ro_stream_read(ros, dst, n, out_got);
+        }
+    }
+    if (g_hdb_rslot_active_cnt > 0) {
+        bool handled = false, io_err = false;
+        bool ok = hdb_rstream_try_read(fs, dst, n, out_got, g_orig_fs_raw_fread, &handled, &io_err);
+        if (handled) {
+            if (io_err && g_sa_in_save_packer.load(std::memory_order_acquire) > 0) {
+                g_sa_save_aborted.store(true, std::memory_order_release);
+            }
+            return ok;
+        }
+    }
     return g_orig_fs_read ? g_orig_fs_read(fs, dst, n, out_got) : false;
 }
 
 static void __fastcall hook_fs_close(void* stream_sub, void* /*edx*/) {
     if (stream_sub) {
         void* fs = reinterpret_cast<uint8_t*>(stream_sub) - 0x48;
+        if (g_hdb_wslot_active_cnt > 0) {
+            if (!hdb_wstream_flush_and_maybe_detach(fs, g_orig_fs_raw_fwrite, true)) {
+                g_sa_save_aborted.store(true, std::memory_order_release);
+            }
+        }
+        if (g_hdb_rslot_active_cnt > 0) {
+            hdb_rstream_detach(fs);
+        }
+        if (g_hdb_ro_open_cnt > 0 && hdb_ro_stream_detach(fs)) {
+            perf_reset_closed_fs_fields(fs, g_in_fm2006_host ? *reinterpret_cast<const uint32_t*>(0x014EDB4Cu) : 0u);
+            return; // Zero-syscall close for virtual RAM-cached .pks / .mdt!
+        }
         if (g_ram_active_cnt > 0) {
             bool was_virt = false;
             if (ram_stream_detach(fs, nullptr, &was_virt) && was_virt) {
@@ -2205,6 +2372,12 @@ static void __fastcall hook_fs_close(void* stream_sub, void* /*edx*/) {
 static bool __fastcall hook_fs_seek(void* stream_sub, void* /*edx*/, int32_t offset) {
     if (stream_sub) {
         void* fs = reinterpret_cast<uint8_t*>(stream_sub) - 0x48;
+        if (g_hdb_wslot_active_cnt > 0) {
+            if (!hdb_wstream_flush_and_maybe_detach(fs, g_orig_fs_raw_fwrite, false)) {
+                g_sa_save_aborted.store(true, std::memory_order_release);
+                return false;
+            }
+        }
         if (g_ram_active_cnt > 0) {
             if (DbRamStream* rs = ram_stream_find(fs)) {
                 return ram_stream_seek_impl(rs, offset);
@@ -2220,6 +2393,25 @@ static bool __fastcall hook_fs_seek(void* stream_sub, void* /*edx*/, int32_t off
                 }
             }
         }
+        if (g_hdb_ro_open_cnt > 0) {
+            if (HdbRoOpenStream* ros = hdb_ro_stream_find(fs)) {
+                if (ros->file && ros->file->active) {
+                    int32_t target = ros->file->header_base + offset;
+                    if (target < 0) target = 0;
+                    if (target > ros->file->size) target = ros->file->size;
+                    ros->pos = target;
+                    return true;
+                }
+            }
+        }
+        if (g_hdb_rslot_active_cnt > 0) {
+            bool handled = false;
+            bool ok = hdb_rstream_try_seek(fs, offset, reinterpret_cast<HdbCrtFseekFn>(0x00D80CA4u), &handled);
+            if (handled) return ok;
+            bool ext_ok = g_orig_fs_seek ? g_orig_fs_seek(stream_sub, offset) : false;
+            if (ext_ok) hdb_rstream_note_external_seek(fs, offset);
+            return ext_ok;
+        }
     }
     return g_orig_fs_seek ? g_orig_fs_seek(stream_sub, offset) : false;
 }
@@ -2227,6 +2419,9 @@ static bool __fastcall hook_fs_seek(void* stream_sub, void* /*edx*/, int32_t off
 static int32_t __fastcall hook_fs_tell(void* stream_sub, void* /*edx*/) {
     if (stream_sub) {
         void* fs = reinterpret_cast<uint8_t*>(stream_sub) - 0x48;
+        if (g_hdb_wslot_active_cnt > 0) {
+            hdb_wstream_flush_and_maybe_detach(fs, g_orig_fs_raw_fwrite, false);
+        }
         if (g_ram_active_cnt > 0) {
             if (DbRamStream* rs = ram_stream_find(fs)) {
                 return ram_stream_tell_impl(rs);
@@ -2239,12 +2434,35 @@ static int32_t __fastcall hook_fs_tell(void* stream_sub, void* /*edx*/) {
                 }
             }
         }
+        if (g_hdb_ro_open_cnt > 0) {
+            if (HdbRoOpenStream* ros = hdb_ro_stream_find(fs)) {
+                if (ros->file && ros->file->active) {
+                    return ros->pos - ros->file->header_base;
+                }
+            }
+        }
+        if (g_hdb_rslot_active_cnt > 0) {
+            bool handled = false;
+            int32_t pos = hdb_rstream_try_tell(fs, reinterpret_cast<HdbCrtFseekFn>(0x00D80CA4u), &handled);
+            if (handled) return pos;
+        }
     }
     return g_orig_fs_tell ? g_orig_fs_tell(stream_sub) : -1;
 }
 
 static void __fastcall hook_fs_reset_buf(void* fs, void* /*edx*/) {
     if (fs) {
+        if (g_hdb_wslot_active_cnt > 0) {
+            if (!hdb_wstream_flush_and_maybe_detach(fs, g_orig_fs_raw_fwrite, false)) {
+                g_sa_save_aborted.store(true, std::memory_order_release);
+            }
+        }
+        if (g_hdb_rslot_active_cnt > 0) {
+            hdb_rstream_sync_if_attached(fs, reinterpret_cast<HdbCrtFseekFn>(0x00D80CA4u));
+        }
+        if (g_hdb_ro_open_cnt > 0 && hdb_ro_stream_find(fs) != nullptr) {
+            return; // Virtual RAM-cached .pks / .mdt stream: never pass sentinel to CRT fseek!
+        }
         if (g_cmt_open_cnt > 0 && cmt_stream_find(fs) != nullptr) {
             return; // Virtual .cmt RAM-disk stream: never pass sentinel to CRT fseek!
         }
@@ -2257,7 +2475,7 @@ static void __fastcall hook_fs_reset_buf(void* fs, void* /*edx*/) {
             if (ram_stream_detach(fs, &abs_pos, &was_virt)) {
                 if (was_virt) return;
                 void* fp = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(fs) + 0x10);
-                if (fp && fp != &g_virtual_mmap_fp_sentinel && fp != &g_virtual_cmt_fp_sentinel && abs_pos >= 0) {
+                if (fp && fp != &g_virtual_mmap_fp_sentinel && fp != &g_virtual_cmt_fp_sentinel && fp != &g_hdb_ro_fp_sentinel && abs_pos >= 0) {
                     reinterpret_cast<CrtFseekFn>(0x00D80CA4u)(fp, abs_pos, 0 /*SEEK_SET*/);
                 }
             }
@@ -2277,11 +2495,27 @@ static bool __fastcall hook_fs_is_eof(void* fs, void* /*edx*/) {
             return (!cs->file || !cs->file->active || cs->pos >= cs->file->size);
         }
     }
+    if (g_hdb_ro_open_cnt > 0) {
+        if (HdbRoOpenStream* ros = hdb_ro_stream_find(fs)) {
+            return (!ros->file || !ros->file->active || ros->pos >= ros->file->size);
+        }
+    }
+    if (g_hdb_rslot_active_cnt > 0) {
+        bool handled = false;
+        bool eof = hdb_rstream_try_is_eof(fs, &handled);
+        if (handled) return eof;
+    }
     return g_orig_fs_is_eof ? g_orig_fs_is_eof(fs) : true;
 }
 
 // v37/v55: FILE_STREAM::get_size (0x00C5EC40) — returns exact file_size - header_base in O(1)
 static int32_t __fastcall hook_fs_get_size(void* fs, void* /*edx*/) {
+    if (g_hdb_wslot_active_cnt > 0) {
+        hdb_wstream_flush_and_maybe_detach(fs, g_orig_fs_raw_fwrite, false);
+    }
+    if (g_hdb_rslot_active_cnt > 0) {
+        hdb_rstream_sync_if_attached(fs, reinterpret_cast<HdbCrtFseekFn>(0x00D80CA4u));
+    }
     if (g_ram_active_cnt > 0) {
         if (DbRamStream* rs = ram_stream_find(fs)) {
             return rs->file_size - rs->header_base;
@@ -2294,65 +2528,108 @@ static int32_t __fastcall hook_fs_get_size(void* fs, void* /*edx*/) {
             }
         }
     }
+    if (g_hdb_ro_open_cnt > 0) {
+        if (HdbRoOpenStream* ros = hdb_ro_stream_find(fs)) {
+            if (ros->file && ros->file->active) {
+                return ros->file->size - ros->file->header_base;
+            }
+        }
+    }
     return g_orig_fs_get_size ? g_orig_fs_get_size(fs) : -1;
 }
 
 // ---- Fast inline primitive stream readers (INPUT_STREAM) -------------------
 static bool __fastcall hook_fast_read_u8(void* stream, void* /*edx*/, uint8_t* out) {
+    const DWORD tid = perf_fast_tid();
     DbRamStream* rs = g_mru_ram;
-    if (rs && rs->active && rs->fs == stream && rs->owner_tid == perf_fast_tid() &&
+    if (rs && rs->active && rs->fs == stream && rs->owner_tid == tid &&
         rs->win_pos < rs->win_len) {
         *out = rs->buf[rs->win_pos++];
         ++g_stat_fast_prim_reads;
         ++g_stat_ram_bytes_read;
         return true;
     }
+    HdbReadStreamSlot* hr = g_hdb_rslot_mru;
+    if (hr && hr->active && hr->fs == stream && hr->owner_tid == tid &&
+        hr->buf_pos < hr->buf_len) {
+        *out = hr->buf[hr->buf_pos++];
+        ++g_stat_fast_prim_reads;
+        return true;
+    }
     return g_orig_read_u8 ? g_orig_read_u8(stream, out) : false;
 }
 
 static bool __fastcall hook_fast_read_u16(void* stream, void* /*edx*/, uint16_t* out) {
+    const DWORD tid = perf_fast_tid();
     DbRamStream* rs = g_mru_ram;
     if (rs && rs->active && rs->fs == stream && !rs->big_endian &&
-        rs->owner_tid == perf_fast_tid() && 2 <= (rs->win_len - rs->win_pos)) {
+        rs->owner_tid == tid && 2 <= (rs->win_len - rs->win_pos)) {
         memcpy(out, rs->buf + rs->win_pos, 2);
         rs->win_pos += 2;
         ++g_stat_fast_prim_reads;
         g_stat_ram_bytes_read += 2;
+        return true;
+    }
+    HdbReadStreamSlot* hr = g_hdb_rslot_mru;
+    if (hr && hr->active && hr->fs == stream && !hr->big_endian &&
+        hr->owner_tid == tid && 2u <= (hr->buf_len - hr->buf_pos)) {
+        memcpy(out, hr->buf + hr->buf_pos, 2);
+        hr->buf_pos += 2u;
+        ++g_stat_fast_prim_reads;
         return true;
     }
     return g_orig_read_u16 ? g_orig_read_u16(stream, out) : false;
 }
 
 static bool __fastcall hook_fast_read_i16(void* stream, void* /*edx*/, int16_t* out) {
+    const DWORD tid = perf_fast_tid();
     DbRamStream* rs = g_mru_ram;
     if (rs && rs->active && rs->fs == stream && !rs->big_endian &&
-        rs->owner_tid == perf_fast_tid() && 2 <= (rs->win_len - rs->win_pos)) {
+        rs->owner_tid == tid && 2 <= (rs->win_len - rs->win_pos)) {
         memcpy(out, rs->buf + rs->win_pos, 2);
         rs->win_pos += 2;
         ++g_stat_fast_prim_reads;
         g_stat_ram_bytes_read += 2;
         return true;
     }
+    HdbReadStreamSlot* hr = g_hdb_rslot_mru;
+    if (hr && hr->active && hr->fs == stream && !hr->big_endian &&
+        hr->owner_tid == tid && 2u <= (hr->buf_len - hr->buf_pos)) {
+        memcpy(out, hr->buf + hr->buf_pos, 2);
+        hr->buf_pos += 2u;
+        ++g_stat_fast_prim_reads;
+        return true;
+    }
     return g_orig_read_i16 ? g_orig_read_i16(stream, out) : false;
 }
 
 static bool __fastcall hook_fast_read_i32(void* stream, void* /*edx*/, int32_t* out) {
+    const DWORD tid = perf_fast_tid();
     DbRamStream* rs = g_mru_ram;
     if (rs && rs->active && rs->fs == stream && !rs->big_endian &&
-        rs->owner_tid == perf_fast_tid() && 4 <= (rs->win_len - rs->win_pos)) {
+        rs->owner_tid == tid && 4 <= (rs->win_len - rs->win_pos)) {
         memcpy(out, rs->buf + rs->win_pos, 4);
         rs->win_pos += 4;
         ++g_stat_fast_prim_reads;
         g_stat_ram_bytes_read += 4;
         return true;
     }
+    HdbReadStreamSlot* hr = g_hdb_rslot_mru;
+    if (hr && hr->active && hr->fs == stream && !hr->big_endian &&
+        hr->owner_tid == tid && 4u <= (hr->buf_len - hr->buf_pos)) {
+        memcpy(out, hr->buf + hr->buf_pos, 4);
+        hr->buf_pos += 4u;
+        ++g_stat_fast_prim_reads;
+        return true;
+    }
     return g_orig_read_i32 ? g_orig_read_i32(stream, out) : false;
 }
 
 static bool __fastcall hook_fast_read_exact(void* stream, void* /*edx*/, void* dst, int32_t n) {
+    const DWORD tid = perf_fast_tid();
     DbRamStream* rs = g_mru_ram;
     if (rs && rs->active && rs->fs == stream && n > 0 &&
-        rs->owner_tid == perf_fast_tid() && n <= (rs->win_len - rs->win_pos)) {
+        rs->owner_tid == tid && n <= (rs->win_len - rs->win_pos)) {
         const uint8_t* s = rs->buf + rs->win_pos;
         if (n == 1)      { *reinterpret_cast<uint8_t*>(dst) = s[0]; }
         else if (n == 2) { memcpy(dst, s, 2); }
@@ -2361,6 +2638,18 @@ static bool __fastcall hook_fast_read_exact(void* stream, void* /*edx*/, void* d
         rs->win_pos += n;
         ++g_stat_fast_prim_reads;
         g_stat_ram_bytes_read += static_cast<uint64_t>(n);
+        return true;
+    }
+    HdbReadStreamSlot* hr = g_hdb_rslot_mru;
+    if (hr && hr->active && hr->fs == stream && n > 0 &&
+        hr->owner_tid == tid && static_cast<uint32_t>(n) <= (hr->buf_len - hr->buf_pos)) {
+        const uint8_t* s = hr->buf + hr->buf_pos;
+        if (n == 1)      { *reinterpret_cast<uint8_t*>(dst) = s[0]; }
+        else if (n == 2) { memcpy(dst, s, 2); }
+        else if (n == 4) { memcpy(dst, s, 4); }
+        else             { memcpy(dst, s, static_cast<size_t>(n)); }
+        hr->buf_pos += static_cast<uint32_t>(n);
+        ++g_stat_fast_prim_reads;
         return true;
     }
     return g_orig_read_exact ? g_orig_read_exact(stream, dst, n) : false;
@@ -8025,6 +8314,7 @@ static uint32_t __fastcall hook_prof_init_ents(void* db, void*, void* a1, void* 
     return r;
 }
 static uint32_t __fastcall hook_prof_create_new_game(void* game, void*, uint32_t a1) {
+    huge_db_perf_invalidate_all("new_game");
     cmt_ramdisk_clear_all(true);
     perf_ai_bucket_index_invalidate(true);
     if (g_startup_flushed) perf_reset_startup_stats();

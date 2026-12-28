@@ -1167,6 +1167,7 @@ static bool __fastcall hook_rgm_build_list(void* rgm, void* /*edx*/, uint8_t rel
 }
 
 static bool __fastcall hook_rgm_load(void* rgm, void* /*edx*/, void* file_stream) {
+    huge_db_perf_invalidate_all("rgm_load");
     cmt_ramdisk_clear_all(true);
     perf_ai_bucket_index_invalidate(true);
     g_nonstock_3let_init = false;
@@ -7858,6 +7859,8 @@ struct SeasonAuditArg {
 static void ger_format_pyramid_audit(char* audit_out, size_t audit_cap, char* diag_out, size_t diag_cap);
 static void ita_format_pyramid_audit(char* audit_out, size_t audit_cap, char* diag_out, size_t diag_cap);
 static void ger_refresh_flags();
+static void ita_on_save_load();
+static void ita_format_pyramid_audit(char* audit_out, size_t audit_cap, char* diag_out, size_t diag_cap);
 static void ukr_refresh_flags();
 static void ukr_format_pyramid_audit(char* audit_out, size_t audit_cap, char* diag_out, size_t diag_cap, uint32_t* out_crit_errors);
 static void rus_refresh_flags();
@@ -8478,11 +8481,17 @@ static void on_rgm_load_success() {
     }
     comp_integrity_on_db_ready("RGM_LOAD");
     youth_on_db_ready();
-    // v58/v60: Re-sync Germany, Ukraine & Russia pyramid flags and code/vtable patches immediately on Save Load!
+    // v58/v60/v0.6.1: Re-sync Germany, Italy, Ukraine, Russia & France/Spain pyramid hooks immediately on Save Load!
     ger_refresh_flags();
+    ita_on_save_load();
     ukr_refresh_flags();
     rus_refresh_flags();
     fra_esp_refresh_flags();
+    {
+        char ita_diag[384] = {};
+        ita_format_pyramid_audit(nullptr, 0u, ita_diag, sizeof(ita_diag));
+        if (ita_diag[0]) log_newgame_diag("RGM_LOAD %s", ita_diag);
+    }
     {
         char ukr_diag[384] = {};
         ukr_format_pyramid_audit(nullptr, 0u, ukr_diag, sizeof(ukr_diag), nullptr);

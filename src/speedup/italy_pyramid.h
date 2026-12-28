@@ -293,6 +293,19 @@ static ItaSetupCompsFn    g_orig_ita_setup_comps   = nullptr;
 static ItaCupCollectFn    g_orig_ita_cup_collect   = nullptr;
 static ItaCCupSplitByesFn g_orig_ita_c_cup_split   = nullptr;
 
+static inline uint16_t ita_compute_lss_flags_pure(uint16_t base_flags, int32_t promo_uid,
+                                                  int promo_places, bool block_b_promo) {
+    uint16_t f = base_flags;
+    // Bit 0 (0x0001) = relegation enabled; Bit 1 (0x0002) = promotion enabled (checked at 0x00B07099 & 0x00B074E0!).
+    // Native ITA_A::lss writes 0x0001 (relegation only), while ITA_B (0x00C0FB88), ITA_C1_DIV (0x00C0DE67),
+    // and GER_SECOND (0x00BEE8DD) all write 0x0003 (relegation + promotion).
+    if (promo_uid > 0 && promo_places > 0) f = static_cast<uint16_t>(f | 0x0002u);
+    else                                   f = static_cast<uint16_t>(f & ~0x0002u);
+    if (block_b_promo)                     f = static_cast<uint16_t>(f | LSS_FLAG_NO_B_PROMOTION);
+    else                                   f = static_cast<uint16_t>(f & ~LSS_FLAG_NO_B_PROMOTION);
+    return f;
+}
+
 // Helper to invoke ITA_A::lss (0x00C0D9A0) cleanly with our custom promo/releg config
 static void* ita_build_league_stage_via_a(void* comp, void* a2, int ctx, int32_t uid,
                                           int16_t default_n, int32_t promo_uid, int promo_places,
@@ -321,6 +334,11 @@ static void* ita_build_league_stage_via_a(void* comp, void* a2, int ctx, int32_t
         l[0x12] = 0;
         l[0x13] = 0;
         l[0x14] = static_cast<uint8_t>(releg_places > 0 ? releg_places : 0);
+        // CRITICAL v0.6.1 FIX: ITA_A::lss sets word [lss+0x0C] = 0x0001 (relegation only, promotion bit 0x0002=0!).
+        // Without bit 0x0002, LEAGUE_STAGE (0x00B07099 / 0x00B074E0) never marks top teams as PROMOTED,
+        // freezing Serie B -> Serie A (and C -> B, D -> C, Eccellenza -> D) swaps completely!
+        uint16_t* flg_ptr = reinterpret_cast<uint16_t*>(l + 0x0C);
+        *flg_ptr = ita_compute_lss_flags_pure(*flg_ptr, promo_uid, promo_places, false);
         // Allow B-teams in Serie C/D/Eccellenza to promote (Serie A block handled by bteams_global_mod.h!)
         ger_set_b_flag(r, false, uid, -1);
     }
@@ -398,7 +416,7 @@ static uint8_t __fastcall hook_ita_c_slot80(void* comp, void*) {
 }
 
 // Clean Serie C on_stage_finished: NEVER launch vanilla 2x18 playoffs/playouts;
-// trigger Supercoppa di Serie C (0x1FF5A) cleanly once Girone A & B finish.
+// trigger Supercoppa di Serie C (0x1FF5A) cleanly once Girone A & B Stage 0 finish.
 static void __fastcall hook_ita_c_on_stage_finished(void* comp, void*, void* stage) {
     if (!g_ita_active) {
         reinterpret_cast<void (__thiscall*)(void*, void*)>(g_ita_c1div_s72_orig)(comp, stage);
@@ -409,8 +427,14 @@ static void __fastcall hook_ita_c_on_stage_finished(void* comp, void*, void* sta
     void* ca = ger_comp_by_uid(ITA_SERIE_CA);
     void* cb = ger_comp_by_uid(ITA_SERIE_CB);
     if (!is_plausible_ptr(ca) || !is_plausible_ptr(cb)) return;
-    if (reinterpret_cast<const uint8_t*>(ca)[0x98] == 3 &&
-        reinterpret_cast<const uint8_t*>(cb)[0x98] == 3) {
+    auto stage0_done = [](void* c) -> bool {
+        void* s0 = reinterpret_cast<void* (__thiscall*)(void*, int32_t, int32_t, int32_t)>(0x00AC7280u)(c, 0, -1, 0);
+        if (!is_plausible_ptr(s0)) return false;
+        void** svt = *reinterpret_cast<void***>(s0);
+        if (!is_plausible_ptr(svt)) return false;
+        return reinterpret_cast<uint8_t (__thiscall*)(void*, int32_t)>(svt[8 / 4])(s0, 0) == 2u;
+    };
+    if (stage0_done(ca) && stage0_done(cb)) {
         void* sc = ger_comp_by_uid(ITA_C_SC_UID);
         if (is_plausible_ptr(sc)) {
             void** vt = *reinterpret_cast<void***>(sc);
@@ -590,6 +614,53 @@ static void ita_refresh_flags() {
     g_ita_d4_active = g_ita_active;
     g_ita_d5_active = ita_detect_d5_db();
     ita_sync_vtable_hooks();
+}
+
+// v0.6.1 Save-Load Healer: retroactively fixes comp[0x100] (num_stages=1) and live Stage 0
+// lss[+0x0C] promotion bit (0x0002) on already-created Season 1 saves when loaded into v0.6.1!
+static void __cdecl ita_heal_live_stage0_inner(void* /*unused*/) {
+    if (!g_ita_active) return;
+    auto heal_one = [](int32_t uid) -> int {
+        void* comp = ger_comp_by_uid(uid);
+        if (!is_plausible_ptr(comp) || !ger_comp_is_active(comp)) return 0;
+        uint8_t* cb = reinterpret_cast<uint8_t*>(comp);
+        int fixed = 0;
+        if (cb[0x100] != 1u) {
+            cb[0x100] = 1u;
+            fixed |= 1;
+        }
+        const int8_t stg_cnt = *reinterpret_cast<const int8_t*>(cb + 0x98);
+        if (stg_cnt > 0 && stg_cnt <= 8) {
+            void* s0 = reinterpret_cast<void* (__thiscall*)(void*, int32_t, int32_t, int32_t)>(0x00AC7280u)(comp, 0, -1, 0);
+            if (is_plausible_ptr(s0)) {
+                uint8_t* lss = *reinterpret_cast<uint8_t**>(reinterpret_cast<uint8_t*>(s0) + 0x24);
+                if (is_plausible_ptr(lss) && lss[0x11] > 0u) {
+                    uint16_t* flg = reinterpret_cast<uint16_t*>(lss + 0x0C);
+                    if ((*flg & 0x0002u) == 0u) {
+                        *flg = static_cast<uint16_t>(*flg | 0x0002u);
+                        fixed |= 2;
+                    }
+                }
+            }
+        }
+        return fixed;
+    };
+    int healed = 0;
+    if (heal_one(ITA_SERIE_B)) ++healed;
+    for (int i = 0; i < ITA_C_COUNT; ++i)   if (heal_one(kItaCUids[i]))   ++healed;
+    for (int i = 0; i < ITA_D_COUNT; ++i)   if (heal_one(kItaDUids[i]))   ++healed;
+    if (g_ita_d5_active)
+        for (int i = 0; i < ITA_ECC_COUNT; ++i) if (heal_one(kItaEccUids[i])) ++healed;
+    if (healed > 0) {
+        log_newgame_diag("ITA_PYRAMID save-load healer: restored num_stages=1 / promo bit 0x0002 on %d live Italian divisions", healed);
+    }
+}
+
+static void ita_on_save_load() {
+    ita_refresh_flags();
+    if (g_ita_active) {
+        run_guarded_call(&ita_heal_live_stage0_inner, nullptr);
+    }
 }
 
 // ---- Safe Coppa Italia team collector (0x00C0BAE0) — exact 72 teams, ZERO dead C2 0x23816 ----
@@ -815,7 +886,13 @@ static void __cdecl hook_ita_setup_comps(void* rg, int32_t min_lvl) {
     };
 
     add(make(0x190, 0x00C08540u)); // Serie A (32)
-    add(make(0x190, 0x00C08850u)); // Serie B (33)
+    uint8_t* sb = make(0x190, 0x00C08850u); // Serie B (33)
+    if (sb) {
+        // v0.6.1: Serie B runs as a single Stage 0 league (3 up -> Serie A, 4 down -> Serie C),
+        // never vanilla's 3-stage playoff/playout -> set num_stages=1 immediately!
+        reinterpret_cast<void (__thiscall*)(void*, int32_t)>(0x00AC24F0u)(sb, 1);
+        add(sb);
+    }
 
     // Serie C parent (145429) with 3 children: 34, 35, + appended 36 (Girone C)
     uint8_t* sc = make(0x19C, 0x00C0AA10u);
@@ -830,8 +907,12 @@ static void __cdecl hook_ita_setup_comps(void* rg, int32_t min_lvl) {
         reinterpret_cast<void (__thiscall*)(void*, int32_t)>(0x00C4C5E0u)(sc, -1);
         uint8_t** kids = *reinterpret_cast<uint8_t***>(sc + 0x194);
         int nk = sc[0x198];
-        for (int k = 0; is_plausible_ptr(kids) && k < nk && k < 8; ++k)
-            if (is_plausible_ptr(kids[k])) kids[k][0xB8] = 2;
+        for (int k = 0; is_plausible_ptr(kids) && k < nk && k < 8; ++k) {
+            if (is_plausible_ptr(kids[k])) {
+                kids[k][0xB8] = 2;
+                reinterpret_cast<void (__thiscall*)(void*, int32_t)>(0x00AC24F0u)(kids[k], 1);
+            }
+        }
         add(sc);
     }
 
@@ -844,8 +925,13 @@ static void __cdecl hook_ita_setup_comps(void* rg, int32_t min_lvl) {
         reinterpret_cast<void (__thiscall*)(void*, int32_t)>(0x00C4C5E0u)(sd, -1);
         uint8_t** kids = *reinterpret_cast<uint8_t***>(sd + 0x194);
         int nk = sd[0x198];
-        for (int k = 0; is_plausible_ptr(kids) && k < nk && k < 16; ++k)
-            if (is_plausible_ptr(kids[k])) kids[k][0xB8] = 3;
+        for (int k = 0; is_plausible_ptr(kids) && k < nk && k < 16; ++k) {
+            if (is_plausible_ptr(kids[k])) {
+                kids[k][0xB8] = 3;
+                if (g_ita_d4_active)
+                    reinterpret_cast<void (__thiscall*)(void*, int32_t)>(0x00AC24F0u)(kids[k], 1);
+            }
+        }
         add(sd);
     }
 
@@ -875,8 +961,12 @@ static void __cdecl hook_ita_setup_comps(void* rg, int32_t min_lvl) {
             ecc[0xB8] = 4;
             uint8_t** kids = *reinterpret_cast<uint8_t***>(ecc + 0x194);
             int nk = ecc[0x198];
-            for (int k = 0; is_plausible_ptr(kids) && k < nk && k < 16; ++k)
-                if (is_plausible_ptr(kids[k])) kids[k][0xB8] = 4;
+            for (int k = 0; is_plausible_ptr(kids) && k < nk && k < 16; ++k) {
+                if (is_plausible_ptr(kids[k])) {
+                    kids[k][0xB8] = 4;
+                    reinterpret_cast<void (__thiscall*)(void*, int32_t)>(0x00AC24F0u)(kids[k], 1);
+                }
+            }
             add(ecc);
             log_newgame_diag("ITA_PYRAMID setup_comps: Eccellenza D5 active (parent=%d, groups=%d, PromPool=%d)",
                              ITA_ECC_PAR, nk, ITA_PROM_POOL);

@@ -204,8 +204,33 @@ static inline void youth_build_u21_qf_bracket_slots(U21BracketSlot out8[8]) {
     out8[6] = { 3, 0 }; out8[7] = { 2, 1 }; // QF4: 1D vs 2C
 }
 
+// Authoritative UEFA Euro U-21 June Finals Schedule (v0.6.1):
+//   * Runs strictly on ODD years (2025, 2027, 2029, 2031...) -> 0 overlap with WC-48/Euro senior!
+//   * Moved cleanly into June (Jun 11..28) so club domestic leagues & UCL Final (May 31) finish first,
+//     while concluding before June 30 / July 1 season rollover and preserving pre-Olympic qual (2027->2028, 2031->2032)!
+struct U21FinalsScheduleSpec {
+    uint8_t gs_month0;        // 5 = June
+    uint8_t gs_days[4][3];    // 4 groups x 3 matchdays (Jun 11..18)
+    uint8_t ko_month0[3];     // QF/SF/Final month0 (all 5 = June)
+    uint8_t ko_day[3];        // QF=Jun 21-22, SF=Jun 25, Final=Jun 28
+    uint8_t ko_spread[3];     // QF=2 days, SF=1 day, Final=1 day
+};
+
+static inline U21FinalsScheduleSpec youth_get_u21_june_schedule_pure() {
+    U21FinalsScheduleSpec s{};
+    s.gs_month0 = 5u; // June (0-based)
+    s.gs_days[0][0] = 11u; s.gs_days[0][1] = 14u; s.gs_days[0][2] = 17u; // Group A
+    s.gs_days[1][0] = 11u; s.gs_days[1][1] = 14u; s.gs_days[1][2] = 17u; // Group B
+    s.gs_days[2][0] = 12u; s.gs_days[2][1] = 15u; s.gs_days[2][2] = 18u; // Group C
+    s.gs_days[3][0] = 12u; s.gs_days[3][1] = 15u; s.gs_days[3][2] = 18u; // Group D
+    s.ko_month0[0] = 5u; s.ko_day[0] = 21u; s.ko_spread[0] = 2u;         // QF: Jun 21-22 (+3d after GS!)
+    s.ko_month0[1] = 5u; s.ko_day[1] = 25u; s.ko_spread[1] = 1u;         // SF: Jun 25 (+3d/+4d rest)
+    s.ko_month0[2] = 5u; s.ko_day[2] = 28u; s.ko_spread[2] = 1u;         // Final: Jun 28 (+3d rest, before Jun 30 rollover!)
+    return s;
+}
+
 // Native 16-team Euro U-21 Stage 0 (4 groups x 4 teams, Top 2 per group -> 8-team QF!)
-// Uses exact Euro-24 / vanilla U-21 LSS layout and May 20..27 schedule (finishes before WC-48!).
+// Uses exact Euro-24 / vanilla U-21 LSS layout and June 11..18 schedule (post-club-season, odd years only!).
 static inline void* youth_build_u21_16_stage0_settings(void* comp) {
     using GameNewFn      = void* (__cdecl*)(uint32_t);
     using GsCtorFn       = void* (__thiscall*)(void*);
@@ -236,13 +261,8 @@ static inline void* youth_build_u21_16_stage0_settings(void* comp) {
     uint8_t col_c[4] = { 0u, 0u, 3u, 4u };
     uint32_t qcond[4] = { 0x01117604u, 0x011175F8u, 0x11u /*QF*/, 0xFFFFFFFFu };
 
-    // May 20..27 matchdays for 4 groups (aligned with vanilla U-21 window, 0 overlap with WC-48 Jun 11!)
-    static const uint8_t kMdDays[4][3] = {
-        { 20, 23, 26 },
-        { 20, 23, 26 },
-        { 21, 24, 27 },
-        { 21, 24, 27 },
-    };
+    // v0.6.1: June 11..18 matchdays for 4 groups (post-club-season window, odd years -> 0 WC/Euro overlap!)
+    const U21FinalsScheduleSpec u21_sched = youth_get_u21_june_schedule_pure();
 
     for (int g = 0; g < 4; ++g) {
         void* lss_mem = gnew(0xA8u);
@@ -283,8 +303,8 @@ static inline void* youth_build_u21_16_stage0_settings(void* comp) {
         for (int md = 0; md < 3; ++md) {
             uint16_t hhmm = (md == 2) ? 2000u : ((g & 1) ? 2000u : 1700u);
             reinterpret_cast<LsAddDateFn>(VA_MF_LS_ADD_MATCH_DATE)(
-                builder, kMdDays[g][md], 4u /*May*/, 2000u, hhmm,
-                static_cast<uint8_t>(md * 2), 6u);
+                builder, u21_sched.gs_days[g][md], u21_sched.gs_month0 /*Jun*/, 2000u, hhmm,
+                0u /* exact June calendar date, NO weekday drift! */, 6u);
         }
         reinterpret_cast<GsAddGrpFn>(VA_MF_GS_ADD_GROUP)(gss, g, lss);
         reinterpret_cast<LsBuilderDtor>(VA_LS_DTOR_OFF8)(builder + 8);
@@ -292,7 +312,7 @@ static inline void* youth_build_u21_16_stage0_settings(void* comp) {
     return gss;
 }
 
-// Native 8-team Euro U-21 Stage 1 Knockout (QF -> SF -> Final, May 30 .. Jun 6!)
+// Native 8-team Euro U-21 Stage 1 Knockout (QF -> SF -> Final, June 21 .. June 28!)
 // Exact binary-verified CUP_ROUND_SETTINGS layout matching proven Euro-24/WC-48 Stage 1 KO!
 static inline void* youth_build_u21_16_stage1_ko_settings(void* comp) {
     using GameNewFn     = void* (__cdecl*)(uint32_t);
@@ -342,10 +362,11 @@ static inline void* youth_build_u21_16_stage1_ko_settings(void* comp) {
         uint8_t  spread;
         uint16_t hhmm;
     };
-    static const KoR kR[3] = {
-        { 0x11u, 0x00u, 8u, 4u, 8u, 30u, 4u /*May*/, 2u, 1900u }, // QF (May 30-31)
-        { 0x12u, 0x11u, 4u, 2u, 0u,  3u, 5u /*Jun*/, 1u, 1900u }, // SF (Jun 3)
-        { 0x14u, 0x12u, 2u, 1u, 0u,  6u, 5u /*Jun*/, 1u, 2000u }, // Final (Jun 6)
+    const U21FinalsScheduleSpec u21_sched = youth_get_u21_june_schedule_pure();
+    const KoR kR[3] = {
+        { 0x11u, 0x00u, 8u, 4u, 8u, u21_sched.ko_day[0], u21_sched.ko_month0[0], u21_sched.ko_spread[0], 1900u }, // QF (Jun 21-22)
+        { 0x12u, 0x11u, 4u, 2u, 0u, u21_sched.ko_day[1], u21_sched.ko_month0[1], u21_sched.ko_spread[1], 1900u }, // SF (Jun 25)
+        { 0x14u, 0x12u, 2u, 1u, 0u, u21_sched.ko_day[2], u21_sched.ko_month0[2], u21_sched.ko_spread[2], 2000u }, // Final (Jun 28)
     };
     for (int r = 0; r < 3; ++r) {
         reinterpret_cast<CsSetRoundFn>(VA_CS_SET_ROUND)(cb, kR[r].rid);
@@ -894,6 +915,9 @@ static void __cdecl youth_enforce_u21_odd_years_inner(void* /*arg*/) {
         uint8_t* b = reinterpret_cast<uint8_t*>(u21);
         *reinterpret_cast<uint16_t*>(b + 0xAA) = MF_U21_ODD_BASE_YEAR; // 2001 (odd!)
         b[0xA9] = 2u;
+        // v0.6.1: Keep June tournament window safely inside active season (start=Jun, end=Jul -> 5/6)
+        b[0x85] = 5u; // June start month (0-based)
+        b[0x87] = 6u; // July season end/rollover month (0-based; safely after Jun 28 Final!)
         uint16_t syr = *reinterpret_cast<uint16_t*>(b + 0x9C);
         if (b[0x98] == 0u && syr >= 2024u && (syr % 2u) == 0u) {
             uint16_t ny = (cur_yr > 0u && syr > cur_yr + 1u) ? static_cast<uint16_t>(syr - 1u)

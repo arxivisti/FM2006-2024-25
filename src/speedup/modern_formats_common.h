@@ -151,11 +151,12 @@ struct ModernFormatsConfig {
     bool wc48;                // Phase 2: World Cup 48 (12x4 + 8 best 3rd -> R32) / FM2006_NO_WC48=1
     bool ucl_uel_36;               // Phase 3: UCL-36 & UEL-36 Swiss League Phase / FM2006_NO_UCL_UEL_36=1
     bool uecl_36;                  // Phase 4: UECL-36 on 1301398 + 3-tier UEFA / FM2006_NO_UECL_36=1
-    bool suspend_russian_clubs_uefa; // [ModernFormats] SuspendRussianClubsUEFA=1 (default 1: 54 active UEFA assocs)
-    bool log_events;               // Diagnostic logging into crash_newgame.log / season_audit.log
+    bool suspend_russian_clubs_uefa; // [ModernFormats] SuspendRussianClubsUEFA=1 (overridden to 0 when [Speedup] include_russia_in_europe=1)
+    bool include_russia_in_europe;   // [Speedup] include_russia_in_europe=0 (default 0; opt-in 1 restores Russian clubs to UCL/UEL/UECL)
+    bool log_events;                 // Diagnostic logging into crash_newgame.log / season_audit.log
 };
 
-static ModernFormatsConfig g_mf_cfg = { true, true, true, 2, true, true, true, true, true };
+static ModernFormatsConfig g_mf_cfg = { true, true, true, 2, true, true, true, true, false, true };
 static bool g_mf_cfg_loaded = false;
 
 static inline bool mf_env_disabled(const char* name) {
@@ -163,10 +164,18 @@ static inline bool mf_env_disabled(const char* name) {
     return (GetEnvironmentVariableA(name, buf, sizeof(buf)) > 0 && buf[0] == '1');
 }
 
+// Pure config resolver for [Speedup] include_russia_in_europe (default 0) vs [ModernFormats] SuspendRussianClubsUEFA (default 1):
+//   * include_russia_in_europe == 1 -> suspend_rus = false (Russian clubs cleanly included in UCL/UEL/UECL)
+//   * include_russia_in_europe == 0 -> preserve SuspendRussianClubsUEFA (default true = suspended)
+static inline bool mf_resolve_suspend_russian_clubs_pure(bool ini_suspend_rus, bool ini_include_rus_in_europe) {
+    if (ini_include_rus_in_europe) return false;
+    return ini_suspend_rus;
+}
+
 static void mf_load_ini_config() {
     if (g_mf_cfg_loaded) return;
     g_mf_cfg_loaded = true;
-    g_mf_cfg = { true, true, true, 2, true, true, true, true, true };
+    g_mf_cfg = { true, true, true, 2, true, true, true, true, false, true };
 
     if (mf_env_disabled("FM2006_NO_MODERN_FORMATS")) {
         g_mf_cfg.enabled    = false;
@@ -195,8 +204,12 @@ static void mf_load_ini_config() {
                 g_mf_cfg.wc48                     = (GetPrivateProfileIntA("ModernFormats", "wc48",                    1, ini_path) != 0u);
                 g_mf_cfg.ucl_uel_36               = (GetPrivateProfileIntA("ModernFormats", "ucl_uel_36",              1, ini_path) != 0u);
                 g_mf_cfg.uecl_36                  = (GetPrivateProfileIntA("ModernFormats", "uecl_36",                 1, ini_path) != 0u);
-                g_mf_cfg.suspend_russian_clubs_uefa = (GetPrivateProfileIntA("ModernFormats", "SuspendRussianClubsUEFA", 1, ini_path) != 0u);
-                g_mf_cfg.log_events               = (GetPrivateProfileIntA("ModernFormats", "log_events",              1, ini_path) != 0u);
+                bool ini_sus_rus = (GetPrivateProfileIntA("ModernFormats", "SuspendRussianClubsUEFA", 1, ini_path) != 0u);
+                bool ini_inc_rus = (GetPrivateProfileIntA("Speedup", "include_russia_in_europe", 0, ini_path) != 0u);
+                if (mf_env_disabled("FM2006_INCLUDE_RUSSIA_IN_EUROPE")) ini_inc_rus = true;
+                g_mf_cfg.include_russia_in_europe   = ini_inc_rus;
+                g_mf_cfg.suspend_russian_clubs_uefa = mf_resolve_suspend_russian_clubs_pure(ini_sus_rus, ini_inc_rus);
+                g_mf_cfg.log_events                 = (GetPrivateProfileIntA("ModernFormats", "log_events",              1, ini_path) != 0u);
             }
         }
     }

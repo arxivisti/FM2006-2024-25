@@ -394,14 +394,21 @@ static HANDLE WINAPI hook_sa_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAcce
     HANDLE h = g_orig_sa_CreateFileW
         ? g_orig_sa_CreateFileW(lpFileName, dwDesiredAccess, dwShareMode, lpSec, dwCreationDisposition, dwFlags, hTemplate)
         : CreateFileW(lpFileName, dwDesiredAccess, dwShareMode, lpSec, dwCreationDisposition, dwFlags, hTemplate);
-    if (h != INVALID_HANDLE_VALUE && lpFileName &&
-        save_armor_is_fm_path(lpFileName) &&
-        !save_armor_is_backup_fm_path(lpFileName)) {
-        if ((dwDesiredAccess & GENERIC_WRITE) != 0u) {
-            sa_set_pending_write_fm_path(lpFileName);
-        } else if (dwCreationDisposition == OPEN_EXISTING &&
-                   (dwDesiredAccess & GENERIC_READ) != 0u) {
-            dof_on_fm_save_loaded_w(lpFileName);
+    if (h != INVALID_HANDLE_VALUE && lpFileName) {
+        if ((dwDesiredAccess & GENERIC_WRITE) != 0u ||
+            dwCreationDisposition == CREATE_ALWAYS ||
+            dwCreationDisposition == CREATE_NEW ||
+            dwCreationDisposition == TRUNCATE_EXISTING) {
+            hdb_stat_cache_invalidate_path(lpFileName);
+        }
+        if (save_armor_is_fm_path(lpFileName) && !save_armor_is_backup_fm_path(lpFileName)) {
+            if ((dwDesiredAccess & GENERIC_WRITE) != 0u) {
+                sa_set_pending_write_fm_path(lpFileName);
+            } else if (dwCreationDisposition == OPEN_EXISTING &&
+                       (dwDesiredAccess & GENERIC_READ) != 0u) {
+                huge_db_perf_invalidate_all("fm_save_load");
+                dof_on_fm_save_loaded_w(lpFileName);
+            }
         }
     }
     return h;
