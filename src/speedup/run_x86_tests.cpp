@@ -2686,6 +2686,90 @@ int main(int argc, char** argv) {
         printf("         xG Audit: 6m_1H=%.2f | 6m_2H_noGK=%.2f | 6m_hdr_30m_cross=%.2f | goal_line=%.2f (all >=0.35 / never 0.01!)\n",
                m[0], m[1], m[2], m[3]);
     }
+
+    // 175. v0.5.9 Audit Fix: Training Studio Custom/Imported Schedules (24 Slots, Paging, Auto-Pick, ID Writeback)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v059_tm2_custom_schedules_and_id_binding"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v059_tm2_custom_schedules_and_id_binding", rc);
+        printf("         Training Custom: max_slots=%.0f | auto_pick=%.0f (assigned) / %.0f (custom) | id_slot_preserved=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 176. v0.5.9 Audit Fix: 3-Ledger ACTUAL_CLUB_FINANCE, Gradual Merch Sales, Serie D Sponsors & Board Auto-Signing
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v059_m2_gradual_sales_3ledgers_and_spon_scaling"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v059_m2_gradual_sales_3ledgers_and_spon_scaling", rc);
+        printf("         Merch+Spon: wk1_sold=%.0f | gradual_cr=%+.0f GBP | SerieD_Naming=EUR %.0f/yr | board_auto=%+.0f GBP\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 177. v0.5.9 Audit Fix: Scouting Realistic Filter, Region/Country Sync & Cyrillic/Diacritic Search + CP1251 WM_CHAR
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v059_sc2_realistic_country_and_cyrillic_search"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v059_sc2_realistic_country_and_cyrillic_search", rc);
+        printf("         Scouting2: realistic_ITA=%.0f (rejected=%.0f stars) | reg_cty_sync=%.0f | cp1251_cyr_diac=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 178. v0.5.9 Audit Fix: Campus 2.0 CAPEX/OPEX 3-Ledger Ground Maintenance & Expired Native Sponsor Filter
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v059_campus_ledgers_and_expired_spon"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v059_campus_ledgers_and_expired_spon", rc);
+        printf("         Campus+Spon: ground_maint_run=%.0f season=%.0f GBP | active_native_spon=%.0f (%.0f GBP/yr)\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 179. v0.5.9 Live Fix: HD 2D++ 2nd-Goal Stutter Root Causes (0 Mid-Match CRT Allocs, Amortized Cap, PWP Throttle, Jitter EMA)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v059_hd2d_2nd_goal_live_root_cause_regression"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v059_hd2d_2nd_goal_live_root_cause_regression", rc);
+        printf("         HD2D RootFix: mid_sprite_rt=%.0f mid_panel_rt=%.0f | cold_tok_cap=%.0f | goal2_max=%.2fms | iv=%.1fms\n",
+               m[0], m[1], m[2], m[3], m[4]);
+    }
+
+    // 180. v0.5.9 Live Fix: Save / Rolling V2 / Load Last Game Cyrillic Campus Sidecar & MSLU Hook Chaining
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v059_save_load_last_game_cyrillic_campus_sidecar"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v059_save_load_last_game_cyrillic_campus_sidecar", rc);
+        printf("         Cyrillic Sidecar: commit=%.0f | v2_prop=%.0f | load_last_reload=%.0f | vanilla_iso=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 181. v0.5.9 Live Fix: HT Free Window (Player Ratings / 45+2' / Save A->B Reset) & Player Ratings Idle Fast-Path
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v059_ht_sub_ratings_save_switch_and_idle_path"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v059_ht_sub_ratings_save_switch_and_idle_path", rc);
+        printf("         HT+Ratings Fix: stop45p2=%.0f | save_reset=%.0f | ratings_ht_free=%.0f | idle_fast_path=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

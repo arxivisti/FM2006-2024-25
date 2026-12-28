@@ -3,7 +3,7 @@
 // =============================================================================
 // Clean-Room (CC0 1.0). Zero heavy asset duplication: swaps only the lightweight
 // settings/colours.xml & settings/fm colours.xml palette files from
-// settings/themes/<theme>_*.xml BEFORE FM 2006 parses the active skin, and syncs
+// settings/themes/<theme>_*.theme BEFORE FM 2006 parses the active skin, and syncs
 // fm2006_modern_wide.xml `vers` ("3.2" / "3.2.1" / "3.2.2") so FM 2006's skin
 // cache automatically refreshes on theme switches without manual cache deletion.
 // =============================================================================
@@ -149,6 +149,26 @@ static bool skin_sync_vers_tag(const char* skin_xml_path, const char* target_ver
     return wrote;
 }
 
+// The game merges every .xml file below the skin folder. Palettes stored as .xml were therefore all loaded at once
+// and the last one in the alphabet won, whatever theme was chosen. They are kept as .theme files; an older skin
+// folder is converted in place, and the changed folder date makes the skin cache rebuild.
+static void skin_hide_palettes_from_game(const char* skin_dir) {
+    static const char* const kThemes[3] = { "midnight", "emerald", "obsidian_crimson" };
+    static const char* const kParts[2]  = { "colours", "fm_colours" };
+    for (int t = 0; t < 3; ++t) for (int p = 0; p < 2; ++p) {
+        char from[MAX_PATH] = {}, to[MAX_PATH] = {};
+        _snprintf(from, MAX_PATH - 1, "%s\\settings\\themes\\%s_%s.xml",   skin_dir, kThemes[t], kParts[p]);
+        _snprintf(to,   MAX_PATH - 1, "%s\\settings\\themes\\%s_%s.theme", skin_dir, kThemes[t], kParts[p]);
+        if (GetFileAttributesA(from) != INVALID_FILE_ATTRIBUTES) MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING);
+    }
+}
+
+static void skin_palette_path(char* out, const char* skin_dir, const char* theme, const char* part) {
+    _snprintf(out, MAX_PATH - 1, "%s\\settings\\themes\\%s_%s.theme", skin_dir, theme, part);
+    if (GetFileAttributesA(out) == INVALID_FILE_ATTRIBUTES)          // a folder that could not be converted
+        _snprintf(out, MAX_PATH - 1, "%s\\settings\\themes\\%s_%s.xml", skin_dir, theme, part);
+}
+
 // Applies selected theme cleanly inside `skin_dir` (works in both live game AND unit tests!)
 static bool skin_apply_theme_in_dir(const char* skin_dir, const char* theme_name) {
     if (!skin_dir || !skin_dir[0]) return false;
@@ -156,10 +176,11 @@ static bool skin_apply_theme_in_dir(const char* skin_dir, const char* theme_name
     const char* canon = skin_theme_canonical_name(id);
     const char* vers  = skin_theme_vers_tag(id);
 
-    char src1[MAX_PATH], dst1[MAX_PATH], src2[MAX_PATH], dst2[MAX_PATH], xmlp[MAX_PATH];
-    _snprintf(src1, MAX_PATH, "%s\\settings\\themes\\%s_colours.xml", skin_dir, canon);
+    char src1[MAX_PATH] = {}, dst1[MAX_PATH], src2[MAX_PATH] = {}, dst2[MAX_PATH], xmlp[MAX_PATH];
+    skin_hide_palettes_from_game(skin_dir);
+    skin_palette_path(src1, skin_dir, canon, "colours");
     _snprintf(dst1, MAX_PATH, "%s\\settings\\colours.xml", skin_dir);
-    _snprintf(src2, MAX_PATH, "%s\\settings\\themes\\%s_fm_colours.xml", skin_dir, canon);
+    skin_palette_path(src2, skin_dir, canon, "fm_colours");
     _snprintf(dst2, MAX_PATH, "%s\\settings\\fm colours.xml", skin_dir);
     _snprintf(xmlp, MAX_PATH, "%s\\fm2006_modern_wide.xml", skin_dir);
 

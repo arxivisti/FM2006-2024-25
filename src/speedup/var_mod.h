@@ -681,6 +681,7 @@ struct VarRuntimeState {
     bool     is_extended_check;      // 1 = extended (~35%), 0 = quick (~65%) — independent of verdict!
     int64_t  phase_start_qpc;
     int64_t  last_check_end_qpc;
+    int64_t  last_peek_qpc;          // Throttles idle var_peek_mc_inner calls on Player Ratings & Pitch!
     uint32_t check_duration_ms;
     uint32_t verdict_duration_ms;
     int32_t  last_checked_ev_idx;
@@ -743,6 +744,7 @@ static inline void var_reset_match_state() {
     g_var_rt.is_extended_check      = false;
     g_var_rt.phase_start_qpc        = 0;
     g_var_rt.last_check_end_qpc     = 0;
+    g_var_rt.last_peek_qpc          = 0;
     g_var_rt.check_duration_ms      = 0u;
     g_var_rt.verdict_duration_ms    = 2200u;
     g_var_rt.last_checked_ev_idx    = -1;
@@ -994,6 +996,9 @@ static void var_restore_commentary_safe(void* mc) {
 // Peek MATCH_EVENT_ARRAY ([mc + 0x31D0]) safely under VEH
 struct VarPeekArgs {
     void*            mc;
+    void*            known_mi_ptr;
+    bool             known_comp_valid;
+    bool             known_comp_eligible;
     int32_t          last_checked_ev_idx;
     bool             found;
     int32_t          ev_idx;
@@ -1015,6 +1020,16 @@ struct VarPeekArgs {
     VarContextFlags  ctx;
     uint32_t         booked_mask[2];
 };
+
+// Pure testable idle-peek throttle for hook_var_mc_master_step (0x006452A0):
+// cuts >95% of redundant per-step VEH/ev_arr calls on Player Ratings & 2D Pitch while
+// preserving full 750ms (3-slice) VAR lookahead (40 Hz eligible, 4 Hz ineligible)!
+static inline bool var_should_throttle_idle_peek_pure(uint8_t phase, bool has_known_mi,
+                                                      bool comp_eligible, uint32_t elapsed_ms) {
+    if (phase != VAR_PHASE_NONE) return false;
+    uint32_t min_iv = (has_known_mi && !comp_eligible) ? 250u : 25u;
+    return (elapsed_ms < min_iv);
+}
 
 static inline int32_t var_decode_ev_id(int16_t raw_id) {
     if (raw_id >= VAR_EVENT_BASE_OFFSET) return static_cast<int32_t>(raw_id) - VAR_EVENT_BASE_OFFSET;
@@ -1040,9 +1055,14 @@ static void __cdecl var_peek_mc_inner(void* varg) {
         return;
     }
 
-    a->comp_valid = var_read_comp_from_mi_inner(
-        mi, &a->comp_uid, &a->div_rep, &a->comp_type, &a->comp_level, &a->stage_idx, &a->match_yyyymmdd, &a->cli_level);
-    if (!a->comp_valid) return;
+    if (a->known_comp_valid && a->known_mi_ptr == mi) {
+        a->comp_valid = true;
+        if (!a->known_comp_eligible) return; // Non-VAR match already classified: 0 ev_arr work!
+    } else {
+        a->comp_valid = var_read_comp_from_mi_inner(
+            mi, &a->comp_uid, &a->div_rep, &a->comp_type, &a->comp_level, &a->stage_idx, &a->match_yyyymmdd, &a->cli_level);
+        if (!a->comp_valid) return;
+    }
 
     uint8_t disp_mode = *reinterpret_cast<const uint8_t*>(mc + 0x3138);
     if (disp_mode == 2u) return;
@@ -1068,10 +1088,22 @@ static void __cdecl var_peek_mc_inner(void* varg) {
     ArrAtFn fn_at = reinterpret_cast<ArrAtFn>(avt[0x28 / 4]);
     if (!var_ptr_ok(reinterpret_cast<const void*>(fn_at))) return;
 
-    // Scan any intermediate events since last_checked_ev_idx to track ALL 1st yellow cards accurately!
+    // Fetch next_idx & check timing FIRST BEFORE scanning scan_lo..next_idx for yellow cards!
+    // Prevents O(N^2) virtual-call storms whenever ev_slice > cur_slice + 3 (e.g. after goals/cooldowns)!
+    const uint8_t* ev = reinterpret_cast<const uint8_t*>(fn_at(ev_arr, nullptr, next_idx));
+    if (!var_ptr_ok(ev)) return;
+
+    int32_t ev_id    = var_decode_ev_id(*reinterpret_cast<const int16_t*>(ev + 0x00));
+    int32_t ev_slice = *reinterpret_cast<const int32_t*>(ev + 0x04);
+    int8_t  p_slot   = static_cast<int8_t>(ev[0x0C]);
+    int8_t  t_side   = static_cast<int8_t>(ev[0x0D]);
+    if (ev_id < 0) return;
+    if (ev_slice > cur_slice + 3) return;
+
+    // Event is actually due now — scan any intermediate events since last_checked_ev_idx once for 1st yellows!
     int32_t scan_lo = (a->last_checked_ev_idx >= 0) ? (a->last_checked_ev_idx + 1) : 0;
     for (int32_t s = scan_lo; s <= next_idx; ++s) {
-        const uint8_t* sev = reinterpret_cast<const uint8_t*>(fn_at(ev_arr, nullptr, s));
+        const uint8_t* sev = (s == next_idx) ? ev : reinterpret_cast<const uint8_t*>(fn_at(ev_arr, nullptr, s));
         if (!var_ptr_ok(sev)) continue;
         int32_t sid = var_decode_ev_id(*reinterpret_cast<const int16_t*>(sev + 0x00));
         if (sid == VAR_EV_YELLOW_CARD) {
@@ -1082,16 +1114,6 @@ static void __cdecl var_peek_mc_inner(void* varg) {
             }
         }
     }
-
-    const uint8_t* ev = reinterpret_cast<const uint8_t*>(fn_at(ev_arr, nullptr, next_idx));
-    if (!var_ptr_ok(ev)) return;
-
-    int32_t ev_id    = var_decode_ev_id(*reinterpret_cast<const int16_t*>(ev + 0x00));
-    int32_t ev_slice = *reinterpret_cast<const int32_t*>(ev + 0x04);
-    int8_t  p_slot   = static_cast<int8_t>(ev[0x0C]);
-    int8_t  t_side   = static_cast<int8_t>(ev[0x0D]);
-    if (ev_id < 0) return;
-    if (ev_slice > cur_slice + 3) return;
 
     // Gather ±4 neighbor context inside the same 24-slice (~6s) window
     VarContextFlags ctx{};
@@ -1168,6 +1190,7 @@ static LinesmanSetupFn g_orig_linesman_setup = nullptr;
 static bool ir_is_simulating();
 using IrMasterStepOrigFn = void (__fastcall*)(void* mc, void* edx);
 static void ir_on_mc_master_step(void* mc, void* edx, IrMasterStepOrigFn orig_step);
+static void hd2d_on_mc_master_step_post(void* mc);
 
 static void __fastcall hook_var_mc_master_step(void* mc, void* edx) {
     // When Instant Result native acceleration is active, bypass VAR pauses and pump native Match Engine!
@@ -1181,6 +1204,7 @@ static void __fastcall hook_var_mc_master_step(void* mc, void* edx) {
     }
     if (!g_var_cfg.enabled || g_var_fault_disabled.load(std::memory_order_relaxed) || !mc) {
         ir_on_mc_master_step(mc, edx, g_orig_mc_master_step);
+        if (mc && !ir_is_simulating()) hd2d_on_mc_master_step_post(mc);
         return;
     }
 
@@ -1225,14 +1249,26 @@ static void __fastcall hook_var_mc_master_step(void* mc, void* edx) {
         return;
     }
 
-    // 2. If idle (and past cooldown), peek upcoming event in playback buffer
+    // 2. If idle (and past cooldown), peek upcoming event in playback buffer (throttled to cut >95% idle overhead!)
     if (g_var_rt.phase == VAR_PHASE_NONE) {
         uint32_t since_last = (g_var_rt.last_check_end_qpc > 0)
             ? var_qpc_elapsed_ms(now_qpc, g_var_rt.last_check_end_qpc)
             : 999999u;
-        if (since_last >= VAR_COOLDOWN_MS) {
+        uint32_t since_peek = (g_var_rt.last_peek_qpc > 0)
+            ? var_qpc_elapsed_ms(now_qpc, g_var_rt.last_peek_qpc)
+            : 999999u;
+        if (since_last >= VAR_COOLDOWN_MS &&
+            !var_should_throttle_idle_peek_pure(g_var_rt.phase,
+                                                g_var_rt.active_mi != nullptr,
+                                                g_var_rt.active_comp_eligible,
+                                                since_peek)) {
+            g_var_rt.last_peek_qpc = now_qpc;
             VarPeekArgs pk{};
             pk.mc                  = mc;
+            pk.known_mi_ptr        = g_var_rt.active_mi;
+            pk.known_comp_valid    = (g_var_rt.active_mi != nullptr);
+            pk.known_comp_eligible = g_var_rt.active_comp_eligible;
+            pk.comp_uid            = g_var_rt.active_comp_uid;
             pk.last_checked_ev_idx = g_var_rt.last_checked_ev_idx;
             pk.booked_mask[0]      = g_var_rt.booked_mask[0];
             pk.booked_mask[1]      = g_var_rt.booked_mask[1];
@@ -1351,6 +1387,7 @@ static void __fastcall hook_var_mc_master_step(void* mc, void* edx) {
     }
 
     ir_on_mc_master_step(mc, edx, g_orig_mc_master_step);
+    if (mc && !ir_is_simulating()) hd2d_on_mc_master_step_post(mc);
 }
 
 struct VarRefBoostArgs { void* obj; void* mi; size_t attr_offset; bool boosted; };

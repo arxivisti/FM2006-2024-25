@@ -419,11 +419,11 @@ static inline int32_t merch_step_monthly_pnl_and_psr_pure(
     pnl.last_month_net_delta_gbp  = net_delta;
     pnl.psr_season_net_gbp[0]    += net_delta;
 
-    // 4. Apply ONLY net_delta to native ACTUAL_CLUB_FINANCE+0x04!
+    // 4. Apply ONLY net_delta to native ACTUAL_CLUB_FINANCE+0x04 (strict saturating i32 guard!)
     if (io_club_balance_gbp) {
         int64_t nb = static_cast<int64_t>(*io_club_balance_gbp) + net_delta;
-        if (nb < -2000000000LL) nb = -2000000000LL;
-        if (nb >  2000000000LL) nb =  2000000000LL;
+        if (nb < -1500000000LL) nb = -1500000000LL;
+        if (nb >  1800000000LL) nb =  1800000000LL;
         *io_club_balance_gbp = static_cast<int32_t>(nb);
     }
 
@@ -440,7 +440,11 @@ static inline int32_t merch_step_monthly_pnl_and_psr_pure(
         if (fine < 50000LL) fine = 50000LL;
         if (fine > 5000000LL) fine = 5000000LL;
         pnl.psr_fine_applied_gbp = static_cast<int32_t>(fine);
-        if (io_club_balance_gbp) *io_club_balance_gbp -= pnl.psr_fine_applied_gbp;
+        if (io_club_balance_gbp) {
+            int64_t nb = static_cast<int64_t>(*io_club_balance_gbp) - pnl.psr_fine_applied_gbp;
+            if (nb < -1500000000LL) nb = -1500000000LL;
+            *io_club_balance_gbp = static_cast<int32_t>(nb);
+        }
         if (io_club_rem_tb_gbp && *io_club_rem_tb_gbp > 0) {
             *io_club_rem_tb_gbp = (*io_club_rem_tb_gbp * 65) / 100; // 35% PSR transfer budget restriction
         }

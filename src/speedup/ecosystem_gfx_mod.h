@@ -76,6 +76,29 @@ static inline void dof_draw_text_utf8(ID2D1RenderTarget* rt, ID2D1SolidColorBrus
     if (prev != align) fmt->SetTextAlignment(prev);
 }
 
+// Plain boxes of the reference pictures below. Only the unit tests draw them; no screen of the game does.
+static void dof_draw_card(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, D2D1_RECT_F rc, const DofThemePalette& pal) {
+    D2D1_ROUNDED_RECT rr{ rc, 2.f, 2.f };
+    br->SetColor(&pal.bg_card);       rt->FillRoundedRectangle(&rr, br);
+    br->SetColor(&pal.border_subtle); rt->DrawRoundedRectangle(&rr, br, 1.0f, nullptr);
+}
+static void dof_draw_pill(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, IDWriteTextFormat* fmt,
+                          D2D1_RECT_F rc, D2D1_COLOR_F bg, D2D1_COLOR_F bd, const char* label,
+                          D2D1_COLOR_F txt_col = d2d_rgba(0.93f, 0.95f, 0.98f, 1.0f)) {
+    D2D1_ROUNDED_RECT rr{ rc, 2.f, 2.f };
+    br->SetColor(&bg); rt->FillRoundedRectangle(&rr, br);
+    br->SetColor(&bd); rt->DrawRoundedRectangle(&rr, br, 1.0f, nullptr);
+    if (label && label[0]) dof_draw_text_utf8(rt, br, fmt, label, d2d_rc(rc.left + 4.f, rc.top, rc.right - 4.f, rc.bottom), txt_col);
+}
+static void dof_draw_gauge(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, DofD2DTextCache& txt,
+                           const DofThemePalette& pal, float x, float y, float w, const char* label, int val) {
+    val = dof_clamp_0_100(val);
+    char hdr[96]; snprintf(hdr, sizeof(hdr), "%s: %d/100", label, val);
+    dof_draw_text_utf8(rt, br, txt.f_sub, hdr, d2d_rc(x, y, x + w, y + 18.f), pal.text_primary);
+    br->SetColor(&pal.bg_outer);  rt->FillRectangle(d2d_rc(x, y + 21.f, x + w, y + 31.f), br);
+    br->SetColor(&pal.accent);    rt->FillRectangle(d2d_rc(x + 1.f, y + 22.f, x + 1.f + (w - 2.f) * val / 100.f, y + 30.f), br);
+}
+
 // Compute 64-bit FNV-1a hash of all static CAD visual inputs (guarantees 0 steady-state rebuilds!)
 static inline uint64_t ecogfx_compute_cad_hash(const ClubCampusState& cs, const EcoClubColors& cc,
                                                uint8_t skin_theme, int trophies_won, int16_t club_rep,
@@ -1362,7 +1385,7 @@ static bool ecogfx_export_3_reference_previews(const wchar_t* out_dir, EcoGfxBen
                     dof_draw_card(rt, br, ir, pal);
                     dof_draw_text_utf8(rt, br, tx.f_sub, "ИНСПЕКТОР УЧАСТКА A1  |  ЗАПРОС СОВЕТУ", d2d_rc(ir.left + 14.f, ir.top + 12.f, ir.right - 14.f, ir.top + 34.f), pal.gold_sel);
                     dof_draw_text_utf8(rt, br, tx.f_hdr, "Тренировочная база (Ур. 1 -> 2)", d2d_rc(ir.left + 14.f, ir.top + 42.f, ir.right - 14.f, ir.top + 68.f), pal.text_primary);
-                    dof_draw_text_utf8(rt, br, tx.f_body, "Нативный эффект: CLUB+0xEB (6 -> 8/20)  |  Срок: 10 мес.", d2d_rc(ir.left + 14.f, ir.top + 72.f, ir.right - 14.f, ir.top + 94.f), pal.accent);
+                    dof_draw_text_utf8(rt, br, tx.f_body, "Эффект инфраструктуры: Тренировочная база (6 -> 8/20)  |  Срок: 10 мес.", d2d_rc(ir.left + 14.f, ir.top + 72.f, ir.right - 14.f, ir.top + 94.f), pal.accent);
                     CampusBoardRequestEval ev = campus_evaluate_board_request_pure(cs, 520000, 760000, 62, 0.25f, 2400, 1000);
                     char pt[120]; snprintf(pt, sizeof(pt), "CAPEX: €1.46M (>40%% баланса!)  |  Шанс одобрения: %d%%", ev.p_approve_pct);
                     dof_draw_text_utf8(rt, br, tx.f_sub, pt, d2d_rc(ir.left + 14.f, ir.top + 114.f, ir.right - 14.f, ir.top + 138.f), d2d_rgba(0.95f, 0.56f, 0.34f, 1.f));
@@ -1606,7 +1629,7 @@ static bool ecogfx_export_3_reference_previews(const wchar_t* out_dir, EcoGfxBen
                     dof_draw_text_utf8(rt, br, tx.f_sub, "БИЗНЕС-АНАЛИТИКА, ЛОЯЛЬНОСТЬ И PSR / FFP",
                                        d2d_rc(rc2.left + 14.f, rc2.top + 12.f, rc2.right - 14.f, rc2.top + 34.f), pal.gold_sel);
                     dof_draw_gauge(rt, br, tx, pal, rc2.left + 14.f, rc2.top + 48.f, rc2.right - rc2.left - 28.f,
-                                   "Индекс лояльности фанатов (CLUB_MANAGER_CONFIDENCE +0x3C)", 82);
+                                   "Индекс лояльности болельщиков", 82);
                     dof_draw_gauge(rt, br, tx, pal, rc2.left + 14.f, rc2.top + 106.f, rc2.right - rc2.left - 28.f,
                                    "Запас 3-летнего лимита PSR / FFP", 76);
                     dof_draw_text_utf8(rt, br, tx.f_body_wrap,

@@ -36,11 +36,17 @@
 
 static constexpr uintptr_t VA_SA_IAT_WRITEFILE       = 0x00E31104u;
 static constexpr uintptr_t VA_SA_IAT_SETFILEPOINTER  = 0x00E31120u;
+static constexpr uintptr_t VA_SA_DYN_CREATEFILEW     = 0x0131F0B0u; // Binary-verified 0x00D91057 jmp [0x0131F0B0]
 static constexpr uintptr_t VA_SA_DYN_DELETEFILEW     = 0x0131F0B8u;
 static constexpr uintptr_t VA_SA_DYN_MOVEFILEW       = 0x0131F110u;
+
+// Forward hooks for Save-Scoped Ecosystem Lock (defined in dof_mode_mod.h)
+static void dof_on_fm_save_loaded_w(const wchar_t* fm_path);
+static void dof_on_fm_save_committed_w(const wchar_t* fm_path);
 static constexpr uintptr_t VA_SA_SUBFILE_OPEN_CALL   = 0x00C856E2u; // E8 C9 96 FD FF 84 C0 74 71
 static constexpr uintptr_t VA_SA_SUBFILE_OPEN_FN     = 0x00C5EDB0u;
 static constexpr uintptr_t VA_SA_ZLIB_CHUNK_WRITE    = 0x00C84DA0u; // 83 EC 40 53 55 56 57
+static constexpr uintptr_t VA_SA_PACK_FOLDER_TO_FILE = 0x00C85850u; // 6A FF 68 88 FC DF 00 (ret 0x14)
 
 static constexpr uint32_t FM_SAVE_MAGIC_U32 = 0x075BCD15u; // Verified push 0x75bcd15 at 0x00C856EE & 0x00C8576C!
 
@@ -64,7 +70,32 @@ static std::atomic<uint32_t> g_sa_hard_aborts{ 0u };
 static std::atomic<uint32_t> g_sa_write_failures{ 0u };
 static std::atomic<uint32_t> g_sa_64bit_seeks{ 0u };
 static std::atomic<int32_t>  g_sa_in_save_packer{ 0 };
+static std::atomic<int32_t>  g_sa_in_pack_folder{ 0 };
 static std::atomic<uint32_t> g_sa_atomic_commits{ 0u };
+static std::atomic<uint32_t> g_sa_direct_fm_commits{ 0u };
+static std::atomic<bool>     g_sa_pending_path_lock{ false };
+static wchar_t               g_sa_pending_save_fm_path[MAX_PATH] = {};
+
+static inline void sa_set_pending_write_fm_path(const wchar_t* path) {
+    while (g_sa_pending_path_lock.exchange(true, std::memory_order_acquire)) YieldProcessor();
+    if (path && path[0]) {
+        wcsncpy(g_sa_pending_save_fm_path, path, MAX_PATH - 1);
+        g_sa_pending_save_fm_path[MAX_PATH - 1] = L'\0';
+    } else {
+        g_sa_pending_save_fm_path[0] = L'\0';
+    }
+    g_sa_pending_path_lock.store(false, std::memory_order_release);
+}
+
+static inline void sa_take_pending_write_fm_path(wchar_t* out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = L'\0';
+    while (g_sa_pending_path_lock.exchange(true, std::memory_order_acquire)) YieldProcessor();
+    wcsncpy(out, g_sa_pending_save_fm_path, cap - 1);
+    out[cap - 1] = L'\0';
+    g_sa_pending_save_fm_path[0] = L'\0';
+    g_sa_pending_path_lock.store(false, std::memory_order_release);
+}
 
 // =============================================================================
 // 1. Pure & Unit-Testable Save Armor Engine (Used Directly by Negative Tests!)
@@ -336,18 +367,70 @@ static inline SaveArmorPipelineResult save_armor_pack_atomic(
 // =============================================================================
 using FnWriteFile_t      = BOOL  (WINAPI*)(HANDLE, LPCVOID, DWORD, LPDWORD, LPOVERLAPPED);
 using FnSetFilePointer_t = DWORD (WINAPI*)(HANDLE, LONG, PLONG, DWORD);
+using FnCreateFileW_t    = HANDLE (WINAPI*)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
 using FnMoveFileW_t      = BOOL  (WINAPI*)(LPCWSTR, LPCWSTR);
 using FnDeleteFileW_t    = BOOL  (WINAPI*)(LPCWSTR);
 // Binary-verified ABI of 0x00C5EDB0 (called at 0x00C856E2): __thiscall with ret 0x14 (5 DWORD stack args!)
-using FnOpenSubfile_t    = uint8_t (__thiscall*)(void* stream, void* folder_obj, void* name_obj,
-                                                 void* ext_obj, uint32_t flag, void* mode_sym);
-using FnZlibChunkWrite_t = uint8_t (__thiscall*)(void* packer, void* out_stream, void* in_stream);
+using FnOpenSubfile_t      = uint8_t (__thiscall*)(void* stream, void* folder_obj, void* name_obj,
+                                                   void* ext_obj, uint32_t flag, void* mode_sym);
+using FnZlibChunkWrite_t   = uint8_t (__thiscall*)(void* packer, void* out_stream, void* in_stream);
+// Binary-verified ABI of 0x00C85850 (SAVE_PACKER::pack_folder_to_file): __thiscall, 5 DWORD args (ret 0x14), returns al=1 on success!
+using FnPackFolderToFile_t = uint8_t (__thiscall*)(void* packer, void* a1, void* a2, void* a3, void* a4, void* a5);
 
-static FnWriteFile_t      g_orig_sa_WriteFile      = nullptr;
-static FnSetFilePointer_t g_orig_sa_SetFilePointer = nullptr;
-static FnMoveFileW_t      g_orig_sa_MoveFileW      = nullptr;
-static FnDeleteFileW_t    g_orig_sa_DeleteFileW    = nullptr;
-static FnZlibChunkWrite_t g_orig_sa_zlib_chunk     = nullptr;
+static FnWriteFile_t        g_orig_sa_WriteFile      = nullptr;
+static FnSetFilePointer_t   g_orig_sa_SetFilePointer = nullptr;
+static FnCreateFileW_t      g_orig_sa_CreateFileW    = nullptr;
+static FnMoveFileW_t        g_orig_sa_MoveFileW      = nullptr;
+static FnDeleteFileW_t      g_orig_sa_DeleteFileW    = nullptr;
+static FnZlibChunkWrite_t   g_orig_sa_zlib_chunk     = nullptr;
+static FnPackFolderToFile_t g_orig_sa_pack_folder    = nullptr;
+
+// Zero-overhead UTF-16 .fm load & direct-write observer (handles 100% Cyrillic/Unicode paths!):
+//   - GENERIC_READ + OPEN_EXISTING on non-backup .fm  -> notifies dof_on_fm_save_loaded_w
+//   - GENERIC_WRITE on non-backup .fm                 -> latches exact UTF-16 path for SAVE_PACKER commit!
+static HANDLE WINAPI hook_sa_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
+                                         LPSECURITY_ATTRIBUTES lpSec, DWORD dwCreationDisposition,
+                                         DWORD dwFlags, HANDLE hTemplate) {
+    HANDLE h = g_orig_sa_CreateFileW
+        ? g_orig_sa_CreateFileW(lpFileName, dwDesiredAccess, dwShareMode, lpSec, dwCreationDisposition, dwFlags, hTemplate)
+        : CreateFileW(lpFileName, dwDesiredAccess, dwShareMode, lpSec, dwCreationDisposition, dwFlags, hTemplate);
+    if (h != INVALID_HANDLE_VALUE && lpFileName &&
+        save_armor_is_fm_path(lpFileName) &&
+        !save_armor_is_backup_fm_path(lpFileName)) {
+        if ((dwDesiredAccess & GENERIC_WRITE) != 0u) {
+            sa_set_pending_write_fm_path(lpFileName);
+        } else if (dwCreationDisposition == OPEN_EXISTING &&
+                   (dwDesiredAccess & GENERIC_READ) != 0u) {
+            dof_on_fm_save_loaded_w(lpFileName);
+        }
+    }
+    return h;
+}
+
+// Binary-verified commit hook on SAVE_PACKER::pack_folder_to_file (0x00C85850):
+// FM 2006 writes EVERY save (Save, Save As, Rolling Autosave, Quit & Save, compressed & uncompressed)
+// directly to "<dir>\<name>.fm" via CreateFileW(GENERIC_WRITE) inside 0x00C85850 and closes it at
+// 0x00C8593B BEFORE returning al=1 — NEVER calling MoveFileW on the newly created .fm!
+static uint8_t __fastcall hook_sa_pack_folder_to_file(void* packer, void* /*edx*/,
+                                                      void* a1, void* a2, void* a3, void* a4, void* a5) {
+    int depth = g_sa_in_pack_folder.fetch_add(1, std::memory_order_acq_rel);
+    if (depth == 0) {
+        g_sa_save_aborted.store(false, std::memory_order_release);
+        g_sa_last_write_err.store(0u, std::memory_order_release);
+        sa_set_pending_write_fm_path(L"");
+    }
+    uint8_t rc = g_orig_sa_pack_folder ? g_orig_sa_pack_folder(packer, a1, a2, a3, a4, a5) : 0u;
+    int prev_d = g_sa_in_pack_folder.fetch_sub(1, std::memory_order_acq_rel);
+    if (prev_d == 1 && rc != 0u && !g_sa_save_aborted.load(std::memory_order_acquire)) {
+        wchar_t committed[MAX_PATH] = {};
+        sa_take_pending_write_fm_path(committed, MAX_PATH);
+        if (committed[0]) {
+            g_sa_direct_fm_commits.fetch_add(1u, std::memory_order_relaxed);
+            dof_on_fm_save_committed_w(committed);
+        }
+    }
+    return rc;
+}
 
 // Lock-free checked WriteFile hook: catches silent partial writes / ERROR_DISK_FULL!
 static BOOL WINAPI hook_sa_WriteFile(HANDLE hFile, LPCVOID lpBuffer, DWORD nBytes,
@@ -466,6 +549,17 @@ static uint8_t __fastcall hook_sa_zlib_chunk_write(void* packer, void* /*edx*/,
     return rc;
 }
 
+// Helper: propagate <old>.fm.ecosystem.json -> <new>.fm.ecosystem.json during rolling V2/V3 autosave renames!
+static inline void save_armor_propagate_sidecar_on_move_w(LPCWSTR lpExisting, LPCWSTR lpNew) {
+    if (!lpExisting || !lpNew || !save_armor_is_fm_path(lpExisting) || !save_armor_is_fm_path(lpNew)) return;
+    wchar_t old_sc[MAX_PATH] = {}, new_sc[MAX_PATH] = {};
+    _snwprintf(old_sc, MAX_PATH - 1, L"%ls.ecosystem.json", lpExisting);
+    _snwprintf(new_sc, MAX_PATH - 1, L"%ls.ecosystem.json", lpNew);
+    if (GetFileAttributesW(old_sc) != INVALID_FILE_ATTRIBUTES) {
+        CopyFileW(old_sc, new_sc, FALSE);
+    }
+}
+
 // Atomic backup-preserving MoveFileW / DeleteFileW wrappers for .fm / (Backup).fm!
 static BOOL WINAPI hook_sa_MoveFileW(LPCWSTR lpExisting, LPCWSTR lpNew) {
     if (g_sa_cfg.atomic_backup_guard && (save_armor_is_fm_path(lpNew) || save_armor_is_fm_path(lpExisting))) {
@@ -492,11 +586,23 @@ static BOOL WINAPI hook_sa_MoveFileW(LPCWSTR lpExisting, LPCWSTR lpNew) {
                 g_sa_atomic_commits.fetch_add(1u, std::memory_order_relaxed);
                 g_sa_save_aborted.store(false, std::memory_order_release);
                 g_sa_last_write_err.store(0u, std::memory_order_release);
+                save_armor_propagate_sidecar_on_move_w(lpExisting, lpNew);
+                // Rolling rename (save.fm -> saveV2.fm) preserves old sidecar; only commit active state on non-rolling target!
+                if (!save_armor_is_fm_path(lpExisting)) {
+                    dof_on_fm_save_committed_w(lpNew);
+                }
             }
             return ok;
         }
     }
-    return g_orig_sa_MoveFileW ? g_orig_sa_MoveFileW(lpExisting, lpNew) : MoveFileW(lpExisting, lpNew);
+    BOOL mv_ok = g_orig_sa_MoveFileW ? g_orig_sa_MoveFileW(lpExisting, lpNew) : MoveFileW(lpExisting, lpNew);
+    if (mv_ok && lpNew && save_armor_is_fm_path(lpNew)) {
+        save_armor_propagate_sidecar_on_move_w(lpExisting, lpNew);
+        if (!save_armor_is_backup_fm_path(lpNew) && (!lpExisting || !save_armor_is_fm_path(lpExisting))) {
+            dof_on_fm_save_committed_w(lpNew);
+        }
+    }
+    return mv_ok;
 }
 
 static BOOL WINAPI hook_sa_DeleteFileW(LPCWSTR lpFileName) {
@@ -558,8 +664,19 @@ static bool save_armor_patch_ptr(uintptr_t va, void* fn, void** out_orig) {
 
 static void install_save_armor_hooks() {
     save_armor_load_ini_config();
+
+    // ALWAYS install zero-overhead UTF-16 .fm load/commit observers (CreateFileW + SAVE_PACKER 0x00C85850)
+    // even when [SaveArmor] enabled=0 so Save-Scoped Ecosystem sidecars never break!
+    g_orig_sa_CreateFileW = &CreateFileW;
+    bool ok_cf = save_armor_patch_ptr(VA_SA_DYN_CREATEFILEW, reinterpret_cast<void*>(&hook_sa_CreateFileW), nullptr);
+    static const uint8_t exp_pftf[7] = { 0x6A, 0xFF, 0x68, 0x88, 0xFC, 0xDF, 0x00 };
+    g_orig_sa_pack_folder = reinterpret_cast<FnPackFolderToFile_t>(
+        install_hook(VA_SA_PACK_FOLDER_TO_FILE, exp_pftf, sizeof(exp_pftf),
+                     reinterpret_cast<void*>(&hook_sa_pack_folder_to_file), true));
+
     if (!g_sa_cfg.enabled) {
-        log_newgame_diag("Save Armor (Module 34): disabled via [SaveArmor] enabled=0 / FM2006_NO_SAVE_ARMOR=1");
+        log_newgame_diag("Save Armor (Module 34): disabled via [SaveArmor] enabled=0 (save/load observers active: cf=%d pack=%d)",
+                         ok_cf ? 1 : 0, g_orig_sa_pack_folder ? 1 : 0);
         return;
     }
 
@@ -570,8 +687,7 @@ static void install_save_armor_hooks() {
                                        reinterpret_cast<void*>(&hook_sa_SetFilePointer),
                                        reinterpret_cast<void**>(&g_orig_sa_SetFilePointer));
 
-    // Patch dynamic MoveFileW / DeleteFileW slots (note: lazily resolved on first call by FM 2006,
-    // so pre-resolve original Win32 APIs and write our wrappers directly into the dynamic table!)
+    // Patch dynamic MoveFileW / DeleteFileW slots (chained safely by perf_speedup_mod.h MSLU hooks!)
     g_orig_sa_MoveFileW   = &MoveFileW;
     g_orig_sa_DeleteFileW = &DeleteFileW;
     bool ok_mv  = save_armor_patch_ptr(VA_SA_DYN_MOVEFILEW, reinterpret_cast<void*>(&hook_sa_MoveFileW), nullptr);
@@ -598,7 +714,8 @@ static void install_save_armor_hooks() {
         install_hook(VA_SA_ZLIB_CHUNK_WRITE, exp_zcw, sizeof(exp_zcw),
                      reinterpret_cast<void*>(&hook_sa_zlib_chunk_write), true));
 
-    log_newgame_diag("Save Armor (Module 34): installed (wf=%d sfp64=%d mv=%d del=%d av_abort=%d zcw=%d retries=%dx%ums)",
+    log_newgame_diag("Save Armor (Module 34): installed (cf=%d pack=%d wf=%d sfp64=%d mv=%d del=%d av_abort=%d zcw=%d retries=%dx%ums)",
+                     ok_cf ? 1 : 0, g_orig_sa_pack_folder ? 1 : 0,
                      ok_wf ? 1 : 0, ok_sfp ? 1 : 0, ok_mv ? 1 : 0, ok_del ? 1 : 0,
                      ok_skip_fix ? 1 : 0, g_orig_sa_zlib_chunk ? 1 : 0,
                      g_sa_cfg.av_retry_count, g_sa_cfg.av_retry_delay_ms);

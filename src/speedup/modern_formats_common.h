@@ -614,9 +614,22 @@ static inline int32_t mh_pick_stadium_host_uid(const MultiHostCycle& c,
 struct MhFixtureVenueDecision {
     int32_t  host_nat_uid;
     uint8_t  forced_venue_type; // Always in [6..15] so 0x00B4E730 bypasses home-stadium branch!
-    uint32_t stadium_rank;      // 0 for Final, 0/1 for 3rd Place, 0..5 deterministic spread for others
+    uint32_t stadium_rank;      // 0 for Final, 0/1 for 3rd Place, 0..N-1 deterministic spread for others
     bool     force_neutral;     // Always true (fx[0x14]=1) across ALL WC-48 & Euro-24 stages!
 };
+
+static inline uint32_t mh_host_stadium_pool_size_pure(int32_t host_nat_uid) {
+    // Rich multi-stadium pool per host nation (prevents Rose Bowl / single-venue monopoly!):
+    //   WC 2026: USA=10 major arenas, Mexico=3 (Azteca/Akron/BBVA), Canada=2..3
+    //   Large European / South American hosts: 6..8 venues
+    switch (host_nat_uid) {
+        case MF_NAT_USA: return 10u;
+        case MF_NAT_MEX: return 3u;
+        case MF_NAT_CAN: return 2u;
+        case MF_NAT_ENG: case MF_NAT_GER: case MF_NAT_ESP: case MF_NAT_ITA: case MF_NAT_FRA: case MF_NAT_BRA: return 8u;
+        default:         return 4u;
+    }
+}
 
 static inline MhFixtureVenueDecision mh_resolve_fixture_venue_pure(const MultiHostCycle& c,
                                                                    int32_t home_nat_uid,
@@ -627,15 +640,18 @@ static inline MhFixtureVenueDecision mh_resolve_fixture_venue_pure(const MultiHo
     MhFixtureVenueDecision d{};
     d.host_nat_uid      = mh_pick_stadium_host_uid(c, home_nat_uid, away_nat_uid, is_final, fixture_hash, is_3rd_place);
     d.force_neutral     = true;
+    uint32_t pool_sz    = mh_host_stadium_pool_size_pure(d.host_nat_uid);
+    // Independent secondary hash mix so (fixture_hash % host_weight) NEVER correlates with (rank_hash % pool_sz)!
+    uint32_t rank_hash  = ((fixture_hash >> 7) ^ (fixture_hash * 2246822519u) ^ 0x9E3779B1u);
     if (is_final) {
         d.forced_venue_type = 6u;
-        d.stadium_rank      = 0u;
+        d.stadium_rank      = 0u; // Biggest stadium in primary host nation (Final)
     } else if (is_3rd_place) {
         d.forced_venue_type = 7u;
         d.stadium_rank      = (c.total_hosts >= 2u) ? 0u : 1u;
     } else {
-        d.forced_venue_type = static_cast<uint8_t>(6u + (fixture_hash % 10u));
-        d.stadium_rank      = fixture_hash % 6u;
+        d.forced_venue_type = static_cast<uint8_t>(6u + (rank_hash % 10u));
+        d.stadium_rank      = (pool_sz > 1u) ? (rank_hash % pool_sz) : 0u;
     }
     return d;
 }
@@ -910,16 +926,19 @@ static uint8_t __fastcall hook_mh_hosts_contains(void* comp, void* /*edx*/, void
     return g_orig_mh_hosts_has ? g_orig_mh_hosts_has(comp, team) : 0u;
 }
 
+// Binary-verified via STADIUM::get_nation (0x00A93830):
+//   STADIUM + 0x2C = CITY* (NOT +0x48 which is owner_club!), CITY + 0x2C = NATION*!
+// Fixing +0x48 -> +0x2C eliminates the v0.4.1.5 WC-2026 Rose Bowl single-stadium bug!
 static inline int32_t mf_get_stadium_nation_uid(const void* stadium) {
     if (!is_plausible_ptr(stadium)) return 0;
     if (*reinterpret_cast<const uintptr_t*>(stadium) != VA_MF_STADIUM_VT) return 0;
-    const void* city = *reinterpret_cast<const void* const*>(reinterpret_cast<const uint8_t*>(stadium) + 0x48u);
+    const void* city = *reinterpret_cast<const void* const*>(reinterpret_cast<const uint8_t*>(stadium) + 0x2Cu);
     if (!is_plausible_ptr(city)) return 0;
     if (*reinterpret_cast<const uintptr_t*>(city) != VA_MF_CITY_VT) return 0;
     const void* nat = *reinterpret_cast<const void* const*>(reinterpret_cast<const uint8_t*>(city) + 0x2Cu);
     if (!is_plausible_ptr(nat)) return 0;
     if (*reinterpret_cast<const uintptr_t*>(nat) != VA_MF_NATION_VT) return 0;
-    return safe_get_uid(const_cast<void*>(nat));
+    return *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(nat) + 0x14u);
 }
 
 // Fallback direct STADIUM DB scanner when native 0x00B4DB60 returns NULL or a non-host venue:
@@ -1081,9 +1100,11 @@ static void __cdecl mh_assign_pre_inner(void* raw) {
     bool is_final = false, is_3rd = false;
     mh_classify_finals_date(cuid, eff_yr, f_doy, is_final, is_3rd);
 
+    uint32_t seq_salt = g_mh_assign_forced_cnt;
     uint32_t fhash = static_cast<uint32_t>(h_nat * 2654435761u) ^
                      static_cast<uint32_t>(a_nat * 2246822519u) ^
                      static_cast<uint32_t>(f_doy * 40503u) ^
+                     static_cast<uint32_t>(seq_salt * 2654435761u) ^
                      static_cast<uint32_t>(c->orig_vtype * 131u);
     MhFixtureVenueDecision dec = mh_resolve_fixture_venue_pure(cyc, h_nat, a_nat, is_final, is_3rd, fhash);
 
@@ -1112,34 +1133,31 @@ static void __cdecl mh_assign_post_inner(void* raw) {
     fx[0x14] = 1u;
     void* cur_st = *reinterpret_cast<void* const*>(fx + 0x10);
     int32_t cur_snat = mf_get_stadium_nation_uid(cur_st);
-    if (is_plausible_ptr(cur_st) && mh_is_any_stadium_host_uid(c->cyc, cur_snat)) {
-        return; // Already assigned a valid host-nation stadium!
+    // Verify BOTH that stadium belongs to picked host nation AND wasn't collapsed onto rank 0
+    // when picked_rank > 0 (guarantees full multi-stadium pool across USA/MEX/CAN — 0 Rose Bowl monopoly!)
+    bool want_pool_override = (cur_snat != c->picked_nat_uid);
+    if (!want_pool_override && c->picked_rank > 0u && is_plausible_ptr(cur_st)) {
+        void* rank0_st = mf_find_host_stadium_in_db(c->picked_nat_uid, 0u);
+        if (rank0_st && cur_st == rank0_st) want_pool_override = true;
     }
-    // Repair: call native stadium picker directly for picked_nat_uid, then primary host, then direct DB scan!
+    if (is_plausible_ptr(cur_st) && mh_is_any_stadium_host_uid(c->cyc, cur_snat) && !want_pool_override) {
+        return; // Already assigned a diverse valid host-nation stadium!
+    }
+    // Directly pick the diverse host-nation stadium from DB by (picked_nat_uid, picked_rank)!
+    void* db_st = mf_find_host_stadium_in_db(c->picked_nat_uid, c->picked_rank);
+    if (!db_st && c->cyc.total_hosts > 0u) {
+        db_st = mf_find_host_stadium_in_db(c->cyc.host_uids[0], c->picked_rank);
+    }
+    if (db_st) {
+        *reinterpret_cast<void**>(fx + 0x10) = db_st;
+        fx[0x14] = 1u;
+        ++g_mh_foreign_repaired_cnt;
+        return;
+    }
+    // Secondary fallback to native stadium picker if DB scan returned NULL
     if (g_orig_mh_stadium && is_plausible_ptr(c->sched)) {
         void* pnat = mf_find_nation_by_uid(c->picked_nat_uid);
-        if (pnat) {
-            g_orig_mh_stadium(c->sched, c->fixture, pnat, c->picked_rank);
-            cur_st   = *reinterpret_cast<void* const*>(fx + 0x10);
-            cur_snat = mf_get_stadium_nation_uid(cur_st);
-        }
-        if (!is_plausible_ptr(cur_st) || !mh_is_any_stadium_host_uid(c->cyc, cur_snat)) {
-            void* h0 = mf_find_nation_by_uid(c->cyc.host_uids[0]);
-            if (h0) {
-                g_orig_mh_stadium(c->sched, c->fixture, h0, 0u);
-                cur_st   = *reinterpret_cast<void* const*>(fx + 0x10);
-                cur_snat = mf_get_stadium_nation_uid(cur_st);
-            }
-        }
-    }
-    if (!is_plausible_ptr(cur_st) || !mh_is_any_stadium_host_uid(c->cyc, cur_snat)) {
-        void* db_st = mf_find_host_stadium_in_db(c->picked_nat_uid, c->picked_rank);
-        if (!db_st && c->cyc.total_hosts > 0u) {
-            db_st = mf_find_host_stadium_in_db(c->cyc.host_uids[0], c->picked_rank);
-        }
-        if (db_st) {
-            *reinterpret_cast<void**>(fx + 0x10) = db_st;
-        }
+        if (pnat) g_orig_mh_stadium(c->sched, c->fixture, pnat, c->picked_rank);
     }
     fx[0x14] = 1u;
     ++g_mh_foreign_repaired_cnt;

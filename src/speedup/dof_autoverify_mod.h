@@ -46,6 +46,7 @@ enum DofAvPhase : uint8_t {
     AV_PHASE_STATIC_CHECKS,
     AV_PHASE_MATCH_SOAK,
     AV_PHASE_CHECK7_SACK,
+    AV_PHASE_DOF2_GATES,
     AV_PHASE_DONE
 };
 
@@ -128,6 +129,13 @@ struct DofAvState {
     DofAvMatchLog mlog[2];
 
     DofAvCheckResult checks[8];
+
+    // DoF 2.0 Short 4-Gate Live Harness (FM2006_DOF2_LIVE_HARNESS=1, <= 25s, 0 overhead in normal play)
+    bool        dof2_short_mode;
+    uint8_t     dof2_step;
+    DWORD       dof2_step_ms;
+    char        dof2_shot_dir[MAX_PATH];
+    DofAvCheckResult dof2_gates[4];
 };
 
 static DofAvState g_dof_av = {};
@@ -1175,12 +1183,269 @@ static void dof_av_step_match_soak(HWND hwnd, DWORD now) {
     }
 }
 
+// =============================================================================
+// DoF 2.0 Short 4-Gate Live Harness (FM2006_DOF2_LIVE_HARNESS=1, <= 25s)
+//   Gate 1: SAVE_LOCK_ISOLATION       (sidecar auto-activation, in-save lock blocks switch, clean menu unlock)
+//   Gate 2: BOARD_DOSSIER_AND_GUARD   (live 0x010EFE14 finance + live board dossier + real stub 0x010EF344 skip)
+//   Gate 3: DOF_SOFT_INFLUENCE_AND_UI (unified sidebar + coaching guardrail + Tab1/Tab4 live UI + 0 raw hex)
+//   Gate 4: CLEAN_EXIT                (dGDI<=0, dUSER<=0, VEH_FAULTS=0, menu unlock, clean ExitProcess(0))
+// =============================================================================
+struct Dof2StubProbeCtx {
+    int32_t stub_club_uid;
+    int32_t stub_balance;
+    bool    stub_found;
+    bool    guard_rejected;
+};
+
+static void __cdecl dof2_probe_live_stub_club_inner(void* raw) {
+    auto* c = reinterpret_cast<Dof2StubProbeCtx*>(raw);
+    memset(c, 0, sizeof(*c));
+    void* club_db = *reinterpret_cast<void* const*>(VA_DOF_CLUB_DB_PTR);
+    if (!dof_is_heap_ptr(club_db)) return;
+    StepArray* carr = *reinterpret_cast<StepArray* const*>(reinterpret_cast<const uint8_t*>(club_db) + 0x04u);
+    if (!dof_is_heap_ptr(carr) || carr->count <= 0 || carr->count > 80000) return;
+    int lim = (carr->count < 25000) ? carr->count : 25000;
+    for (int i = 0; i < lim; ++i) {
+        void* club = get_array_elem(carr, i);
+        if (!dof_is_heap_ptr(club)) continue;
+        const uint8_t* cb = reinterpret_cast<const uint8_t*>(club);
+        void* cf = *reinterpret_cast<void* const*>(cb + 0x118u);
+        if (!dof_is_heap_ptr(cf)) continue;
+        uintptr_t vt = *reinterpret_cast<const uintptr_t*>(cf);
+        if (vt == VA_DOF2_VT_STUB_CF) {
+            Dof2FinanceSummary fchk{};
+            bool ok_act = dof2_read_finance_summary_pure(cf, false, fchk);
+            c->stub_found     = true;
+            c->stub_club_uid  = *reinterpret_cast<const int32_t*>(cb + 0x14u);
+            c->stub_balance   = fchk.balance_gbp;
+            c->guard_rejected = (!ok_act && !fchk.valid_actual_cf);
+            return;
+        }
+    }
+}
+
+static inline void dof2_write_flag_file(const char* dir, const char* fname) {
+    if (!dir || !dir[0] || !fname) return;
+    char p[MAX_PATH] = {};
+    snprintf(p, sizeof(p), "%s\\%s", dir, fname);
+    FILE* f = fopen(p, "wb");
+    if (f) { fputs("ready\n", f); fclose(f); }
+}
+
+static inline bool dof2_flag_exists(const char* dir, const char* fname) {
+    if (!dir || !dir[0] || !fname) return true;
+    char p[MAX_PATH] = {};
+    snprintf(p, sizeof(p), "%s\\%s", dir, fname);
+    return GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES;
+}
+
+static void dof2_write_audit_and_exit(const char* reason) {
+    if (g_dof_av.finalized) return;
+    g_dof_av.finalized = true;
+    int passed = 0;
+    for (int i = 0; i < 4; ++i) if (g_dof_av.dof2_gates[i].passed) ++passed;
+    double elapsed_s = static_cast<double>(GetTickCount() - g_dof_av.start_ms) / 1000.0;
+    uint32_t veh_d = dof_av_get_veh_faults() - g_dof_av.veh_at_load;
+    static const char* kNames[4] = {
+        "SAVE_LOCK_ISOLATION",
+        "BOARD_DOSSIER_AND_GUARD",
+        "DOF_SOFT_INFLUENCE_AND_UI",
+        "CLEAN_EXIT"
+    };
+    wchar_t out_w[MAX_PATH] = {};
+    _snwprintf(out_w, MAX_PATH - 1, L"%ls\\dof2_live_audit.json",
+               g_dof_cfg.base_dir[0] ? g_dof_cfg.base_dir : L".");
+    FILE* f = _wfopen(out_w, L"wb");
+    if (f) {
+        fprintf(f, "{\n  \"passed\": %d,\n  \"total\": 4,\n  \"elapsed_s\": %.2f,\n  \"reason\": \"%s\",\n  \"veh_faults\": %u,\n  \"gates\": [\n",
+                passed, elapsed_s, reason ? reason : "ok", veh_d);
+        for (int i = 0; i < 4; ++i) {
+            char esc[640] = {};
+            size_t oi = 0;
+            for (const char* s = g_dof_av.dof2_gates[i].detail; *s && oi + 2 < sizeof(esc); ++s) {
+                if (*s == '"' || *s == '\\') esc[oi++] = '\\';
+                esc[oi++] = (*s == '\n' || *s == '\r') ? ' ' : *s;
+            }
+            esc[oi] = '\0';
+            fprintf(f, "    {\"id\": %d, \"name\": \"%s\", \"pass\": %s, \"detail\": \"%s\"}%s\n",
+                    i + 1, kNames[i], g_dof_av.dof2_gates[i].passed ? "true" : "false", esc,
+                    (i < 3) ? "," : "");
+        }
+        fprintf(f, "  ]\n}\n");
+        fclose(f);
+    }
+    log_newgame_diag("DOF2_LIVE_HARNESS_DONE: passed=%d/4 elapsed=%.1fs reason=%s veh_delta=%u",
+                     passed, elapsed_s, reason ? reason : "ok", veh_d);
+    ExitProcess(passed == 4 ? 0u : 1u);
+}
+
+static void dof2_step_short_harness(HWND hwnd, DWORD now) {
+    auto force_paint_both = [&]() {
+        dof_sync_standalone_ui(true);
+        HWND ch = g_dof_rt.ui_hwnd.load(std::memory_order_acquire);
+        if (ch && IsWindow(ch)) { InvalidateRect(ch, nullptr, FALSE); UpdateWindow(ch); }
+        if (hwnd && IsWindow(hwnd)) { InvalidateRect(hwnd, nullptr, FALSE); UpdateWindow(hwnd); }
+    };
+
+    if (g_dof_av.dof2_step == 0u) {
+        // Ensure save entry lock & full live sync ran cleanly
+        dof_finalize_save_entry_lock_if_needed();
+        run_guarded_call(&dof_sync_live_club_inner, nullptr);
+        g_dof_rt.hub_open.store(false, std::memory_order_release);
+        force_paint_both();
+
+        // Capture steady-state resource baseline AFTER initial D2D sidebar creation!
+        g_dof_av.gdi_base     = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        g_dof_av.user_base    = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        g_dof_av.veh_at_load  = dof_av_get_veh_faults();
+        g_dof_av.res_base_captured = true;
+
+        // GATE 1: SAVE_LOCK_ISOLATION
+        bool sc = false, sp = false, sm = false;
+        eco_get_submodules_flags(&sc, &sp, &sm);
+        bool sidecar_exact = (g_dof2_lock.in_loaded_save.load(std::memory_order_acquire) &&
+                              g_dof2_lock.locked.load(std::memory_order_acquire) &&
+                              g_dof_cfg.career_mode == DOF_CAREER_DOF &&
+                              sc && !sp && !sm);
+        bool sw_blocked_mode = !dof_set_career_mode_v055_live(DOF_CAREER_MANAGER, 0u, false);
+        eco_set_submodules_live(false, true, true, false);
+        bool sc2 = false, sp2 = false, sm2 = false;
+        eco_get_submodules_flags(&sc2, &sp2, &sm2);
+        bool sw_blocked_sub = (g_dof_cfg.career_mode == DOF_CAREER_DOF && sc2 && !sp2 && !sm2);
+        bool lock_api_ok    = dof2_is_mode_switch_locked();
+
+        g_dof_av.dof2_gates[0].executed = true;
+        g_dof_av.dof2_gates[0].passed   = (sidecar_exact && sw_blocked_mode && sw_blocked_sub && lock_api_ok);
+        snprintf(g_dof_av.dof2_gates[0].detail, sizeof(g_dof_av.dof2_gates[0].detail),
+                 "mode=%s locked=%d campus=%d life=%d merch=%d sw_mode_blk=%d sw_sub_blk=%d",
+                 g_dof_cfg.mode_str, lock_api_ok ? 1 : 0, sc2 ? 1 : 0, sp2 ? 1 : 0, sm2 ? 1 : 0,
+                 sw_blocked_mode ? 1 : 0, sw_blocked_sub ? 1 : 0);
+
+        // GATE 2: BOARD_DOSSIER_AND_GUARD
+        Dof2StubProbeCtx spc{};
+        run_guarded_call(&dof2_probe_live_stub_club_inner, &spc);
+        const auto& bd = g_dof_rt.board_dossier;
+        const auto& fs = g_dof_rt.fin_summary;
+        bool board_ok = (g_dof_rt.live_bound_ok && fs.valid_actual_cf &&
+                         (bd.has_chairman || bd.director_count > 0) &&
+                         bd.patience >= 1u && bd.resources >= 1u);
+        bool stub_ok  = (spc.stub_found && spc.guard_rejected);
+        g_dof_av.dof2_gates[1].executed = true;
+        g_dof_av.dof2_gates[1].passed   = (board_ok && stub_ok);
+        snprintf(g_dof_av.dof2_gates[1].detail, sizeof(g_dof_av.dof2_gates[1].detail),
+                 "club=%s cf_act=%d rev=%d%% chair=%s(pat=%u,res=%u,int=%u,dirs=%d) stub_uid=%d(blk=%d)",
+                 g_dof_state.club_name, fs.valid_actual_cf ? 1 : 0, fs.transfer_rev_pct,
+                 bd.has_chairman ? bd.chairman_name : "Board", bd.patience, bd.resources, bd.interference,
+                 bd.director_count, spc.stub_club_uid, spc.guard_rejected ? 1 : 0);
+
+        // Trigger Shot #1 (Native Left Sidebar with integrated DoF Hub + Campus + DoF Coaching Guardrail!)
+        g_dof_rt.hub_open.store(false, std::memory_order_release);
+        force_paint_both();
+        dof2_write_flag_file(g_dof_av.dof2_shot_dir, "shot1_ready.flag");
+        g_dof_av.dof2_step    = 1u;
+        g_dof_av.dof2_step_ms = now;
+        return;
+    }
+    if (g_dof_av.dof2_step == 1u) {
+        if (!dof2_flag_exists(g_dof_av.dof2_shot_dir, "shot1_done.flag") && (now - g_dof_av.dof2_step_ms) < 3500u) return;
+
+        // GATE 3: DOF_SOFT_INFLUENCE_AND_UI — Open DoF Hub Tab 0, execute soft influence consult & scan for 0 raw hex!
+        g_dof_state.active_event_idx = -1; // Dismiss initial inbox dilemma so Tab 1 & Tab 4 render cleanly for screenshot!
+        g_dof_rt.active_tab.store(0u, std::memory_order_release);
+        g_dof_rt.hub_open.store(true, std::memory_order_release);
+        if (g_dof_state.coach.present) {
+            dof_action_consult_coach(g_dof_rt.bosman_count > 0 ? 0 : -1);
+        }
+        force_paint_both();
+
+        // Audit all live user-facing strings for ZERO raw hex leaks
+        int hex_leaks = 0;
+        auto chk_str = [&](const char* s) { if (s && dof2_ui_text_has_raw_hex_leak_pure(s)) ++hex_leaks; };
+        chk_str(g_dof_state.club_name);
+        chk_str(g_dof_state.coach.name);
+        chk_str(g_dof_rt.board_dossier.chairman_name);
+        chk_str(g_dof_rt.coach_opinion_line);
+        chk_str(g_dof_rt.last_toast);
+        for (int i = 0; i < g_dof_rt.sidebar_item_count; ++i) {
+            chk_str(g_dof_rt.sidebar_items[i].label_ru);
+            chk_str(g_dof_rt.sidebar_items[i].label_en);
+        }
+        for (int b = 0; b < g_dof_rt.bosman_count && b < 8; ++b) {
+            chk_str(g_dof_rt.bosman[b].name);
+            chk_str(g_dof_rt.bosman[b].scout_fog.tags_ru);
+            chk_str(g_dof_rt.bosman[b].scout_fog.tags_en);
+        }
+
+        // Verify sidebar has ONLY 2 active hubs (DoF Hub + Club Campus) and coaching guardrail active when HC present
+        bool sb_exact = (g_dof_rt.sidebar_item_count >= 2 &&
+                         g_dof_rt.sidebar_items[0].action == DOF2_SB_DOF_HUB &&
+                         g_dof_rt.sidebar_items[1].action == DOF2_SB_CAMPUS);
+        bool guard_ok = (!g_dof_state.coach.present || g_dof_rt.coaching_guard_visible);
+        bool hc_op_ok = (!g_dof_state.coach.present || g_dof_rt.coach_opinion_line[0] != '\0');
+        g_dof_av.dof2_gates[2].executed = true;
+        g_dof_av.dof2_gates[2].passed   = (hex_leaks == 0 && sb_exact && guard_ok && hc_op_ok);
+        snprintf(g_dof_av.dof2_gates[2].detail, sizeof(g_dof_av.dof2_gates[2].detail),
+                 "sb_items=%d guard=%d hc=%s(stars=%.1f) bosman=%d scout=%u/%u hex_leaks=%d",
+                 g_dof_rt.sidebar_item_count, g_dof_rt.coaching_guard_visible ? 1 : 0,
+                 g_dof_state.coach.present ? g_dof_state.coach.name : "NONE",
+                 static_cast<float>(g_dof_state.coach.dna.best_training_half_stars) * 0.5f,
+                 g_dof_rt.bosman_count, static_cast<unsigned>(g_dof_rt.best_scout_juda),
+                 static_cast<unsigned>(g_dof_rt.best_scout_judp), hex_leaks);
+
+        dof2_write_flag_file(g_dof_av.dof2_shot_dir, "shot2_ready.flag");
+        g_dof_av.dof2_step    = 2u;
+        g_dof_av.dof2_step_ms = now;
+        return;
+    }
+    if (g_dof_av.dof2_step == 2u) {
+        if (!dof2_flag_exists(g_dof_av.dof2_shot_dir, "shot2_done.flag") && (now - g_dof_av.dof2_step_ms) < 3500u) return;
+        // Switch to Tab 3 (Smart Bosman Radar with Scout Fog-of-War tags) & trigger Shot #3!
+        g_dof_rt.active_tab.store(3u, std::memory_order_release);
+        force_paint_both();
+        dof2_write_flag_file(g_dof_av.dof2_shot_dir, "shot3_ready.flag");
+        g_dof_av.dof2_step    = 3u;
+        g_dof_av.dof2_step_ms = now;
+        return;
+    }
+    if (g_dof_av.dof2_step == 3u) {
+        if (!dof2_flag_exists(g_dof_av.dof2_shot_dir, "shot3_done.flag") && (now - g_dof_av.dof2_step_ms) < 3500u) return;
+
+        // Close Hub back to Mode 1 steady state, measure resource delta, then test return-to-menu unlock!
+        g_dof_rt.hub_open.store(false, std::memory_order_release);
+        force_paint_both();
+        DWORD gdi1  = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        DWORD user1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        uint32_t veh_d = dof_av_get_veh_faults() - g_dof_av.veh_at_load;
+        int dg = static_cast<int>(gdi1)  - static_cast<int>(g_dof_av.gdi_base);
+        int du = static_cast<int>(user1) - static_cast<int>(g_dof_av.user_base);
+
+        // Verify clean Return-to-Main-Menu unlock with ZERO state leakage back to vanilla menu config
+        dof_on_return_to_main_menu();
+        bool sc3 = false, sp3 = false, sm3 = false;
+        eco_get_submodules_flags(&sc3, &sp3, &sm3);
+        bool unlock_ok = (!g_dof2_lock.in_loaded_save.load(std::memory_order_acquire) &&
+                          !g_dof2_lock.locked.load(std::memory_order_acquire) &&
+                          g_dof_cfg.career_mode == DOF_CAREER_MANAGER &&
+                          !sc3 && !sp3 && !sm3);
+
+        g_dof_av.dof2_gates[3].executed = true;
+        g_dof_av.dof2_gates[3].passed   = (dg <= 0 && du <= 0 && veh_d == 0u && unlock_ok);
+        snprintf(g_dof_av.dof2_gates[3].detail, sizeof(g_dof_av.dof2_gates[3].detail),
+                 "dGDI=%+d dUSER=%+d VEH_FAULTS=%u menu_unlock=%d(mode=%s,campus=%d)",
+                 dg, du, veh_d, unlock_ok ? 1 : 0, g_dof_cfg.mode_str, sc3 ? 1 : 0);
+
+        dof2_write_audit_and_exit("completed");
+        return;
+    }
+}
+
 static void dof_autoverify_on_timer(HWND hwnd) {
     if (!g_dof_av.enabled || g_dof_av.finalized) return;
     DWORD now = GetTickCount();
 
     // Hard watchdog timeout (even if nested inside a modal dialog!)
     if ((now - g_dof_av.start_ms) >= g_dof_av.timeout_ms) {
+        if (g_dof_av.dof2_short_mode) { dof2_write_audit_and_exit("watchdog_timeout"); return; }
         dof_av_finalize_and_exit("watchdog_timeout");
         return;
     }
@@ -1224,14 +1489,21 @@ static void dof_autoverify_on_timer(HWND hwnd) {
             if ((now - g_dof_av.last_action_ms) < 400u) return;
             g_dof_av.last_action_ms = now;
 
+            if (g_dof_av.dof2_short_mode) {
+                dof_finalize_save_entry_lock_if_needed();
+            }
             run_guarded_call(&dof_sync_live_club_inner, nullptr);
             if (g_dof_rt.live_bound_ok && g_dof_state.club_uid > 0) {
                 log_newgame_diag("DOF_AV_SAVE_LOADED: club=%s(uid=%d) scid=%d elapsed=%.1fs",
                                  g_dof_state.club_name, g_dof_state.club_uid, scid,
                                  static_cast<double>(now - g_dof_av.start_ms) / 1000.0);
-                g_dof_av.phase          = AV_PHASE_STATIC_CHECKS;
+                g_dof_av.phase          = g_dof_av.dof2_short_mode ? AV_PHASE_DOF2_GATES : AV_PHASE_STATIC_CHECKS;
                 g_dof_av.phase_enter_ms = now;
             }
+            return;
+        }
+        case AV_PHASE_DOF2_GATES: {
+            dof2_step_short_harness(hwnd, now);
             return;
         }
         case AV_PHASE_STATIC_CHECKS: {
@@ -1271,27 +1543,32 @@ static inline void dof_autoverify_arm_timer_if_needed(HWND hwnd) {
 
 static void init_dof_autoverify_mod() {
     memset(&g_dof_av, 0, sizeof(g_dof_av));
-    char env_v[16] = {};
-    if (GetEnvironmentVariableA("FM2006_DOF_AUTO_VERIFY", env_v, sizeof(env_v)) == 0 || strcmp(env_v, "1") != 0) {
+    char env_v[16] = {}, env_d2[16] = {};
+    bool run_v1 = (GetEnvironmentVariableA("FM2006_DOF_AUTO_VERIFY", env_v, sizeof(env_v)) > 0 && strcmp(env_v, "1") == 0);
+    bool run_d2 = (GetEnvironmentVariableA("FM2006_DOF2_LIVE_HARNESS", env_d2, sizeof(env_d2)) > 0 && strcmp(env_d2, "1") == 0);
+    if (!run_v1 && !run_d2) {
         g_dof_av.enabled = false;
         return; // STRICT ZERO OVERHEAD IN NORMAL GAMEPLAY!
     }
-    g_dof_av.enabled    = true;
+    g_dof_av.enabled         = true;
+    g_dof_av.dof2_short_mode = run_d2;
     g_ir_rt.suppress_banner_click_abort = true;
-    g_dof_av.phase      = AV_PHASE_WAIT_INTRO;
-    g_dof_av.start_ms   = GetTickCount();
-    g_dof_av.timeout_ms = 150000u;
+    g_dof_av.phase           = AV_PHASE_WAIT_INTRO;
+    g_dof_av.start_ms        = GetTickCount();
+    g_dof_av.timeout_ms      = run_d2 ? 25000u : 150000u;
 
     char tbuf[16] = {};
     if (GetEnvironmentVariableA("FM2006_DOF_AUTO_TIMEOUT", tbuf, sizeof(tbuf)) > 0) {
         int sec = atoi(tbuf);
-        if (sec >= 30 && sec <= 300) g_dof_av.timeout_ms = static_cast<DWORD>(sec) * 1000u;
+        if (sec >= 15 && sec <= 300) g_dof_av.timeout_ms = static_cast<DWORD>(sec) * 1000u;
     }
     if (GetEnvironmentVariableA("FM2006_DOF_AUTO_SAVE_NAME", g_dof_av.save_name, sizeof(g_dof_av.save_name)) == 0 ||
         !g_dof_av.save_name[0]) {
-        snprintf(g_dof_av.save_name, sizeof(g_dof_av.save_name), "dof_autoverify_tmp");
+        snprintf(g_dof_av.save_name, sizeof(g_dof_av.save_name), run_d2 ? "dof2_live_tmp" : "dof_autoverify_tmp");
     }
     GetEnvironmentVariableA("FM2006_DOF_AUTO_SAVE_DIR", g_dof_av.save_dir, sizeof(g_dof_av.save_dir));
-    log_newgame_diag("DOF_AUTOVERIFY: ENABLED (save=%s timeout=%lus, sidecar_isolated=1)",
+    GetEnvironmentVariableA("FM2006_DOF2_SHOT_DIR", g_dof_av.dof2_shot_dir, sizeof(g_dof_av.dof2_shot_dir));
+    log_newgame_diag("DOF_AUTOVERIFY: ENABLED (mode=%s save=%s timeout=%lus, sidecar_isolated=1)",
+                     run_d2 ? "dof2_4gate_short" : "dof_soak_8check",
                      g_dof_av.save_name, static_cast<unsigned long>(g_dof_av.timeout_ms / 1000u));
 }

@@ -1802,40 +1802,66 @@ static void cmt_ramdisk_on_external_wfsopen(const wchar_t* filename, const wchar
 }
 
 // MSLU (.data function-pointer slot) coherency wrappers for DeleteFileW / CopyFileW / MoveFileW
+// v0.5.9-fix: Strictly chain to any previously installed hook (e.g. Save Armor hook_sa_DeleteFileW /
+// hook_sa_MoveFileW!) instead of clobbering 0x0131F0B8 / 0x0131F110 and calling raw Win32 APIs!
+using FnCmtDeleteFileW_t = BOOL (WINAPI*)(LPCWSTR);
+using FnCmtCopyFileW_t   = BOOL (WINAPI*)(LPCWSTR, LPCWSTR, BOOL);
+using FnCmtMoveFileW_t   = BOOL (WINAPI*)(LPCWSTR, LPCWSTR);
+
+static FnCmtDeleteFileW_t g_orig_cmt_delete_file_w = nullptr;
+static FnCmtCopyFileW_t   g_orig_cmt_copy_file_w   = nullptr;
+static FnCmtMoveFileW_t   g_orig_cmt_move_file_w   = nullptr;
+
 static BOOL WINAPI hook_cmt_delete_file_w(LPCWSTR lpFileName) {
     if (g_cmt_file_cnt > 0 && lpFileName) cmt_ramdisk_sync_path(lpFileName, false, true);
-    return DeleteFileW(lpFileName);
+    return g_orig_cmt_delete_file_w ? g_orig_cmt_delete_file_w(lpFileName) : DeleteFileW(lpFileName);
 }
 static BOOL WINAPI hook_cmt_copy_file_w(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName, BOOL bFailIfExists) {
     if (g_cmt_file_cnt > 0) {
         if (lpExistingFileName) cmt_ramdisk_sync_path(lpExistingFileName, true, false);
         if (lpNewFileName)      cmt_ramdisk_sync_path(lpNewFileName, false, true);
     }
-    return CopyFileW(lpExistingFileName, lpNewFileName, bFailIfExists);
+    return g_orig_cmt_copy_file_w
+        ? g_orig_cmt_copy_file_w(lpExistingFileName, lpNewFileName, bFailIfExists)
+        : CopyFileW(lpExistingFileName, lpNewFileName, bFailIfExists);
 }
 static BOOL WINAPI hook_cmt_move_file_w(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName) {
     if (g_cmt_file_cnt > 0) {
         if (lpExistingFileName) cmt_ramdisk_sync_path(lpExistingFileName, true, true);
         if (lpNewFileName)      cmt_ramdisk_sync_path(lpNewFileName, false, true);
     }
-    return MoveFileW(lpExistingFileName, lpNewFileName);
+    return g_orig_cmt_move_file_w
+        ? g_orig_cmt_move_file_w(lpExistingFileName, lpNewFileName)
+        : MoveFileW(lpExistingFileName, lpNewFileName);
+}
+
+static inline int cmt_patch_mslu_slot_chained_pure(uintptr_t* slot, uintptr_t exp_stub,
+                                                   void* fn_ptr, void** out_prev_fn) {
+    if (!slot || !fn_ptr) return 0;
+    uintptr_t cur = *slot;
+    if (cur == reinterpret_cast<uintptr_t>(fn_ptr)) return 1; // already installed
+    if (cur != exp_stub && cur < 0x10000000u) return 0;        // accept resolver stub or resolved/hooked addr
+    if (out_prev_fn) {
+        *out_prev_fn = (cur != exp_stub && cur >= 0x10000000u) ? reinterpret_cast<void*>(cur) : nullptr;
+    }
+    DWORD old = 0;
+    if (!VirtualProtect(slot, 4, PAGE_READWRITE, &old)) return 0;
+    *slot = reinterpret_cast<uintptr_t>(fn_ptr);
+    VirtualProtect(slot, 4, old, &old);
+    return 1;
 }
 
 static int cmt_install_mslu_coherency_hooks() {
-    auto patch_slot = [](uintptr_t slot_va, uintptr_t exp_stub, void* fn_ptr) -> int {
-        uintptr_t* slot = reinterpret_cast<uintptr_t*>(slot_va);
-        uintptr_t cur = *slot;
-        if (cur != exp_stub && cur < 0x10000000u) return 0; // accept resolver stub or resolved kernel32 addr
-        DWORD old = 0;
-        if (!VirtualProtect(slot, 4, PAGE_READWRITE, &old)) return 0;
-        *slot = reinterpret_cast<uintptr_t>(fn_ptr);
-        VirtualProtect(slot, 4, old, &old);
-        return 1;
-    };
     int ok = 0;
-    ok += patch_slot(0x0131F0B8u, 0x00D90EEBu, reinterpret_cast<void*>(&hook_cmt_delete_file_w));
-    ok += patch_slot(0x0131F0A4u, 0x00D90FEEu, reinterpret_cast<void*>(&hook_cmt_copy_file_w));
-    ok += patch_slot(0x0131F110u, 0x00D9105Du, reinterpret_cast<void*>(&hook_cmt_move_file_w));
+    ok += cmt_patch_mslu_slot_chained_pure(reinterpret_cast<uintptr_t*>(0x0131F0B8u), 0x00D90EEBu,
+                                           reinterpret_cast<void*>(&hook_cmt_delete_file_w),
+                                           reinterpret_cast<void**>(&g_orig_cmt_delete_file_w));
+    ok += cmt_patch_mslu_slot_chained_pure(reinterpret_cast<uintptr_t*>(0x0131F0A4u), 0x00D90FEEu,
+                                           reinterpret_cast<void*>(&hook_cmt_copy_file_w),
+                                           reinterpret_cast<void**>(&g_orig_cmt_copy_file_w));
+    ok += cmt_patch_mslu_slot_chained_pure(reinterpret_cast<uintptr_t*>(0x0131F110u), 0x00D9105Du,
+                                           reinterpret_cast<void*>(&hook_cmt_move_file_w),
+                                           reinterpret_cast<void**>(&g_orig_cmt_move_file_w));
     return ok;
 }
 

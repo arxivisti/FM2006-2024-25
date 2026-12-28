@@ -68,9 +68,11 @@ static constexpr uintptr_t VA_PWP_VTBL          = 0x0116AC8Cu;
 static constexpr uintptr_t VA_PWP_VTBL_DTOR     = 0x0116AC8Cu + 0u * 4u;   // 0x00CA54F0
 static constexpr uintptr_t VA_PWP_VTBL_BOUNDS   = 0x0116AC8Cu + 14u * 4u;  // 0x00CA31E0
 static constexpr uintptr_t VA_PWP_VTBL_RENDER   = 0x0116AC8Cu + 29u * 4u;  // 0x00CA4EC0
+static constexpr uintptr_t VA_PWP_VTBL_REBUILD  = 0x0116AC8Cu + 60u * 4u;  // 0x00CB5160 (slot 60: 108ms software GDI pitch bg!)
 static constexpr uintptr_t VA_PWP_ORIG_DTOR     = 0x00CA54F0u;
 static constexpr uintptr_t VA_PWP_ORIG_BOUNDS   = 0x00CA31E0u;
 static constexpr uintptr_t VA_PWP_ORIG_RENDER   = 0x00CA4EC0u;
+static constexpr uintptr_t VA_PWP_ORIG_REBUILD  = 0x00CB5160u;
 static constexpr uintptr_t VA_PWP_RECALC_LAYOUT = 0x00CA3570u;             // slot 63 (+0xFC)
 
 static constexpr uintptr_t VA_MPP_VTBL          = 0x010907A4u;
@@ -259,6 +261,7 @@ struct HD2DPitchGeom {
     uint8_t  user_team_side;     // 0 = Home, 1 = Away (strictly user's managed team!)
     // v0.4.1.5 Goal Replay & Timecode Jump Telemetry (read-only!)
     int32_t  cur_slice;          // [mi + 0xC8] raw match timecode slice (4 slices/sec; -1 if unavailable)
+    int32_t  raw_rep_cur;        // [mc + 0xDBC] raw replay cursor (-1 / 1000000 = live, 0..999999 = replay)
     uint8_t  is_replay;          // 1 if [mc + 0xDBC] replay cursor is active (goal replay / rewind viewer!)
 };
 
@@ -1606,17 +1609,16 @@ static inline float hd2d_step_net_wave_pure(float cur_wave, float dt_s,
     return cur_wave;
 }
 
-// 2) Highlights & Goal-Replay tick-interval stabilizer:
-//    Normal highlights clamp EMA tick interval strictly to [0.016s, 0.095s] so celebration pauses
-//    NEVER inflate tick_interval_s. During slow-motion goal replays (is_replay == true), FM 2006
-//    natively pumps discrete ticks at ~0.08..0.16s intervals; allowing the replay EMA envelope up to
-//    0.180s eliminates mid-tick alpha==1.0 freeze-stutter while resetting to 0.050s on replay exit!
+// 2) Highlights & Goal-Replay tick-interval stabilizer (v0.5.9-fix2):
+//    Tracks direct master_playback_step cadence (~16-50ms) cleanly without collapsing below 18ms
+//    or tripping false has_prev=false resets on occasional 260-320ms OS/highlight pauses.
 static inline double hd2d_update_tick_interval_pure(double cur_interval_s, double dt_s,
                                                     bool* io_has_prev, bool* out_reset_fx,
                                                     bool is_replay = false) {
     if (out_reset_fx) *out_reset_fx = false;
-    const double max_gap  = is_replay ? 0.320 : 0.250;
-    const double ema_hi   = is_replay ? 0.185 : 0.110;
+    const double max_gap  = is_replay ? 0.400 : 0.350;
+    const double ema_hi   = is_replay ? 0.185 : 0.120;
+    const double clamp_lo = 0.018;
     const double clamp_hi = is_replay ? 0.180 : 0.095;
     if (dt_s > max_gap || dt_s < 0.0) {
         if (io_has_prev) *io_has_prev = false;
@@ -1624,14 +1626,54 @@ static inline double hd2d_update_tick_interval_pure(double cur_interval_s, doubl
         return 0.050;
     }
     if (dt_s >= 0.012 && dt_s <= ema_hi) {
-        double nxt = cur_interval_s * 0.70 + dt_s * 0.30;
-        if (nxt < 0.016)    nxt = 0.016;
+        double base = cur_interval_s;
+        if (base < clamp_lo) base = clamp_lo;
+        if (base > clamp_hi) base = clamp_hi;
+        // Fast rise when tick cadence slows; gentler decay on fast jitter bursts!
+        double nxt = (dt_s >= base) ? (base * 0.65 + dt_s * 0.35)
+                                    : (base * 0.80 + dt_s * 0.20);
+        if (nxt < clamp_lo) nxt = clamp_lo;
         if (nxt > clamp_hi) nxt = clamp_hi;
         return nxt;
     }
-    // Micro-stall (e.g. goal celebration / whistle): hold steady clamped interval!
-    if (cur_interval_s < 0.016 || cur_interval_s > clamp_hi) return 0.050;
+    // Micro-stall or sub-12ms duplicate burst: hold steady clamped interval!
+    if (cur_interval_s < clamp_lo || cur_interval_s > clamp_hi) return 0.050;
     return cur_interval_s;
+}
+
+// Pure testable decision for bypassing PWP::rebuild_pitch_bg (slot 60 @ 0x00CB5160, 108-139ms GDI stall!)
+static inline bool hd2d_should_skip_gdi_bg_rebuild_pure(bool is_match_pwp, bool hd2d_enabled,
+                                                        bool user_enabled, bool fault_disabled,
+                                                        bool m3d_active, bool overlay_warm) {
+    return is_match_pwp && hd2d_enabled && user_enabled && !fault_disabled && !m3d_active && overlay_warm;
+}
+
+// Pure testable cadence gate for direct MATCH_CONTROLLER::master_playback_step snapshot pumping
+// (eliminates the permanent post-Goal-#1 4 Hz / 234ms collapse caused by icon->dirty_sprite == 1!)
+static inline bool hd2d_should_pump_mc_step_pure(bool pitch_visible, bool ui_shown,
+                                                 double elapsed_since_pub_ms,
+                                                 double min_period_ms = 14.0) {
+    if (!pitch_visible || !ui_shown) return false;
+    if (elapsed_since_pub_ms < 0.0) return true;
+    return elapsed_since_pub_ms >= min_period_ms;
+}
+
+// Pure testable redundant UI-thread PWP repaint throttle (eliminates 90-95% of 1000 Hz spin-storm!)
+static inline bool hd2d_should_skip_redundant_pwp_pure(
+    bool d2d_active, bool probe_ok, bool vis,
+    int16_t wx, int16_t wy, int16_t ww, int16_t wh,
+    int32_t cur_slice, int32_t rep_cur, uint8_t sh, uint8_t sa,
+    double bx, double by, double bz,
+    int16_t p_wx, int16_t p_wy, int16_t p_ww, int16_t p_wh,
+    int32_t p_slice, int32_t p_rep, uint8_t p_sh, uint8_t p_sa,
+    double p_bx, double p_by, double p_bz,
+    double elapsed_ms) {
+    if (!d2d_active || !probe_ok || !vis) return false;
+    if (elapsed_ms < 0.0 || elapsed_ms >= 8.0) return false;
+    if (wx != p_wx || wy != p_wy || ww != p_ww || wh != p_wh) return false;
+    if (cur_slice != p_slice || rep_cur != p_rep || sh != p_sh || sa != p_sa) return false;
+    if (fabs(bx - p_bx) > 1e-3 || fabs(by - p_by) > 1e-3 || fabs(bz - p_bz) > 1e-3) return false;
+    return true;
 }
 
 static bool hd2d_is_match_analytics_input_active() {
@@ -1803,6 +1845,7 @@ struct HD2DSnapReadArgs {
 // Forward declarations for Module 42 (MatchAnalytics) & Module 35 (MatchRules) read-only VEH helpers
 static inline void ana_read_team_short_name_inner(const uint8_t* team, wchar_t* out, int max_chars);
 static inline void ana_read_live_standings_from_fcore_inner(const uint8_t* fcore);
+static inline bool ana_is_live_table_visible();
 static inline void mr_on_live_match_tick_veh(const void* mi, const void* fx);
 static inline void mr_get_live_sub_hud(int side, int* out_subs, int* out_max_subs,
                                        int* out_win, int* out_max_win);
@@ -1916,6 +1959,7 @@ static void __cdecl hd2d_read_snapshot_inner(void* varg) {
     s->geom.city_alt      = 0;
     s->geom.geo_valid     = 0u;
     s->geom.cur_slice     = -1;
+    s->geom.raw_rep_cur   = -1;
     s->geom.is_replay     = 0u;
 
     if (s->geom.ww < 180 || s->geom.wh < 120 || s->geom.ww > 7680 || s->geom.wh > 4320) return;
@@ -1934,6 +1978,7 @@ static void __cdecl hd2d_read_snapshot_inner(void* varg) {
         const uint8_t* mc = reinterpret_cast<const uint8_t*>(a->mc);
         // v0.4.1.5: Read-only replay cursor detection ([mc + 0xDBC] >= 0 during goal replays!)
         int32_t rep_cur = *reinterpret_cast<const int32_t*>(mc + 0xDBC);
+        s->geom.raw_rep_cur = rep_cur;
         if (rep_cur >= 0 && rep_cur < 1000000) {
             s->geom.is_replay = 1u;
         }
@@ -1999,49 +2044,86 @@ static void __cdecl hd2d_read_snapshot_inner(void* varg) {
                                 s->geom.kickoff_hour = hr;
                             }
                         }
-                        // Home & Away team identity, reputation & <= 1 Hz read-only live standings
-                        const uint8_t* comp_p = *reinterpret_cast<const uint8_t* const*>(fcore + 0x08);
-                        if (hd2d_ptr_plausible(comp_p)) {
-                            int32_t cuid = *reinterpret_cast<const int32_t*>(comp_p + 0x14);
-                            if (cuid > 0) s->geom.comp_uid = cuid;
-                        }
-                        const uint8_t* hteam = *reinterpret_cast<const uint8_t* const*>(fcore + 0x1C);
-                        if (hd2d_ptr_plausible(hteam)) {
-                            int16_t hrep = *reinterpret_cast<const int16_t*>(hteam + 0x6C);
-                            if (hrep >= 50 && hrep <= 10000) {
-                                s->geom.home_club_rep = static_cast<uint16_t>(hrep);
+                        // v0.5.9-fix: Cache invariant match metadata per (pwp, fcore) so 800Hz UI ticks
+                        // NEVER re-run virtual TEAM::get_manager / STADIUM / CITY / NATION pointer chases!
+                        static const void* s_meta_pwp     = nullptr;
+                        static const void* s_meta_fcore   = nullptr;
+                        static int32_t     s_meta_comp    = 0;
+                        static uint16_t    s_meta_hrep    = 0u;
+                        static int32_t     s_meta_huid    = 0;
+                        static int32_t     s_meta_auid    = 0;
+                        static wchar_t     s_meta_hname[32] = {};
+                        static wchar_t     s_meta_aname[32] = {};
+                        static uint8_t     s_meta_uvalid  = 0u;
+                        static uint8_t     s_meta_uside   = 0u;
+
+                        if (a->pwp != s_meta_pwp || fcore != s_meta_fcore) {
+                            s_meta_pwp    = a->pwp;
+                            s_meta_fcore  = fcore;
+                            s_meta_comp   = 0;
+                            s_meta_hrep   = 0u;
+                            s_meta_huid   = 0;
+                            s_meta_auid   = 0;
+                            s_meta_hname[0] = L'\0';
+                            s_meta_aname[0] = L'\0';
+                            s_meta_uvalid = 0u;
+                            s_meta_uside  = 0u;
+
+                            const uint8_t* comp_p = *reinterpret_cast<const uint8_t* const*>(fcore + 0x08);
+                            if (hd2d_ptr_plausible(comp_p)) {
+                                int32_t cuid = *reinterpret_cast<const int32_t*>(comp_p + 0x14);
+                                if (cuid > 0) s_meta_comp = cuid;
                             }
-                            int32_t huid = *reinterpret_cast<const int32_t*>(hteam + 0x14);
-                            if (huid > 0) s->geom.home_team_uid = huid;
-                            ana_read_team_short_name_inner(hteam, s->geom.home_name, 32);
-                        }
-                        const uint8_t* ateam = *reinterpret_cast<const uint8_t* const*>(fcore + 0x28);
-                        if (hd2d_ptr_plausible(ateam)) {
-                            int32_t auid = *reinterpret_cast<const int32_t*>(ateam + 0x14);
-                            if (auid > 0) s->geom.away_team_uid = auid;
-                            ana_read_team_short_name_inner(ateam, s->geom.away_name, 32);
-                        }
-                        // Bug 1 Fix: Real binary-verified HUMAN_NON_PLAYER check on Home vs Away TEAM*!
-                        // Works from tick #1 (00:00) for Home, Away, Club, National & Reserve teams!
-                        bool h_is_hum = hd2d_team_is_human_veh(hteam);
-                        bool a_is_hum = hd2d_team_is_human_veh(ateam);
-                        if (h_is_hum || a_is_hum) {
-                            s->geom.user_team_valid = 1u;
-                            s->geom.user_team_side  = (a_is_hum && !h_is_hum) ? 1u : 0u;
-                            static const void* s_last_logged_fx = nullptr;
-                            if (fx != s_last_logged_fx) {
-                                s_last_logged_fx = fx;
+                            const uint8_t* hteam = *reinterpret_cast<const uint8_t* const*>(fcore + 0x1C);
+                            if (hd2d_ptr_plausible(hteam)) {
+                                int16_t hrep = *reinterpret_cast<const int16_t*>(hteam + 0x6C);
+                                if (hrep >= 50 && hrep <= 10000) s_meta_hrep = static_cast<uint16_t>(hrep);
+                                int32_t huid = *reinterpret_cast<const int32_t*>(hteam + 0x14);
+                                if (huid > 0) s_meta_huid = huid;
+                                ana_read_team_short_name_inner(hteam, s_meta_hname, 32);
+                            }
+                            const uint8_t* ateam = *reinterpret_cast<const uint8_t* const*>(fcore + 0x28);
+                            if (hd2d_ptr_plausible(ateam)) {
+                                int32_t auid = *reinterpret_cast<const int32_t*>(ateam + 0x14);
+                                if (auid > 0) s_meta_auid = auid;
+                                ana_read_team_short_name_inner(ateam, s_meta_aname, 32);
+                            }
+                            bool h_is_hum = hd2d_team_is_human_veh(hteam);
+                            bool a_is_hum = hd2d_team_is_human_veh(ateam);
+                            if (h_is_hum || a_is_hum) {
+                                s_meta_uvalid = 1u;
+                                s_meta_uside  = (a_is_hum && !h_is_hum) ? 1u : 0u;
                                 char cn[48] = {};
-                                const wchar_t* wnm = (s->geom.user_team_side == 1u) ? s->geom.away_name : s->geom.home_name;
+                                const wchar_t* wnm = (s_meta_uside == 1u) ? s_meta_aname : s_meta_hname;
                                 WideCharToMultiByte(CP_UTF8, 0, wnm, -1, cn, sizeof(cn), nullptr, nullptr);
                                 log_newgame_diag("HD2D_USER_SIDE: home_human=%d away_human=%d -> user_team_side=%u (%s)",
                                                  h_is_hum ? 1 : 0, a_is_hum ? 1 : 0,
-                                                 static_cast<unsigned>(s->geom.user_team_side),
+                                                 static_cast<unsigned>(s_meta_uside),
                                                  cn[0] ? cn : "UserTeam");
                             }
                         }
-                        static uint32_t s_ana_tbl_tick = 0u;
-                        if (s->geom.is_replay == 0u && (++s_ana_tbl_tick % 45u) == 1u) {
+                        s->geom.comp_uid        = s_meta_comp;
+                        s->geom.home_club_rep   = s_meta_hrep;
+                        s->geom.home_team_uid   = s_meta_huid;
+                        s->geom.away_team_uid   = s_meta_auid;
+                        wcsncpy(s->geom.home_name, s_meta_hname, 31); s->geom.home_name[31] = L'\0';
+                        wcsncpy(s->geom.away_name, s_meta_aname, 31); s->geom.away_name[31] = L'\0';
+                        s->geom.user_team_valid = s_meta_uvalid;
+                        s->geom.user_team_side  = s_meta_uside;
+
+                        // v0.5.9-fix: Wall-clock QPC throttle (>= 3.0s) instead of `% 45` call count
+                        // (previously ran 18-22x/sec on UI thread, causing 43ms snap stalls!).
+                        // Only re-scan live league standings when Live Table (F8) is open or once on match start!
+                        static int64_t     s_ana_tbl_last_qpc = 0;
+                        static const void* s_ana_tbl_last_fc  = nullptr;
+                        const bool need_tbl_init = (fcore != s_ana_tbl_last_fc);
+                        const double tbl_age_s = (g_hd2d_qpc_freq > 0 && s_ana_tbl_last_qpc > 0)
+                            ? (static_cast<double>(s->qpc - s_ana_tbl_last_qpc) / static_cast<double>(g_hd2d_qpc_freq))
+                            : 99.0;
+                        if (s->geom.is_replay == 0u &&
+                            (need_tbl_init || (ana_is_live_table_visible() && tbl_age_s >= 3.0))) {
+                            s_ana_tbl_last_fc  = fcore;
+                            s_ana_tbl_last_qpc = s->qpc;
                             ana_read_live_standings_from_fcore_inner(fcore);
                         }
                     }
@@ -2502,6 +2584,20 @@ struct HD2DRenderer {
     int                        name_pool_next;
     uint32_t                   sprite_lru_clock;
     uint32_t                   sprite_pool_evictions;
+    uint32_t                   tok_rebuilds;
+    uint32_t                   name_rebuilds;
+    uint32_t                   goal_over_rebuilds;
+    uint32_t                   sprite_rt_allocs;
+    int                        frame_tok_bakes;
+    int                        frame_name_bakes;
+    bool                       static_rebuilt_this_frame;
+    ID2D1BitmapRenderTarget*   scratch_tok_brt;
+    ID2D1Bitmap*               scratch_tok_bmp;
+    ID2D1SolidColorBrush*      scratch_tok_br;
+    ID2D1RadialGradientBrush*  scratch_tok_hi;
+    ID2D1BitmapRenderTarget*   scratch_name_brt;
+    ID2D1Bitmap*               scratch_name_bmp;
+    ID2D1SolidColorBrush*      scratch_name_br;
     ID2D1Bitmap*               lay_crowd_bmp;
     uint64_t                   lay_crowd_key;
     float                      lay_crowd_w;
@@ -2580,6 +2676,13 @@ struct HD2DRenderer {
             goal_over_key[i] = 0u;
         }
         if (bmp_shadow_sprite) { bmp_shadow_sprite->Release(); bmp_shadow_sprite = nullptr; }
+        if (scratch_tok_hi)    { scratch_tok_hi->Release();    scratch_tok_hi    = nullptr; }
+        if (scratch_tok_br)    { scratch_tok_br->Release();    scratch_tok_br    = nullptr; }
+        if (scratch_tok_bmp)   { scratch_tok_bmp->Release();   scratch_tok_bmp   = nullptr; }
+        if (scratch_tok_brt)   { scratch_tok_brt->Release();   scratch_tok_brt   = nullptr; }
+        if (scratch_name_br)   { scratch_name_br->Release();   scratch_name_br   = nullptr; }
+        if (scratch_name_bmp)  { scratch_name_bmp->Release();  scratch_name_bmp  = nullptr; }
+        if (scratch_name_brt)  { scratch_name_brt->Release();  scratch_name_brt  = nullptr; }
         if (static_bg_bmp)     { static_bg_bmp->Release();     static_bg_bmp     = nullptr; }
         if (brush_highlight)   { brush_highlight->Release();   brush_highlight   = nullptr; }
         if (brush_shadow)      { brush_shadow->Release();      brush_shadow      = nullptr; }
@@ -2887,6 +2990,40 @@ struct HD2DRenderer {
             bp.dpiX = 96.0f; bp.dpiY = 96.0f;
             D2D1_SIZE_U bsz{ SW, SW };
             rt->CreateBitmap(bsz, spx, SW * 4u, &bp, &bmp_shadow_sprite);
+        }
+        // v0.5.9-fix: Allocate persistent reusable scratch BRTs ONCE per RenderTarget ->
+        // ZERO mid-match CreateCompatibleRenderTarget / brush / gradient allocations on subs or Goal #2+!
+        {
+            D2D1_PIXEL_FORMAT pf{ DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED };
+            D2D1_SIZE_F tdip{ 32.0f, 32.0f };
+            D2D1_SIZE_U tpx{ 64u, 64u };
+            if (SUCCEEDED(rt->CreateCompatibleRenderTarget(&tdip, &tpx, &pf,
+                                                           D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &scratch_tok_brt)) && scratch_tok_brt) {
+                sprite_rt_allocs++;
+                D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f);
+                scratch_tok_brt->CreateSolidColorBrush(&white, nullptr, &scratch_tok_br);
+                scratch_tok_brt->GetBitmap(&scratch_tok_bmp);
+                D2D1_GRADIENT_STOP stops[3] = {
+                    { 0.00f, d2d_rgba(1.0f, 1.0f, 1.0f, 0.11f) },
+                    { 0.55f, d2d_rgba(1.0f, 1.0f, 1.0f, 0.00f) },
+                    { 1.00f, d2d_rgba(0.0f, 0.0f, 0.0f, 0.12f) }
+                };
+                ID2D1GradientStopCollection* gsc = nullptr;
+                if (SUCCEEDED(scratch_tok_brt->CreateGradientStopCollection(stops, 3, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &gsc)) && gsc) {
+                    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES rp{ { 16.f, 16.f }, { -3.f, -3.f }, 10.f, 10.f };
+                    scratch_tok_brt->CreateRadialGradientBrush(&rp, nullptr, gsc, &scratch_tok_hi);
+                    gsc->Release();
+                }
+            }
+            D2D1_SIZE_F ndip{ 118.0f, 18.0f };
+            D2D1_SIZE_U npx{ 118u, 18u };
+            if (SUCCEEDED(rt->CreateCompatibleRenderTarget(&ndip, &npx, &pf,
+                                                           D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &scratch_name_brt)) && scratch_name_brt) {
+                sprite_rt_allocs++;
+                D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f);
+                scratch_name_brt->CreateSolidColorBrush(&white, nullptr, &scratch_name_br);
+                scratch_name_brt->GetBitmap(&scratch_name_bmp);
+            }
         }
         return true;
     }
@@ -4510,6 +4647,12 @@ struct HD2DRenderer {
                             (static_cast<uint64_t>(enh ? 1u : 0u) << 2) ^
                             (static_cast<uint64_t>(g.is_vertical ? 1u : 0u) << 1) ^ 1u;
             if (!goal_over_bmp[gi] || goal_over_key[gi] != gkey) {
+                // v0.5.9-fix: Defer cold goal_over pre-bake by 1 frame if static_bg_bmp just rebuilt
+                // so frame #0 never stacks static_bg + goal_over + tokens synchronously!
+                if (static_rebuilt_this_frame && !goal_over_bmp[gi]) {
+                    draw_goal_geom_to(rt, brush_solid, first_end, hit_t, 0.0f, 0.0f, 0.0f);
+                    return;
+                }
                 if (goal_over_bmp[gi]) { goal_over_bmp[gi]->Release(); goal_over_bmp[gi] = nullptr; }
                 goal_over_key[gi] = 0u;
                 float gw = rx1 - rx0, gh = ry1 - ry0;
@@ -4533,6 +4676,7 @@ struct HD2DRenderer {
                                 if (goal_over_bmp[gi]) {
                                     goal_over_key[gi] = gkey;
                                     goal_over_rc[gi]  = d2d_rc(rx0, ry0, rx1, ry1);
+                                    goal_over_rebuilds++;
                                 }
                             }
                             sbr->Release();
@@ -4664,6 +4808,11 @@ struct HD2DRenderer {
             if (empty_idx < 0 && !tok_pool_bmp[i]) empty_idx = i;
             if (tok_pool_lru[i] < lru_min) { lru_min = tok_pool_lru[i]; lru_idx = i; }
         }
+        // v0.5.9-fix: Amortized per-frame bake budget (max 8 tokens/frame) eliminates 64-108ms
+        // single-frame freezes on match entry & mass substitutions; unbaked slots render cleanly inline!
+        if (frame_tok_bakes >= 8) return nullptr;
+        frame_tok_bakes++;
+
         int dst_idx = (empty_idx >= 0) ? empty_idx : lru_idx;
         if (tok_pool_bmp[dst_idx]) {
             tok_pool_bmp[dst_idx]->Release();
@@ -4673,100 +4822,97 @@ struct HD2DRenderer {
         tok_pool_key[dst_idx] = 0u;
         tok_pool_lru[dst_idx] = ++sprite_lru_clock;
 
-        // Bake at crisp 2x supersampled resolution so bitmap looks razor-sharp!
+        // v0.5.9-fix: Bake into persistent reusable 64x64 scratch_tok_brt + GPU CopyFromBitmap ->
+        // ZERO CreateCompatibleRenderTarget / CreateRadialGradientBrush allocations mid-match!
         float half_dip = r + 2.0f;
         float dip_w    = half_dip * 2.0f;
         uint32_t px_w  = static_cast<uint32_t>(ceilf(dip_w * 2.0f));
         if (px_w < 24u) px_w = 24u;
-        if (px_w > 96u) px_w = 96u;
-        D2D1_SIZE_F dip_sz{ dip_w, dip_w };
-        D2D1_SIZE_U px_sz{ px_w, px_w };
+        if (px_w > 64u) px_w = 64u;
         D2D1_PIXEL_FORMAT pf{ DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED };
 
-        ID2D1BitmapRenderTarget* brt = nullptr;
-        if (FAILED(rt->CreateCompatibleRenderTarget(&dip_sz, &px_sz, &pf,
-                                                    D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &brt)) || !brt) {
-            return nullptr;
+        if (!scratch_tok_brt || !scratch_tok_br || !scratch_tok_bmp) return nullptr;
+        ID2D1BitmapRenderTarget* brt = scratch_tok_brt;
+        ID2D1SolidColorBrush* br     = scratch_tok_br;
+        ID2D1RadialGradientBrush* hi = scratch_tok_hi;
+        if (!is_med && hi) {
+            hi->SetCenter(d2d_pt(half_dip, half_dip));
+            hi->SetGradientOriginOffset(d2d_pt(-r * 0.28f, -r * 0.32f));
+            hi->SetRadiusX(r);
+            hi->SetRadiusY(r);
         }
-        ID2D1SolidColorBrush* br = nullptr;
-        D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f);
-        if (SUCCEEDED(brt->CreateSolidColorBrush(&white, nullptr, &br)) && br) {
-            ID2D1RadialGradientBrush* hi = nullptr;
-            if (!is_med) {
-                D2D1_GRADIENT_STOP stops[3] = {
-                    { 0.00f, d2d_rgba(1.0f, 1.0f, 1.0f, 0.11f) },
-                    { 0.55f, d2d_rgba(1.0f, 1.0f, 1.0f, 0.00f) },
-                    { 1.00f, d2d_rgba(0.0f, 0.0f, 0.0f, 0.12f) }
-                };
-                ID2D1GradientStopCollection* gsc = nullptr;
-                if (SUCCEEDED(brt->CreateGradientStopCollection(stops, 3, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &gsc)) && gsc) {
-                    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES rp{ { half_dip, half_dip }, { -r * 0.28f, -r * 0.32f }, r, r };
-                    brt->CreateRadialGradientBrush(&rp, nullptr, gsc, &hi);
-                    gsc->Release();
+
+        brt->BeginDraw();
+        brt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        brt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        D2D1_COLOR_F clr = d2d_rgba(0.f, 0.f, 0.f, 0.f);
+        brt->Clear(&clr);
+
+        D2D1_COLOR_F col_pri  = d2d_argb(pri_u32,  1.0f);
+        D2D1_COLOR_F col_trim = d2d_argb(trim_u32, 0.97f);
+        D2D1_ELLIPSE body     = d2d_el(half_dip, half_dip, r, r);
+        br->SetColor(&col_pri);
+        brt->FillEllipse(&body, br);
+
+        if (is_med) {
+            br->SetColor(&col_trim);
+            brt->DrawLine(d2d_pt(half_dip - r * 0.48f, half_dip), d2d_pt(half_dip + r * 0.48f, half_dip), br, 1.9f, nullptr);
+            brt->DrawLine(d2d_pt(half_dip, half_dip - r * 0.48f), d2d_pt(half_dip, half_dip + r * 0.48f), br, 1.9f, nullptr);
+        } else if (hi) {
+            brt->FillEllipse(&body, hi);
+        }
+        if (!is_med) {
+            D2D1_ELLIPSE trim_el = d2d_el(half_dip, half_dip, r - 1.15f, r - 1.15f);
+            br->SetColor(&col_trim);
+            brt->DrawEllipse(&trim_el, br, pl.is_bench ? 1.05f : 1.50f, nullptr);
+        }
+        D2D1_COLOR_F rim_dark = d2d_rgba(0.05f, 0.07f, 0.08f, 0.90f);
+        br->SetColor(&rim_dark);
+        brt->DrawEllipse(&body, br, pl.is_bench ? 1.05f : 1.25f, nullptr);
+
+        if (is_ref) {
+            br->SetColor(&col_trim);
+            D2D1_ELLIPSE rdot = d2d_el(half_dip, half_dip, r * 0.24f, r * 0.24f);
+            brt->FillEllipse(&rdot, br);
+        } else if (pl.kind == HD2D_ENT_PLAYER && pl.shirt[0] != L'\0') {
+            bool bench = (pl.is_bench != 0u);
+            IDWriteTextLayout* sl = get_shirt_layout((slot >= 0 && slot < HD2D_MAX_PLAYERS) ? slot : 0, pl.shirt, bench);
+            if (sl) {
+                uint32_t fill_u32 = 0xFFFFFFFFu, out_u32 = 0xA8060A0Du;
+                hd2d_pick_number_colors(pl.primary_argb, pl.text_argb, &fill_u32, &out_u32);
+                D2D1_COLOR_F col_txt = d2d_argb(fill_u32, 1.0f);
+                float out_a = static_cast<float>((out_u32 >> 24) & 0xFFu) / 255.0f;
+                D2D1_COLOR_F col_out = d2d_argb(out_u32, out_a);
+                float half_b = bench ? 9.0f : 12.0f;
+                float ox = half_dip - half_b;
+                float oy = half_dip - half_b - (bench ? 0.25f : 0.45f);
+                if (!bench) {
+                    br->SetColor(&col_out);
+                    brt->DrawTextLayout(d2d_pt(ox + 0.65f, oy + 0.65f), sl, br, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+                }
+                br->SetColor(&col_txt);
+                brt->DrawTextLayout(d2d_pt(ox, oy), sl, br, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+            }
+        }
+
+        if (SUCCEEDED(brt->EndDraw(nullptr, nullptr))) {
+            D2D1_BITMAP_PROPERTIES bp{};
+            bp.pixelFormat = pf;
+            brt->GetDpi(&bp.dpiX, &bp.dpiY);
+            D2D1_SIZE_U bsz{ px_w, px_w };
+            ID2D1Bitmap* dst_b = nullptr;
+            if (SUCCEEDED(rt->CreateBitmap(bsz, nullptr, 0, &bp, &dst_b)) && dst_b) {
+                D2D1_POINT_2U dpt{ 0u, 0u };
+                D2D1_RECT_U   src{ 0u, 0u, px_w, px_w };
+                if (SUCCEEDED(dst_b->CopyFromBitmap(&dpt, scratch_tok_bmp, &src))) {
+                    tok_pool_bmp[dst_idx] = dst_b;
+                    tok_pool_key[dst_idx] = key;
+                    tok_rebuilds++;
+                } else {
+                    dst_b->Release();
                 }
             }
-
-            brt->BeginDraw();
-            brt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            brt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            D2D1_COLOR_F clr = d2d_rgba(0.f, 0.f, 0.f, 0.f);
-            brt->Clear(&clr);
-
-            D2D1_COLOR_F col_pri  = d2d_argb(pri_u32,  1.0f);
-            D2D1_COLOR_F col_trim = d2d_argb(trim_u32, 0.97f);
-            D2D1_ELLIPSE body     = d2d_el(half_dip, half_dip, r, r);
-            br->SetColor(&col_pri);
-            brt->FillEllipse(&body, br);
-
-            if (is_med) {
-                br->SetColor(&col_trim);
-                brt->DrawLine(d2d_pt(half_dip - r * 0.48f, half_dip), d2d_pt(half_dip + r * 0.48f, half_dip), br, 1.9f, nullptr);
-                brt->DrawLine(d2d_pt(half_dip, half_dip - r * 0.48f), d2d_pt(half_dip, half_dip + r * 0.48f), br, 1.9f, nullptr);
-            } else if (hi) {
-                brt->FillEllipse(&body, hi);
-            }
-            if (!is_med) {
-                D2D1_ELLIPSE trim_el = d2d_el(half_dip, half_dip, r - 1.15f, r - 1.15f);
-                br->SetColor(&col_trim);
-                brt->DrawEllipse(&trim_el, br, pl.is_bench ? 1.05f : 1.50f, nullptr);
-            }
-            D2D1_COLOR_F rim_dark = d2d_rgba(0.05f, 0.07f, 0.08f, 0.90f);
-            br->SetColor(&rim_dark);
-            brt->DrawEllipse(&body, br, pl.is_bench ? 1.05f : 1.25f, nullptr);
-
-            if (is_ref) {
-                br->SetColor(&col_trim);
-                D2D1_ELLIPSE rdot = d2d_el(half_dip, half_dip, r * 0.24f, r * 0.24f);
-                brt->FillEllipse(&rdot, br);
-            } else if (pl.kind == HD2D_ENT_PLAYER && pl.shirt[0] != L'\0') {
-                bool bench = (pl.is_bench != 0u);
-                IDWriteTextLayout* sl = get_shirt_layout((slot >= 0 && slot < HD2D_MAX_PLAYERS) ? slot : 0, pl.shirt, bench);
-                if (sl) {
-                    uint32_t fill_u32 = 0xFFFFFFFFu, out_u32 = 0xA8060A0Du;
-                    hd2d_pick_number_colors(pl.primary_argb, pl.text_argb, &fill_u32, &out_u32);
-                    D2D1_COLOR_F col_txt = d2d_argb(fill_u32, 1.0f);
-                    float out_a = static_cast<float>((out_u32 >> 24) & 0xFFu) / 255.0f;
-                    D2D1_COLOR_F col_out = d2d_argb(out_u32, out_a);
-                    float half_b = bench ? 9.0f : 12.0f;
-                    float ox = half_dip - half_b;
-                    float oy = half_dip - half_b - (bench ? 0.25f : 0.45f);
-                    if (!bench) {
-                        br->SetColor(&col_out);
-                        brt->DrawTextLayout(d2d_pt(ox + 0.65f, oy + 0.65f), sl, br, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
-                    }
-                    br->SetColor(&col_txt);
-                    brt->DrawTextLayout(d2d_pt(ox, oy), sl, br, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
-                }
-            }
-
-            if (SUCCEEDED(brt->EndDraw(nullptr, nullptr))) {
-                brt->GetBitmap(&tok_pool_bmp[dst_idx]);
-                if (tok_pool_bmp[dst_idx]) tok_pool_key[dst_idx] = key;
-            }
-            if (hi) hi->Release();
-            br->Release();
         }
-        brt->Release();
         return tok_pool_bmp[dst_idx];
     }
 
@@ -4942,6 +5088,11 @@ struct HD2DRenderer {
             if (empty_idx < 0 && !name_pool_bmp[i]) empty_idx = i;
             if (name_pool_lru[i] < lru_min) { lru_min = name_pool_lru[i]; lru_idx = i; }
         }
+        // v0.5.9-fix: Amortized per-frame bake cap + persistent scratch_name_brt ->
+        // ZERO CreateCompatibleRenderTarget calls when ball-carrier or substitute names appear!
+        if (frame_name_bakes >= 8) return nullptr;
+        frame_name_bakes++;
+
         int dst_idx = (empty_idx >= 0) ? empty_idx : lru_idx;
         if (name_pool_bmp[dst_idx]) {
             name_pool_bmp[dst_idx]->Release();
@@ -4952,40 +5103,44 @@ struct HD2DRenderer {
         name_pool_lru[dst_idx] = ++sprite_lru_clock;
 
         IDWriteTextLayout* nl = get_name_layout((slot >= 0 && slot < HD2D_MAX_PLAYERS) ? slot : 0, s);
-        if (!nl) return nullptr;
+        if (!nl || !scratch_name_brt || !scratch_name_br || !scratch_name_bmp) return nullptr;
 
-        D2D1_SIZE_F dip_sz{ 118.0f, 18.0f };
-        D2D1_SIZE_U px_sz{ 118u, 18u };
         D2D1_PIXEL_FORMAT pf{ DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED };
-        ID2D1BitmapRenderTarget* brt = nullptr;
-        if (FAILED(rt->CreateCompatibleRenderTarget(&dip_sz, &px_sz, &pf,
-                                                    D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &brt)) || !brt) {
-            return nullptr;
-        }
-        ID2D1SolidColorBrush* br = nullptr;
-        D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f);
-        if (SUCCEEDED(brt->CreateSolidColorBrush(&white, nullptr, &br)) && br) {
-            brt->BeginDraw();
-            brt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            D2D1_COLOR_F clr = d2d_rgba(0.f, 0.f, 0.f, 0.f);
-            brt->Clear(&clr);
+        ID2D1BitmapRenderTarget* brt = scratch_name_brt;
+        ID2D1SolidColorBrush* br     = scratch_name_br;
 
-            D2D1_COLOR_F sh_col = d2d_rgba(0.02f, 0.04f, 0.05f, 0.88f);
-            br->SetColor(&sh_col);
-            brt->DrawTextLayout(d2d_pt(1.9f, 1.9f), nl, br, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+        brt->BeginDraw();
+        brt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        D2D1_COLOR_F clr = d2d_rgba(0.f, 0.f, 0.f, 0.f);
+        brt->Clear(&clr);
 
-            D2D1_COLOR_F nm_col = highlighted ? d2d_rgba(0.99f, 0.97f, 0.84f, 0.98f)
-                                              : d2d_rgba(0.94f, 0.97f, 0.95f, 0.91f);
-            br->SetColor(&nm_col);
-            brt->DrawTextLayout(d2d_pt(1.0f, 1.0f), nl, br, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+        D2D1_COLOR_F sh_col = d2d_rgba(0.02f, 0.04f, 0.05f, 0.88f);
+        br->SetColor(&sh_col);
+        brt->DrawTextLayout(d2d_pt(1.9f, 1.9f), nl, br, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
 
-            if (SUCCEEDED(brt->EndDraw(nullptr, nullptr))) {
-                brt->GetBitmap(&name_pool_bmp[dst_idx]);
-                if (name_pool_bmp[dst_idx]) name_pool_key[dst_idx] = key;
+        D2D1_COLOR_F nm_col = highlighted ? d2d_rgba(0.99f, 0.97f, 0.84f, 0.98f)
+                                          : d2d_rgba(0.94f, 0.97f, 0.95f, 0.91f);
+        br->SetColor(&nm_col);
+        brt->DrawTextLayout(d2d_pt(1.0f, 1.0f), nl, br, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+
+        if (SUCCEEDED(brt->EndDraw(nullptr, nullptr))) {
+            D2D1_BITMAP_PROPERTIES bp{};
+            bp.pixelFormat = pf;
+            brt->GetDpi(&bp.dpiX, &bp.dpiY);
+            D2D1_SIZE_U bsz{ 118u, 18u };
+            ID2D1Bitmap* dst_b = nullptr;
+            if (SUCCEEDED(rt->CreateBitmap(bsz, nullptr, 0, &bp, &dst_b)) && dst_b) {
+                D2D1_POINT_2U dpt{ 0u, 0u };
+                D2D1_RECT_U   src{ 0u, 0u, 118u, 18u };
+                if (SUCCEEDED(dst_b->CopyFromBitmap(&dpt, scratch_name_bmp, &src))) {
+                    name_pool_bmp[dst_idx] = dst_b;
+                    name_pool_key[dst_idx] = key;
+                    name_rebuilds++;
+                } else {
+                    dst_b->Release();
+                }
             }
-            br->Release();
         }
-        brt->Release();
         return name_pool_bmp[dst_idx];
     }
 
@@ -5642,7 +5797,12 @@ struct HD2DRenderer {
         float pt = (p0y < p1y) ? p0y : p1y;
         float pb = (p0y > p1y) ? p0y : p1y;
 
+        frame_tok_bakes           = 0;
+        frame_name_bakes          = 0;
+        static_rebuilt_this_frame = false;
+        uint32_t pre_st_reb = static_cache_rebuilds;
         ensure_static_bg_bitmap(curr, pl, pt, pr, pb);
+        static_rebuilt_this_frame = (static_cache_rebuilds != pre_st_reb);
 
         // Shared surround/dugout/medic layout (compute BEFORE ball net-containment so drawn goal_depth matches 100%!)
         HD2DSurroundLayout lay = hd2d_compute_surround_layout(
@@ -6029,6 +6189,13 @@ static void hd2d_poll_f9_hotkey() {
 // =============================================================================
 // 7. Dedicated High-FPS GPU Render Thread
 // =============================================================================
+// Pure testable idle-path verifier when pitch is hidden (Player Ratings / Overview / Commentary):
+// both the GPU render thread and hd2d_on_mc_master_step_post perform ZERO rendering or snapshot work!
+static inline bool hd2d_is_idle_when_pitch_hidden_pure(bool pitch_visible, bool ui_shown, bool m3d_render) {
+    if (m3d_render) return false;
+    return (!pitch_visible || !ui_shown);
+}
+
 static DWORD WINAPI hd2d_render_thread_proc(LPVOID) {
     hd2d_resolve_user32();
     bool timer_hi = false;
@@ -6055,7 +6222,7 @@ static DWORD WINAPI hd2d_render_thread_proc(LPVOID) {
             g_hd2d_fault_disabled.load(std::memory_order_acquire) ||
             !g_hd2d_user_enabled.load(std::memory_order_acquire) ||
             !g_hd2d_pitch_visible.load(std::memory_order_acquire)) {
-            Sleep(16);
+            Sleep(40);
             QueryPerformanceCounter(&prev_qpc);
             continue;
         }
@@ -6137,17 +6304,23 @@ static DWORD WINAPI hd2d_render_thread_proc(LPVOID) {
 
         if (g_hd2d_cfg.fps > 0 && g_hd2d_qpc_freq > 0) {
             double target_ms = 1000.0 / static_cast<double>(g_hd2d_cfg.fps);
-            double remain_ms = target_ms - frame_ms;
-            if (remain_ms > 2.0) {
-                Sleep(static_cast<DWORD>(remain_ms - 1.5));
-            }
             int64_t deadline = t0.QuadPart + static_cast<int64_t>(
                 (target_ms * 0.001) * static_cast<double>(g_hd2d_qpc_freq));
-            for (int spin = 0; spin < 200; ++spin) {
+            double remain_ms = target_ms - frame_ms;
+            if (remain_ms > 2.5) {
+                Sleep(static_cast<DWORD>(remain_ms - 2.0));
+            }
+            // v0.5.9-fix: Accurate deadline pacing (previously 200x SwitchToThread exited 1.4ms early,
+            // running at 65.4 FPS against 60 Hz DWM -> 5.4 frame-drop beats/sec!)
+            int64_t spin_cap = t0.QuadPart + static_cast<int64_t>(
+                ((target_ms + 3.0) * 0.001) * static_cast<double>(g_hd2d_qpc_freq));
+            for (;;) {
                 LARGE_INTEGER cur{};
                 QueryPerformanceCounter(&cur);
-                if (cur.QuadPart >= deadline) break;
-                SwitchToThread();
+                if (cur.QuadPart >= deadline || cur.QuadPart >= spin_cap) break;
+                double left_ms = static_cast<double>(deadline - cur.QuadPart) * 1000.0 / static_cast<double>(g_hd2d_qpc_freq);
+                if (left_ms > 1.2) SwitchToThread();
+                else YieldProcessor();
             }
         }
     }
@@ -6166,12 +6339,135 @@ using PwpDtorFn      = void (__fastcall*)(void* self, void* edx, uint8_t flags);
 using PwpSetBoundsFn = void (__fastcall*)(void* self, void* edx, const void* rect_s16);
 using PwpRenderFn    = void (__fastcall*)(void* self, void* edx, void* surface);
 using PwpRecalcFn    = void (__fastcall*)(void* self, void* edx);
+using PwpRebuildBgFn = void (__fastcall*)(void* self, void* edx, uint8_t force);
 using MppEventFn     = void (__fastcall*)(void* self, void* edx, uint32_t event_4cc, void* ev);
 
-static PwpDtorFn      g_orig_pwp_dtor   = nullptr;
-static PwpSetBoundsFn g_orig_pwp_bounds = nullptr;
-static PwpRenderFn    g_orig_pwp_render = nullptr;
-static MppEventFn     g_orig_mpp_event  = nullptr;
+static PwpDtorFn      g_orig_pwp_dtor       = nullptr;
+static PwpSetBoundsFn g_orig_pwp_bounds     = nullptr;
+static PwpRenderFn    g_orig_pwp_render     = nullptr;
+static PwpRebuildBgFn g_orig_pwp_rebuild_bg = nullptr;
+static MppEventFn     g_orig_mpp_event      = nullptr;
+
+static std::atomic<bool>    g_hd2d_gdi_bg_deferred{ false };
+static std::atomic<int64_t> g_hd2d_last_pub_qpc{ 0 };
+
+// Shared UI-thread fast-probe state (synchronized across hook_pwp_render & hd2d_on_mc_master_step_post)
+static const void* g_hd2d_fp_pwp = nullptr;
+static int64_t     g_hd2d_fp_qpc = 0;
+static int16_t     g_hd2d_fp_wx = 0, g_hd2d_fp_wy = 0, g_hd2d_fp_ww = 0, g_hd2d_fp_wh = 0;
+static int32_t     g_hd2d_fp_sl = -1, g_hd2d_fp_rc = -1;
+static uint8_t     g_hd2d_fp_sh = 0u, g_hd2d_fp_sa = 0u;
+static double      g_hd2d_fp_bx = 0.0, g_hd2d_fp_by = 0.0, g_hd2d_fp_bz = 0.0;
+
+static void __cdecl hd2d_mark_pwp_c48_dirty_inner(void* varg) {
+    auto* p = reinterpret_cast<uint8_t*>(varg);
+    if (!hd2d_ptr_plausible(p)) return;
+    if (*reinterpret_cast<const uintptr_t*>(p) != VA_PWP_VTBL) return;
+    p[0xC48] = 1u;
+}
+
+static void __fastcall hook_pwp_rebuild_bg(void* self, void* edx, uint8_t force) {
+    void* mpwp = g_hd2d_match_pwp.load(std::memory_order_acquire);
+    bool is_match_pwp = (mpwp != nullptr) ? (self == mpwp)
+                                          : (self == g_hd2d_active_pwp.load(std::memory_order_acquire));
+    bool overlay_warm = (g_hd2d_overlay_hwnd.load(std::memory_order_acquire) != nullptr &&
+                         g_hd2d_frames_rendered.load(std::memory_order_acquire) >= 2u);
+    if (hd2d_should_skip_gdi_bg_rebuild_pure(
+            is_match_pwp, g_hd2d_cfg.enabled,
+            g_hd2d_user_enabled.load(std::memory_order_acquire),
+            g_hd2d_fault_disabled.load(std::memory_order_acquire),
+            match3d_is_active(), overlay_warm)) {
+        // Skip FM 2006's 108-139ms hidden software GDI pitch bitmap repaint while HD 2D++ covers it!
+        // If user ever hits F9 to switch back to Native GDI 2D, hook_pwp_render sets [pwp+0xC48]=1 to restore it.
+        g_hd2d_gdi_bg_deferred.store(true, std::memory_order_release);
+        return;
+    }
+    if (g_orig_pwp_rebuild_bg) {
+        g_orig_pwp_rebuild_bg(self, edx, force);
+    }
+}
+
+struct HD2DFastProbeArgs {
+    const void* pwp;
+    const void* mc;
+    bool        ok;
+    bool        vis;
+    bool        ball_valid;
+    int16_t     wx, wy, ww, wh;
+    int32_t     cur_slice;
+    int32_t     rep_cur;
+    uint8_t     score_h, score_a;
+    double      bx, by, bz;
+};
+
+static void __cdecl hd2d_fast_probe_pwp_inner(void* varg) {
+    auto* a = reinterpret_cast<HD2DFastProbeArgs*>(varg);
+    a->ok = false; a->vis = false; a->ball_valid = false;
+    a->cur_slice = -1; a->rep_cur = -1; a->score_h = 0u; a->score_a = 0u;
+    a->bx = a->by = a->bz = 0.0;
+    if (!hd2d_ptr_plausible(a->pwp)) return;
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(a->pwp);
+    if (*reinterpret_cast<const uintptr_t*>(p) != VA_PWP_VTBL) return;
+    a->vis = ((*(p + 0x20) & 0x02u) != 0u);
+    if (!a->vis) return;
+    a->wx = *reinterpret_cast<const int16_t*>(p + 0x28);
+    a->wy = *reinterpret_cast<const int16_t*>(p + 0x2A);
+    a->ww = *reinterpret_cast<const int16_t*>(p + 0x2C);
+    a->wh = *reinterpret_cast<const int16_t*>(p + 0x2E);
+    const uint8_t* icon_list = *reinterpret_cast<const uint8_t* const*>(p + 0xB60);
+    if (!hd2d_ptr_plausible(icon_list)) return;
+    int16_t icon_cnt = *reinterpret_cast<const int16_t*>(icon_list + 0x08);
+    int16_t ball_idx = *reinterpret_cast<const int16_t*>(p + 0xB66);
+    if (icon_cnt > 0 && icon_cnt <= 128 && ball_idx >= 0 && ball_idx < icon_cnt) {
+        const void* const* arr = *reinterpret_cast<const void* const* const*>(icon_list + 0x04);
+        if (hd2d_ptr_plausible(arr)) {
+            const uint8_t* bic = reinterpret_cast<const uint8_t*>(arr[ball_idx]);
+            if (hd2d_ptr_plausible(bic)) {
+                a->bx = *reinterpret_cast<const double*>(bic + 0x08);
+                a->by = *reinterpret_cast<const double*>(bic + 0x10);
+                a->bz = *reinterpret_cast<const double*>(bic + 0x18);
+                a->ball_valid = (a->bx > -1000.0 && a->bx < 4000.0 && a->by > -1000.0 && a->by < 4000.0);
+            }
+        }
+    }
+    if (hd2d_ptr_plausible(a->mc)) {
+        const uint8_t* mc = reinterpret_cast<const uint8_t*>(a->mc);
+        a->rep_cur = *reinterpret_cast<const int32_t*>(mc + 0xDBC);
+        const uint8_t* mi = *reinterpret_cast<const uint8_t* const*>(mc + 0x38);
+        if (hd2d_ptr_plausible(mi)) {
+            a->cur_slice = *reinterpret_cast<const int32_t*>(mi + 0xC8);
+            const uint8_t* fx = *reinterpret_cast<const uint8_t* const*>(mi + 0xA8);
+            if (hd2d_ptr_plausible(fx)) {
+                const uint8_t* fcore = *reinterpret_cast<const uint8_t* const*>(fx + 0x08);
+                if (hd2d_ptr_plausible(fcore) && *reinterpret_cast<const uintptr_t*>(fcore) == 0x010A1854u) {
+                    int8_t sh = *reinterpret_cast<const int8_t*>(fcore + 0x88);
+                    int8_t sa = *reinterpret_cast<const int8_t*>(fcore + 0x8E);
+                    if (sh >= 0 && sh <= 40 && sa >= 0 && sa <= 40) {
+                        a->score_h = static_cast<uint8_t>(sh);
+                        a->score_a = static_cast<uint8_t>(sa);
+                    }
+                }
+            }
+        }
+    }
+    a->ok = a->ball_valid;
+}
+
+static void hd2d_check_goal_roar_audio(const void* mc, const HD2DTickSnapshot& snap) {
+    static uint16_t    s_prev_goals    = 0xFFFFu;
+    static const void* s_prev_goals_mc = nullptr;
+    if (mc != s_prev_goals_mc) {
+        s_prev_goals_mc = mc;
+        s_prev_goals    = 0xFFFFu;
+    }
+    if (snap.geom.score_valid && snap.geom.is_replay == 0u) {
+        uint16_t cur_goals = static_cast<uint16_t>(snap.geom.score_home) + static_cast<uint16_t>(snap.geom.score_away);
+        if (s_prev_goals != 0xFFFFu && cur_goals > s_prev_goals && cur_goals <= s_prev_goals + 2u) {
+            hd2d_audio_trigger(HD2D_SFX_GOAL_ROAR, 0.92f, 0.0f);
+        }
+        s_prev_goals = cur_goals;
+    }
+}
 
 static void __fastcall hook_pwp_render(void* self, void* edx, void* surface) {
     void* mpwp = g_hd2d_match_pwp.load(std::memory_order_acquire);
@@ -6181,19 +6477,46 @@ static void __fastcall hook_pwp_render(void* self, void* edx, void* surface) {
     bool m3d_active   = (strict_match && match3d_is_active());
     bool m3d_covering = (strict_match && match3d_viewer_is_rendering());
 
+    // v0.5.9-fix: Keep D2D active seamlessly across mid-match highlight re-entries (HIDN/HIDP -> SHWN)
+    // once our overlay HWND & static cache are already warm (>= 2 frames), eliminating 4-108ms GDI fallback stalls!
+    bool overlay_warm = (g_hd2d_overlay_hwnd.load(std::memory_order_acquire) != nullptr &&
+                         g_hd2d_frames_rendered.load(std::memory_order_acquire) >= 2u);
     bool d2d_active = false;
     if (g_hd2d_cfg.enabled && !m3d_active && !g_hd2d_fault_disabled.load(std::memory_order_acquire)) {
         d2d_active = (is_match_pwp &&
                       self == g_hd2d_active_pwp.load(std::memory_order_acquire) &&
                       g_hd2d_user_enabled.load(std::memory_order_acquire) &&
-                      g_hd2d_ui_shown &&
-                      g_hd2d_frames_rendered.load(std::memory_order_acquire) >= 2u);
+                      overlay_warm &&
+                      (g_hd2d_ui_shown || (strict_match && mc != nullptr)));
+    }
+
+    // v0.5.9-fix: O(1) redundant-call fast-skip cuts 90-95% of FM 2006's 800-1000Hz pitch repaint storm,
+    // slashing UI-thread CPU work & seqlock contention with the GPU render thread!
+    if (d2d_active && g_hd2d_ui_shown && !m3d_covering && self == g_hd2d_fp_pwp && g_hd2d_qpc_freq > 0) {
+        LARGE_INTEGER now_li{};
+        QueryPerformanceCounter(&now_li);
+        double el_ms = static_cast<double>(now_li.QuadPart - g_hd2d_fp_qpc) * 1000.0 / static_cast<double>(g_hd2d_qpc_freq);
+        if (el_ms >= 0.0 && el_ms < 8.0) {
+            HD2DFastProbeArgs fp{ self, mc, false, false, false, 0, 0, 0, 0, -1, -1, 0u, 0u, 0.0, 0.0, 0.0 };
+            if (run_guarded_call(&hd2d_fast_probe_pwp_inner, &fp) &&
+                hd2d_should_skip_redundant_pwp_pure(
+                    true, fp.ok, fp.vis, fp.wx, fp.wy, fp.ww, fp.wh,
+                    fp.cur_slice, fp.rep_cur, fp.score_h, fp.score_a, fp.bx, fp.by, fp.bz,
+                    g_hd2d_fp_wx, g_hd2d_fp_wy, g_hd2d_fp_ww, g_hd2d_fp_wh,
+                    g_hd2d_fp_sl, g_hd2d_fp_rc, g_hd2d_fp_sh, g_hd2d_fp_sa, g_hd2d_fp_bx, g_hd2d_fp_by, g_hd2d_fp_bz, el_ms)) {
+                return;
+            }
+        }
     }
 
     if (d2d_active || m3d_covering) {
         // Run ONLY PWP::slot63 (recalc_layout @ 0x00CA3570) and skip slow native GDI blits
         reinterpret_cast<PwpRecalcFn>(VA_PWP_RECALC_LAYOUT)(self, edx);
     } else if (g_orig_pwp_render) {
+        // If user toggled F9 -> Native GDI 2D after we bypassed slot 60, mark [pwp+0xC48]=1 so GDI bg restores cleanly!
+        if (is_match_pwp && g_hd2d_gdi_bg_deferred.exchange(false, std::memory_order_acq_rel)) {
+            run_guarded_call(&hd2d_mark_pwp_c48_dirty_inner, self);
+        }
         g_orig_pwp_render(self, edx, surface);
     }
 
@@ -6211,6 +6534,16 @@ static void __fastcall hook_pwp_render(void* self, void* edx, void* surface) {
     if (hd2d_safe_read_snapshot(self, mc, &snap, &vis)) {
         // Extra safety: Tactics screen has no ball (ball.valid == 0); match pitch ALWAYS has a ball!
         if (!snap.ball.valid) return;
+        g_hd2d_fp_pwp = self;
+        g_hd2d_fp_qpc = snap.qpc;
+        g_hd2d_fp_wx  = snap.geom.wx;  g_hd2d_fp_wy = snap.geom.wy;
+        g_hd2d_fp_ww  = snap.geom.ww;  g_hd2d_fp_wh = snap.geom.wh;
+        g_hd2d_fp_sl  = snap.geom.cur_slice;
+        g_hd2d_fp_rc  = snap.geom.raw_rep_cur;
+        g_hd2d_fp_sh  = snap.geom.score_home;
+        g_hd2d_fp_sa  = snap.geom.score_away;
+        g_hd2d_fp_bx  = snap.ball.x; g_hd2d_fp_by = snap.ball.y; g_hd2d_fp_bz = snap.ball.z;
+        g_hd2d_last_pub_qpc.store(snap.qpc, std::memory_order_release);
         // Log diagnostic weather & stadium context once per match or whenever weather/crowd changes
         static uint32_t s_last_ctx_sig = 0xFFFFFFFFu;
         uint32_t ctx_sig = (static_cast<uint32_t>(snap.geom.pitch_cond) << 16) ^
@@ -6241,23 +6574,102 @@ static void __fastcall hook_pwp_render(void* self, void* edx, void* surface) {
             VarOverlaySnap vs{};
             uint32_t var_cid = (var_read_overlay_snapshot(&vs) && vs.phase == VAR_PHASE_CHECKING) ? vs.check_id : 0u;
             hd2d_audio_on_match_frame(true, false, bnx, bny, var_cid);
-            // Goal roar trigger whenever match score increments cleanly (never re-trigger during replay!)
-            static uint16_t s_prev_goals = 0xFFFFu;
-            static const void* s_prev_goals_mc = nullptr;
-            if (mc != s_prev_goals_mc) {
-                s_prev_goals_mc = mc;
-                s_prev_goals    = 0xFFFFu;
-            }
-            if (snap.geom.score_valid && snap.geom.is_replay == 0u) {
-                uint16_t cur_goals = static_cast<uint16_t>(snap.geom.score_home) + static_cast<uint16_t>(snap.geom.score_away);
-                if (s_prev_goals != 0xFFFFu && cur_goals > s_prev_goals && cur_goals <= s_prev_goals + 2u) {
-                    hd2d_audio_trigger(HD2D_SFX_GOAL_ROAR, 0.92f, 0.0f);
-                }
-                s_prev_goals = cur_goals;
-            }
+            hd2d_check_goal_roar_audio(mc, snap);
         }
     } else if (!vis && self == g_hd2d_active_pwp.load(std::memory_order_acquire)) {
         hd2d_ui_hide_overlay(false);
+    }
+}
+
+// Direct post-step snapshot pump from MATCH_CONTROLLER::master_playback_step (0x006452A0):
+// Root cause fix for post-Goal-#1 / Goal-#2+ 4 FPS micro-stutters!
+// Because PWP::recalc_layout (0x00CA38C4) marks icon->dirty_sprite[0..4]=1 on all 39 icons during
+// Goal #1 Replay and PLAYER_ICON/BALL_ICON::+0x24 skips invalidate_rect() while dirty_sprite!=0,
+// PWP::render collapsed to 4 Hz (234-281ms clock ticks) for the entire rest of the match when
+// g_orig_pwp_render was bypassed. Sampling right after master_playback_step updates icon positions
+// decouples HD 2D++ (and Pixel 2.5D) from GDI dirty rects completely -> steady 60+ Hz across all goals!
+struct HD2DMcPostProbeArgs {
+    const void* mc;
+    void*       pwp;
+    bool        vis;
+};
+
+static void __cdecl hd2d_mc_post_probe_inner(void* varg) {
+    auto* a = reinterpret_cast<HD2DMcPostProbeArgs*>(varg);
+    a->pwp = nullptr;
+    a->vis = false;
+    if (!hd2d_ptr_plausible(a->mc)) return;
+    const uint8_t* mcb = reinterpret_cast<const uint8_t*>(a->mc);
+    void* pwp = *reinterpret_cast<void* const*>(mcb + 0xDC8);
+    if (!hd2d_ptr_plausible(pwp)) return;
+    const uint8_t* pb = reinterpret_cast<const uint8_t*>(pwp);
+    if (*reinterpret_cast<const uintptr_t*>(pb) != VA_PWP_VTBL) return;
+    a->pwp = pwp;
+    a->vis = ((pb[0x20] & 0x02u) != 0u);
+}
+
+static void hd2d_on_mc_master_step_post(void* mc) {
+    if (!mc || g_hd2d_fault_disabled.load(std::memory_order_acquire)) return;
+    bool m3d_active = match3d_is_active();
+    bool m3d_render = match3d_viewer_is_rendering();
+    bool hd2d_ready = (g_hd2d_cfg.enabled && !m3d_active &&
+                       g_hd2d_user_enabled.load(std::memory_order_acquire));
+    if (!hd2d_ready && !m3d_render) return;
+
+    if (hd2d_ready && hd2d_is_idle_when_pitch_hidden_pure(
+            g_hd2d_pitch_visible.load(std::memory_order_acquire), g_hd2d_ui_shown, m3d_render)) {
+        return;
+    }
+
+    int64_t now_qpc = 0;
+    if (g_hd2d_qpc_freq > 0) {
+        LARGE_INTEGER li{};
+        QueryPerformanceCounter(&li);
+        now_qpc = li.QuadPart;
+        int64_t last_pub = g_hd2d_last_pub_qpc.load(std::memory_order_acquire);
+        double el_ms = (last_pub > 0)
+            ? (static_cast<double>(now_qpc - last_pub) * 1000.0 / static_cast<double>(g_hd2d_qpc_freq))
+            : 999.0;
+        if (!m3d_render && !hd2d_should_pump_mc_step_pure(true, true, el_ms, 14.0)) {
+            return;
+        }
+    }
+
+    HD2DMcPostProbeArgs pr{ mc, nullptr, false };
+    if (!run_guarded_call(&hd2d_mc_post_probe_inner, &pr) || !pr.pwp || !pr.vis) return;
+
+    if (m3d_render && pr.pwp == g_hd2d_match_pwp.load(std::memory_order_acquire)) {
+        match3d_on_pwp_render(pr.pwp, mc);
+    }
+    if (!hd2d_ready) return;
+    if (pr.pwp != g_hd2d_active_pwp.load(std::memory_order_acquire)) return;
+
+    HD2DTickSnapshot snap{};
+    bool vis = false;
+    if (!hd2d_safe_read_snapshot(pr.pwp, mc, &snap, &vis) || !vis || !snap.ball.valid) return;
+
+    g_hd2d_fp_pwp = pr.pwp;
+    g_hd2d_fp_qpc = snap.qpc;
+    g_hd2d_fp_wx  = snap.geom.wx;  g_hd2d_fp_wy = snap.geom.wy;
+    g_hd2d_fp_ww  = snap.geom.ww;  g_hd2d_fp_wh = snap.geom.wh;
+    g_hd2d_fp_sl  = snap.geom.cur_slice;
+    g_hd2d_fp_rc  = snap.geom.raw_rep_cur;
+    g_hd2d_fp_sh  = snap.geom.score_home;
+    g_hd2d_fp_sa  = snap.geom.score_away;
+    g_hd2d_fp_bx  = snap.ball.x; g_hd2d_fp_by = snap.ball.y; g_hd2d_fp_bz = snap.ball.z;
+    g_hd2d_last_pub_qpc.store(snap.qpc, std::memory_order_release);
+
+    hd2d_publish_snapshot(snap);
+
+    if (snap.geom.ww > 40 && snap.geom.wh > 40) {
+        float bnx = (snap.geom.world_wid > 10.0) ? static_cast<float>(snap.ball.x / snap.geom.world_wid) : 0.5f;
+        float bny = (snap.geom.world_len > 10.0) ? static_cast<float>(snap.ball.y / snap.geom.world_len) : 0.5f;
+        if (bnx < 0.0f) bnx = 0.0f; else if (bnx > 1.0f) bnx = 1.0f;
+        if (bny < 0.0f) bny = 0.0f; else if (bny > 1.0f) bny = 1.0f;
+        VarOverlaySnap vs{};
+        uint32_t var_cid = (var_read_overlay_snapshot(&vs) && vs.phase == VAR_PHASE_CHECKING) ? vs.check_id : 0u;
+        hd2d_audio_on_match_frame(true, false, bnx, bny, var_cid);
+        hd2d_check_goal_roar_audio(mc, snap);
     }
 }
 
@@ -6370,20 +6782,22 @@ static void install_hd2d_overlay() {
 
     hd2d_resolve_user32();
 
-    uintptr_t o_ren = 0, o_bnd = 0, o_dtor = 0, o_mpp = 0;
+    uintptr_t o_ren = 0, o_bnd = 0, o_dtor = 0, o_mpp = 0, o_rebg = 0;
     bool ok_ren  = hd2d_patch_vtable_slot(VA_PWP_VTBL_RENDER, VA_PWP_ORIG_RENDER, reinterpret_cast<void*>(&hook_pwp_render), &o_ren);
     bool ok_bnd  = hd2d_patch_vtable_slot(VA_PWP_VTBL_BOUNDS, VA_PWP_ORIG_BOUNDS, reinterpret_cast<void*>(&hook_pwp_set_bounds), &o_bnd);
     bool ok_dtor = hd2d_patch_vtable_slot(VA_PWP_VTBL_DTOR,   VA_PWP_ORIG_DTOR,   reinterpret_cast<void*>(&hook_pwp_dtor), &o_dtor);
     bool ok_mpp  = hd2d_patch_vtable_slot(VA_MPP_VTBL_EVENT,  VA_MPP_ORIG_EVENT,  reinterpret_cast<void*>(&hook_mpp_handle_event), &o_mpp);
+    bool ok_rebg = hd2d_patch_vtable_slot(VA_PWP_VTBL_REBUILD, VA_PWP_ORIG_REBUILD, reinterpret_cast<void*>(&hook_pwp_rebuild_bg), &o_rebg);
 
     if (!ok_ren || !ok_bnd || !ok_dtor || !ok_mpp) {
         return;
     }
 
-    g_orig_pwp_render = reinterpret_cast<PwpRenderFn>(o_ren);
-    g_orig_pwp_bounds = reinterpret_cast<PwpSetBoundsFn>(o_bnd);
-    g_orig_pwp_dtor   = reinterpret_cast<PwpDtorFn>(o_dtor);
-    g_orig_mpp_event  = reinterpret_cast<MppEventFn>(o_mpp);
+    g_orig_pwp_render     = reinterpret_cast<PwpRenderFn>(o_ren);
+    g_orig_pwp_bounds     = reinterpret_cast<PwpSetBoundsFn>(o_bnd);
+    g_orig_pwp_dtor       = reinterpret_cast<PwpDtorFn>(o_dtor);
+    g_orig_mpp_event      = reinterpret_cast<MppEventFn>(o_mpp);
+    if (ok_rebg) g_orig_pwp_rebuild_bg = reinterpret_cast<PwpRebuildBgFn>(o_rebg);
     g_hd2d_hooks_installed = true;
 
     g_hd2d_thread = CreateThread(nullptr, 0, &hd2d_render_thread_proc, nullptr, 0, nullptr);

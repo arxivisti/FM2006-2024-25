@@ -1,21 +1,15 @@
 // =============================================================================
 // Module 40: Stylish Silent Looped HD 2D++ Main Menu Background Animation
-//            (v0.4.0-beta)
 // =============================================================================
-// Renders a sleek, 100% SILENT (0 audio!), 60 FPS hardware-accelerated Direct2D
-// floodlit night-match HD 2D++ tactical football showcase inside a compact
-// broadcast Picture-in-Picture window on the Main Menu's lower-left canvas
-// (roughly half the old full-hero size, leaving the Main Menu artwork, top logo,
-// bottom-left version line, and right 380px menu column 100% crisp & open!).
+// Main menu picture: a silent looped top view of a match drawn with Direct2D in the
+// free area left of the menu column, on the skin's own backdrop.
 //   * Lifecycle-locked strictly to FM 2006's INTRO_SCREEN (vt 0x00EA5BD4):
 //       - Activates on INTRO_SCREEN::ctor (0x004CF330)
 //       - Immediately hides on INTRO_SCREEN screen-close ('sccl' in 0x004CF670),
 //         INTRO_SCREEN::dtor (0x004CF000), or whenever a match pitch opens!
-//   * HiDPI-aware: transforms logical card rect via display_map_overlay_rect()
-//     -> renders natively at 1080p / 1440p / 4K with scalable header & pitch!
-//   * Pure procedural looping tactical choreography (22 tokens + moving ball +
-//     glowing passing lanes + subtle floodlight vignette + crisp pitch & nets).
-//   * Zero audio, zero Match Engine impact, 100% click-through (HTTRANSPARENT).
+//   * HiDPI-aware: transforms the logical rectangle via display_map_overlay_rect().
+//   * Pure procedural looping choreography (22 players + ball), no audio, no Match
+//     Engine impact, 100% click-through (HTTRANSPARENT).
 //   * Controlled by [HD2D] menu_live_bg=1, menu_live_bg_scale=0.50 & kill-switch
 //     FM2006_NO_MENU_BG=1.
 // =============================================================================
@@ -33,14 +27,58 @@ static constexpr uintptr_t VA_MENU_INTRO_DTOR    = 0x004CF000u; // scalar deleti
 static constexpr uintptr_t VA_MENU_INTRO_VTABLE0 = 0x00EA5BE4u; // INTRO_SCREEN primary vtable[0] == 0x004CF000
 static constexpr uintptr_t VA_MENU_INTRO_EVT     = 0x004CF670u; // 5B: 56 8B 74 24 08
 
+// Layout of the main menu, left of the button column: the pitch and the New Career card under it. Both have the same
+// left and right edge, the pair is centred between the menu bar and the footer, and nothing depends on what is chosen
+// in the card, so switching roles moves nothing.
+struct MainMenuStackLayout {
+    int canvas_x, canvas_y, canvas_w, canvas_h;       // the free area
+    int hero_x,   hero_y,   hero_w,   hero_h;         // pitch
+    int mode_x,   mode_y,   mode_w,   mode_h;         // card
+    int gap_px;
+};
+static constexpr int MENU_CARD_H = 228;               // title, roles, philosophy, modules and the note, with room between them
+
+static inline MainMenuStackLayout menu_ui_compute_layout_pure(int lw, int lh) {
+    MainMenuStackLayout L{};
+    constexpr int kTop = 98, kRightCol = 404, kFooter = 59, kGap = 14, kPad = 10;     // menu bar, button column, footer
+    L.canvas_y = kTop;
+    L.canvas_w = lw > kRightCol + 320 ? lw - kRightCol : 320;
+    L.canvas_h = lh > kTop + kFooter + 260 ? lh - kTop - kFooter : 260;
+    L.gap_px   = kGap;
+    L.mode_h   = MENU_CARD_H;
+
+    int hh = L.canvas_h - L.mode_h - kGap - 2 * kPad;
+    if (hh < 120) hh = 120;
+    int w = hh * 8 / 5;                               // a stadium is a little wider than its pitch
+    int most = L.canvas_w * 74 / 100;
+    if (most > 1540) most = 1540;
+    if (w > most) w = most;
+    if (w < 544) w = 544;                             // the card needs this for three columns of text
+    if (w > L.canvas_w - 32) w = L.canvas_w - 32;
+    if (hh > w * 5 / 8) hh = w * 5 / 8;
+
+    L.hero_w = L.mode_w = w;
+    L.hero_x = L.mode_x = (L.canvas_w - w) / 2;
+    L.hero_h = hh;
+    L.hero_y = kTop + (L.canvas_h - hh - kGap - L.mode_h) / 2;
+    L.mode_y = L.hero_y + hh + kGap;
+    return L;
+}
+
 static bool g_mbg_enabled = true;
-static float g_mbg_scale = 0.50f; // compact ~half-size broadcast window by default [0.30..1.00]
+static float g_mbg_scale = 0.50f; // retained for INI backwards-compatibility
 static bool g_mbg_cfg_loaded = false;
+static std::atomic<bool> g_mbg_dof_active_hint{ false };             // set by the save lock code; the layout no longer depends on the role
 static std::atomic<bool> g_mbg_intro_active{ false };
+static void dof_on_return_to_main_menu();
+static void dof_on_start_new_game_menu();
 static std::atomic<bool> g_mbg_thread_run{ false };
 static std::atomic<HWND> g_mbg_child_hwnd{ nullptr };
 static bool              g_mbg_cls_reg = false;
 static HANDLE            g_mbg_thread = nullptr;
+
+// The menu is clear while the intro screen (id 2) is in front with no menu, dialog or "Processing" panel over it.
+static bool menu_bg_is_clear();
 
 // =============================================================================
 // 1. Pure Procedural 22-Player + Ball Tactical Choreography (Loop = 16.0s)
@@ -163,6 +201,7 @@ static void menu_bg_sync_child_window(bool want_show) {
     if (!parent || !IsWindow(parent)) return;
 
     HWND ch = g_mbg_child_hwnd.load(std::memory_order_acquire);
+    if (want_show && !menu_bg_is_clear()) want_show = false;       // a dialog or another screen is in front
     if (!want_show) {
         if (ch && IsWindow(ch) && IsWindowVisible(ch)) {
             ShowWindow(ch, SW_HIDE);
@@ -172,64 +211,22 @@ static void menu_bg_sync_child_window(bool want_show) {
         return;
     }
 
-    // Compact HD 2D++ showcase window sits cleanly in the lower-left of the canvas,
-    // leaving the right 394px menu column, upper artwork/logo, and bottom-left version
-    // line completely unobstructed. Default scale=0.50 -> ~half width & half height!
+    // The window is the pitch itself: everything around it stays the game's own background.
     int lw = g_disp_log_w.load(std::memory_order_acquire);
     int lh = g_disp_log_h.load(std::memory_order_acquire);
-    if (lw < 900 || lh < 600) return;
-
-    int avail_w = lw - 394;
-    int avail_h = lh - 64;
-    if (avail_w < 420 || avail_h < 300) return;
-
-    float sc = g_mbg_scale;
-    if (sc < 0.30f) sc = 0.30f;
-    if (sc > 1.00f) sc = 1.00f;
-
-    int hero_lw = 0, hero_lh = 0, hero_lx = 14, hero_ly = 14;
-    if (sc >= 0.88f) {
-        // Full-hero legacy layout if user explicitly sets menu_live_bg_scale >= 0.88
-        hero_lw = avail_w;
-        hero_lh = lh - 52;
-        hero_lx = 14;
-        hero_ly = 14;
-    } else {
-        int max_w = static_cast<int>(avail_w * sc + 0.5f);
-        int max_h = static_cast<int>(avail_h * sc + 0.5f);
-        if (max_w < 360) max_w = (avail_w > 384) ? 360 : (avail_w - 24);
-        if (max_h < 236) max_h = 236;
-
-        // Crisp 1.56:1 broadcast stadium monitor aspect (header strip + 1.58:1 turf)
-        hero_lw = max_w;
-        hero_lh = static_cast<int>(static_cast<float>(hero_lw) / 1.56f + 0.5f);
-        if (hero_lh > max_h) {
-            hero_lh = max_h;
-            hero_lw = static_cast<int>(static_cast<float>(hero_lh) * 1.56f + 0.5f);
-            if (hero_lw > max_w) hero_lw = max_w;
-        }
-
-        int margin_x = lw / 48;
-        if (margin_x < 20) margin_x = 20;
-        if (margin_x > 40) margin_x = 40;
-        int margin_b = lh / 18;
-        if (margin_b < 44) margin_b = 44;
-        if (margin_b > 62) margin_b = 62;
-
-        hero_lx = margin_x;
-        hero_ly = lh - hero_lh - margin_b;
-        if (hero_ly < 18) hero_ly = 18;
-        if (hero_lx + hero_lw > avail_w - 8) {
-            hero_lx = (avail_w - hero_lw) / 2;
-            if (hero_lx < 12) hero_lx = 12;
-        }
+    if (lw < 800 || lh < 560) {
+        RECT crc{}; GetClientRect(parent, &crc);
+        lw = crc.right - crc.left; lh = crc.bottom - crc.top;
     }
+    if (lw < 760 || lh < 500) return;
 
-    int px = hero_lx, py = hero_ly, pw = hero_lw, ph = hero_lh;
-    display_map_overlay_rect(static_cast<int16_t>(hero_lx), static_cast<int16_t>(hero_ly),
-                             static_cast<int16_t>(hero_lw), static_cast<int16_t>(hero_lh),
+    MainMenuStackLayout mlay = menu_ui_compute_layout_pure(lw, lh);
+
+    int px = mlay.hero_x, py = mlay.hero_y, pw = mlay.hero_w, ph = mlay.hero_h;
+    display_map_overlay_rect(static_cast<int16_t>(mlay.hero_x), static_cast<int16_t>(mlay.hero_y),
+                             static_cast<int16_t>(mlay.hero_w), static_cast<int16_t>(mlay.hero_h),
                              &px, &py, &pw, &ph);
-    if (pw < 260 || ph < 170) return;
+    if (pw < 320 || ph < 120) return;
 
     // Ensure parent has WS_CLIPCHILDREN so GDI never flickers over our D2D child!
     LONG pst = GetWindowLongW(parent, GWL_STYLE);
@@ -255,323 +252,22 @@ static void menu_bg_sync_child_window(bool want_show) {
                              px, py, pw, ph, parent, nullptr, hInst, nullptr);
         if (!ch) return;
         g_mbg_child_hwnd.store(ch, std::memory_order_release);
+        // Keep backdrop strictly behind interactive Mode Switcher card (HWND_BOTTOM vs HWND_TOP!)
+        SetWindowPos(ch, HWND_BOTTOM, px, py, pw, ph, SWP_NOACTIVATE);
     } else {
         RECT cur_w{};
         GetWindowRect(ch, &cur_w);
         MapWindowPoints(nullptr, parent, reinterpret_cast<LPPOINT>(&cur_w), 2);
         if (cur_w.left != px || cur_w.top != py ||
             (cur_w.right - cur_w.left) != pw || (cur_w.bottom - cur_w.top) != ph) {
-            SetWindowPos(ch, HWND_TOP, px, py, pw, ph, SWP_NOACTIVATE);
+            SetWindowPos(ch, HWND_BOTTOM, px, py, pw, ph, SWP_NOACTIVATE);
         }
     }
     if (!IsWindowVisible(ch)) ShowWindow(ch, SW_SHOWNA);
     dof_poll_ui_from_wndproc(true);
 }
 
-static DWORD WINAPI menu_bg_render_thread(LPVOID) {
-    HMODULE hOle32 = LoadLibraryA("ole32.dll");
-    using FnCoInitEx = HRESULT (WINAPI*)(LPVOID, DWORD);
-    using FnCoUninit = void (WINAPI*)();
-    auto pCoInit   = hOle32 ? reinterpret_cast<FnCoInitEx>(GetProcAddress(hOle32, "CoInitializeEx")) : nullptr;
-    auto pCoUninit = hOle32 ? reinterpret_cast<FnCoUninit>(GetProcAddress(hOle32, "CoUninitialize")) : nullptr;
-    if (pCoInit) pCoInit(nullptr, COINIT_APARTMENTTHREADED);
-    HMODULE hD2D = LoadLibraryA("d2d1.dll");
-    HMODULE hDW  = LoadLibraryA("dwrite.dll");
-    using FnD2DCreateFactory = HRESULT (WINAPI*)(D2D1_FACTORY_TYPE, REFIID, const D2D1_FACTORY_OPTIONS*, void**);
-    using FnDWCreateFactory  = HRESULT (WINAPI*)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
-    auto pD2DCreate = hD2D ? reinterpret_cast<FnD2DCreateFactory>(GetProcAddress(hD2D, "D2D1CreateFactory")) : nullptr;
-    auto pDWCreate  = hDW  ? reinterpret_cast<FnDWCreateFactory>(GetProcAddress(hDW, "DWriteCreateFactory")) : nullptr;
-
-    static const IID kIID_D2D1Factory =
-        { 0x06152247, 0x6f50, 0x465a, { 0x92, 0x45, 0x11, 0x8b, 0xfd, 0x3b, 0x60, 0x07 } };
-    static const IID kIID_DWriteFactory =
-        { 0xb859ee5a, 0xd838, 0x4b5b, { 0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48 } };
-
-    ID2D1Factory* factory = nullptr;
-    IDWriteFactory* dw_fac = nullptr;
-    IDWriteTextFormat* tf_title = nullptr;
-    IDWriteTextFormat* tf_sub   = nullptr;
-    float tf_cached_hdr_h = 0.0f;
-    if (pD2DCreate) pD2DCreate(D2D1_FACTORY_TYPE_SINGLE_THREADED, kIID_D2D1Factory, nullptr, reinterpret_cast<void**>(&factory));
-    if (pDWCreate) {
-        pDWCreate(DWRITE_FACTORY_TYPE_SHARED, kIID_DWriteFactory, reinterpret_cast<IUnknown**>(&dw_fac));
-    }
-
-    ID2D1HwndRenderTarget* rt = nullptr;
-    ID2D1SolidColorBrush* br  = nullptr;
-    HWND rt_hwnd = nullptr;
-    uint32_t rt_w = 0, rt_h = 0;
-
-    LARGE_INTEGER fq{}, t0{};
-    QueryPerformanceFrequency(&fq);
-    QueryPerformanceCounter(&t0);
-
-    while (g_mbg_thread_run.load(std::memory_order_acquire) && factory) {
-        bool want = g_mbg_enabled && g_mbg_intro_active.load(std::memory_order_acquire);
-        HWND ch = g_mbg_child_hwnd.load(std::memory_order_acquire);
-        if (!want || !ch || !IsWindow(ch) || !IsWindowVisible(ch)) {
-            if (br) { br->Release(); br = nullptr; }
-            if (rt) { rt->Release(); rt = nullptr; rt_hwnd = nullptr; rt_w = 0; rt_h = 0; }
-            Sleep(50);
-            continue;
-        }
-
-        RECT rc{};
-        if (!GetClientRect(ch, &rc)) { Sleep(30); continue; }
-        uint32_t w = static_cast<uint32_t>(rc.right - rc.left);
-        uint32_t h = static_cast<uint32_t>(rc.bottom - rc.top);
-        if (w < 120 || h < 100) { Sleep(30); continue; }
-
-        if (!rt || rt_hwnd != ch) {
-            if (br) { br->Release(); br = nullptr; }
-            if (rt) { rt->Release(); rt = nullptr; }
-            D2D1_RENDER_TARGET_PROPERTIES rtp = D2D1::RenderTargetProperties();
-            D2D1_HWND_RENDER_TARGET_PROPERTIES hrtp =
-                D2D1::HwndRenderTargetProperties(ch, D2D1::SizeU(w, h), D2D1_PRESENT_OPTIONS_IMMEDIATELY);
-            if (SUCCEEDED(factory->CreateHwndRenderTarget(rtp, hrtp, &rt)) && rt) {
-                rt->SetDpi(96.0f, 96.0f);
-                rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &br);
-                rt_hwnd = ch; rt_w = w; rt_h = h;
-            }
-        } else if (rt_w != w || rt_h != h) {
-            rt->Resize(D2D1::SizeU(w, h));
-            rt_w = w; rt_h = h;
-        }
-        if (!rt || !br) { Sleep(50); continue; }
-
-        LARGE_INTEGER now{};
-        QueryPerformanceCounter(&now);
-        double sec = static_cast<double>(now.QuadPart - t0.QuadPart) / static_cast<double>(fq.QuadPart);
-
-        MenuAnimFrame fr{};
-        menu_bg_eval_frame(sec, &fr);
-
-        float fw = static_cast<float>(w), fh = static_cast<float>(h);
-
-        // Sleek proportional broadcast top bar (zero overlap with stadium/pitch!)
-        float hdr_h = fh * 0.082f;
-        if (hdr_h < 28.0f) hdr_h = 28.0f;
-        if (hdr_h > 46.0f) hdr_h = 46.0f;
-
-        if (dw_fac && (!tf_title || !tf_sub || fabsf(hdr_h - tf_cached_hdr_h) > 1.5f)) {
-            if (tf_title) { tf_title->Release(); tf_title = nullptr; }
-            if (tf_sub)   { tf_sub->Release();   tf_sub   = nullptr; }
-            float fz_title = hdr_h * 0.40f;
-            if (fz_title < 11.5f) fz_title = 11.5f;
-            if (fz_title > 18.0f) fz_title = 18.0f;
-            float fz_sub = hdr_h * 0.31f;
-            if (fz_sub < 9.5f) fz_sub = 9.5f;
-            if (fz_sub > 14.0f) fz_sub = 14.0f;
-            dw_fac->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                     DWRITE_FONT_STRETCH_NORMAL, fz_title, L"en-us", &tf_title);
-            dw_fac->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                                     DWRITE_FONT_STRETCH_NORMAL, fz_sub, L"en-us", &tf_sub);
-            if (tf_title) tf_title->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            if (tf_sub) {
-                tf_sub->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                tf_sub->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
-            }
-            tf_cached_hdr_h = hdr_h;
-        }
-
-        // Compute stadium pitch bounds strictly below the header bar
-        float body_top = hdr_h;
-        float body_h   = fh - hdr_h;
-        float pad_x = fw * 0.052f, pad_y = body_h * 0.068f;
-        if (pad_x < 16.0f) pad_x = 16.0f;
-        if (pad_y < 14.0f) pad_y = 14.0f;
-        float pw = fw - pad_x * 2.0f;
-        float ph = body_h - pad_y * 2.0f;
-        // Maintain clean 1.58:1 football pitch aspect inside the compact monitor card
-        if (pw / ph > 1.62f) { float nw = ph * 1.58f; pad_x = (fw - nw) * 0.5f; pw = nw; }
-        else if (pw / ph < 1.46f) { float nh = pw / 1.56f; pad_y = (body_h - nh) * 0.5f; ph = nh; }
-        float pitch_y = body_top + pad_y;
-        auto px_of = [&](float nx) { return pad_x + nx * pw; };
-        auto py_of = [&](float ny) { return pitch_y + ny * ph; };
-
-        float ring = ph * 0.044f;
-        if (ring < 8.0f) ring = 8.0f;
-        if (ring > 18.0f) ring = 18.0f;
-        float line_w = ph * 0.0040f;
-        if (line_w < 1.15f) line_w = 1.15f;
-        if (line_w > 2.0f)  line_w = 2.0f;
-
-        rt->BeginDraw();
-        // 1. Deep night-stadium broadcast monitor surround
-        rt->Clear(D2D1::ColorF(0.039f, 0.063f, 0.098f, 1.0f));
-
-        // Subtle tiered stadium terrace shell
-        br->SetColor(D2D1::ColorF(0.068f, 0.106f, 0.156f, 1.0f));
-        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pad_x - ring, pitch_y - ring,
-                                                               pad_x + pw + ring, pitch_y + ph + ring), 10.0f, 10.0f), br);
-        br->SetColor(D2D1::ColorF(0.18f, 0.28f, 0.39f, 0.65f));
-        rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pad_x - ring, pitch_y - ring,
-                                                               pad_x + pw + ring, pitch_y + ph + ring), 10.0f, 10.0f), br, 1.25f);
-
-        // Subtle perimeter advertising board segments along top & bottom touchlines
-        float ad_h = ring * 0.28f;
-        if (ad_h < 2.5f) ad_h = 2.5f;
-        float ad_gap = ring * 0.30f;
-        for (int b = 0; b < 6; ++b) {
-            float x0 = pad_x + (pw / 6.0f) * b + 2.0f;
-            float x1 = pad_x + (pw / 6.0f) * (b + 1) - 2.0f;
-            if ((b & 1) == 0) br->SetColor(D2D1::ColorF(0.10f, 0.24f, 0.42f, 0.72f));
-            else              br->SetColor(D2D1::ColorF(0.32f, 0.12f, 0.18f, 0.68f));
-            rt->FillRectangle(D2D1::RectF(x0, pitch_y - ad_gap - ad_h, x1, pitch_y - ad_gap), br);
-            rt->FillRectangle(D2D1::RectF(x0, pitch_y + ph + ad_gap, x1, pitch_y + ph + ad_gap + ad_h), br);
-        }
-
-        // 2. Lush HD 2D++ mowed turf stripes (night floodlit emerald)
-        constexpr int kStripes = 16;
-        float sw = pw / kStripes;
-        for (int i = 0; i < kStripes; ++i) {
-            bool light = (i & 1) == 0;
-            br->SetColor(light ? D2D1::ColorF(0.112f, 0.290f, 0.148f, 1.0f)
-                               : D2D1::ColorF(0.094f, 0.254f, 0.130f, 1.0f));
-            rt->FillRectangle(D2D1::RectF(pad_x + i * sw, pitch_y, pad_x + (i + 1) * sw + 0.5f, pitch_y + ph), br);
-        }
-
-        // Subtle corner floodlight glow accents
-        float fl_r = ph * 0.18f;
-        br->SetColor(D2D1::ColorF(0.82f, 0.92f, 1.0f, 0.045f));
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pad_x, pitch_y), fl_r, fl_r), br);
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pad_x + pw, pitch_y), fl_r, fl_r), br);
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pad_x, pitch_y + ph), fl_r, fl_r), br);
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pad_x + pw, pitch_y + ph), fl_r, fl_r), br);
-
-        // 3. Crisp HD 2D++ pitch lines, penalty areas, spots, center circle & goals
-        br->SetColor(D2D1::ColorF(0.92f, 0.96f, 0.94f, 0.80f));
-        rt->DrawRectangle(D2D1::RectF(pad_x, pitch_y, pad_x + pw, pitch_y + ph), br, line_w * 1.05f);
-        rt->DrawLine(D2D1::Point2F(px_of(0.5f), pitch_y), D2D1::Point2F(px_of(0.5f), pitch_y + ph), br, line_w);
-        float cr = ph * 0.145f;
-        rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(px_of(0.5f), py_of(0.5f)), cr, cr), br, line_w);
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(px_of(0.5f), py_of(0.5f)), line_w * 1.4f, line_w * 1.4f), br);
-        // Penalty boxes, 6-yard boxes & penalty spots
-        float pbox_w = pw * 0.155f, pbox_h = ph * 0.56f;
-        float gbox_w = pw * 0.055f, gbox_h = ph * 0.26f;
-        rt->DrawRectangle(D2D1::RectF(pad_x, py_of(0.5f) - pbox_h * 0.5f, pad_x + pbox_w, py_of(0.5f) + pbox_h * 0.5f), br, line_w);
-        rt->DrawRectangle(D2D1::RectF(pad_x + pw - pbox_w, py_of(0.5f) - pbox_h * 0.5f, pad_x + pw, py_of(0.5f) + pbox_h * 0.5f), br, line_w);
-        rt->DrawRectangle(D2D1::RectF(pad_x, py_of(0.5f) - gbox_h * 0.5f, pad_x + gbox_w, py_of(0.5f) + gbox_h * 0.5f), br, line_w * 0.88f);
-        rt->DrawRectangle(D2D1::RectF(pad_x + pw - gbox_w, py_of(0.5f) - gbox_h * 0.5f, pad_x + pw, py_of(0.5f) + gbox_h * 0.5f), br, line_w * 0.88f);
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pad_x + pw * 0.108f, py_of(0.5f)), line_w * 1.15f, line_w * 1.15f), br);
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pad_x + pw * 0.892f, py_of(0.5f)), line_w * 1.15f, line_w * 1.15f), br);
-        // Goal nets (left & right)
-        float goal_d = pw * 0.024f, goal_h = ph * 0.140f;
-        br->SetColor(D2D1::ColorF(0.85f, 0.92f, 0.96f, 0.34f));
-        rt->FillRectangle(D2D1::RectF(pad_x - goal_d, py_of(0.5f) - goal_h * 0.5f, pad_x, py_of(0.5f) + goal_h * 0.5f), br);
-        rt->FillRectangle(D2D1::RectF(pad_x + pw, py_of(0.5f) - goal_h * 0.5f, pad_x + pw + goal_d, py_of(0.5f) + goal_h * 0.5f), br);
-        br->SetColor(D2D1::ColorF(0.95f, 0.98f, 1.0f, 0.88f));
-        rt->DrawRectangle(D2D1::RectF(pad_x - goal_d, py_of(0.5f) - goal_h * 0.5f, pad_x, py_of(0.5f) + goal_h * 0.5f), br, line_w * 1.1f);
-        rt->DrawRectangle(D2D1::RectF(pad_x + pw, py_of(0.5f) - goal_h * 0.5f, pad_x + pw + goal_d, py_of(0.5f) + goal_h * 0.5f), br, line_w * 1.1f);
-
-        // 4. Subtle glowing tactical passing lane
-        if (fr.pass_alpha > 0.02f) {
-            br->SetColor(D2D1::ColorF(0.22f, 0.78f, 0.98f, fr.pass_alpha));
-            rt->DrawLine(D2D1::Point2F(px_of(fr.pass_from_x), py_of(fr.pass_from_y)),
-                         D2D1::Point2F(px_of(fr.pass_to_x),   py_of(fr.pass_to_y)), br, line_w * 1.35f);
-        }
-
-        // 5. 22 HD 2D++ Player Tokens with soft drop shadows & directional rim pointers
-        float tr = ph * 0.0255f;
-        if (tr < 5.0f)  tr = 5.0f;
-        if (tr > 11.0f) tr = 11.0f;
-        float rim_dot_r = tr * 0.28f;
-        if (rim_dot_r < 1.7f) rim_dot_r = 1.7f;
-        for (int i = 0; i < 22; ++i) {
-            const auto& p = fr.players[i];
-            float cx = px_of(p.nx), cy = py_of(p.ny);
-            // Ground shadow
-            br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.36f));
-            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + tr * 0.24f, cy + tr * 0.28f), tr, tr * 0.88f), br);
-            // Direction rim dot
-            float dx = cosf(p.heading) * (tr + rim_dot_r * 0.85f);
-            float dy = sinf(p.heading) * (tr + rim_dot_r * 0.85f);
-            br->SetColor(p.team == 0u ? D2D1::ColorF(0.98f, 0.82f, 0.28f, 0.95f)
-                                      : D2D1::ColorF(0.96f, 0.96f, 0.98f, 0.90f));
-            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + dx, cy + dy), rim_dot_r, rim_dot_r), br);
-            // Token body
-            if (p.num == 1u) {
-                br->SetColor(p.team == 0u ? D2D1::ColorF(0.32f, 0.82f, 0.22f, 1.0f)
-                                          : D2D1::ColorF(0.95f, 0.56f, 0.14f, 1.0f));
-            } else {
-                br->SetColor(p.team == 0u ? D2D1::ColorF(0.09f, 0.32f, 0.62f, 1.0f)
-                                          : D2D1::ColorF(0.76f, 0.15f, 0.22f, 1.0f));
-            }
-            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), tr, tr), br);
-            br->SetColor(p.team == 0u ? D2D1::ColorF(0.95f, 0.80f, 0.30f, 0.95f)
-                                      : D2D1::ColorF(0.96f, 0.96f, 0.98f, 0.95f));
-            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), tr, tr), br, line_w * 0.95f);
-        }
-
-        // 6. Match ball + height-scaled shadow
-        float bx = px_of(fr.ball_nx), by = py_of(fr.ball_ny);
-        float br_rad = tr * (0.44f + 0.16f * fr.ball_z);
-        br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f));
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(bx + 1.8f + fr.ball_z * 4.2f, by + 2.2f + fr.ball_z * 4.2f),
-                                      br_rad * 0.95f, br_rad * 0.80f), br);
-        br->SetColor(D2D1::ColorF(0.98f, 0.99f, 1.0f, 1.0f));
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(bx, by), br_rad, br_rad), br);
-        br->SetColor(D2D1::ColorF(0.12f, 0.14f, 0.18f, 0.85f));
-        rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(bx, by), br_rad, br_rad), br, 1.1f);
-
-        // 7. Compact integrated broadcast header strip (cleanly above the stadium!)
-        br->SetColor(D2D1::ColorF(0.031f, 0.055f, 0.094f, 0.96f));
-        rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, fw, hdr_h), br);
-        // Cyan accent bar at top-left + subtle bottom divider
-        br->SetColor(D2D1::ColorF(0.22f, 0.74f, 0.97f, 0.95f));
-        rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, 4.0f, hdr_h), br);
-        br->SetColor(D2D1::ColorF(0.22f, 0.74f, 0.97f, 0.28f));
-        rt->DrawLine(D2D1::Point2F(0.0f, hdr_h), D2D1::Point2F(fw, hdr_h), br, 1.0f);
-
-        // Soft pulsing LIVE broadcast indicator dot
-        float live_a = 0.58f + 0.40f * (0.5f + 0.5f * sinf(static_cast<float>(sec) * 3.4f));
-        float dot_r = hdr_h * 0.11f;
-        if (dot_r < 3.0f) dot_r = 3.0f;
-        if (dot_r > 4.5f) dot_r = 4.5f;
-        br->SetColor(D2D1::ColorF(0.16f, 0.86f, 0.52f, live_a));
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(16.0f, hdr_h * 0.5f), dot_r, dot_r), br);
-
-        if (dw_fac && tf_title && tf_sub) {
-            static const wchar_t kTitle[] = L"FM 2006  ·  HD 2D++ LIVE";
-            static const wchar_t kSub[]   = L"2024/25  •  v0.4.1-BETA";
-            float left_w  = fw * 0.56f;
-            float right_w = fw * 0.42f;
-            IDWriteTextLayout* lt1 = nullptr;
-            IDWriteTextLayout* lt2 = nullptr;
-            if (SUCCEEDED(dw_fac->CreateTextLayout(kTitle, static_cast<UINT32>(wcslen(kTitle)), tf_title, left_w, hdr_h, &lt1)) && lt1) {
-                br->SetColor(D2D1::ColorF(0.95f, 0.98f, 1.0f, 0.98f));
-                rt->DrawTextLayout(D2D1::Point2F(28.0f, 0.0f), lt1, br, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                lt1->Release();
-            }
-            if (SUCCEEDED(dw_fac->CreateTextLayout(kSub, static_cast<UINT32>(wcslen(kSub)), tf_sub, right_w, hdr_h, &lt2)) && lt2) {
-                br->SetColor(D2D1::ColorF(0.50f, 0.83f, 0.98f, 0.92f));
-                rt->DrawTextLayout(D2D1::Point2F(fw - right_w - 14.0f, 0.0f), lt2, br, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                lt2->Release();
-            }
-        }
-
-        // 8. Sleek outer card frame border
-        br->SetColor(D2D1::ColorF(0.24f, 0.68f, 0.92f, 0.42f));
-        rt->DrawRectangle(D2D1::RectF(0.75f, 0.75f, fw - 0.75f, fh - 0.75f), br, 1.5f);
-
-        HRESULT hr = rt->EndDraw();
-        if (hr == D2DERR_RECREATE_TARGET) {
-            br->Release(); br = nullptr;
-            rt->Release(); rt = nullptr;
-            rt_hwnd = nullptr;
-        }
-        Sleep(16); // smooth 60 FPS, <1% CPU!
-    }
-
-    if (br) br->Release();
-    if (rt) rt->Release();
-    if (tf_title) tf_title->Release();
-    if (tf_sub) tf_sub->Release();
-    if (dw_fac) dw_fac->Release();
-    if (factory) factory->Release();
-    if (pCoUninit) pCoUninit();
-    return 0;
-}
+static DWORD WINAPI menu_bg_render_thread(LPVOID);             // menu_stadium_mod.h: draws with the match module's renderer
 
 // =============================================================================
 // 3. INTRO_SCREEN Lifecycle Hooks (Auto-Show on Main Menu, Instant Auto-Hide!)
@@ -583,6 +279,18 @@ using IntroEvtFn  = uint8_t (__thiscall*)(void* self, uint32_t ev_id, void* ev_o
 static IntroCtorFn g_orig_intro_ctor = nullptr;
 static IntroDtorFn g_orig_intro_dtor = nullptr;
 static IntroEvtFn  g_orig_intro_evt  = nullptr;
+
+static bool menu_bg_is_clear() {
+    if (!g_orig_intro_evt) return true;                            // unit tests run without the engine
+    static DWORD since = 0u;
+    FmView v;
+    fm_view_read(&v);
+    if (v.screen != 2 || v.sheet || v.dialog || v.busy) { since = 0u; return false; }
+    // A closing dialog leaves the menu bare for a moment before the "Processing" panel comes up: wait until it stays so.
+    const DWORD now = GetTickCount() | 1u;
+    if (!since) since = now;
+    return now - since >= 250u;
+}
 
 static void menu_bg_on_match_pitch_visible() {
     if (g_mbg_intro_active.exchange(false, std::memory_order_acq_rel)) {
@@ -612,6 +320,7 @@ static void menu_bg_shutdown() {
 
 static void* __fastcall hook_menu_intro_ctor(void* self, void* /*edx*/) {
     void* r = g_orig_intro_ctor ? g_orig_intro_ctor(self) : self;
+    dof_on_return_to_main_menu();
     if (g_mbg_enabled) {
         g_mbg_intro_active.store(true, std::memory_order_release);
         menu_bg_sync_child_window(true);
@@ -628,6 +337,7 @@ static void* __fastcall hook_menu_intro_dtor(void* self, void* /*edx*/, uint32_t
 static uint8_t __fastcall hook_menu_intro_evt(void* self, void* /*edx*/, uint32_t ev_id, void* ev_obj) {
     // Re-show & resync child HWND on 'shwn' (0x7368776E) or 'layo' (0x6C61796F) when Main Menu opens/returns!
     if (g_mbg_enabled && (ev_id == 0x7368776Eu || ev_id == 0x6C61796Fu)) {
+        if (ev_id == 0x7368776Eu) dof_on_return_to_main_menu();
         g_mbg_intro_active.store(true, std::memory_order_release);
         menu_bg_sync_child_window(true);
     }
@@ -636,10 +346,54 @@ static uint8_t __fastcall hook_menu_intro_evt(void* self, void* /*edx*/, uint32_
              ev_id == 0x4E455720u || ev_id == 0x4F504E3Fu ||
              ev_id == 0x50524546u || ev_id == 0x6A6F696Eu || ev_id == 0x72657375u ||
              ev_id == 0x4C51533Fu || ev_id == 0x504C534Du) {
+        if (ev_id == 0x4E455720u) dof_on_start_new_game_menu();
         g_mbg_intro_active.store(false, std::memory_order_release);
         menu_bg_sync_child_window(false);
     }
     return g_orig_intro_evt ? g_orig_intro_evt(self, ev_id, ev_obj) : 0u;
+}
+
+// The game keeps one skin cache per user, and every entry in it names the folder it was read from. It never checks
+// that name, so a cache left by another copy of the game would bring that copy's colours and screens along.
+static bool menu_skin_same_folder(const wchar_t* a, const wchar_t* b) {
+    BY_HANDLE_FILE_INFORMATION fi[2] = {};
+    const wchar_t* p[2] = { a, b };
+    for (int i = 0; i < 2; ++i) {
+        HANDLE h = CreateFileW(p[i], 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        const BOOL ok = GetFileInformationByHandle(h, &fi[i]);
+        CloseHandle(h);
+        if (!ok) return false;
+    }
+    return fi[0].dwVolumeSerialNumber == fi[1].dwVolumeSerialNumber && fi[0].nFileIndexHigh == fi[1].nFileIndexHigh && fi[0].nFileIndexLow == fi[1].nFileIndexLow;
+}
+
+static bool menu_skin_cache_is_foreign(const wchar_t* dat, const wchar_t* exe_dir) {
+    static constexpr DWORD kHead = 131072u;                        // the first entry sits within the first ten kilobytes
+    HANDLE h = CreateFileW(dat, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    uint8_t* b = static_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), 0, kHead));
+    DWORD n = 0;
+    const bool ok = b && ReadFile(h, b, kHead, &n, nullptr);
+    CloseHandle(h);
+    wchar_t got[MAX_PATH] = {};                                    // "C:/Games/FM2006" out of "HOST/C:/Games/FM2006/data/skins/..."
+    for (DWORD i = 0; ok && i + 8u < n && !got[0]; ++i) {
+        const bool letter = (b[i] | 0x20u) >= 'a' && (b[i] | 0x20u) <= 'z';
+        if (!letter || b[i + 1] || b[i + 2] != ':' || b[i + 3] || b[i + 4] != '/' || b[i + 5]) continue;
+        int k = 0;
+        for (DWORD j = i; j + 1u < n && k < MAX_PATH - 1; j += 2u) {
+            const wchar_t c = static_cast<wchar_t>(b[j] | (b[j + 1] << 8));
+            if (c < 0x20) break;
+            got[k++] = c;
+        }
+        got[k] = L'\0';
+        wchar_t* end = wcsstr(got, L"/data");
+        if (end) *end = L'\0'; else got[0] = L'\0';
+    }
+    if (b) HeapFree(GetProcessHeap(), 0, b);
+    if (!got[0]) return false;                                     // nothing to go by: leave the cache alone
+    for (wchar_t* p = got; *p; ++p) if (*p == L'/') *p = L'\\';
+    return CompareStringOrdinal(got, -1, exe_dir, -1, TRUE) != CSTR_EQUAL && !menu_skin_same_folder(got, exe_dir);
 }
 
 // Bug 7 Fix: Automatic stale skin cache invalidator (strictly touches ONLY
@@ -652,14 +406,21 @@ static void menu_skin_refresh_stale_cache() {
     if (!sl) return;
     *sl = L'\0';
 
-    static const wchar_t* kCheckFiles[4] = {
+    static const wchar_t* kCheckFiles[11] = {
+        L"\\data\\skins\\fm2006_modern_wide\\settings\\themes",
         L"\\data\\skins\\fm2006_modern_wide\\fm2006_modern_wide.xml",
         L"\\data\\skins\\fm2006_modern_wide\\screens\\intro.xml",
+        L"\\data\\skins\\fm2006_modern_wide\\panels\\header.xml",
+        L"\\data\\skins\\fm2006_modern_wide\\settings\\colours.xml",
+        L"\\data\\skins\\fm2006_modern_wide\\settings\\fm colours.xml",
         L"\\data\\skins\\fm2006_modern_wide\\graphics\\setup\\new_game.png",
-        L"\\data\\skins\\fm2006_modern_wide\\graphics\\setup\\background.png"
+        L"\\data\\skins\\fm2006_modern_wide\\graphics\\setup\\background.png",
+        L"\\data\\skins\\fm2006_modern_wide\\graphics\\navigation\\titlepanel_middle.png",
+        L"\\data\\skins\\fm2006_modern_wide\\graphics\\navigation\\titlebar_middle.png",
+        L"\\data\\skins\\fm2006_modern_wide\\graphics\\navigation\\titlebar_mainmenu_middle.png"
     };
     ULONGLONG newest_skin = 0;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 11; ++i) {
         wchar_t fp[MAX_PATH] = {};
         _snwprintf(fp, MAX_PATH - 1, L"%ls%ls", exe_dir, kCheckFiles[i]);
         WIN32_FILE_ATTRIBUTE_DATA fad{};
@@ -690,7 +451,7 @@ static void menu_skin_refresh_stale_cache() {
         if (GetFileAttributesExW(dat_p, GetFileExInfoStandard, &dfad)) {
             ULONGLONG dft = (static_cast<ULONGLONG>(dfad.ftLastWriteTime.dwHighDateTime) << 32) |
                             static_cast<ULONGLONG>(dfad.ftLastWriteTime.dwLowDateTime);
-            if (dft < newest_skin) {
+            if (dft < newest_skin || menu_skin_cache_is_foreign(dat_p, exe_dir)) {
                 if (DeleteFileW(dat_p)) {
                     char lang_a[64] = {};
                     WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, lang_a, sizeof(lang_a), nullptr, nullptr);

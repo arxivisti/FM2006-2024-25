@@ -588,16 +588,21 @@ static MrAddSquadRegFn   g_orig_mr_add_squad_reg  = nullptr;
 static MrRuleViolationFn g_orig_mr_rule_viol      = nullptr;
 static MrEvalSquadRuleFn g_orig_mr_eval_squad_rule = nullptr;
 
-static const void*           g_mr_last_fx_ptr        = nullptr;
-static uint64_t              g_mr_last_match_key     = 0ull;
-static uint8_t               g_mr_ht_sub_ceiling[2]  = { 0u, 0u };
+static const void*           g_mr_last_fx_ptr            = nullptr;
+static uint64_t              g_mr_last_match_key         = 0ull;
+static uint8_t               g_mr_ht_sub_ceiling[2]      = { 0u, 0u };
+static bool                  g_mr_ht_confirmed_pending[2]= { false, false };
 static std::atomic<const void*> g_mr_live_mi_ptr{ nullptr };
 static std::atomic<int32_t>  g_mr_live_cur_slice{ 0 };
 static std::atomic<int32_t>  g_mr_live_real_minute{ 0 };
 static std::atomic<uint32_t> g_mr_live_period_flags{ 0u };
+static std::atomic<int32_t>  g_mr_live_mc_state{ 0 };
 static std::atomic<bool>     g_mr_live_is_friendly{ false };
 static std::atomic<uint8_t>  g_mr_live_max_subs_side[2];
 static uint8_t               g_mr_last_committed_subs[2] = { 0u, 0u };
+static const void*           g_mr_last_poll_mc           = nullptr;
+static int64_t               g_mr_last_poll_qpc          = 0;
+static int64_t               g_mr_poll_qpc_freq          = 0;
 static std::atomic<uint32_t> g_mr_live_sub_blocks{ 0u };
 static std::atomic<uint32_t> g_mr_live_sub_confirms{ 0u };
 static std::atomic<uint32_t> g_mr_live_reg_windows{ 0u };
@@ -660,16 +665,47 @@ static inline uint64_t mr_compute_match_key_veh(const void* fx) {
     return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(fx));
 }
 
+// Full cross-save / database-clear reset: guarantees Save A's match clock, flags,
+// MATCH_INFO* pointer, and HT ceilings can NEVER leak into Save B!
+static inline void mr_reset_all_live_match_state() {
+    g_mr_last_match_key          = 0ull;
+    g_mr_last_fx_ptr             = nullptr;
+    g_mr_live_match_subs.reset_kickoff();
+    g_mr_last_committed_subs[0]  = 0u;
+    g_mr_last_committed_subs[1]  = 0u;
+    g_mr_ht_sub_ceiling[0]       = 0u;
+    g_mr_ht_sub_ceiling[1]       = 0u;
+    g_mr_ht_confirmed_pending[0] = false;
+    g_mr_ht_confirmed_pending[1] = false;
+    g_mr_live_mi_ptr.store(nullptr, std::memory_order_release);
+    g_mr_live_cur_slice.store(0, std::memory_order_release);
+    g_mr_live_real_minute.store(0, std::memory_order_release);
+    g_mr_live_period_flags.store(0u, std::memory_order_release);
+    g_mr_live_mc_state.store(0, std::memory_order_release);
+    g_mr_live_is_friendly.store(false, std::memory_order_release);
+    g_mr_live_max_subs_side[0].store(0u, std::memory_order_relaxed);
+    g_mr_live_max_subs_side[1].store(0u, std::memory_order_relaxed);
+    g_mr_last_poll_mc            = nullptr;
+    g_mr_last_poll_qpc           = 0;
+}
+
 static inline bool mr_is_same_or_new_match_reset(const void* fx, bool is_fr_init) {
     uint64_t mkey = mr_compute_match_key_veh(fx);
     if (mkey == 0ull || mkey == g_mr_last_match_key) return false;
-    g_mr_last_match_key        = mkey;
-    g_mr_last_fx_ptr           = fx;
+    g_mr_last_match_key          = mkey;
+    g_mr_last_fx_ptr             = fx;
     g_mr_live_match_subs.reset_kickoff();
-    g_mr_last_committed_subs[0] = 0u;
-    g_mr_last_committed_subs[1] = 0u;
-    g_mr_ht_sub_ceiling[0]      = 0u;
-    g_mr_ht_sub_ceiling[1]      = 0u;
+    g_mr_last_committed_subs[0]  = 0u;
+    g_mr_last_committed_subs[1]  = 0u;
+    g_mr_ht_sub_ceiling[0]       = 0u;
+    g_mr_ht_sub_ceiling[1]       = 0u;
+    g_mr_ht_confirmed_pending[0] = false;
+    g_mr_ht_confirmed_pending[1] = false;
+    g_mr_live_mi_ptr.store(nullptr, std::memory_order_release);
+    g_mr_live_cur_slice.store(0, std::memory_order_release);
+    g_mr_live_real_minute.store(0, std::memory_order_release);
+    g_mr_live_period_flags.store(0u, std::memory_order_release);
+    g_mr_live_mc_state.store(0, std::memory_order_release);
     g_mr_live_is_friendly.store(is_fr_init, std::memory_order_release);
     return true;
 }
@@ -710,36 +746,64 @@ static inline bool mr_is_friendly_match_live(const void* fx, const void* tb, con
     return friendly;
 }
 
-// Pure decoder matching FM 2006's binary-verified 0x008EE0B0 + 0x008EE100 (MATCH_INFO + 0xA0C flags):
+// Binary-verified MATCH_INFO+0xA0C (0x008EE0B0) period-flag classifiers:
 //   Bit 4 (0x10) = Regular Time; Bit 5 (0x20) = Extra Time;
-//   Bit 6 (0x40) = First Half (1=1H/ET1, 0=2H/ET2); Bit 0 (0x01) = Kickoff/Halftime Pause (1=KO/HT, 0=Playing).
+//   Bit 6 (0x40) = First Half (1=1H/ET1, 0=2H/ET2); Bit 0 (0x01) = Pause (KO/HT).
+static inline bool mr_flags_is_official_ht_pure(uint32_t mi_flags) {
+    return ((mi_flags & 0x10u) != 0u && (mi_flags & 0x51u) == 0x11u);
+}
+static inline bool mr_flags_is_official_1h_pure(uint32_t mi_flags) {
+    uint32_t rb = (mi_flags & 0x51u);
+    return ((mi_flags & 0x10u) != 0u && (rb == 0x50u || rb == 0x51u));
+}
+static inline bool mr_flags_is_official_2h_pure(uint32_t mi_flags) {
+    return ((mi_flags & 0x10u) != 0u && (mi_flags & 0x51u) == 0x10u);
+}
+
+// Latch live_2h_46_tick_seen ONLY when genuine 2nd-half (or ET) live play has reached >=46'!
+// NEVER poison on 1st-half stoppage time 45+1'/45+2' (0x220250) or official HT pause (0x220291 / mc_state==3)!
+static inline bool mr_should_latch_2h_46_tick_pure(uint32_t mi_flags, int real_min,
+                                                   bool mc_is_ht_pause = false) {
+    if (mc_is_ht_pause) return false;
+    if (mr_flags_is_official_1h_pure(mi_flags) || mr_flags_is_official_ht_pure(mi_flags)) return false;
+    if (mr_flags_is_official_2h_pure(mi_flags) && real_min >= 46) return true;
+    if ((mi_flags & 0x20u) != 0u && real_min >= 90) return true;
+    if (mi_flags == 0u && real_min >= 46) return true;
+    return false;
+}
+
+// Pure decoder matching FM 2006's binary-verified 0x008EE0B0 + 0x008EE100 (MATCH_INFO + 0xA0C flags):
 //   Native 0x008EE0B0 enum:
 //     (fl & 0x51) == 0x51 (0x220251) -> 0 = Kick Off (1H)
-//     (fl & 0x51) == 0x11 (0x220291) -> 1 = Half Time (FREE window ONLY when !second_half_reached & (slice==0 || min==45))
-//     (fl & 0x51) == 0x50 (0x220250) -> 2 = First Half IN PLAY (1H — NEVER latches 2nd half!)
-//     (fl & 0x51) == 0x10 (0x220290) -> 3 = Second Half IN PLAY (2H — latches second_half_reached!)
-//   Once second_half_reached == true (or minute >= 46), Halftime can NEVER trigger again!
+//     (fl & 0x51) == 0x11 (0x220291) -> 1 = Half Time (FREE window when !second_half_reached, incl. after 45+X'!)
+//     (fl & 0x51) == 0x50 (0x220250) -> 2 = First Half IN PLAY (1H — incl. 45+1'/45+2' stoppage time! NEVER latches 2H!)
+//     (fl & 0x51) == 0x10 (0x220290) -> 3 = Second Half IN PLAY (2H — latches second_half_reached at >=46'!)
+//   Once second_half_reached == true (or minute >= 53), Halftime can NEVER trigger again!
 static inline MatchSubPeriod mr_decode_period_pure(uint32_t mi_flags, int32_t cur_slice,
                                                    bool second_half_reached = false) {
     int minute = (cur_slice > 0) ? (cur_slice / 240) : 0;
-    bool in_second_half = second_half_reached || (minute >= 46);
+    bool official_1h = mr_flags_is_official_1h_pure(mi_flags);
+    bool official_ht = mr_flags_is_official_ht_pure(mi_flags);
+    bool in_second_half = second_half_reached || (!official_1h && !official_ht && minute >= 46);
     if (mi_flags != 0u) {
         if ((mi_flags & 0x10u) != 0u) {
             uint32_t reg_bits = (mi_flags & 0x51u);
             if (reg_bits == 0x11u) {
-                // Native 0x008EE0B0 == 1 (Half Time, e.g. 0x220291)
-                if (!in_second_half && (cur_slice == 0 || minute == 45)) {
+                // Native 0x008EE0B0 == 1 (Half Time, e.g. 0x220291).
+                // Allow real_min 44..52 for 1st-half added time (45+1'..45+7') prior to 2H kickoff;
+                // reject >=53' (stale flag in 2H) or second_half_reached!
+                if (!second_half_reached && (cur_slice == 0 || (minute >= 44 && minute <= 52))) {
                     return MR_PERIOD_HALFTIME;
                 }
-                return in_second_half ? MR_PERIOD_SECOND_HALF : MR_PERIOD_FIRST_HALF;
+                return (second_half_reached || minute >= 53) ? MR_PERIOD_SECOND_HALF : MR_PERIOD_FIRST_HALF;
             }
             if (reg_bits == 0x10u) {
                 // Native 0x008EE0B0 == 3 (Second Half IN PLAY, e.g. 0x220290)
                 return MR_PERIOD_SECOND_HALF;
             }
             if (reg_bits == 0x50u || reg_bits == 0x51u) {
-                // Native 0x008EE0B0 == 2 (First Half IN PLAY, 0x220250) or 0 (Kick Off, 0x220251)
-                return in_second_half ? MR_PERIOD_SECOND_HALF : MR_PERIOD_FIRST_HALF;
+                // Native 0x008EE0B0 == 2 (First Half IN PLAY, 0x220250 — incl. 45+1'/45+2'!) or 0 (Kick Off, 0x220251)
+                return (second_half_reached || minute >= 48) ? MR_PERIOD_SECOND_HALF : MR_PERIOD_FIRST_HALF;
             }
         }
         if ((mi_flags & 0x20u) != 0u) {
@@ -756,33 +820,46 @@ static inline MatchSubPeriod mr_decode_period_pure(uint32_t mi_flags, int32_t cu
 }
 
 static inline bool mr_flags_indicate_second_half_pure(uint32_t mi_flags, int real_min) {
+    // 1st-half in-play (0x50, incl. 45+1'/45+2' added time!) & official HT pause (0x11) NEVER mean 2nd half!
+    if (mr_flags_is_official_1h_pure(mi_flags) || mr_flags_is_official_ht_pure(mi_flags)) return false;
     if (real_min >= 46) return true;
-    // v0.4.1.9 Fix: At real_min == 45, FM 2006 flips mi_flags from 0x220291 (HT) -> 0x220290 (2H)
-    // right as Halftime Team Talk confirms Halftime substitutions at 45:00 kickoff.
+    // At real_min == 45, FM 2006 flips mi_flags from 0x220291 (HT) -> 0x220290 (2H)
+    // right as Halftime Team Talk / "Return to match? Yes" confirms Halftime substitutions at 45:00 kickoff.
     // Do NOT prematurely latch second_half_reached at real_min == 45!
-    if ((mi_flags & 0x51u) == 0x10u && real_min != 45) return true;
+    if (mr_flags_is_official_2h_pure(mi_flags) && real_min != 45) return true;
     if ((mi_flags & 0x20u) != 0u && (real_min == 0 || real_min >= 90)) return true; // Extra Time
     return false;
 }
 
-// v0.4.1.9 Pure Halftime 45' Free-Window Classifier (unit-tested for BoldFatCat 31'/45'/58'/71'/74' & 45+1' cases):
-//   * Returns TRUE ONLY before any >=46' live 2nd-half tick AND real_min <= 45 AND:
-//       - official HT pause flag ((mi_flags & 0x51) == 0x11), OR
-//       - exact 45:00 HT->2H kickoff transition ((mi_flags & 0x51) == 0x10 && real_min == 45), OR
-//       - zero flags at exact 45' (fallback clock), OR
-//       - user staged sub during HT pause (ht_ceiling_active).
-//   * Returns FALSE for 1st-half stoppage time 45+1' ((mi_flags & 0x51) == 0x50 without ht_ceiling)
-//     AND strictly FALSE for ALL 2nd-half minutes >= 46' (46', 57', 58', 64', 68', 71', 74')!
+// Pure Halftime Free-Window Classifier (handles 45+X' added time, "Return to match? Yes" on Player Ratings,
+// 45:00 HT->2H kickoff commit, and strict paid windows for 1H 45+1' stoppage & all >=46' new 2H subs):
 static inline bool mr_is_free_halftime_window_pure(uint32_t mi_flags, int real_min,
                                                    bool live_2h_46_tick_seen,
-                                                   bool ht_ceiling_active) {
-    if (live_2h_46_tick_seen || real_min >= 46) return false;
-    if (ht_ceiling_active && real_min <= 45) return true;
+                                                   bool ht_ceiling_active,
+                                                   bool mc_is_ht_pause = false) {
+    // 1. Sub staged during Half Time pause: stays FREE across the HT -> 2H kickoff commit/execution
+    //    (including "Return to match? Yes" when real_min is 45..47 after 45+X' added time!).
+    if (ht_ceiling_active && real_min <= 47 && !mr_flags_is_official_1h_pure(mi_flags)) {
+        return true;
+    }
+    // 2. Once a genuine live 2nd-half >=46' play tick has occurred, NO new free HT window is allowed!
+    if (live_2h_46_tick_seen) return false;
+
+    // 3. Explicit native Half-Time pause (MATCH_CONTROLLER +0x10 == 3, not 1H in-play)
+    if (mc_is_ht_pause && !mr_flags_is_official_1h_pure(mi_flags) &&
+        (real_min == 0 || (real_min >= 44 && real_min <= 52))) {
+        return true;
+    }
+
     uint32_t reg_bits = (mi_flags & 0x51u);
     if ((mi_flags & 0x10u) != 0u) {
-        if (reg_bits == 0x11u && (real_min == 0 || real_min == 45)) return true; // Official HT pause
-        if (reg_bits == 0x10u && real_min == 45) return true;                    // 45:00 HT->2H kickoff commit!
-        return false; // 0x50 = 1st-half in-play (incl. 45+1' stoppage time!) -> PAID window!
+        if (reg_bits == 0x11u && (real_min == 0 || (real_min >= 44 && real_min <= 52))) {
+            return true; // Official HT pause (including right after 45+1'..45+7' 1H added time!)
+        }
+        if (reg_bits == 0x10u && real_min == 45) {
+            return true; // Exact 45:00 HT->2H kickoff commit!
+        }
+        return false; // 0x50 = 1st-half in-play (incl. 45+1' stoppage!) OR 0x10 at >=46' -> PAID window!
     }
     if (mi_flags == 0u && real_min == 45) return true;
     return false;
@@ -863,13 +940,15 @@ static inline void mr_reconcile_committed_subs_live(const void* fx, int side,
     if (committed > g_mr_live_match_subs.subs_used[side]) {
         int32_t stop_key = mr_compute_stoppage_key_pure(per, real_min, csl);
         uint32_t live_fl = g_mr_live_period_flags.load(std::memory_order_acquire);
+        bool mc_ht_pause = (g_mr_live_mc_state.load(std::memory_order_acquire) == 3);
         bool ht_staged_exec = (g_mr_ht_sub_ceiling[side] > 0u && committed <= g_mr_ht_sub_ceiling[side] && real_min <= 47);
         bool ht_45_free = mr_is_free_halftime_window_pure(live_fl, real_min,
                                                           g_mr_live_match_subs.live_2h_46_tick_seen,
-                                                          ht_staged_exec);
+                                                          ht_staged_exec, mc_ht_pause);
         bool free_ht = ((per == MR_PERIOD_HALFTIME || ht_staged_exec || ht_45_free) && g_mr_cfg.halftime_free_window);
         if (ht_staged_exec && committed >= g_mr_ht_sub_ceiling[side]) {
-            g_mr_ht_sub_ceiling[side] = 0u;
+            g_mr_ht_sub_ceiling[side]       = 0u;
+            g_mr_ht_confirmed_pending[side] = false;
         }
         if (free_ht) {
             g_mr_live_match_subs.last_batch_slice[side] = -1;
@@ -893,14 +972,16 @@ static inline void mr_reconcile_committed_subs_live(const void* fx, int side,
                              g_mr_live_match_subs.max_windows_now(g_mr_cfg, per == MR_PERIOD_EXTRA_TIME));
         }
     }
-    if (real_min >= 48) {
-        g_mr_ht_sub_ceiling[side] = 0u;
+    if (real_min >= 48 && g_mr_live_match_subs.live_2h_46_tick_seen) {
+        g_mr_ht_sub_ceiling[side]       = 0u;
+        g_mr_ht_confirmed_pending[side] = false;
     }
 }
 
-// Called lazily from hd2d_read_snapshot_inner (under VEH!) on every live match tick:
-// keeps real MATCH_INFO* slice/period AND committed subs synchronized for BOTH Human & AI!
-static inline void mr_on_live_match_tick_veh(const void* mi, const void* fx) {
+// Called from hd2d_read_snapshot_inner (2D Pitch) AND mr_poll_mc_tick_throttled (ALL match screens:
+// Player Ratings / Overview / Commentary / Pitch — under VEH!) to keep real MATCH_INFO* slice/period
+// and committed subs 100% synchronized regardless of which match screen the user is viewing!
+static inline void mr_on_live_match_tick_veh_ex(const void* mi, const void* fx, int32_t mc_state) {
     if (!is_plausible_ptr(mi) || !is_plausible_ptr(fx)) return;
     const uint8_t* mib = reinterpret_cast<const uint8_t*>(mi);
     int32_t csl = *reinterpret_cast<const int32_t*>(mib + 0xC8);
@@ -933,11 +1014,7 @@ static inline void mr_on_live_match_tick_veh(const void* mi, const void* fx) {
         }
     }
 
-    g_mr_live_mi_ptr.store(mi, std::memory_order_release);
-    g_mr_live_cur_slice.store(csl, std::memory_order_release);
-    g_mr_live_real_minute.store(real_min, std::memory_order_release);
-    g_mr_live_period_flags.store(fl, std::memory_order_release);
-
+    // IMPORTANT: detect & reset for a NEW match FIRST before publishing fresh mi/csl/real_min/fl!
     if (mr_is_same_or_new_match_reset(fx, is_fr)) {
         uint8_t m0 = mi_max_subs[0] ? mi_max_subs[0] : static_cast<uint8_t>(is_fr ? 12 : g_mr_cfg.max_subs_regular);
         uint8_t m1 = mi_max_subs[1] ? mi_max_subs[1] : static_cast<uint8_t>(is_fr ? 12 : g_mr_cfg.max_subs_regular);
@@ -949,14 +1026,36 @@ static inline void mr_on_live_match_tick_veh(const void* mi, const void* fx) {
         if (mi_max_subs[1]) g_mr_live_max_subs_side[1].store(mi_max_subs[1], std::memory_order_relaxed);
     }
 
-    if (real_min >= 46) {
+    g_mr_live_mi_ptr.store(mi, std::memory_order_release);
+    g_mr_live_cur_slice.store(csl, std::memory_order_release);
+    g_mr_live_real_minute.store(real_min, std::memory_order_release);
+    g_mr_live_period_flags.store(fl, std::memory_order_release);
+    if (mc_state >= 0) {
+        g_mr_live_mc_state.store(mc_state, std::memory_order_release);
+    }
+
+    int32_t eff_mc_state = (mc_state >= 0) ? mc_state : g_mr_live_mc_state.load(std::memory_order_acquire);
+    bool mc_ht_pause = (eff_mc_state == 3 && !mr_flags_is_official_1h_pure(fl) &&
+                        !g_mr_live_match_subs.live_2h_46_tick_seen && real_min >= 44 && real_min <= 52);
+
+    if (mr_should_latch_2h_46_tick_pure(fl, real_min, mc_ht_pause)) {
         g_mr_live_match_subs.live_2h_46_tick_seen = true;
     }
     if (mr_flags_indicate_second_half_pure(fl, real_min)) {
         g_mr_live_match_subs.second_half_reached = true;
     }
+    // If live 2nd-half play started and the user cancelled any unconfirmed HT sub drag, drop stale ceiling!
+    if (g_mr_live_match_subs.live_2h_46_tick_seen && eff_mc_state == 4 && real_min >= 46) {
+        for (int s = 0; s < 2; ++s) {
+            if (!g_mr_ht_confirmed_pending[s]) g_mr_ht_sub_ceiling[s] = 0u;
+        }
+    }
+
     MatchSubPeriod per = mr_decode_period_pure(fl, real_min * 240, g_mr_live_match_subs.second_half_reached);
-    if (mr_is_free_halftime_window_pure(fl, real_min, g_mr_live_match_subs.live_2h_46_tick_seen, false)) {
+    if (mr_flags_is_official_1h_pure(fl) && !g_mr_live_match_subs.second_half_reached) {
+        per = MR_PERIOD_FIRST_HALF;
+    }
+    if (mr_is_free_halftime_window_pure(fl, real_min, g_mr_live_match_subs.live_2h_46_tick_seen, false, mc_ht_pause)) {
         per = MR_PERIOD_HALFTIME;
     }
     // Strictly require actual Extra Time flag (0x20) or post-90' non-regular period — NEVER show Win Y/4 in 1st/2nd half!
@@ -971,6 +1070,44 @@ static inline void mr_on_live_match_tick_veh(const void* mi, const void* fx) {
     for (int side = 0; side < 2; ++side) {
         mr_reconcile_committed_subs_live(fx, side, per, real_min, csl, friendly_now);
     }
+}
+
+static inline void mr_on_live_match_tick_veh(const void* mi, const void* fx) {
+    mr_on_live_match_tick_veh_ex(mi, fx, -1);
+}
+
+static void __cdecl mr_poll_mc_tick_inner(void* raw) {
+    const uint8_t* mcb = reinterpret_cast<const uint8_t*>(raw);
+    if (!is_plausible_ptr(mcb)) return;
+    int32_t mc_state = *reinterpret_cast<const int32_t*>(mcb + 0x10u);
+    const uint8_t* mi = *reinterpret_cast<const uint8_t* const*>(mcb + 0x38u);
+    if (!is_plausible_ptr(mi)) return;
+    const void* fx = *reinterpret_cast<const void* const*>(mi + 0xA8u);
+    if (!is_plausible_ptr(fx)) return;
+    mr_on_live_match_tick_veh_ex(mi, fx, mc_state);
+}
+
+// Lightweight (~10 Hz) match-screen-independent sync called from MATCH_CONTROLLER::tick (0x0064A0F0):
+// keeps 5-in-3 subs, Half-Time pause detection, and committed subs 100% live even when the 2D Pitch
+// is hidden (Player Ratings, Match Stats, Overview, Only Commentary)!
+static inline void mr_poll_mc_tick_throttled(void* mc) {
+    if (!g_mr_cfg.enabled || !g_mr_cfg.five_subs_three_windows || !is_plausible_ptr(mc)) return;
+    if (g_mr_poll_qpc_freq <= 0) {
+        LARGE_INTEGER fq{};
+        QueryPerformanceFrequency(&fq);
+        g_mr_poll_qpc_freq = (fq.QuadPart > 0) ? fq.QuadPart : 10000000LL;
+    }
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    bool new_mc = (mc != g_mr_last_poll_mc || g_mr_live_mi_ptr.load(std::memory_order_acquire) == nullptr);
+    if (!new_mc && g_mr_last_poll_qpc > 0) {
+        double el_ms = static_cast<double>(now.QuadPart - g_mr_last_poll_qpc) * 1000.0 /
+                       static_cast<double>(g_mr_poll_qpc_freq);
+        if (el_ms >= 0.0 && el_ms < 100.0) return;
+    }
+    g_mr_last_poll_mc  = mc;
+    g_mr_last_poll_qpc = now.QuadPart;
+    run_guarded_call(&mr_poll_mc_tick_inner, mc);
 }
 
 // Read-only HUD helper for MatchAnalytics left sidebar ("Subs: 2/5 | Win: 1/3")
@@ -998,7 +1135,7 @@ static inline void mr_sync_fx_and_period(const void* fx, int side,
     if (is_plausible_ptr(fx)) {
         mr_is_same_or_new_match_reset(fx, mr_is_friendly_match_live(fx, nullptr));
     }
-    // Always re-read live MATCH_INFO* directly when available (prevents stale slice in Commentary/Highlights!)
+    // Always re-read live MATCH_INFO* directly when available (and verified against current match key!)
     const void* mi = g_mr_live_mi_ptr.load(std::memory_order_acquire);
     int32_t csl = g_mr_live_cur_slice.load(std::memory_order_acquire);
     int real_min = g_mr_live_real_minute.load(std::memory_order_acquire);
@@ -1006,18 +1143,25 @@ static inline void mr_sync_fx_and_period(const void* fx, int side,
     bool have_mi_clock = false;
     if (g_orig_mr_recv_tactics != nullptr && is_plausible_ptr(mi)) {
         const uint8_t* mib = reinterpret_cast<const uint8_t*>(mi);
-        int32_t live_csl = *reinterpret_cast<const int32_t*>(mib + 0xC8);
-        if (live_csl >= 0 && live_csl <= 200000) {
-            csl = live_csl;
-            g_mr_live_cur_slice.store(csl, std::memory_order_release);
-        }
-        fl = *reinterpret_cast<const uint32_t*>(mib + 0xA0C);
-        g_mr_live_period_flags.store(fl, std::memory_order_release);
-        int live_min = mr_read_real_minute_veh(mi, csl);
-        if (live_min >= 0 && live_min <= 140) {
-            real_min = live_min;
-            g_mr_live_real_minute.store(real_min, std::memory_order_release);
-            have_mi_clock = true;
+        const void* mi_fx = *reinterpret_cast<const void* const*>(mib + 0xA8u);
+        uint64_t mi_mkey = is_plausible_ptr(mi_fx) ? mr_compute_match_key_veh(mi_fx) : 0ull;
+        bool mi_belongs = (g_mr_last_match_key == 0ull || mi_mkey == 0ull || mi_mkey == g_mr_last_match_key);
+        if (mi_belongs) {
+            int32_t live_csl = *reinterpret_cast<const int32_t*>(mib + 0xC8);
+            if (live_csl >= 0 && live_csl <= 200000) {
+                csl = live_csl;
+                g_mr_live_cur_slice.store(csl, std::memory_order_release);
+            }
+            fl = *reinterpret_cast<const uint32_t*>(mib + 0xA0C);
+            g_mr_live_period_flags.store(fl, std::memory_order_release);
+            int live_min = mr_read_real_minute_veh(mi, csl);
+            if (live_min >= 0 && live_min <= 140) {
+                real_min = live_min;
+                g_mr_live_real_minute.store(real_min, std::memory_order_release);
+                have_mi_clock = true;
+            }
+        } else {
+            g_mr_live_mi_ptr.store(nullptr, std::memory_order_release);
         }
     }
     // Only fall back to MATCH_FIXTURE+0x82 if MATCH_INFO clock is unavailable (0x008FEE1E writes +0x82 once at HT!)
@@ -1029,15 +1173,21 @@ static inline void mr_sync_fx_and_period(const void* fx, int side,
             if (csl <= 0) csl = static_cast<int32_t>(fmin) * 240;
         }
     }
-    if (real_min >= 46) {
+    int32_t mc_st = g_mr_live_mc_state.load(std::memory_order_acquire);
+    bool mc_ht_pause = (mc_st == 3 && !mr_flags_is_official_1h_pure(fl) &&
+                        !g_mr_live_match_subs.live_2h_46_tick_seen && real_min >= 44 && real_min <= 52);
+    if (mr_should_latch_2h_46_tick_pure(fl, real_min, mc_ht_pause)) {
         g_mr_live_match_subs.live_2h_46_tick_seen = true;
     }
     if (mr_flags_indicate_second_half_pure(fl, real_min)) {
         g_mr_live_match_subs.second_half_reached = true;
     }
     MatchSubPeriod per = mr_decode_period_pure(fl, real_min * 240, g_mr_live_match_subs.second_half_reached);
+    if (mr_flags_is_official_1h_pure(fl) && !g_mr_live_match_subs.second_half_reached) {
+        per = MR_PERIOD_FIRST_HALF;
+    }
     bool side_ht_ceil = (side >= 0 && side <= 1 && g_mr_ht_sub_ceiling[side] > 0u);
-    if (mr_is_free_halftime_window_pure(fl, real_min, g_mr_live_match_subs.live_2h_46_tick_seen, side_ht_ceil)) {
+    if (mr_is_free_halftime_window_pure(fl, real_min, g_mr_live_match_subs.live_2h_46_tick_seen, side_ht_ceil, mc_ht_pause)) {
         per = MR_PERIOD_HALFTIME;
     }
     if ((fl & 0x20u) != 0u && real_min >= 90) {
@@ -1089,8 +1239,15 @@ static void __fastcall hook_mr_recv_tactics(void* mc, void* /*edx*/, void* tb) {
 
     uint8_t* mcb = reinterpret_cast<uint8_t*>(mc);
     uint8_t* tbb = reinterpret_cast<uint8_t*>(tb);
+    int32_t mc_state_now = *reinterpret_cast<const int32_t*>(mcb + 0x10u);
     const void* mi = *reinterpret_cast<const void* const*>(mcb + 0x38);
     const void* fx = *reinterpret_cast<const void* const*>(tbb + 0x1C);
+    bool is_friendly_pre = mr_is_friendly_match_live(fx, tb);
+    // Reset for a new match BEFORE storing fresh mi/csl/rmin/fl/mc_state so fresh values are preserved!
+    if (is_plausible_ptr(fx)) {
+        mr_is_same_or_new_match_reset(fx, is_friendly_pre);
+    }
+    g_mr_live_mc_state.store(mc_state_now, std::memory_order_release);
     if (is_plausible_ptr(mi)) {
         const uint8_t* mib = reinterpret_cast<const uint8_t*>(mi);
         int32_t csl_mi = *reinterpret_cast<const int32_t*>(mib + 0xC8);
@@ -1102,7 +1259,7 @@ static void __fastcall hook_mr_recv_tactics(void* mc, void* /*edx*/, void* tb) {
 
     int side = static_cast<int>(static_cast<int8_t>(tbb[0x14]));
     if (side >= 0 && side <= 1 && tbb[0x26] != 0u) {
-        bool is_friendly = mr_is_friendly_match_live(fx, tb);
+        bool is_friendly = is_friendly_pre;
         if (is_friendly) g_mr_live_is_friendly.store(true, std::memory_order_release);
         uint8_t committed_now = is_plausible_ptr(fx) ? mr_count_committed_subs_fx(fx, side) : 0u;
         uint32_t total_allowed = static_cast<uint32_t>(committed_now) + static_cast<uint32_t>(tbb[0x27]);
@@ -1117,13 +1274,23 @@ static void __fastcall hook_mr_recv_tactics(void* mc, void* /*edx*/, void* tb) {
         int pending = mr_count_pending_subs_tb(tb);
         if (pending > 0) {
             uint32_t live_fl = g_mr_live_period_flags.load(std::memory_order_acquire);
+            bool mc_ht_pause = (mc_state_now == 3 && !mr_flags_is_official_1h_pure(live_fl) &&
+                                !g_mr_live_match_subs.live_2h_46_tick_seen && rmin >= 44 && rmin <= 52);
             bool ht_ceil_act = (g_mr_ht_sub_ceiling[side] > 0u &&
                                 static_cast<uint32_t>(committed_now) + static_cast<uint32_t>(pending) <= g_mr_ht_sub_ceiling[side] &&
-                                rmin <= 45);
-            if (mr_is_free_halftime_window_pure(live_fl, rmin, g_mr_live_match_subs.live_2h_46_tick_seen, ht_ceil_act)) {
+                                rmin <= 47);
+            if (mr_is_free_halftime_window_pure(live_fl, rmin, g_mr_live_match_subs.live_2h_46_tick_seen,
+                                                ht_ceil_act, mc_ht_pause)) {
                 per = MR_PERIOD_HALFTIME;
+                // Record confirmed HT ceiling so deferred 2H kickoff execution stays FREE (0 windows)!
+                uint32_t ceil_u = static_cast<uint32_t>(committed_now) + static_cast<uint32_t>(pending);
+                if (ceil_u > 25u) ceil_u = 25u;
+                if (static_cast<uint8_t>(ceil_u) > g_mr_ht_sub_ceiling[side]) {
+                    g_mr_ht_sub_ceiling[side] = static_cast<uint8_t>(ceil_u);
+                }
+                g_mr_ht_confirmed_pending[side] = true;
             } else if (per == MR_PERIOD_HALFTIME &&
-                       (g_mr_live_match_subs.live_2h_46_tick_seen || (rmin > 0 && rmin != 45))) {
+                       (g_mr_live_match_subs.live_2h_46_tick_seen || (rmin > 0 && rmin < 44) || rmin > 52)) {
                 per = (rmin < 45 && !g_mr_live_match_subs.live_2h_46_tick_seen)
                     ? MR_PERIOD_FIRST_HALF : MR_PERIOD_SECOND_HALF;
             }

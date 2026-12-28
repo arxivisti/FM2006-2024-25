@@ -1243,6 +1243,11 @@ static inline bool uefa_extract_live_eligibility(void* team, UefaTeamEligibility
     out.cont_uid = is_plausible_ptr(cont) ? safe_get_uid(cont) : 0;
 
     out.div_level = uefa_resolve_team_div_level_live(team);
+    // San Marino (792) has no dedicated FM 2006 comp record; its 15 top-flight clubs live in 1300021 (level=100).
+    if (out.nat_uid == 792 && out.div_level >= 100u) {
+        void* div0 = *reinterpret_cast<void* const*>(tb + 0x54u);
+        if (is_plausible_ptr(div0) && safe_get_uid(div0) == 1300021) out.div_level = 0u;
+    }
     return true;
 }
 

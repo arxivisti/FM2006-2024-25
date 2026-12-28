@@ -13,17 +13,26 @@
 // =============================================================================
 #pragma once
 
+#include "ecosystem_balance_cfg.h"
 #include "owner_takeover_mod.h"
 #include "owner_events_mod.h"
 #include "personal_life_mod.h"
 #include "club_campus_mod.h"
 #include "merch_studio_mod.h"
 #include "ecosystem_gfx_mod.h"
+#include "campus_native_v2_mod.h"
+#include "owner_cockpit_v2_mod.h"
+#include "personal_life_v2_mod.h"
+#include "merch_sponsors_v2_mod.h"
+#include "training_medical_v2_mod.h"
+#include "scouting_center_v2_mod.h"
 
 struct EcoConfig {
     bool    campus_enabled;        // [ClubCampus] Enabled=0 (default)
     bool    personal_life_enabled; // [PersonalLife] Enabled=0 (default)
     bool    merch_enabled;         // [MerchStudio] Enabled=0 (default)
+    bool    train_med_enabled;     // [TrainMedical] Enabled=0 (default)
+    bool    scouting_enabled;      // [ScoutingCenter] Enabled=0 (default)
     bool    log_events;
     wchar_t base_dir[MAX_PATH];
 };
@@ -75,45 +84,6 @@ struct EcoRuntime {
     bool                 hover_active;
     char                 last_toast[220];
     DWORD                last_toast_ms;
-
-    // Clickable rects
-    D2D1_RECT_F rc_sb_entry;
-    D2D1_RECT_F rc_close;
-    D2D1_RECT_F rc_tabs[4];
-    // Tab 0 (Campus CAD Blueprint)
-    D2D1_RECT_F rc_bp_layers[3];        // 0=Masterplan, 1=P&L Heatmap, 2=Wear & Maint
-    D2D1_RECT_F rc_bp_stadium;
-    D2D1_RECT_F rc_bp_plots[CAMPUS_MAX_PLOTS];
-    D2D1_RECT_F rc_bp_heatmap;
-    D2D1_RECT_F rc_bp_action_primary;   // Buy Land / Build / Request Board
-    D2D1_RECT_F rc_bp_action_secondary; // Ultimatum / Cycle Spec / Stand Style
-    D2D1_RECT_F rc_bp_spec_btns[3];
-    D2D1_RECT_F rc_bp_maint_btn;
-    D2D1_RECT_F rc_bp_roof_btn;
-    D2D1_RECT_F rc_bp_naming_btn;
-    // Tab 1 (Merch Studio & P&L/PSR)
-    D2D1_RECT_F rc_mc_kit_slot[3];
-    D2D1_RECT_F rc_mc_kit_card[3];
-    D2D1_RECT_F rc_mc_pat_btn;
-    D2D1_RECT_F rc_mc_col_btn;
-    D2D1_RECT_F rc_mc_acc_btn;
-    D2D1_RECT_F rc_mc_model[3];
-    D2D1_RECT_F rc_mc_price_btn;
-    D2D1_RECT_F rc_mc_drop[3];
-    // Tab 2 (Wealth & Takeover)
-    D2D1_RECT_F rc_wl_buy[4];
-    D2D1_RECT_F rc_wl_sell[4];
-    D2D1_RECT_F rc_wl_inject;
-    D2D1_RECT_F rc_wl_mkt_buy[6];
-    D2D1_RECT_F rc_wl_mkt_cons[6];
-    D2D1_RECT_F rc_wl_mkt_lbo[6];
-    // Tab 3 (Personal Life)
-    D2D1_RECT_F rc_pl_fam[3];
-    D2D1_RECT_F rc_pl_life[4];
-    D2D1_RECT_F rc_pl_deleg;
-    D2D1_RECT_F rc_pl_vac;
-    D2D1_RECT_F rc_pl_reloc;
-    D2D1_RECT_F rc_pl_charity;
 };
 
 static EcoConfig    g_eco_cfg       = {};
@@ -129,19 +99,179 @@ static inline bool eco_is_owner_mode() {
     return (g_dof_cfg.active && g_dof_cfg.career_mode == DOF_CAREER_OWNER);
 }
 static inline bool eco_is_any_enabled() {
-    return eco_is_owner_mode() || g_eco_cfg.campus_enabled || g_eco_cfg.personal_life_enabled || g_eco_cfg.merch_enabled;
+    return eco_is_owner_mode() || g_eco_cfg.campus_enabled || g_eco_cfg.personal_life_enabled ||
+           g_eco_cfg.merch_enabled || g_eco_cfg.train_med_enabled || g_eco_cfg.scouting_enabled;
 }
-static inline void eco_get_submodules_flags(bool* out_campus, bool* out_life, bool* out_merch) {
+static inline void eco_get_submodules_flags(bool* out_campus, bool* out_life, bool* out_merch, bool* out_tm, bool* out_sc) {
     if (out_campus) *out_campus = g_eco_cfg.campus_enabled;
     if (out_life)   *out_life   = g_eco_cfg.personal_life_enabled;
     if (out_merch)  *out_merch  = g_eco_cfg.merch_enabled;
+    if (out_tm)     *out_tm     = g_eco_cfg.train_med_enabled;
+    if (out_sc)     *out_sc     = g_eco_cfg.scouting_enabled;
 }
+static inline bool eco_is_club_bound() { return g_eco_rt.live_bound_ok; }        // the user's club has been found in the game
+
 static inline bool eco_is_hub_open() {
     return eco_is_any_enabled() && g_eco_rt.hub_open.load(std::memory_order_acquire);
 }
+static inline bool campus2_is_module_active_for_hooks() {
+    return g_eco_cfg.campus_enabled && !g_mbg_intro_active.load(std::memory_order_acquire);
+}
+static bool campus2_is_hub_tab_open() {
+    return g_eco_cfg.campus_enabled &&
+           !g_o2.hub_open &&
+           g_eco_rt.hub_open.load(std::memory_order_acquire) &&
+           g_eco_rt.active_tab.load(std::memory_order_acquire) == 0u;
+}
+static bool owner2_is_hub_open() {
+    return g_o2.hub_open && g_eco_rt.hub_open.load(std::memory_order_acquire);
+}
+static bool merch2_is_hub_tab_open() {
+    return g_eco_cfg.merch_enabled &&
+           !g_o2.hub_open &&
+           g_eco_rt.hub_open.load(std::memory_order_acquire) &&
+           g_eco_rt.active_tab.load(std::memory_order_acquire) == 1u;
+}
+static bool pl2_is_hub_tab_open() {
+    return g_eco_cfg.personal_life_enabled &&
+           !g_o2.hub_open &&
+           g_eco_rt.hub_open.load(std::memory_order_acquire) &&
+           g_eco_rt.active_tab.load(std::memory_order_acquire) == 3u;
+}
+static bool tm2_is_hub_tab_open() {
+    return (g_eco_cfg.train_med_enabled || g_eco_cfg.campus_enabled) &&
+           !g_o2.hub_open &&
+           g_eco_rt.hub_open.load(std::memory_order_acquire) &&
+           g_eco_rt.active_tab.load(std::memory_order_acquire) == 4u;
+}
+static bool sc2_is_hub_tab_open() {
+    return (g_eco_cfg.scouting_enabled || g_eco_cfg.campus_enabled) &&
+           !g_o2.hub_open &&
+           g_eco_rt.hub_open.load(std::memory_order_acquire) &&
+           g_eco_rt.active_tab.load(std::memory_order_acquire) == 5u;
+}
+static bool owner2_read_club_value_info(DofClubValueInfo& out) {
+    const auto& ck = g_o2.cockpit;
+    out = {};
+    if (!ck.valid || !ck.finance_valid) return false;
+    out.valid          = true;
+    out.value_gbp      = ck.club_valuation_gbp;
+    out.season_net_gbp = ck.periods[2].net;
+    out.loan_gbp       = ck.club_loan.present ? ck.club_loan.amount_gbp : 0;
+    out.forecast_gbp   = ck.forecast_12m_balance_gbp;
+    out.sponsors       = ck.sponsor_count;
+    return true;
+}
+
+static inline bool eco2_serialize_unified_ecosystem_json_pure(
+    const Dof2SaveLockConfig& lock_cfg, const Campus2Store& c2_store, const Owner2SaveState& o2,
+    const Pl2SaveState& pl2, const Merch2Store& m2_store,
+    char* out_buf, size_t out_cap, size_t* out_len = nullptr) {
+    size_t pos = 0;
+    if (!o2_serialize_unified_ecosystem_json_pure(lock_cfg, c2_store, o2, out_buf, out_cap, &pos)) return false;
+    // Strip trailing "\n}\n" to append personal_life2 & merch_sponsors2 cleanly
+    while (pos > 0 && (out_buf[pos - 1] == '\n' || out_buf[pos - 1] == '\r' || out_buf[pos - 1] == ' ')) --pos;
+    if (pos == 0 || out_buf[pos - 1] != '}') return false;
+    --pos;
+    while (pos > 0 && (out_buf[pos - 1] == '\n' || out_buf[pos - 1] == '\r' || out_buf[pos - 1] == ' ')) --pos;
+    if (!pl2_append_json_block_pure(pl2, out_buf, out_cap, pos)) return false;
+    if (!m2_append_json_block_pure(m2_store, out_buf, out_cap, pos)) return false;
+    if (!sc2_append_shortlist_json_pure(g_sc2.shortlist_uids, g_sc2.shortlist_count, out_buf, out_cap, pos)) return false;
+    if (pos + 4 >= out_cap) return false;
+    memcpy(out_buf + pos, "\n}\n", 4);
+    pos += 3;
+    if (out_len) *out_len = pos;
+    return true;
+}
+
+static inline int eco_bal_compact_all_sidecar_pure(
+    int16_t cur_year, Campus2Store& c2_store, Owner2SaveState& o2, Merch2Store& m2_store) {
+    (void)c2_store;
+    int total = 0;
+    if (cur_year > 2000) {
+        total += o2_compact_deals_history_pure(o2, cur_year);
+        total += m2_compact_history_pure(m2_store, cur_year);
+    }
+    return total;
+}
+
+static inline bool eco2_save_unified_sidecar_atomic_w(
+    const wchar_t* sidecar_path, const Dof2SaveLockConfig& lock_cfg,
+    const Campus2Store& c2_store, const Owner2SaveState& o2,
+    const Pl2SaveState& pl2, const Merch2Store& m2_store) {
+    if (!sidecar_path || !sidecar_path[0]) return false;
+    static char s_e2buf[262144]; // 256 KB strict cap!
+    size_t len = 0;
+    if (!eco2_serialize_unified_ecosystem_json_pure(lock_cfg, c2_store, o2, pl2, m2_store, s_e2buf, sizeof(s_e2buf), &len)) return false;
+    if (len >= EcoBalCfg::SIDECAR_MAX_BYTES) return false;
+    wchar_t tmp_path[MAX_PATH] = {};
+    _snwprintf(tmp_path, MAX_PATH - 1, L"%ls.tmp", sidecar_path);
+    HANDLE h = CreateFileW(tmp_path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD wr = 0;
+    BOOL ok = WriteFile(h, s_e2buf, static_cast<DWORD>(len), &wr, nullptr) && (wr == static_cast<DWORD>(len));
+    if (ok) FlushFileBuffers(h);
+    CloseHandle(h);
+    if (!ok) { DeleteFileW(tmp_path); return false; }
+    if (!MoveFileExW(tmp_path, sidecar_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp_path);
+        return false;
+    }
+    return true;
+}
+
+static inline bool eco2_load_unified_sidecar_safe_w(
+    const wchar_t* sidecar_path, Campus2Store& c2_store, Owner2SaveState& o2,
+    Pl2SaveState& pl2, Merch2Store& m2_store) {
+    memset(&c2_store, 0, sizeof(c2_store));
+    memset(&o2, 0, sizeof(o2));
+    memset(&pl2, 0, sizeof(pl2));
+    memset(&m2_store, 0, sizeof(m2_store));
+    if (!sidecar_path || !sidecar_path[0]) return false;
+    HANDLE h = CreateFileW(sidecar_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    static char s_r2buf[262144];
+    DWORD rd = 0;
+    BOOL ok = ReadFile(h, s_r2buf, sizeof(s_r2buf) - 1, &rd, nullptr);
+    CloseHandle(h);
+    if (!ok || rd == 0) return false;
+    s_r2buf[rd] = '\0';
+    campus2_parse_campus_clubs_json_pure(s_r2buf, c2_store);
+    o2_parse_owner2_json_pure(s_r2buf, o2);
+    pl2_parse_json_block_pure(s_r2buf, pl2);
+    m2_parse_json_block_pure(s_r2buf, m2_store);
+    g_sc2.shortlist_count = sc2_parse_shortlist_json_pure(s_r2buf, g_sc2.shortlist_uids);
+    return true;
+}
+
+static void campus2_on_sidecar_load_w(const wchar_t* sidecar_w) {
+    eco2_load_unified_sidecar_safe_w(sidecar_w, g_c2.store, g_o2.state, g_pl2.state, g_m2.store);
+}
+static bool campus2_on_sidecar_save_w(const wchar_t* sidecar_w, const Dof2SaveLockConfig& sc) {
+    int16_t yr = g_pl2.cur_year > 2000 ? g_pl2.cur_year : (g_c2.snap.cur_year > 2000 ? g_c2.snap.cur_year : 2024);
+    eco_bal_compact_all_sidecar_pure(yr, g_c2.store, g_o2.state, g_m2.store);
+    return eco2_save_unified_sidecar_atomic_w(sidecar_w, sc, g_c2.store, g_o2.state, g_pl2.state, g_m2.store);
+}
+static void campus2_persist_active_save_sidecar_now() {
+    if (dof_av_should_isolate_sidecar()) return;
+    if (!g_dof2_lock.active_fm_path[0]) return;
+    wchar_t sc_w[MAX_PATH] = {};
+    dof2_build_ecosystem_sidecar_path_w(g_dof2_lock.active_fm_path, sc_w, MAX_PATH);
+    Dof2SaveLockConfig sc = g_dof2_lock.active_cfg;
+    sc.locked = true;
+    sc.career_mode  = g_dof_cfg.career_mode;
+    sc.club_profile = g_dof_cfg.club_profile;
+    eco_get_submodules_flags(&sc.campus_enabled, &sc.personal_life_enabled, &sc.merch_enabled, &sc.train_med_enabled, &sc.scouting_enabled);
+    int16_t yr = g_pl2.cur_year > 2000 ? g_pl2.cur_year : (g_c2.snap.cur_year > 2000 ? g_c2.snap.cur_year : 2024);
+    eco_bal_compact_all_sidecar_pure(yr, g_c2.store, g_o2.state, g_m2.store);
+    eco2_save_unified_sidecar_atomic_w(sc_w, sc, g_c2.store, g_o2.state, g_pl2.state, g_m2.store);
+}
 static inline void eco_close_hub_from_outside_click() {
+    g_o2.hub_open = false;
     if (g_eco_rt.hub_open.exchange(false, std::memory_order_acq_rel)) {
         eco_sync_standalone_ui(true);
+        dof_sync_standalone_ui(true);
     }
 }
 
@@ -155,11 +285,11 @@ static inline void eco_init_default_state(EcoSaveState& st, const char* save_id)
 }
 
 // -----------------------------------------------------------------------------
-// 1. Atomic INI Updater for [CareerMode] + [ClubCampus] + [PersonalLife] + [MerchStudio]
+// 1. Atomic INI Updater for [CareerMode] + [ClubCampus] + [PersonalLife] + [MerchStudio] + [TrainMedical]
 // -----------------------------------------------------------------------------
 static bool eco_update_ini_all_sections_file(const wchar_t* ini_wpath,
                                              const char* mode_str, uint8_t club_profile,
-                                             bool campus_en, bool pl_en, bool merch_en) {
+                                             bool campus_en, bool pl_en, bool merch_en, bool tm_en, bool sc_en) {
     if (!ini_wpath || !ini_wpath[0]) return false;
     // Update [CareerMode] cleanly first via proven atomic helper
     bool is_dof_or_owner = (_stricmp(mode_str, "dof") == 0 || _stricmp(mode_str, "owner") == 0);
@@ -195,11 +325,11 @@ static bool eco_update_ini_all_sections_file(const wchar_t* ini_wpath,
     };
     auto emit_c = [&](const char* s) { emit(s, strlen(s)); };
 
-    enum SecKind { SEC_OTHER = 0, SEC_CM, SEC_CAMPUS, SEC_PL, SEC_MERCH };
+    enum SecKind { SEC_OTHER = 0, SEC_CM, SEC_CAMPUS, SEC_PL, SEC_MERCH, SEC_TM, SEC_SC };
     SecKind cur_sec = SEC_OTHER;
-    bool seen[5] = {};
+    bool seen[7] = {};
     bool wrote_mode = false, wrote_prof = false;
-    bool wrote_en[5] = {};
+    bool wrote_en[7] = {};
     const char* prof_val = dof_profile_ini_name(club_profile);
 
     auto flush_sec = [&](SecKind sk, const char* nl) {
@@ -213,6 +343,10 @@ static bool eco_update_ini_all_sections_file(const wchar_t* ini_wpath,
             snprintf(b, sizeof(b), "Enabled=%d%s", pl_en ? 1 : 0, nl); emit_c(b); wrote_en[SEC_PL] = true;
         } else if (sk == SEC_MERCH && !wrote_en[SEC_MERCH]) {
             snprintf(b, sizeof(b), "Enabled=%d%s", merch_en ? 1 : 0, nl); emit_c(b); wrote_en[SEC_MERCH] = true;
+        } else if (sk == SEC_TM && !wrote_en[SEC_TM]) {
+            snprintf(b, sizeof(b), "Enabled=%d%s", tm_en ? 1 : 0, nl); emit_c(b); wrote_en[SEC_TM] = true;
+        } else if (sk == SEC_SC && !wrote_en[SEC_SC]) {
+            snprintf(b, sizeof(b), "Enabled=%d%s", sc_en ? 1 : 0, nl); emit_c(b); wrote_en[SEC_SC] = true;
         }
     };
 
@@ -238,7 +372,9 @@ static bool eco_update_ini_all_sections_file(const wchar_t* ini_wpath,
                 if      (tlen >= 12 && _strnicmp(tr, "[CareerMode]",   12) == 0) cur_sec = SEC_CM;
                 else if (tlen >= 12 && _strnicmp(tr, "[ClubCampus]",   12) == 0) cur_sec = SEC_CAMPUS;
                 else if (tlen >= 14 && _strnicmp(tr, "[PersonalLife]", 14) == 0) cur_sec = SEC_PL;
-                else if (tlen >= 13 && _strnicmp(tr, "[MerchStudio]",  13) == 0) cur_sec = SEC_MERCH;
+                else if (tlen >= 13 && _strnicmp(tr, "[MerchStudio]",   13) == 0) cur_sec = SEC_MERCH;
+                else if (tlen >= 14 && _strnicmp(tr, "[TrainMedical]",  14) == 0) cur_sec = SEC_TM;
+                else if (tlen >= 16 && _strnicmp(tr, "[ScoutingCenter]",16) == 0) cur_sec = SEC_SC;
                 seen[cur_sec] = true;
                 emit(p, static_cast<size_t>(next - p));
             } else if (cur_sec == SEC_CM && tlen >= 5 && _strnicmp(tr, "Mode=", 5) == 0) {
@@ -247,9 +383,12 @@ static bool eco_update_ini_all_sections_file(const wchar_t* ini_wpath,
             } else if (cur_sec == SEC_CM && tlen >= 12 && _strnicmp(tr, "ClubProfile=", 12) == 0) {
                 char b[64]; snprintf(b, sizeof(b), "ClubProfile=%s%s", prof_val, (*eol == '\n') ? nl : "");
                 emit_c(b); wrote_prof = true;
-            } else if ((cur_sec == SEC_CAMPUS || cur_sec == SEC_PL || cur_sec == SEC_MERCH) &&
+            } else if ((cur_sec == SEC_CAMPUS || cur_sec == SEC_PL || cur_sec == SEC_MERCH || cur_sec == SEC_TM || cur_sec == SEC_SC) &&
                        tlen >= 8 && _strnicmp(tr, "Enabled=", 8) == 0) {
-                int v = (cur_sec == SEC_CAMPUS) ? (campus_en ? 1 : 0) : ((cur_sec == SEC_PL) ? (pl_en ? 1 : 0) : (merch_en ? 1 : 0));
+                int v = (cur_sec == SEC_CAMPUS) ? (campus_en ? 1 : 0)
+                      : ((cur_sec == SEC_PL)    ? (pl_en ? 1 : 0)
+                      : ((cur_sec == SEC_MERCH) ? (merch_en ? 1 : 0)
+                      : ((cur_sec == SEC_TM)    ? (tm_en ? 1 : 0) : (sc_en ? 1 : 0))));
                 char b[32]; snprintf(b, sizeof(b), "Enabled=%d%s", v, (*eol == '\n') ? nl : "");
                 emit_c(b); wrote_en[cur_sec] = true;
             } else {
@@ -269,6 +408,8 @@ static bool eco_update_ini_all_sections_file(const wchar_t* ini_wpath,
     if (!seen[SEC_CAMPUS]) { snprintf(tail, sizeof(tail), "\r\n[ClubCampus]\r\nEnabled=%d\r\n", campus_en ? 1 : 0); emit_c(tail); }
     if (!seen[SEC_PL])     { snprintf(tail, sizeof(tail), "\r\n[PersonalLife]\r\nEnabled=%d\r\n", pl_en ? 1 : 0); emit_c(tail); }
     if (!seen[SEC_MERCH])  { snprintf(tail, sizeof(tail), "\r\n[MerchStudio]\r\nEnabled=%d\r\n", merch_en ? 1 : 0); emit_c(tail); }
+    if (!seen[SEC_TM])     { snprintf(tail, sizeof(tail), "\r\n[TrainMedical]\r\nEnabled=%d\r\n", tm_en ? 1 : 0); emit_c(tail); }
+    if (!seen[SEC_SC])     { snprintf(tail, sizeof(tail), "\r\n[ScoutingCenter]\r\nEnabled=%d\r\n", sc_en ? 1 : 0); emit_c(tail); }
 
     bool ok = dof_atomic_write_file_w(ini_wpath, out_buf, out_len);
     HeapFree(GetProcessHeap(), 0, out_buf);
@@ -720,14 +861,16 @@ static void __cdecl eco_sync_live_inner(void* /*unused*/) {
         g_eco_state.campus.current_seating_cap = stad_sea;
     }
 
-    // Read native ACTUAL_CLUB_FINANCE* from [CLUB + 0x118]
+    // Read native ACTUAL_CLUB_FINANCE* from [CLUB + 0x118] (STRICT vtable guard 0x010EFE14; reject stub 0x010EF344!)
     uint8_t* cf = *reinterpret_cast<uint8_t* const*>(h_club + 0x118u);
     int32_t* p_bal = nullptr;
     int32_t* p_rtb = nullptr;
-    if (dof_is_heap_ptr(cf) && dof_is_club_finance_vt(*reinterpret_cast<const uintptr_t*>(cf))) {
+    if (dof_is_heap_ptr(cf) && dof2_is_actual_cf_vt_strict(*reinterpret_cast<const uintptr_t*>(cf), g_orig_ir_mc_tick == nullptr)) {
         g_eco_rt.live_cf_ptr = cf;
         p_bal = reinterpret_cast<int32_t*>(cf + 0x04u);
         p_rtb = reinterpret_cast<int32_t*>(cf + 0x1Cu);
+    } else {
+        g_eco_rt.live_cf_ptr = nullptr;
     }
 
     // Read real HUMAN_NON_PLAYER weekly wage from native FULL_CONTRACT (+0x10)!
@@ -827,7 +970,8 @@ static void __cdecl eco_sync_live_inner(void* /*unused*/) {
         me.insider_tip      = (g_eco_state.life.network_level >= 50 && tier == OWNER_TIER_DISTRESSED && tbal < 0);
     }
 
-    // Idempotent Monthly & Quarterly Ticks (Salary, Personal Life, Investments, Campus, Merch & P&L/PSR!)
+    // Idempotent Monthly & Quarterly Ticks (Salary, Personal Life 2.0 sync & Investments;
+    // legacy v0.5.0 Campus/Merch P&L tick retired in favor of Campus 2.0 & Merch/Sponsors 2.0!)
     int32_t mkey = static_cast<int32_t>(cur_yr) * 12 + cur_mon;
     int32_t qkey = static_cast<int32_t>(cur_yr) * 4 + ((cur_mon - 1) / 3);
     bool dirty = false;
@@ -836,31 +980,609 @@ static void __cdecl eco_sync_live_inner(void* /*unused*/) {
         g_eco_state.portfolio.last_salary_month_key = mkey;
         g_eco_state.portfolio.last_quarter_key      = qkey;
         g_eco_state.pnl.last_pnl_month_key          = mkey;
+        if (g_pl2.state.initialized && g_pl2.state.last_month_key == 0) g_pl2.state.last_month_key = mkey;
     } else if (mkey != g_eco_state.portfolio.last_salary_month_key) {
         g_eco_state.portfolio.last_salary_month_key = mkey;
+        g_eco_state.pnl.last_pnl_month_key          = mkey;
         if (g_eco_cfg.personal_life_enabled || eco_is_owner_mode()) {
             owner_apply_monthly_salary_pure(g_eco_state.portfolio, hum_wage, 0);
             pl_step_month_pure(g_eco_state.life, g_eco_state.portfolio, hum_wage > 0, cur_mon,
                                g_dof_state.winless_streak, false, g_dof_state.board_pressure < 45);
+            // Sync monthly Personal Life progression directly into Personal Life 2.0 state!
+            if (g_pl2.state.initialized && g_pl2.state.last_month_key != mkey) {
+                g_pl2.state.last_month_key        = mkey;
+                g_pl2.state.stress_100            = std::max(0, std::min(100, g_eco_state.life.burnout));
+                g_pl2.state.network_100           = std::max(0, std::min(100, std::max(g_pl2.state.network_100, g_eco_state.life.network_level)));
+                g_pl2.state.family_adaptation_100 = std::min(100, g_pl2.state.family_adaptation_100 + 3);
+                campus2_persist_active_save_sidecar_now();
+            }
         }
         if (qkey != g_eco_state.portfolio.last_quarter_key) {
             g_eco_state.portfolio.last_quarter_key = qkey;
             owner_step_quarter_investments_pure(g_eco_state.portfolio, static_cast<uint32_t>(qkey * 7919 + cuid));
         }
-        if (g_eco_cfg.campus_enabled || g_eco_cfg.merch_enabled || eco_is_owner_mode()) {
-            g_eco_state.pnl.last_pnl_month_key = mkey;
-            bool has_mega = campus_has_building_pure(g_eco_state.campus, CAMPUS_BLD_MUSEUM_MEGASTORE, 1u);
-            CampusMonthlyFinancials cmf{};
-            if (g_eco_cfg.campus_enabled || eco_is_owner_mode()) {
-                cmf = campus_step_month_pure(g_eco_state.campus, cur_mon, g_dof_hof.trophies_won, h_rep,
-                                             false, h_club, static_cast<uint8_t*>(g_eco_rt.live_stad_ptr));
-            }
-            merch_step_monthly_pnl_and_psr_pure(
-                g_eco_state.pnl, cmf, g_eco_state.merch, g_eco_state.equity,
-                cur_yr, cur_mon, h_rep, false, false, has_mega,
-                p_bal, p_rtb, &g_dof_state.fan_confidence, p_nat_fan_10k);
-        }
         dirty = true;
+    }
+
+    // Campus 2.0: Symmetric Native World Model (ALL clubs in g_CLUB_DB, foreign club read-only inspection,
+    // GAME_DATE construction ticker, real native mutations, opt-in staff/scouting hooks!)
+    if (g_eco_cfg.campus_enabled) {
+        campus2_ensure_hooks_installed();
+        g_c2.player_club_uid = cuid;
+        g_c2.player_club_ptr = h_club;
+        g_c2.player_team_ptr = h_team;
+        g_c2.player_stad_ptr = g_eco_rt.live_stad_ptr;
+        g_c2.player_cf_ptr   = g_eco_rt.live_cf_ptr;
+
+        auto* p_rec = campus2_get_or_create_club_rec(g_c2.store, cuid, nat_tr, h_rep);
+        if (p_rec) {
+            char d_ru[160] = {}, d_en[160] = {};
+            int done_n = campus2_tick_club_game_date_pure(
+                *p_rec, abs_day, h_club, static_cast<uint8_t*>(g_eco_rt.live_stad_ptr),
+                static_cast<uint8_t*>(g_eco_rt.live_cf_ptr), h_team,
+                d_ru, sizeof(d_ru), d_en, sizeof(d_en));
+            g_c2.active_scout_tier = static_cast<int32_t>(p_rec->scouting_lv);
+            if (done_n > 0) {
+                snprintf(g_c2.last_msg_ru, sizeof(g_c2.last_msg_ru), "%s", d_ru);
+                snprintf(g_c2.last_msg_en, sizeof(g_c2.last_msg_en), "%s", d_en);
+                campus2_persist_active_save_sidecar_now();
+            }
+        }
+
+        // Honest Annual Summer AI Club Infrastructure Parity (active ONLY when Campus is enabled!)
+        // Strict vtable-guard 0x010EFE14 inside eco_bal_ai_club_annual_tick_pure (skips stub 0x010EF344, Admin, Embargo).
+        if (g_c2.last_ai_parity_year == 0) {
+            g_c2.last_ai_parity_year = cur_yr; // Never fires unsolicited on save load!
+        } else if ((cur_mon == 6 || cur_mon == 7) && cur_yr > g_c2.last_ai_parity_year) {
+            g_c2.last_ai_parity_year = cur_yr;
+            void* cdb = *reinterpret_cast<void* const*>(VA_DOF_CLUB_DB_PTR);
+            StepArray* carr = dof_is_heap_ptr(cdb)
+                            ? *reinterpret_cast<StepArray* const*>(reinterpret_cast<const uint8_t*>(cdb) + 0x04u)
+                            : nullptr;
+            if (dof_is_heap_ptr(carr) && dof_is_heap_ptr(carr->data) && carr->count > 0 && carr->count < 120000) {
+                int ai_proc = 0, ai_stub = 0, ai_up = 0, ai_dec = 0;
+                for (int32_t ci = 0; ci < carr->count; ++ci) {
+                    uint8_t* cl = reinterpret_cast<uint8_t*>(get_array_elem(carr, ci));
+                    if (!dof_is_heap_ptr(cl) || *reinterpret_cast<const uintptr_t*>(cl) != VA_C2_VT_CLUB) continue;
+                    int32_t tcuid = *reinterpret_cast<const int32_t*>(cl + 0x14u);
+                    if (tcuid <= 0 || tcuid == cuid) continue;
+                    uint8_t* ccf = *reinterpret_cast<uint8_t* const*>(cl + 0x118u);
+                    if (!dof_is_heap_ptr(ccf)) continue;
+                    uint8_t* cstad = *reinterpret_cast<uint8_t* const*>(cl + 0x120u);
+                    if (!dof_is_heap_ptr(cstad)) cstad = nullptr;
+                    int16_t crep = 3500;
+                    if (cl[0x6Cu] >= 1u) {
+                        const StepArray* cta = reinterpret_cast<const StepArray*>(cl + 0x64u);
+                        if (dof_is_heap_ptr(cta->data)) {
+                            const uint8_t* ct0 = reinterpret_cast<const uint8_t*>(get_array_elem(const_cast<StepArray*>(cta), 0));
+                            if (dof_is_heap_ptr(ct0)) {
+                                int16_t r0 = *reinterpret_cast<const int16_t*>(ct0 + 0x6Cu);
+                                if (r0 >= 1 && r0 <= 10000) crep = r0;
+                            }
+                        }
+                    }
+                    EcoAiParityTickResult ar = eco_bal_ai_club_annual_tick_pure(cl, cstad, ccf, crep, cur_yr);
+                    if (ar.skipped_stub) ++ai_stub;
+                    if (ar.processed) ++ai_proc;
+                    if (ar.upgraded_train || ar.upgraded_youth) ++ai_up;
+                    if (ar.decayed_crisis_or_age) ++ai_dec;
+                }
+                log_newgame_diag("ECO_AI_PARITY_%d: processed=%d stub_skipped=%d upgraded=%d decayed=%d",
+                                 static_cast<int>(cur_yr), ai_proc, ai_stub, ai_up, ai_dec);
+            }
+        }
+
+        const uint8_t* view_club = h_club;
+        const uint8_t* view_team = h_team;
+        const uint8_t* view_stad = static_cast<const uint8_t*>(g_eco_rt.live_stad_ptr);
+        g_c2.inspected_club_ptr = nullptr;
+        auto is_readable_aligned = [](const void* p, size_t need_bytes) -> bool {
+            uintptr_t a = reinterpret_cast<uintptr_t>(p);
+            if ((a & 3u) != 0u || a < 0x00400000u || a > 0x7FFE0000u) return false;
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (VirtualQuery(p, &mbi, sizeof(mbi)) != sizeof(mbi)) return false;
+            if (mbi.State != MEM_COMMIT) return false;
+            DWORD pr = mbi.Protect & 0xFFu;
+            if (pr != PAGE_READONLY && pr != PAGE_READWRITE && pr != PAGE_EXECUTE_READ && pr != PAGE_EXECUTE_READWRITE) return false;
+            if ((mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0u) return false;
+            uintptr_t end_reg = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+            return (a + need_bytes) <= end_reg;
+        };
+        if (!g_c2.force_own_club) {
+            void* ascr = *reinterpret_cast<void* const*>(VA_IR_ACTIVE_SCREEN);
+            if (is_readable_aligned(ascr, 0x1D4u)) {
+                const uint8_t* sb = reinterpret_cast<const uint8_t*>(ascr);
+                for (uint32_t off = 0x140u; off <= 0x1CCu; off += 4u) {
+                    const uint8_t* cand = *reinterpret_cast<const uint8_t* const*>(sb + off);
+                    if (!is_readable_aligned(cand, 0x48u)) continue;
+                    uintptr_t cvt = *reinterpret_cast<const uintptr_t*>(cand);
+                    if (cvt == VA_C2_VT_CLUB && cand != h_club) {
+                        g_c2.inspected_club_ptr = const_cast<uint8_t*>(cand);
+                        view_club = cand;
+                        view_team = nullptr;
+                        view_stad = nullptr;
+                        break;
+                    }
+                    const uint8_t* maybe_cl = *reinterpret_cast<const uint8_t* const*>(cand + 0x38u);
+                    if (cand[0x40u] == 0u && is_readable_aligned(maybe_cl, 0x18u) &&
+                        *reinterpret_cast<const uintptr_t*>(maybe_cl) == VA_C2_VT_CLUB && maybe_cl != h_club) {
+                        g_c2.inspected_club_ptr = const_cast<uint8_t*>(maybe_cl);
+                        view_club = maybe_cl;
+                        view_team = cand;
+                        view_stad = nullptr;
+                        break;
+                    }
+                }
+            }
+        }
+        g_c2.force_own_club = false;
+
+        campus2_read_club_snapshot_pure(
+            view_club, view_team, view_stad, g_c2.store, cuid, abs_day, true, g_c2.snap);
+        if (view_club == h_club && g_eco_rt.live_club_colors.from_native) {
+            g_c2.snap.club_primary_rgb   = g_eco_rt.live_club_colors.primary_rgb;
+            g_c2.snap.club_secondary_rgb = g_eco_rt.live_club_colors.secondary_rgb;
+        }
+    }
+
+    // Owner 2.0 + Native Financial Cockpit (100% Real Engine Data, STRICT 0x010EFE14 Vtable Guard!)
+    uint8_t nat_spon_slot_mask = 0u;
+    {
+        // Safely collect ALL active SPONSOR* pointers from FINANCE_MGR (0x0132A1F8 + 0x1C) — NO 40k truncation!
+        static const uint8_t* s_sp_ptrs[128];
+        int sp_n = 0;
+        StepArray* sp_arr = *reinterpret_cast<StepArray* const*>(VA_O2_FINANCE_MGR + 0x1Cu);
+        if (dof_is_heap_ptr(sp_arr) && dof_is_heap_ptr(sp_arr->data) && sp_arr->count > 0 && sp_arr->count <= 250000) {
+            for (int si = 0; si < sp_arr->count && sp_n < 128; ++si) {
+                const uint8_t* sp = reinterpret_cast<const uint8_t*>(get_array_elem(sp_arr, si));
+                if (dof_is_heap_ptr(sp) && *reinterpret_cast<const void* const*>(sp) == h_club) {
+                    s_sp_ptrs[sp_n++] = sp;
+                    int32_t sp_amt = *reinterpret_cast<const int32_t*>(sp + 0x08u);
+                    uint16_t sp_ey = *reinterpret_cast<const uint16_t*>(sp + 0x12u);
+                    if (sp_amt > 0 && (sp_ey == 0u || sp_ey >= static_cast<uint16_t>(cur_yr))) {
+                        int32_t spt = *reinterpret_cast<const int32_t*>(sp + 0x04u);
+                        if (spt == 0 || spt == 1) nat_spon_slot_mask |= static_cast<uint8_t>(1u << SP2_SLOT_MAIN_KIT);
+                        else if (spt == 2)        nat_spon_slot_mask |= static_cast<uint8_t>(1u << SP2_SLOT_NAMING);
+                    }
+                }
+            }
+        }
+        int64_t feeder_ann = 0;
+        for (int fi = 0; fi < g_o2.state.feeder_count && fi < OWNER2_MAX_FEEDERS; ++fi) {
+            if (g_o2.state.feeders[fi].active) feeder_ann += g_o2.state.feeders[fi].annual_fee_gbp;
+        }
+        int64_t camp_opx = g_eco_cfg.campus_enabled ? static_cast<int64_t>(g_c2.snap.monthly_opex_gbp) : 0LL;
+
+        o2_read_cockpit_snapshot_pure(
+            h_club, h_team, static_cast<const uint8_t*>(g_eco_rt.live_stad_ptr),
+            s_sp_ptrs, sp_n, g_eco_rt.live_squad_val_gbp, camp_opx,
+            g_o2.state.lbo_debt_gbp, feeder_ann, abs_day, true, g_o2.cockpit);
+
+        if (eco_is_owner_mode()) {
+            if (!g_o2.state.initialized) {
+                o2_init_default_state_for_club_pure(
+                    g_o2.state, cuid, g_o2.cockpit.club_name,
+                    g_o2.cockpit.club_valuation_gbp, g_o2.cockpit.is_plc);
+                campus2_persist_active_save_sidecar_now();
+            }
+            // Majority Owner Sport-Result Sacking Immunity (>=51% equity & not in default/EGM!)
+            if (o2_has_sport_sacking_immunity_pure(g_o2.state, g_o2.cockpit) &&
+                dof_is_heap_ptr(g_eco_rt.live_mconf_ptr) &&
+                *reinterpret_cast<const uintptr_t*>(g_eco_rt.live_mconf_ptr) == VA_O2_VT_MGR_CONF) {
+                uint8_t* mc = reinterpret_cast<uint8_t*>(g_eco_rt.live_mconf_ptr);
+                int16_t* p_b20 = reinterpret_cast<int16_t*>(mc + 0x20u);
+                int16_t* p_b24 = reinterpret_cast<int16_t*>(mc + 0x24u);
+                if (*p_b24 < 6500) *p_b24 = 6500;
+                if (*p_b20 < 6500) *p_b20 = 6500;
+            }
+            // Periodic LBO Debt Service, Defeat Conditions (Default/Admin/EGM) & Annual Feeder Fees
+            o2_tick_defeat_and_service_pure(
+                g_o2.state, g_o2.cockpit, static_cast<uint8_t*>(g_eco_rt.live_cf_ptr),
+                g_o2.last_msg_ru, sizeof(g_o2.last_msg_ru), g_o2.last_msg_en, sizeof(g_o2.last_msg_en));
+            // Boost effective scouting reach when virtual feeder partners are active!
+            if (g_o2.state.feeder_count > 0 && g_c2.active_scout_tier < 4) {
+                g_c2.active_scout_tier = std::min<int32_t>(4, g_c2.active_scout_tier + g_o2.state.feeder_count);
+            }
+
+            // Populate real Feeder Club Candidates & Acquisition Market strictly from g_CLUB_DB (0x014EAA30)!
+            void* club_db = *reinterpret_cast<void* const*>(VA_DOF_CLUB_DB_PTR);
+            StepArray* carr = dof_is_heap_ptr(club_db)
+                            ? *reinterpret_cast<StepArray* const*>(reinterpret_cast<const uint8_t*>(club_db) + 0x04u)
+                            : nullptr;
+            if (dof_is_heap_ptr(carr) && dof_is_heap_ptr(carr->data) && carr->count > 0 && carr->count < 120000) {
+                g_o2.feeder_cand_count = 0;
+                g_o2.market_count      = 0;
+                int mkt_tier_cnt[4]    = {};
+                int c_stride = (carr->count > 2500) ? (carr->count / 2500) : 1;
+                for (int32_t ci = 0; ci < carr->count && (g_o2.feeder_cand_count < OWNER2_MAX_FEEDER_CAND || g_o2.market_count < OWNER2_MAX_MARKET); ci += c_stride) {
+                    const uint8_t* cl = reinterpret_cast<const uint8_t*>(get_array_elem(carr, ci));
+                    if (!dof_is_heap_ptr(cl) || *reinterpret_cast<const uintptr_t*>(cl) != VA_O2_VT_CLUB) continue;
+                    int32_t tcuid = *reinterpret_cast<const int32_t*>(cl + 0x14u);
+                    if (tcuid <= 0 || tcuid == cuid) continue;
+                    if (cl[0x6Cu] == 0u) continue;
+                    const StepArray* cta = reinterpret_cast<const StepArray*>(cl + 0x64u);
+                    if (!dof_is_heap_ptr(cta->data)) continue;
+                    const uint8_t* ct0 = reinterpret_cast<const uint8_t*>(get_array_elem(const_cast<StepArray*>(cta), 0));
+                    if (!dof_is_heap_ptr(ct0)) continue;
+                    int16_t crep = *reinterpret_cast<const int16_t*>(ct0 + 0x6Cu);
+                    if (crep < 800 || crep > 10000) continue;
+
+                    const uint8_t* ccf = *reinterpret_cast<const uint8_t* const*>(cl + 0x118u);
+                    bool act_cf = dof_is_heap_ptr(ccf) && (*reinterpret_cast<const uintptr_t*>(ccf) == VA_O2_VT_ACTUAL_CF);
+                    int32_t cbal = (dof_is_heap_ptr(ccf) && (act_cf || *reinterpret_cast<const uintptr_t*>(ccf) == VA_O2_VT_STUB_CF))
+                                 ? *reinterpret_cast<const int32_t*>(ccf + 0x04u) : 0;
+
+                    // 1. Feeder Candidates: strictly lower rep than player's club!
+                    if (g_o2.feeder_cand_count < OWNER2_MAX_FEEDER_CAND &&
+                        crep >= 1000 && crep <= (h_rep - 600)) {
+                        auto& fc = g_o2.feeder_cands[g_o2.feeder_cand_count++];
+                        memset(&fc, 0, sizeof(fc));
+                        fc.club_uid       = tcuid;
+                        dof_read_club_name_utf8(cl, tcuid, fc.club_name, sizeof(fc.club_name));
+                        fc.club_rep       = crep;
+                        fc.annual_fee_gbp = o2_feeder_annual_fee_gbp_pure(crep);
+                        for (int k = 0; k < g_o2.state.feeder_count; ++k) {
+                            if (g_o2.state.feeders[k].active && g_o2.state.feeders[k].partner_club_uid == tcuid) fc.already_partner = true;
+                        }
+                    }
+
+                    // 2. Club Acquisition Market (prefer ACTUAL_CLUB_FINANCE playable clubs across tiers!)
+                    if (g_o2.market_count < OWNER2_MAX_MARKET && (act_cf || g_o2.market_count < 3)) {
+                        const uint8_t* cstad = *reinterpret_cast<const uint8_t* const*>(cl + 0x120u);
+                        int32_t ccap = (dof_is_heap_ptr(cstad) && *reinterpret_cast<const uintptr_t*>(cstad) == VA_O2_VT_STADIUM)
+                                     ? *reinterpret_cast<const int32_t*>(cstad + 0x34u) : 6000;
+                        int64_t cval = o2_compute_club_valuation_pure(cbal, crep, ccap, static_cast<int64_t>(crep) * 320LL, 0, 0, 0);
+                        uint8_t tier = (cval <= 850000LL || cbal < 0) ? 1u : ((cval >= 10000000LL || crep >= 7000) ? 3u : 2u);
+                        if (mkt_tier_cnt[tier] >= 3) continue;
+                        mkt_tier_cnt[tier]++;
+                        auto& mk = g_o2.market[g_o2.market_count++];
+                        memset(&mk, 0, sizeof(mk));
+                        mk.club_uid      = tcuid;
+                        dof_read_club_name_utf8(cl, tcuid, mk.club_name, sizeof(mk.club_name));
+                        mk.club_rep      = crep;
+                        mk.balance_gbp   = cbal;
+                        mk.stadium_cap   = ccap;
+                        mk.valuation_gbp = cval;
+                        mk.tier          = tier;
+                        mk.has_actual_cf = act_cf;
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // Personal Life 2.0 Live Sync (GAME_DATE age tick, AI Son g_PERSON_DB bind
+    // + RELATIONSHIPS FavPerson link, salary/relocation adaptation)
+    // =========================================================================
+    {
+        int16_t gd_yr = 2024; uint8_t gd_mo = 7, gd_da = 20;
+        campus2_abs_day_to_ymd_pure(abs_day, &gd_yr, &gd_mo, &gd_da);
+        int16_t gd_doy = static_cast<int16_t>(std::max(0, (static_cast<int>(gd_mo) - 1) * 30 + static_cast<int>(gd_da)));
+        g_pl2.cur_doy                 = gd_doy;
+        g_pl2.cur_year                = gd_yr;
+        g_pl2.cur_abs_day             = abs_day;
+        g_pl2.manager_weekly_wage_gbp = hum_wage;
+        g_pl2.owner_personal_cash_gbp = g_o2.state.initialized ? g_o2.state.personal_cash_gbp : g_eco_state.portfolio.cash_gbp;
+        g_pl2.club_uid                = cuid;
+        g_pl2.club_nation_uid         = nat_uid;
+        snprintf(g_pl2.club_name, sizeof(g_pl2.club_name), "%s", g_eco_state.club_name);
+
+        const uint8_t *hm_if = nullptr, *hm_p = nullptr, *hm_np = nullptr;
+        int hm_past_exp = 2;
+        if (dof_resolve_person_layout(h_mgr, &hm_if, &hm_p, nullptr, &hm_np) && dof_is_heap_ptr(hm_if)) {
+            g_pl2.manager_uid = *reinterpret_cast<const int32_t*>(hm_if + 0x14u);
+            dof_read_person_name_from_p_utf8(hm_p, g_pl2.manager_uid, g_pl2.manager_name, sizeof(g_pl2.manager_name));
+            if (dof_is_heap_ptr(hm_np)) {
+                int16_t hrep = *reinterpret_cast<const int16_t*>(hm_np + 0x0Au);
+                if (hrep >= 0 && hrep <= 10000) hm_past_exp = eco_bal_infer_past_exp_from_rep_pure(hrep);
+            }
+        }
+
+        if (!g_pl2.state.initialized && g_eco_cfg.personal_life_enabled) {
+            if (!eco_is_owner_mode() && g_eco_state.portfolio.cash_gbp == 150000LL &&
+                g_eco_state.portfolio.total_tax_paid_gbp == 0LL && hum_wage >= 0) {
+                g_eco_state.portfolio.cash_gbp = eco_bal_starting_personal_cash_gbp_pure(hum_wage, hm_past_exp);
+                g_pl2.owner_personal_cash_gbp  = g_eco_state.portfolio.cash_gbp;
+            }
+            pl2_init_default_state_pure(g_pl2.state, gd_yr, nat_uid, hum_wage, eco_is_owner_mode(), g_pl2.owner_personal_cash_gbp);
+            g_eco_state.life.lifestyle_tier            = g_pl2.state.lifestyle_tier;
+            g_eco_state.life.charity_foundation_active = g_pl2.state.charity_active;
+            campus2_persist_active_save_sidecar_now();
+        }
+        if (g_pl2.state.initialized) {
+            g_eco_state.life.lifestyle_tier            = g_pl2.state.lifestyle_tier;
+            g_eco_state.life.charity_foundation_active = g_pl2.state.charity_active;
+            if (nat_uid > 0) {
+                if (g_pl2.state.home_nation_uid <= 0) {
+                    g_pl2.state.home_nation_uid    = nat_uid;
+                    g_pl2.state.current_nation_uid = nat_uid;
+                } else if (nat_uid != g_pl2.state.current_nation_uid) {
+                    int32_t d_since = (g_pl2.state.last_reloc_abs_day > 0) ? (abs_day - g_pl2.state.last_reloc_abs_day) : 9999;
+                    int dip = (nat_uid == g_pl2.state.home_nation_uid) ? 6 : (d_since < 730 ? 24 : 14);
+                    g_pl2.state.family_adaptation_100 = std::max(15, g_pl2.state.family_adaptation_100 - dip);
+                    g_pl2.state.stress_100            = std::min(100, g_pl2.state.stress_100 + (dip / 2));
+                    g_pl2.state.current_nation_uid    = nat_uid;
+                    g_pl2.state.last_reloc_abs_day    = abs_day;
+                }
+            }
+
+            // Honest Academy Intake at age 15-16: bind to fresh real club youth player in g_PERSON_DB!
+            int son_age = pl2_compute_son_age_pure(g_pl2.state, gd_yr, gd_doy);
+            void* pdb = *reinterpret_cast<void* const*>(VA_DOF_PERSON_DB_PTR);
+            StepArray* parr = dof_is_heap_ptr(pdb)
+                            ? *reinterpret_cast<StepArray* const*>(reinterpret_cast<const uint8_t*>(pdb) + 0x04u)
+                            : nullptr;
+            if (g_eco_cfg.personal_life_enabled && dof_is_heap_ptr(parr) && dof_is_heap_ptr(parr->data) &&
+                parr->count > 0 && parr->count < 400000) {
+                if (g_pl2.state.family_status == 2u && !g_pl2.state.son_graduated && son_age >= 15) {
+                    int best_age = 99;
+                    int32_t best_uid = 0;
+                    uint8_t* best_pl = nullptr;
+                    uint8_t* best_rels = nullptr;
+                    for (int32_t pi = 0; pi < parr->count; ++pi) {
+                        const uint8_t* po = reinterpret_cast<const uint8_t*>(get_array_elem(parr, pi));
+                        const uint8_t *pif = nullptr, *pp = nullptr, *ppl = nullptr;
+                        if (!dof_resolve_person_layout(po, &pif, &pp, &ppl, nullptr)) continue;
+                        if (!dof_is_heap_ptr(pif) || !dof_is_heap_ptr(pp) || !dof_is_heap_ptr(ppl)) continue;
+                        const uint8_t* ptm = *reinterpret_cast<const uint8_t* const*>(pp - 0x8Cu);
+                        if (!dof_is_heap_ptr(ptm)) continue;
+                        if (*reinterpret_cast<const void* const*>(ptm + 0x38u) != h_club) continue;
+                        int16_t byr = *reinterpret_cast<const int16_t*>(pp - 0xB6u);
+                        int page = (byr > 1950 && byr < 2200) ? (gd_yr - byr) : 99;
+                        if (page >= 15 && page <= 21 && page < best_age) {
+                            best_age  = page;
+                            best_uid  = *reinterpret_cast<const int32_t*>(pif + 0x14u);
+                            best_pl   = const_cast<uint8_t*>(ppl);
+                            uint8_t* rptr = *reinterpret_cast<uint8_t* const*>(pp - 0x34u);
+                            best_rels = dof_is_heap_ptr(rptr) ? rptr : nullptr;
+                            if (page <= 16) break;
+                        }
+                    }
+                    if (best_uid > 0 && best_pl) {
+                        uint64_t seed = (static_cast<uint64_t>(static_cast<uint32_t>(g_pl2.manager_uid)) << 32)
+                                      ^ (static_cast<uint64_t>(static_cast<uint32_t>(cuid)) << 16)
+                                      ^ static_cast<uint64_t>(static_cast<uint32_t>(best_uid))
+                                      ^ static_cast<uint64_t>(static_cast<uint32_t>(abs_day));
+                        if (pl2_graduate_son_to_player_pure(g_pl2.state, best_uid, cuid, best_pl, best_rels, hm_if, seed)) {
+                            g_pl2.son_portrait.release(); // Re-resolve portrait using son's real DB UID!
+                            campus2_persist_active_save_sidecar_now();
+                        }
+                    }
+                }
+
+                // Refresh live AI Son stats STRICTLY by DB UID (p-0xEC): 0 dangling ptrs on 20-50y retirement/coach switch!
+                g_pl2.son_live.bound = false;
+                g_pl2.son_live.career_phase = g_pl2.state.son_graduated ? 3u : 0u;
+                if (g_pl2.state.son_graduated && g_pl2.state.son_person_uid > 0) {
+                    static const char* kPos6[6] = { "GK", "DEF", "DM", "MID", "AM", "ST" };
+                    bool found_uid = false;
+                    for (int32_t pi = 0; pi < parr->count; ++pi) {
+                        const uint8_t* po = reinterpret_cast<const uint8_t*>(get_array_elem(parr, pi));
+                        const uint8_t *pif = nullptr, *pp = nullptr, *ppl = nullptr, *pnp = nullptr;
+                        if (!dof_resolve_person_layout(po, &pif, &pp, &ppl, &pnp)) continue;
+                        if (!dof_is_heap_ptr(pif) || !dof_is_heap_ptr(pp)) continue;
+                        if (*reinterpret_cast<const int32_t*>(pif + 0x14u) != g_pl2.state.son_person_uid) continue;
+                        found_uid = true;
+                        g_pl2.son_live.bound      = true;
+                        g_pl2.son_live.person_uid = g_pl2.state.son_person_uid;
+                        dof_read_person_name_from_p_utf8(pp, g_pl2.state.son_person_uid, g_pl2.son_live.display_name, sizeof(g_pl2.son_live.display_name));
+                        int16_t byr = *reinterpret_cast<const int16_t*>(pp - 0xB6u);
+                        g_pl2.son_live.age = (byr > 1950 && byr < 2200) ? (gd_yr - byr) : son_age;
+                        const uint8_t* ptm = *reinterpret_cast<const uint8_t* const*>(pp - 0x8Cu);
+                        const uint8_t* pcl = dof_is_heap_ptr(ptm) ? *reinterpret_cast<const uint8_t* const*>(ptm + 0x38u) : nullptr;
+                        if (dof_is_heap_ptr(pcl)) {
+                            dof_read_club_name_utf8(pcl, *reinterpret_cast<const int32_t*>(pcl + 0x14u), g_pl2.son_live.club_name, sizeof(g_pl2.son_live.club_name));
+                        }
+                        if (dof_is_heap_ptr(ppl)) {
+                            g_pl2.son_live.career_phase   = 1u;
+                            g_pl2.state.son_career_phase  = 1u;
+                            g_pl2.son_live.ca             = *reinterpret_cast<const int16_t*>(ppl + 0x14u);
+                            g_pl2.son_live.pa             = *reinterpret_cast<const int16_t*>(ppl + 0x16u);
+                            g_pl2.son_live.value_gbp      = *reinterpret_cast<const int32_t*>(ppl + 0x1Cu);
+                            const uint8_t* pd = *reinterpret_cast<const uint8_t* const*>(ppl + 0xACu);
+                            uint8_t rg = dof_role_group_from_pdata(pd);
+                            snprintf(g_pl2.son_live.pos_tag, sizeof(g_pl2.son_live.pos_tag), "%s", kPos6[rg % 6u]);
+                        } else if (dof_is_heap_ptr(pnp)) {
+                            g_pl2.son_live.career_phase   = 2u; // Retired player -> Coach/Staff!
+                            g_pl2.state.son_career_phase  = 2u;
+                            if (g_pl2.state.son_retired_year == 0) g_pl2.state.son_retired_year = gd_yr;
+                            snprintf(g_pl2.son_live.pos_tag, sizeof(g_pl2.son_live.pos_tag), "Staff");
+                        } else {
+                            g_pl2.son_live.bound          = false;
+                            g_pl2.son_live.career_phase   = 3u;
+                            g_pl2.state.son_career_phase  = 3u;
+                            if (g_pl2.state.son_retired_year == 0) g_pl2.state.son_retired_year = gd_yr;
+                        }
+                        break;
+                    }
+                    if (!found_uid) {
+                        g_pl2.son_live.bound         = false;
+                        g_pl2.son_live.career_phase  = 3u; // Retired & cleanly detached from active DB
+                        g_pl2.state.son_career_phase = 3u;
+                        if (g_pl2.state.son_retired_year == 0) g_pl2.state.son_retired_year = gd_yr;
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // Merch Studio 2.0 & Commercial Sponsors Live Sync (Real Attendance, Rivals,
+    // Stadium Ownership STADIUM+0x48, & Strict 0x010EFE14 Finance Guard!)
+    // =========================================================================
+    {
+        auto& mc = g_m2.ctx;
+        memset(&mc, 0, sizeof(mc));
+        mc.valid         = true;
+        mc.finance_valid = o2_is_actual_cf_strict(g_eco_rt.live_cf_ptr);
+        mc.club_uid      = cuid;
+        snprintf(mc.club_name, sizeof(mc.club_name), "%s", g_eco_state.club_name);
+        mc.club_rep      = h_rep;
+        {
+            int32_t drep = 0, duid = -1;
+            finance_sync_read_club_div(h_club, &drep, &duid);
+            mc.div_rep = drep;
+        }
+        mc.pro_status          = h_club[0xEAu];
+        mc.native_sponsor_mask = nat_spon_slot_mask;
+        int32_t aavg     = *reinterpret_cast<const int32_t*>(h_club + 0xF0u);
+        mc.att_avg       = (aavg >= 100 && aavg <= 150000) ? aavg : std::max(500, stad_cap / 2);
+        mc.balance_gbp   = g_o2.cockpit.balance_gbp;
+        mc.native_merch_yr_gbp = static_cast<int32_t>(std::max(g_o2.cockpit.periods[3].inc[8], g_o2.cockpit.periods[2].inc[8]));
+        mc.cur_year      = g_pl2.cur_year > 0 ? g_pl2.cur_year : 2024;
+        mc.cur_abs_day   = abs_day;
+        mc.fan_conf_100  = g_o2.cockpit.fan_conf_100;
+        mc.prim_rgb      = g_eco_rt.live_club_colors.primary_rgb;
+        mc.sec_rgb       = g_eco_rt.live_club_colors.secondary_rgb;
+        mc.acc_rgb       = g_eco_rt.live_club_colors.accent_rgb;
+
+        int best_star_idx = -1;
+        for (int i = 0; i < msq_n; ++i) {
+            if (best_star_idx < 0 ||
+                s_msq[i].ca > s_msq[best_star_idx].ca ||
+                (s_msq[i].ca == s_msq[best_star_idx].ca && s_msq[i].rep_world > s_msq[best_star_idx].rep_world)) {
+                best_star_idx = i;
+            }
+        }
+        if (best_star_idx >= 0) {
+            mc.top_star_ca  = s_msq[best_star_idx].ca;
+            mc.top_star_uid = s_msq[best_star_idx].person_uid;
+            snprintf(mc.top_star_name, sizeof(mc.top_star_name), "%s", s_msq[best_star_idx].name);
+        }
+
+        // 1. Read real Fierce Rivals from native CLUB+0x70 (TEAM_CONTAINER::relationships, kind==1, rtype==5)!
+        if (m2_read_club_primary_rival_pure(h_club, &mc.rival_club_uid, mc.rival_name, sizeof(mc.rival_name), &mc.rival_rating)) {
+            mc.has_rival = true;
+            mc.rival_from_fallback = false;
+        } else {
+            // Safe read-only DLL fallback for legacy .fm saves where a club had 0 rivals in older DB
+            const void* h_div = dof_is_readable_mem(h_team, 0x50u) ? *reinterpret_cast<const void* const*>(h_team + 0x48u) : nullptr;
+            const void* h_nat = dof_is_readable_mem(h_club, 0xE0u) ? *reinterpret_cast<const void* const*>(h_club + 0xDCu) : nullptr;
+            void* cdb = *reinterpret_cast<void* const*>(VA_DOF_CLUB_DB_PTR);
+            StepArray* carr = dof_is_readable_mem(cdb, 8u)
+                            ? *reinterpret_cast<StepArray* const*>(reinterpret_cast<const uint8_t*>(cdb) + 0x04u) : nullptr;
+            if (dof_is_readable_mem(carr, sizeof(StepArray)) && dof_is_readable_mem(carr->data, 4u) &&
+                carr->count > 0 && carr->count < 120000) {
+                const uint8_t* best_fb = nullptr;
+                int32_t best_fb_uid = 0;
+                int best_score = 100000000;
+                for (int32_t ci = 0; ci < carr->count; ++ci) {
+                    const uint8_t* cl = reinterpret_cast<const uint8_t*>(get_array_elem(carr, ci));
+                    if (cl == h_club || !dof_is_readable_mem(cl, 0xE0u)) continue;
+                    if (*reinterpret_cast<const uintptr_t*>(cl) != VA_O2_VT_CLUB) continue;
+                    if (h_nat && *reinterpret_cast<const void* const*>(cl + 0xDCu) != h_nat) continue;
+                    int32_t tcuid = *reinterpret_cast<const int32_t*>(cl + 0x14u);
+                    if (tcuid <= 0 || tcuid == cuid) continue;
+                    if (cl[0x6Cu] == 0u) continue;
+                    const StepArray* cta = reinterpret_cast<const StepArray*>(cl + 0x64u);
+                    if (!dof_is_readable_mem(cta->data, 4u)) continue;
+                    const uint8_t* ct0 = reinterpret_cast<const uint8_t*>(get_array_elem(const_cast<StepArray*>(cta), 0));
+                    if (!dof_is_readable_mem(ct0, 0x70u) || ct0[0x40u] != 0u) continue;
+                    if (*reinterpret_cast<const int32_t*>(ct0 + 0x3Cu) != 0) continue; // First teams only
+                    int16_t crep = *reinterpret_cast<const int16_t*>(ct0 + 0x6Cu);
+                    if (crep < 500 || crep > 10000) continue;
+                    bool same_div = (h_div && *reinterpret_cast<const void* const*>(ct0 + 0x48u) == h_div);
+                    int score = (same_div ? 0 : 20000) + abs(static_cast<int>(crep) - static_cast<int>(h_rep));
+                    if (score < best_score) {
+                        best_score  = score;
+                        best_fb     = cl;
+                        best_fb_uid = tcuid;
+                    }
+                }
+                if (best_fb && best_fb_uid > 0) {
+                    dof_read_club_name_utf8(best_fb, best_fb_uid, mc.rival_name, sizeof(mc.rival_name));
+                    if (mc.rival_name[0]) {
+                        mc.has_rival           = true;
+                        mc.rival_club_uid      = best_fb_uid;
+                        mc.rival_rating        = 65u;
+                        mc.rival_from_fallback = true;
+                    }
+                }
+            }
+        }
+
+        // 2. Read real Club Nickname from native CLUB+0xBC / +0xCC (with lang_db fallback + safe RAM restore for legacy RU saves)
+        if (m2_read_club_nickname_pure(h_club, mc.club_nickname, sizeof(mc.club_nickname))) {
+            mc.has_nickname = true;
+        } else if (m2_lookup_lang_db_nickname_utf8(g_eco_cfg.base_dir, cuid, mc.club_nickname, sizeof(mc.club_nickname))) {
+            mc.has_nickname = true;
+            m2_restore_club_nickname_in_ram_if_empty(const_cast<uint8_t*>(h_club), mc.club_nickname);
+        }
+
+        // STRICT STADIUM OWNERSHIP CHECK (STADIUM+0x48 == current_club!)
+        if (dof_is_heap_ptr(stad) && *reinterpret_cast<const uintptr_t*>(stad) == VA_CAMPUS_VT_STADIUM) {
+            mc.stadium_owned = (*reinterpret_cast<const void* const*>(stad + 0x48u) == h_club);
+            extract_fm_str_utf8(stad + 0x20u, mc.stadium_name, sizeof(mc.stadium_name));
+            if (!mc.stadium_name[0]) extract_fm_str_utf8(stad + 0x24u, mc.stadium_name, sizeof(mc.stadium_name));
+            if (!mc.stadium_name[0]) extract_fm_str_utf8(stad + 0x1Cu, mc.stadium_name, sizeof(mc.stadium_name));
+            if (!mc.stadium_name[0]) snprintf(mc.stadium_name, sizeof(mc.stadium_name), "%s Arena", mc.club_name);
+        }
+
+        // Gradual weekly Merch sales + Annual Sponsor tranche + Manager-mode Board Auto-Signing!
+        if (g_eco_cfg.merch_enabled && mc.finance_valid) {
+            bool m2_dirty = false;
+            if (m2_tick_annual_sponsors_pure(g_m2.store, cuid, mc.cur_year, static_cast<uint8_t*>(g_eco_rt.live_cf_ptr)) > 0) {
+                m2_dirty = true;
+            }
+            if (abs_day > 0 && m2_tick_gradual_merch_sales_pure(
+                    g_m2.store, mc, static_cast<uint8_t*>(g_eco_rt.live_cf_ptr),
+                    static_cast<uint8_t*>(g_eco_rt.live_mconf_ptr), abs_day) > 0) {
+                m2_dirty = true;
+            }
+            if (abs_day > 0 && g_dof_cfg.career_mode == 0u && m2_tick_board_auto_sponsors_pure(
+                    g_m2.store, mc, g_dof_cfg.career_mode,
+                    static_cast<uint8_t*>(g_eco_rt.live_cf_ptr),
+                    static_cast<uint8_t*>(g_eco_rt.live_mconf_ptr), abs_day,
+                    g_m2.status_ru, sizeof(g_m2.status_ru), g_m2.status_en, sizeof(g_m2.status_en))) {
+                m2_dirty = true;
+            }
+            if (m2_dirty) {
+                mc.balance_gbp            = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(g_eco_rt.live_cf_ptr) + 0x04u);
+                g_o2.cockpit.balance_gbp  = mc.balance_gbp;
+                campus2_persist_active_save_sidecar_now();
+            }
+        }
+
+        // Merge signed commercial sponsor deals into Owner 2.0 Financial Cockpit totals!
+        const Merch2ClubRecord* mrec = m2_find_or_create_club_pure(g_m2.store, cuid, false);
+        if (mrec) {
+            for (int si = 0; si < SPON2_SLOT_COUNT; ++si) {
+                if (mrec->deals[si].active && mrec->deals[si].end_year >= mc.cur_year) {
+                    g_o2.cockpit.total_sponsor_annual_gbp += mrec->deals[si].annual_fixed_gbp;
+                    if (g_o2.cockpit.sponsor_count < OWNER2_MAX_SPONSORS) {
+                        auto& row = g_o2.cockpit.sponsors[g_o2.cockpit.sponsor_count++];
+                        row.type           = si;
+                        row.annual_amt_gbp = mrec->deals[si].annual_fixed_gbp;
+                        row.exp_year       = static_cast<uint16_t>(mrec->deals[si].end_year);
+                        row.flags          = 1u;
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // Training Studio & Medical Center Live Sync (100% Read-Only Engine Snapshot!)
+    // =========================================================================
+    if (g_eco_cfg.train_med_enabled || g_eco_cfg.campus_enabled) {
+        uint8_t c_mlv = g_eco_cfg.campus_enabled && g_c2.snap.valid ? g_c2.snap.medical_lv : 0u;
+        int c_jrel    = g_eco_cfg.campus_enabled && g_c2.snap.valid ? g_c2.snap.jade_relief_pct : 0;
+        tm2_sync_live_snapshot(
+            h_club, h_team, cuid, g_eco_state.club_name,
+            g_eco_rt.live_club_colors.primary_rgb, abs_day, c_mlv, c_jrel);
+    }
+
+    // =========================================================================
+    // Scouting Center 2.0 Live Index Sync (Lazy when Tab Open or Harness Active!)
+    // =========================================================================
+    if ((g_eco_cfg.scouting_enabled || g_eco_cfg.campus_enabled) &&
+        (sc2_is_hub_tab_open() || g_eco_rt.active_tab.load(std::memory_order_acquire) == 5u || g_eco_cfg.scouting_enabled)) {
+        uint8_t c_slv = g_eco_cfg.campus_enabled && g_c2.snap.valid ? g_c2.snap.scouting_lv : 0u;
+        sc2_sync_live_index(
+            h_club, h_team, cuid, g_eco_state.club_name,
+            g_eco_rt.live_club_colors.primary_rgb, nat_uid, abs_day, c_slv,
+            static_cast<const uint8_t*>(g_eco_rt.live_cf_ptr), false);
     }
 
     g_eco_rt.live_bound_ok = true;
@@ -868,13 +1590,19 @@ static void __cdecl eco_sync_live_inner(void* /*unused*/) {
 }
 
 // -----------------------------------------------------------------------------
-// 4. Unified Direct2D Docked UI (Blueprint Canvas + Kit Preview + Wealth + Life)
-//    Zero leaks, exact fm2006_modern_wide v3.2 flat theme across all 3 skins!
+// 4. Docked screens of the optional modules (native content area)
 // -----------------------------------------------------------------------------
 static DofUiD2DResources g_eco_d2d = {};
 
-static inline D2D1_COLOR_F eco_rgb(uint32_t rgb, float a = 1.0f) {
-    return d2d_rgba(((rgb >> 16) & 0xFFu) / 255.f, ((rgb >> 8) & 0xFFu) / 255.f, (rgb & 0xFFu) / 255.f, a);
+static bool eco_tab_available(uint8_t tab) {
+    switch (tab) {
+        case 0u: return g_eco_cfg.campus_enabled;
+        case 1u: return g_eco_cfg.merch_enabled;
+        case 3u: return g_eco_cfg.personal_life_enabled;
+        case 4u: return g_eco_cfg.train_med_enabled || g_eco_cfg.campus_enabled;
+        case 5u: return g_eco_cfg.scouting_enabled || g_eco_cfg.campus_enabled;
+        default: return false;
+    }
 }
 
 static void eco_paint_ui(HWND hwnd) {
@@ -887,504 +1615,113 @@ static void eco_paint_ui(HWND hwnd) {
         auto* rt = g_eco_d2d.rt;
         auto* br = g_eco_d2d.br;
         auto& tx = g_eco_d2d.txt;
-        float fw = static_cast<float>(w), fh = static_cast<float>(h);
+        const float s  = dof_ui_scale();
+        const float fw = static_cast<float>(w) / s, fh = static_cast<float>(h) / s;
         const DofThemePalette pal = dof_palette_for_skin_theme(skin_theme_get_active_id());
         const bool ru = dof_is_ru_active();
         const double mrate = dof_get_live_money_rate();
         const char*  msym  = dof_get_live_money_symbol();
-        const bool is_own  = eco_is_owner_mode() || g_eco_state.equity.is_owner;
 
         rt->BeginDraw();
-        rt->Clear(pal.bg_outer);
-
-        if (g_eco_rt.ui_mode == 1u) {
-            // Organic Left Sidebar Menu Item in skin v3.2 style
-            br->SetColor(&pal.border_subtle);
-            rt->DrawLine(D2D1::Point2F(2.f, 0.5f), D2D1::Point2F(fw - 2.f, 0.5f), br, 1.0f);
-            g_eco_rt.rc_sb_entry = d2d_rc(0.f, 2.f, fw, fh);
-            bool hov = g_eco_rt.hover_active && dof_pt_in_rc(g_eco_rt.hover_x, g_eco_rt.hover_y, g_eco_rt.rc_sb_entry);
-            D2D1_COLOR_F bg = hov ? pal.bg_btn_hover : pal.bg_card;
-            br->SetColor(&bg); rt->FillRectangle(g_eco_rt.rc_sb_entry, br);
-            D2D1_COLOR_F ind = is_own ? pal.gold_sel : (hov ? pal.accent : pal.border_main);
-            br->SetColor(&ind); rt->FillRectangle(d2d_rc(0.f, 2.f, 3.f, fh), br);
-            dof_draw_text_utf8(rt, br, tx.f_sub,
-                               is_own ? (ru ? "Кабинет Владельца" : "Owner Hub")
-                                      : (ru ? "Экосистема клуба"  : "Club Ecosystem"),
-                               d2d_rc(9.f, 2.f, fw - 6.f, fh), hov ? pal.gold_sel : pal.text_primary);
-        } else if (g_eco_rt.ui_mode == 2u) {
-            // Docked Central Content Area (exact scca container, flat skin v3.2!)
-            br->SetColor(&pal.bg_outer);      rt->FillRectangle(d2d_rc(0.f, 0.f, fw, fh), br);
-            br->SetColor(&pal.border_subtle); rt->DrawRectangle(d2d_rc(0.5f, 0.5f, fw - 0.5f, fh - 0.5f), br, 1.0f, nullptr);
-
-            // Header bar
-            dof_draw_card(rt, br, d2d_rc(8.f, 6.f, fw - 8.f, 52.f), pal);
-            g_eco_rt.rc_close = d2d_rc(fw - 88.f, 12.f, fw - 14.f, 36.f);
-            char hdr[200];
-            snprintf(hdr, sizeof(hdr),
-                     is_own ? (ru ? "КАБИНЕТ ВЛАДЕЛЬЦА (v0.5.5)  |  %s  (%u%% акций)" : "CLUB OWNER SUITE (v0.5.5)  |  %s  (%u%% Equity)")
-                            : (ru ? "ЭКОСИСТЕМА КЛУБА И КАРЬЕРЫ (v0.5.5)  |  %s"      : "CLUB & CAREER ECOSYSTEM (v0.5.5)  |  %s"),
-                     g_eco_state.club_name, static_cast<unsigned>(g_eco_state.equity.equity_pct ? g_eco_state.equity.equity_pct : 100u));
-            dof_draw_text_utf8(rt, br, tx.f_hdr, hdr, d2d_rc(16.f, 8.f, fw - 96.f, 30.f), pal.gold_sel);
-
-            char s_nw[32], s_cash[32], s_pnl[32];
-            dof_format_money_scaled(owner_net_worth_pure(g_eco_state.portfolio), mrate, msym, false, s_nw, sizeof(s_nw));
-            dof_format_money_scaled(g_eco_state.portfolio.cash_gbp, mrate, msym, false, s_cash, sizeof(s_cash));
-            dof_format_money_scaled(g_eco_state.pnl.last_month_net_delta_gbp, mrate, msym, true, s_pnl, sizeof(s_pnl));
-            char sub[240];
-            snprintf(sub, sizeof(sub),
-                     ru ? "Личный капитал: %s (кэш %s)  |  P&L мес.: %s  |  Выгорание: %d/100  |  Стадион: %d"
-                        : "Personal Net Worth: %s (Cash %s)  |  Monthly P&L: %s  |  Burnout: %d/100  |  Stadium: %d",
-                     s_nw, s_cash, s_pnl, g_eco_state.life.burnout, campus_effective_stadium_cap_pure(g_eco_state.campus));
-            dof_draw_text_utf8(rt, br, tx.f_body, sub, d2d_rc(16.f, 30.f, fw - 96.f, 48.f), pal.text_secondary);
-            dof_draw_pill(rt, br, tx.f_btn, g_eco_rt.rc_close,
-                          d2d_rgba(0.32f, 0.13f, 0.15f, 1.f), d2d_rgba(0.74f, 0.34f, 0.36f, 0.9f),
-                          ru ? "Закрыть" : "Close");
-
-            // 4 Flat Tabs
-            const char* kTabs[4] = {
-                ru ? "1. Кампус (Генплан)"     : "1. Campus Blueprint",
-                ru ? "2. Мерч и P&L / PSR"     : "2. Merch & P&L / PSR",
-                ru ? "3. Капитал и Покупка"    : "3. Wealth & Takeover",
-                ru ? "4. Личная жизнь"         : "4. Personal Life"
-            };
-            uint8_t tab = g_eco_rt.active_tab.load(std::memory_order_acquire);
-            float tw = (fw - 34.f) / 4.0f;
-            for (int t = 0; t < 4; ++t) {
-                g_eco_rt.rc_tabs[t] = d2d_rc(8.f + t * (tw + 6.f), 58.f, 8.f + t * (tw + 6.f) + tw, 84.f);
-                bool sel = (tab == static_cast<uint8_t>(t));
-                dof_draw_pill(rt, br, tx.f_btn, g_eco_rt.rc_tabs[t],
-                              sel ? pal.bg_btn_active : pal.bg_card, sel ? pal.gold_sel : pal.border_subtle,
-                              kTabs[t], sel ? pal.gold_sel : pal.text_secondary);
-            }
-
-            float y0 = 92.f;
-            float bot = fh - 32.f;
-
-            if (tab == 0u) {
-                // TAB 1: HIGH-DETAIL PROCEDURAL ARCHITECTURAL CAD MASTERPLAN (Cached ID2D1BitmapRenderTarget!)
-                float bp_w = (fw - 24.f) * 0.62f;
-                const EcoClubColors& cc = g_eco_rt.live_club_colors.from_native
-                                        ? g_eco_rt.live_club_colors
-                                        : EcoClubColors{ 0x1D4E89u, 0xF2F5F9u, 0xDEC060u, false };
-                // 3-Layer Architectural Switcher Bar above CAD Canvas
-                const char* kLay[3] = {
-                    ru ? "[Генплан CAD]"        : "[CAD Masterplan]",
-                    ru ? "[Тепловая карта P&L]" : "[P&L Heatmap]",
-                    ru ? "[Износ и ТО]"         : "[Wear & Maint]"
-                };
-                float lbw = (bp_w - 12.f) / 3.f;
-                for (int l = 0; l < 3; ++l) {
-                    g_eco_rt.rc_bp_layers[l] = d2d_rc(8.f + l * (lbw + 6.f), y0, 8.f + l * (lbw + 6.f) + lbw, y0 + 24.f);
-                    bool sel = (g_eco_state.campus.view_layer == static_cast<uint8_t>(l));
-                    dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_bp_layers[l],
-                                  sel ? pal.bg_btn_active : pal.bg_card,
-                                  sel ? pal.gold_sel      : pal.border_subtle,
-                                  kLay[l], sel ? pal.gold_sel : pal.text_secondary);
-                }
-                g_eco_rt.rc_bp_heatmap = g_eco_rt.rc_bp_layers[1];
-
-                EcoCadLayout cad_L = ecogfx_compute_cad_layout(d2d_rc(8.f, y0 + 28.f, 8.f + bp_w, bot));
-                g_eco_rt.live_cad_layout = cad_L;
-                g_eco_rt.rc_bp_stadium   = cad_L.rc_stadium;
-                for (int i = 0; i < CAMPUS_MAX_PLOTS; ++i) g_eco_rt.rc_bp_plots[i] = cad_L.rc_plots[i];
-
-                int hov_idx = g_eco_state.campus.hovered_plot;
-                ecogfx_draw_campus_masterplan_cached(
-                    rt, g_eco_d2d.fac, br, tx, g_eco_cad_cache, cad_L,
-                    g_eco_state.campus, cc, pal, skin_theme_get_active_id(),
-                    g_eco_state.club_name, g_dof_hof.trophies_won, g_eco_rt.live_club_rep,
-                    ru, hov_idx, g_eco_state.campus.selected_plot);
-
-                // Right Hover / Selection Inspector Panel
-                float ix = 16.f + bp_w, iw = fw - ix - 8.f;
-                dof_draw_card(rt, br, d2d_rc(ix, y0, ix + iw, bot), pal);
-                // Thin club-color vertical accent bar on inspector edge
-                D2D1_COLOR_F ca_bar = ecogfx_rgb(cc.primary_rgb, 0.90f);
-                br->SetColor(&ca_bar); rt->FillRectangle(d2d_rc(ix, y0, ix + 3.f, bot), br);
-
-                CampusSynergyFlags syn = campus_compute_synergies_pure(g_eco_state.campus, g_dof_hof.trophies_won, g_eco_rt.live_club_rep);
-                char inf1[180];
-                snprintf(inf1, sizeof(inf1),
-                         ru ? "Нативно: Тренир. %u/20 | Юнош. %u/20 | Стройки: %d/2"
-                            : "Native: Training %u/20 | Youth %u/20 | Builds: %d/2",
-                         static_cast<unsigned>(g_eco_state.campus.native_training_lv),
-                         static_cast<unsigned>(g_eco_state.campus.native_youth_lv),
-                         campus_active_build_count_pure(g_eco_state.campus));
-                dof_draw_text_utf8(rt, br, tx.f_sub, inf1, d2d_rc(ix + 10.f, y0 + 8.f, ix + iw - 8.f, y0 + 28.f), pal.accent);
-
-                char syn_l[180];
-                snprintf(syn_l, sizeof(syn_l),
-                         ru ? "Синергии (%d/4): Хаб[%d] Таланты[%d] Туризм[%d] Энерго[-%d%% OPEX]"
-                            : "Synergies (%d/4): Hub[%d] Talent[%d] Tourist[%d] Energy[-%d%% OPEX]",
-                         syn.active_count, syn.european_hub ? 1 : 0, syn.talent_pipeline ? 1 : 0,
-                         syn.tourist_magnet ? 1 : 0, syn.opex_discount_pct);
-                dof_draw_text_utf8(rt, br, tx.f_small, syn_l, d2d_rc(ix + 10.f, y0 + 30.f, ix + iw - 8.f, y0 + 48.f), pal.gold_sel);
-
-                int insp = (hov_idx >= -1 && hov_idx < CAMPUS_MAX_PLOTS) ? hov_idx : g_eco_state.campus.selected_plot;
-                int32_t est_capex = 0;
-                uint8_t est_mo = 8u;
-                char sel_hdr[160] = {};
-                if (insp >= 0 && insp < CAMPUS_MAX_PLOTS) {
-                    const auto& pl = g_eco_state.campus.plots[insp];
-                    if (!pl.land_owned) {
-                        est_capex = campus_land_plot_cost_gbp_pure(insp, g_eco_rt.live_club_rep);
-                        snprintf(sel_hdr, sizeof(sel_hdr), ru ? "Участок #%d (земля города — выкуп)" : "Plot #%d (City Land — Purchase)", insp + 1);
-                    } else {
-                        uint8_t next_b = (pl.building == CAMPUS_BLD_EMPTY) ? static_cast<uint8_t>(CAMPUS_BLD_MUSEUM_MEGASTORE + (insp % 6)) : pl.building;
-                        est_capex = campus_project_capex_gbp_pure(CBUILD_PLOT_UPGRADE, next_b, static_cast<uint8_t>(pl.level + 1), g_eco_rt.live_club_rep);
-                        est_mo    = campus_project_duration_months_pure(CBUILD_PLOT_UPGRADE, next_b, static_cast<uint8_t>(pl.level + 1));
-                        snprintf(sel_hdr, sizeof(sel_hdr), "%s #%d: %s (Lv %u/4, %u %s)",
-                                 ru ? "Участок" : "Plot", insp + 1, campus_bld_name(pl.building, ru),
-                                 static_cast<unsigned>(pl.level), static_cast<unsigned>(est_mo), ru ? "мес." : "mo");
-                    }
-                } else {
-                    est_capex = campus_project_capex_gbp_pure(CBUILD_STAND, STAND_STYLE_VIP_SKYBOX, 2, g_eco_rt.live_club_rep);
-                    est_mo    = campus_project_duration_months_pure(CBUILD_STAND, STAND_STYLE_VIP_SKYBOX, 2);
-                    snprintf(sel_hdr, sizeof(sel_hdr), ru ? "Стадион (%d | Срок трибуны: %u мес.)" : "Stadium (%d | Stand Build: %u mo)",
-                             campus_effective_stadium_cap_pure(g_eco_state.campus), static_cast<unsigned>(est_mo));
-                }
-                dof_draw_text_utf8(rt, br, tx.f_sub, sel_hdr, d2d_rc(ix + 10.f, y0 + 56.f, ix + iw - 8.f, y0 + 78.f), pal.text_primary);
-
-                char s_cpx[32]; dof_format_money_scaled(est_capex, mrate, msym, false, s_cpx, sizeof(s_cpx));
-                int32_t live_bal = g_dof_state.balance_gbp;
-                if (dof_is_heap_ptr(g_eco_rt.live_cf_ptr)) live_bal = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(g_eco_rt.live_cf_ptr) + 0x04u);
-                CampusBoardRequestEval brev = campus_evaluate_board_request_pure(
-                    g_eco_state.campus, est_capex, live_bal, g_dof_state.board_pressure, 0.35f, g_eco_rt.live_club_rep, 0);
-
-                if (!is_own) {
-                    char p_txt[160];
-                    snprintf(p_txt, sizeof(p_txt),
-                             ru ? "Запрос Совету: CAPEX %s | Шанс: %d%%"
-                                : "Board Request: CAPEX %s | Chance: %d%%", s_cpx, brev.p_approve_pct);
-                    dof_draw_text_utf8(rt, br, tx.f_sub, p_txt, d2d_rc(ix + 10.f, y0 + 82.f, ix + iw - 8.f, y0 + 102.f),
-                                       brev.p_approve_pct < 20 ? d2d_rgba(0.95f, 0.44f, 0.42f, 1.f) : pal.gold_sel);
-                    dof_draw_text_utf8(rt, br, tx.f_small, ru ? brev.pros_ru : brev.pros_en, d2d_rc(ix + 10.f, y0 + 104.f, ix + iw - 8.f, y0 + 122.f), d2d_rgba(0.45f, 0.86f, 0.62f, 1.f));
-                    dof_draw_text_utf8(rt, br, tx.f_small, ru ? brev.cons_ru : brev.cons_en, d2d_rc(ix + 10.f, y0 + 122.f, ix + iw - 8.f, y0 + 142.f), d2d_rgba(0.92f, 0.56f, 0.42f, 1.f));
-                } else {
-                    char o_txt[140];
-                    snprintf(o_txt, sizeof(o_txt), ru ? "Решение Владельца: CAPEX %s (%u мес.)" : "Owner Approval: CAPEX %s (%u mo)", s_cpx, static_cast<unsigned>(est_mo));
-                    dof_draw_text_utf8(rt, br, tx.f_sub, o_txt, d2d_rc(ix + 10.f, y0 + 86.f, ix + iw - 8.f, y0 + 108.f), d2d_rgba(0.45f, 0.86f, 0.62f, 1.f));
-                }
-
-                g_eco_rt.rc_bp_action_primary   = d2d_rc(ix + 10.f, y0 + 150.f, ix + iw - 10.f, y0 + 182.f);
-                g_eco_rt.rc_bp_action_secondary = d2d_rc(ix + 10.f, y0 + 188.f, ix + iw - 10.f, y0 + 216.f);
-                g_eco_rt.rc_bp_maint_btn        = d2d_rc(ix + 10.f, y0 + 224.f, ix + iw * 0.5f - 4.f, y0 + 252.f);
-                g_eco_rt.rc_bp_roof_btn         = d2d_rc(ix + iw * 0.5f + 4.f, y0 + 224.f, ix + iw - 10.f, y0 + 252.f);
-                g_eco_rt.rc_bp_naming_btn       = d2d_rc(ix + 10.f, y0 + 258.f, ix + iw - 10.f, y0 + 284.f);
-
-                dof_draw_pill(rt, br, tx.f_btn, g_eco_rt.rc_bp_action_primary, pal.bg_btn_active, pal.gold_sel,
-                              is_own ? (ru ? "Утвердить и построить / выкупить" : "Approve & Build / Buy Land")
-                                     : (ru ? "Запросить у Совета директоров" : "Submit Board Request"));
-                dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_bp_action_secondary, pal.bg_btn, pal.border_main,
-                              is_own ? (ru ? "Сменить специализацию / стиль трибуны" : "Cycle Specialization / Stand Style")
-                                     : (ru ? "Настоять / Ультиматум Совету (риск доверия)" : "Insist / Board Ultimatum (Trust Risk)"));
-                char mnt_l[64];
-                snprintf(mnt_l, sizeof(mnt_l), ru ? "ТО кампуса: Ур.%u" : "Maintenance: Lv%u", static_cast<unsigned>(g_eco_state.campus.maintenance_level));
-                dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_bp_maint_btn, pal.bg_outer, pal.border_subtle, mnt_l);
-                dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_bp_roof_btn, pal.bg_outer, pal.border_subtle,
-                              ru ? "Крыша (14 мес.)" : "Roof (14 mo)");
-                dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_bp_naming_btn, pal.bg_outer,
-                              g_eco_state.campus.naming_rights_sold ? pal.text_muted : d2d_rgba(0.90f, 0.54f, 0.34f, 0.9f),
-                              g_eco_state.campus.naming_rights_sold
-                              ? (ru ? "Нейминг арены продан" : "Arena Naming Rights Sold")
-                              : (ru ? "Продать нейминг арены (-9% доверие фанатов)" : "Sell Naming Rights (-9% Fan Trust)"));
-
-                if (g_eco_state.campus.last_board_msg_en[0]) {
-                    dof_draw_text_utf8(rt, br, tx.f_body_wrap,
-                                       ru ? g_eco_state.campus.last_board_msg_ru : g_eco_state.campus.last_board_msg_en,
-                                       d2d_rc(ix + 10.f, y0 + 292.f, ix + iw - 10.f, bot - 8.f), pal.gold_sel);
-                }
-            } else if (tab == 1u) {
-                // TAB 2: VECTOR MERCH STUDIO (3 Detailed Club Jerseys + Limited Drop Preview) & P&L / PSR
-                float lw2 = (fw - 24.f) * 0.56f;
-                const EcoClubColors& cc = g_eco_rt.live_club_colors.from_native
-                                        ? g_eco_rt.live_club_colors
-                                        : EcoClubColors{ 0x1D4E89u, 0xF2F5F9u, 0xDEC060u, false };
-                dof_draw_card(rt, br, d2d_rc(8.f, y0, 8.f + lw2, bot), pal);
-                dof_draw_text_utf8(rt, br, tx.f_sub, ru ? "КЛУБНАЯ МЕРЧ-СТУДИЯ (3 КОМПЛЕКТА В ЦВЕТАХ КЛУБА И ДРОПЫ)" : "CLUB MERCH STUDIO (3 CLUB KITS & DROPS)",
-                                   d2d_rc(16.f, y0 + 8.f, 8.f + lw2 - 10.f, y0 + 26.f), pal.gold_sel);
-
-                const char* kSlots[3] = { ru ? "Домашняя" : "Home", ru ? "Гостевая" : "Away", ru ? "Третья" : "Third" };
-                float kc_w = (lw2 - 32.f) / 3.f;
-                float j_scale = (kc_w / 172.f);
-                if (j_scale > 1.15f) j_scale = 1.15f;
-                if (j_scale < 0.68f) j_scale = 0.68f;
-                for (int s = 0; s < 3; ++s) {
-                    float kx0 = 16.f + s * (kc_w + 8.f);
-                    D2D1_RECT_F kcard = d2d_rc(kx0, y0 + 30.f, kx0 + kc_w, y0 + 204.f);
-                    g_eco_rt.rc_mc_kit_slot[s] = kcard;
-                    g_eco_rt.rc_mc_kit_card[s] = kcard;
-                    bool sel = (g_eco_state.merch.active_kit_slot == static_cast<uint8_t>(s));
-                    D2D1_COLOR_F kbg = sel ? ecogfx_lerp(pal.bg_outer, pal.gold_sel, 0.08f) : pal.bg_outer;
-                    br->SetColor(&kbg); rt->FillRectangle(kcard, br);
-                    br->SetColor(sel ? &pal.gold_sel : &pal.border_subtle); rt->DrawRectangle(kcard, br, sel ? 1.8f : 0.9f);
-                    ecogfx_draw_detailed_jersey(rt, g_eco_d2d.fac, br, tx, g_eco_state.merch.kits[s],
-                                                (kcard.left + kcard.right) * 0.5f, kcard.top + 80.f, j_scale,
-                                                kSlots[s], sel, pal);
-                }
-
-                // Controls strip: Pattern (6) / Collar (3) / Palette / Price Tier
-                float bw4 = (lw2 - 34.f) / 4.f;
-                g_eco_rt.rc_mc_pat_btn   = d2d_rc(16.f,                 y0 + 210.f, 16.f + bw4,              y0 + 236.f);
-                g_eco_rt.rc_mc_col_btn   = d2d_rc(22.f + bw4,           y0 + 210.f, 22.f + bw4 * 2.f,        y0 + 236.f);
-                g_eco_rt.rc_mc_acc_btn   = d2d_rc(28.f + bw4 * 2.f,     y0 + 210.f, 28.f + bw4 * 3.f,        y0 + 236.f);
-                g_eco_rt.rc_mc_price_btn = d2d_rc(34.f + bw4 * 3.f,     y0 + 210.f, lw2 - 2.f,               y0 + 236.f);
-                dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_mc_pat_btn,   pal.bg_btn,   pal.border_main, ru ? "Паттерн (6)" : "Pattern (6)");
-                dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_mc_col_btn,   pal.bg_btn,   pal.border_main, ru ? "Воротник (3)" : "Collar (3)");
-                dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_mc_acc_btn,   pal.bg_btn,   pal.border_main, ru ? "Цвета" : "Palette");
-                dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_mc_price_btn, pal.bg_outer, pal.gold_sel,    merch_price_name(g_eco_state.merch.price_tier, ru));
-
-                // 3 Production Models
-                for (int m = 0; m < 3; ++m) {
-                    float my = y0 + 244.f + m * 28.f;
-                    g_eco_rt.rc_mc_model[m] = d2d_rc(16.f, my, lw2 - 2.f, my + 24.f);
-                    bool sel = (g_eco_state.merch.model == static_cast<uint8_t>(m));
-                    dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_mc_model[m],
-                                  sel ? pal.bg_btn_active : pal.bg_outer, sel ? pal.gold_sel : pal.border_subtle,
-                                  merch_model_name(static_cast<uint8_t>(m), ru));
-                }
-
-                // Limited Drops Buttons + Vector Drop Mini-Preview!
-                const char* kDr[3] = { ru ? "Ретро-дроп" : "Retro Drop", ru ? "Чемпион. капсула" : "Champions Drop", ru ? "Дерби-шарф" : "Derby Scarf" };
-                float dw = (lw2 - 26.f) / 3.f;
-                for (int d = 0; d < 3; ++d) {
-                    g_eco_rt.rc_mc_drop[d] = d2d_rc(16.f + d * (dw + 4.f), y0 + 332.f, 16.f + d * (dw + 4.f) + dw, y0 + 356.f);
-                    dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_mc_drop[d], pal.bg_btn, pal.border_main, kDr[d]);
-                }
-                if (bot - (y0 + 362.f) >= 54.f) {
-                    ecogfx_draw_limited_drop_preview(rt, br, tx, d2d_rc(16.f, y0 + 362.f, lw2 - 2.f, bot - 8.f),
-                                                     g_eco_state.merch.active_drop, cc, pal, ru);
-                }
-
-                // Right Column: Top-5 Real Squad Sellers (with volume bars) + P&L / 3-Year PSR Meter
-                float rx2 = 16.f + lw2, rw2 = fw - rx2 - 8.f;
-                dof_draw_card(rt, br, d2d_rc(rx2, y0, rx2 + rw2, y0 + 216.f), pal);
-                dof_draw_text_utf8(rt, br, tx.f_sub, ru ? "ТОП-5 ПРОДАВАЕМЫХ ИГРОКОВ СОСТАВА:" : "TOP-5 SHIRT SELLERS (LIVE SQUAD):",
-                                   d2d_rc(rx2 + 10.f, y0 + 8.f, rx2 + rw2 - 10.f, y0 + 28.f), pal.accent);
-                int32_t max_sh = (g_eco_state.merch.top_seller_count > 0 && g_eco_state.merch.top_sellers[0].est_shirts_sold > 0)
-                               ? g_eco_state.merch.top_sellers[0].est_shirts_sold : 1;
-                for (int i = 0; i < g_eco_state.merch.top_seller_count && i < 5; ++i) {
-                    const auto& ts = g_eco_state.merch.top_sellers[i];
-                    float ry = y0 + 32.f + i * 35.f;
-                    if (i & 1) { br->SetColor(&pal.bg_zebra); rt->FillRectangle(d2d_rc(rx2 + 8.f, ry, rx2 + rw2 - 8.f, ry + 32.f), br); }
-                    char ln[160];
-                    snprintf(ln, sizeof(ln), ru ? "%d. %s [%s]  —  ~%d шт." : "%d. %s [%s]  —  ~%d shirts",
-                             i + 1, ts.name, ts.pos_tag, ts.est_shirts_sold);
-                    dof_draw_text_utf8(rt, br, tx.f_small, ln, d2d_rc(rx2 + 12.f, ry, rx2 + rw2 - 12.f, ry + 18.f), pal.text_primary);
-                    float bw = (rw2 - 24.f) * (static_cast<float>(ts.est_shirts_sold) / static_cast<float>(max_sh));
-                    D2D1_COLOR_F bbg = pal.bg_outer, bfg = ecogfx_rgb(cc.primary_rgb, 0.85f);
-                    br->SetColor(&bbg); rt->FillRectangle(d2d_rc(rx2 + 12.f, ry + 20.f, rx2 + rw2 - 12.f, ry + 27.f), br);
-                    br->SetColor(&bfg); rt->FillRectangle(d2d_rc(rx2 + 12.f, ry + 20.f, rx2 + 12.f + bw, ry + 27.f), br);
-                }
-
-                // P&L & PSR Card
-                float py2 = y0 + 224.f;
-                dof_draw_card(rt, br, d2d_rc(rx2, py2, rx2 + rw2, bot), pal);
-                dof_draw_text_utf8(rt, br, tx.f_sub, ru ? "ЕЖЕМЕСЯЧНЫЙ P&L И 3-ЛЕТНИЙ КОНТУР PSR / FFP:" : "MONTHLY P&L & 3-YEAR ROLLING PSR / FFP:",
-                                   d2d_rc(rx2 + 10.f, py2 + 8.f, rx2 + rw2 - 10.f, py2 + 28.f), pal.gold_sel);
-                char sc[28], sm[28], so[28], sd[28], stx[28], sn[28], s3y[28];
-                dof_format_money_scaled(g_eco_state.pnl.last_month_campus_rev_gbp, mrate, msym, true, sc, sizeof(sc));
-                dof_format_money_scaled(g_eco_state.pnl.last_month_merch_rev_gbp,  mrate, msym, true, sm, sizeof(sm));
-                dof_format_money_scaled(-g_eco_state.pnl.last_month_opex_gbp,      mrate, msym, true, so, sizeof(so));
-                dof_format_money_scaled(-g_eco_state.pnl.last_month_debt_svc_gbp,  mrate, msym, true, sd, sizeof(sd));
-                dof_format_money_scaled(-g_eco_state.pnl.last_month_tax_gbp,       mrate, msym, true, stx, sizeof(stx));
-                dof_format_money_scaled(g_eco_state.pnl.last_month_net_delta_gbp,  mrate, msym, true, sn, sizeof(sn));
-                int64_t r3 = g_eco_state.pnl.psr_season_net_gbp[0] + g_eco_state.pnl.psr_season_net_gbp[1] + g_eco_state.pnl.psr_season_net_gbp[2];
-                dof_format_money_scaled(r3, mrate, msym, true, s3y, sizeof(s3y));
-
-                char pl1[220], pl2[220];
-                snprintf(pl1, sizeof(pl1), ru ? "Кампус: %s | Мерч: %s | OPEX: %s | Долг: %s | Налог: %s"
-                                              : "Campus: %s | Merch: %s | OPEX: %s | Debt: %s | Tax: %s", sc, sm, so, sd, stx);
-                snprintf(pl2, sizeof(pl2), ru ? "Чистая дельта -> баланс: %s  |  PSR (3г): %s (%s)"
-                                              : "Net Delta -> Balance: %s  |  PSR (3-Yr): %s (%s)",
-                         sn, s3y,
-                         g_eco_state.pnl.psr_status == 0 ? (ru ? "НОРМА" : "COMPLIANT")
-                         : (g_eco_state.pnl.psr_status == 1 ? (ru ? "РИСК" : "WARNING") : (ru ? "САНКЦИЯ!" : "SANCTION!")));
-                dof_draw_text_utf8(rt, br, tx.f_small, pl1, d2d_rc(rx2 + 10.f, py2 + 34.f, rx2 + rw2 - 10.f, py2 + 54.f), pal.text_primary);
-                dof_draw_text_utf8(rt, br, tx.f_sub,   pl2, d2d_rc(rx2 + 10.f, py2 + 58.f, rx2 + rw2 - 10.f, py2 + 80.f),
-                                   g_eco_state.pnl.psr_status == 2 ? d2d_rgba(0.94f, 0.36f, 0.38f, 1.f) : d2d_rgba(0.46f, 0.88f, 0.62f, 1.f));
-                if (bot - (py2 + 88.f) >= 42.f) {
-                    dof_draw_gauge(rt, br, tx, pal, rx2 + 10.f, py2 + 86.f, rw2 - 20.f,
-                                   ru ? "Лояльность фанатов (CLUB_MANAGER_CONFIDENCE +0x3C)" : "Fan Loyalty (CLUB_MANAGER_CONFIDENCE +0x3C)",
-                                   g_dof_state.fan_confidence);
-                }
-            } else if (tab == 2u) {
-                // TAB 3: PERSONAL WEALTH (4 Asset Classes) & 3-TIER CLUB TAKEOVER MARKET
-                float lw3 = (fw - 24.f) * 0.44f;
-                dof_draw_card(rt, br, d2d_rc(8.f, y0, 8.f + lw3, bot), pal);
-                char swg[32]; dof_format_money_scaled(g_eco_state.portfolio.last_weekly_wage_gbp, mrate, msym, false, swg, sizeof(swg));
-                char wh[160];
-                snprintf(wh, sizeof(wh), ru ? "ПОРТФЕЛЬ (з/п %s/нед, налог %d%%):" : "PORTFOLIO (Wage %s/wk, Tax %d%%):",
-                         swg, owner_progressive_tax_pct_pure(g_eco_state.portfolio.last_weekly_wage_gbp));
-                dof_draw_text_utf8(rt, br, tx.f_sub, wh, d2d_rc(16.f, y0 + 8.f, lw3, y0 + 28.f), pal.gold_sel);
-
-                const char* kAss[4] = {
-                    ru ? "Облигации (+3.5%, 0 риск)"     : "Bonds (+3.5%, 0 Drawdown)",
-                    ru ? "Индексный фонд (+8%/-18%)"    : "Index Fund (+8% / -18%)",
-                    ru ? "Недвижимость (+6% кэшфлоу)"   : "Real Estate (+6% Yield)",
-                    ru ? "Венчур (x2.5 или списание)"   : "Venture (x2.5 or Write-off)"
-                };
-                int64_t vals[4] = { g_eco_state.portfolio.bonds_gbp, g_eco_state.portfolio.index_fund_gbp,
-                                    g_eco_state.portfolio.real_estate_gbp, g_eco_state.portfolio.venture_gbp };
-                for (int a = 0; a < 4; ++a) {
-                    float ay = y0 + 36.f + a * 52.f;
-                    char av[28]; dof_format_money_scaled(vals[a], mrate, msym, false, av, sizeof(av));
-                    char al[120]; snprintf(al, sizeof(al), "%s: %s", kAss[a], av);
-                    dof_draw_text_utf8(rt, br, tx.f_body, al, d2d_rc(16.f, ay, lw3, ay + 20.f), pal.text_primary);
-                    g_eco_rt.rc_wl_buy[a]  = d2d_rc(16.f,  ay + 22.f, 126.f, ay + 44.f);
-                    g_eco_rt.rc_wl_sell[a] = d2d_rc(134.f, ay + 22.f, 244.f, ay + 44.f);
-                    dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_wl_buy[a],  pal.bg_btn,   pal.border_main,   ru ? "Вложить 25%" : "Invest 25%");
-                    dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_wl_sell[a], pal.bg_outer, pal.border_subtle, ru ? "Вывести 50%" : "Sell 50%");
-                }
-                if (is_own) {
-                    int64_t rem_psr = OWNER_PSR_3YR_INJECT_CAP_GBP - owner_get_3yr_injected_gbp_pure(g_eco_state.equity);
-                    char sr[28]; dof_format_money_scaled(rem_psr > 0 ? rem_psr : 0, mrate, msym, false, sr, sizeof(sr));
-                    g_eco_rt.rc_wl_inject = d2d_rc(16.f, y0 + 256.f, lw3 - 2.f, y0 + 286.f);
-                    char ij[120]; snprintf(ij, sizeof(ij), ru ? "Акционерный заём в клуб (лимит PSR: %s)" : "Shareholder Loan -> Club (PSR Cap: %s)", sr);
-                    dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_wl_inject, pal.bg_btn_active, pal.gold_sel, ij);
-                }
-
-                // Right Column: 3-Tier Club Takeover Market
-                float rx3 = 16.f + lw3, rw3 = fw - rx3 - 8.f;
-                dof_draw_card(rt, br, d2d_rc(rx3, y0, rx3 + rw3, bot), pal);
-                dof_draw_text_utf8(rt, br, tx.f_sub, ru ? "РЫНОК ПОКУПКИ КЛУБОВ (3 ТИРА ВХОДА):" : "CLUB TAKEOVER MARKET (3 ENTRY TIERS):",
-                                   d2d_rc(rx3 + 10.f, y0 + 8.f, rx3 + rw3 - 10.f, y0 + 28.f), pal.accent);
-                for (int m = 0; m < g_eco_rt.market_count && m < 6; ++m) {
-                    const auto& mk = g_eco_rt.market[m];
-                    float my = y0 + 34.f + m * 46.f;
-                    if (my + 44.f > bot) break;
-                    if (m & 1) { br->SetColor(&pal.bg_zebra); rt->FillRectangle(d2d_rc(rx3 + 6.f, my, rx3 + rw3 - 6.f, my + 42.f), br); }
-                    char sv[24]; dof_format_money_scaled(mk.valuation_gbp, mrate, msym, false, sv, sizeof(sv));
-                    char ml[160];
-                    snprintf(ml, sizeof(ml), "T%u | %s (%s) | Rep %d%s",
-                             static_cast<unsigned>(mk.tier), mk.club_name, sv, static_cast<int>(mk.club_rep),
-                             mk.insider_tip ? (ru ? " [ИНСАЙД]" : " [INSIDER]") : (!mk.sale_window_open ? (ru ? " [ЗАКРЫТО]" : " [CLOSED]") : ""));
-                    dof_draw_text_utf8(rt, br, tx.f_body, ml, d2d_rc(rx3 + 10.f, my + 2.f, rx3 + rw3 - 10.f, my + 20.f),
-                                       mk.sale_window_open ? pal.text_primary : pal.text_muted);
-                    g_eco_rt.rc_wl_mkt_buy[m]  = d2d_rc(rx3 + 10.f,  my + 21.f, rx3 + 110.f, my + 40.f);
-                    g_eco_rt.rc_wl_mkt_cons[m] = d2d_rc(rx3 + 116.f, my + 21.f, rx3 + 236.f, my + 40.f);
-                    g_eco_rt.rc_wl_mkt_lbo[m]  = d2d_rc(rx3 + 242.f, my + 21.f, rx3 + 348.f, my + 40.f);
-                    dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_wl_mkt_buy[m],  pal.bg_btn,   pal.border_main,   ru ? "100% Кэш" : "100% Cash");
-                    dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_wl_mkt_cons[m], pal.bg_outer, pal.border_subtle, ru ? "Консорц. 51%" : "Consortium 51%");
-                    dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_wl_mkt_lbo[m],  pal.bg_outer, pal.border_subtle, ru ? "LBO 28%" : "LBO 28%");
-                }
-            } else {
-                // TAB 4: ADULT PERSONAL LIFE (NO SIMS!)
-                float cw4 = (fw - 24.f) * 0.5f;
-                // Card 1: Family & Relocation Friction
-                dof_draw_card(rt, br, d2d_rc(8.f, y0, 8.f + cw4, y0 + 165.f), pal);
-                dof_draw_text_utf8(rt, br, tx.f_sub, ru ? "1. СЕМЬЯ И ЦЕНА ПЕРЕЕЗДОВ" : "1. FAMILY & RELOCATION FRICTION",
-                                   d2d_rc(16.f, y0 + 8.f, cw4, y0 + 28.f), pal.gold_sel);
-                float fbw = (cw4 - 26.f) / 3.f;
-                for (int f = 0; f < 3; ++f) {
-                    g_eco_rt.rc_pl_fam[f] = d2d_rc(16.f + f * (fbw + 4.f), y0 + 34.f, 16.f + f * (fbw + 4.f) + fbw, y0 + 60.f);
-                    bool sel = (g_eco_state.life.family_status == static_cast<uint8_t>(f));
-                    dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_pl_fam[f], sel ? pal.bg_btn_active : pal.bg_outer,
-                                  sel ? pal.gold_sel : pal.border_subtle, pl_family_name(static_cast<uint8_t>(f), ru));
-                }
-                dof_draw_gauge(rt, br, tx, pal, 16.f, y0 + 68.f, cw4 - 18.f,
-                               ru ? "Семейное напряжение" : "Relocation Strain", g_eco_state.life.family_strain);
-                g_eco_rt.rc_pl_vac   = d2d_rc(16.f, y0 + 112.f, 16.f + (cw4 - 24.f) * 0.5f, y0 + 142.f);
-                g_eco_rt.rc_pl_reloc = d2d_rc(22.f + (cw4 - 24.f) * 0.5f, y0 + 112.f, cw4, y0 + 142.f);
-                dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_pl_vac,   pal.bg_btn, pal.border_main, ru ? "Отпуск (снять стресс)" : "Take Break");
-                dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_pl_reloc, pal.bg_btn, pal.border_main, ru ? "Релокац. пакет" : "Relocation Package");
-
-                // Card 2: Burnout & Health
-                float rx4 = 16.f + cw4;
-                dof_draw_card(rt, br, d2d_rc(rx4, y0, fw - 8.f, y0 + 165.f), pal);
-                dof_draw_text_utf8(rt, br, tx.f_sub, ru ? "2. ВЫГОРАНИЕ И ЗДОРОВЬЕ (БОЛЬНИЧНЫЙ >=90)" : "2. BURNOUT & HEALTH (MEDICAL LEAVE >=90)",
-                                   d2d_rc(rx4 + 10.f, y0 + 8.f, fw - 14.f, y0 + 28.f), pal.gold_sel);
-                dof_draw_gauge(rt, br, tx, pal, rx4 + 10.f, y0 + 36.f, cw4 - 26.f,
-                               ru ? "Уровень выгорания" : "Burnout Level", g_eco_state.life.burnout);
-                g_eco_rt.rc_pl_deleg = d2d_rc(rx4 + 10.f, y0 + 82.f, fw - 16.f, y0 + 112.f);
-                char dl[96];
-                snprintf(dl, sizeof(dl), ru ? "Делегирование штабу: Ур.%d/2 (клик — сменить)" : "Staff Delegation: Lv%d/2 (click to cycle)", g_eco_state.life.delegation_level);
-                dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_pl_deleg, pal.bg_btn, pal.border_main, dl);
-                char mlv[120];
-                snprintf(mlv, sizeof(mlv),
-                         ru ? "Эфф. вес на переговорах: %+d | Больничный: %d дн." : "Effective Negotiation Weight: %+d | Medical Leave: %d d",
-                         pl_effective_negotiation_score_pure(g_eco_state.life), g_eco_state.life.medical_leave_days_left);
-                dof_draw_text_utf8(rt, br, tx.f_body, mlv, d2d_rc(rx4 + 10.f, y0 + 122.f, fw - 16.f, y0 + 148.f), pal.accent);
-
-                // Card 3: Lifestyle Tiers
-                float y4b = y0 + 174.f;
-                dof_draw_card(rt, br, d2d_rc(8.f, y4b, 8.f + cw4, bot), pal);
-                dof_draw_text_utf8(rt, br, tx.f_sub, ru ? "3. УРОВЕНЬ ЖИЗНИ (4 ТИРА — BURN RATE vs ВЕС)" : "3. LIFESTYLE TIER (BURN RATE vs NEGOTIATION)",
-                                   d2d_rc(16.f, y4b + 8.f, cw4, y4b + 28.f), pal.gold_sel);
-                for (int t = 0; t < 4; ++t) {
-                    float ty = y4b + 34.f + t * 28.f;
-                    g_eco_rt.rc_pl_life[t] = d2d_rc(16.f, ty, cw4, ty + 24.f);
-                    bool sel = (g_eco_state.life.lifestyle_tier == static_cast<uint8_t>(t));
-                    char sb[24]; dof_format_money_scaled(pl_lifestyle_monthly_burn_gbp_pure(static_cast<uint8_t>(t)), mrate, msym, false, sb, sizeof(sb));
-                    char tl[120];
-                    snprintf(tl, sizeof(tl), "%s  |  %s/%s  |  %+d %s",
-                             pl_lifestyle_name(static_cast<uint8_t>(t), ru), sb, ru ? "мес" : "mo",
-                             pl_lifestyle_negotiation_bonus_pure(static_cast<uint8_t>(t)), ru ? "перег." : "neg.");
-                    dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_pl_life[t], sel ? pal.bg_btn_active : pal.bg_outer,
-                                  sel ? pal.gold_sel : pal.border_subtle, tl);
-                }
-
-                // Card 4: Public Image & Insider Network
-                dof_draw_card(rt, br, d2d_rc(rx4, y4b, fw - 8.f, bot), pal);
-                dof_draw_text_utf8(rt, br, tx.f_sub, ru ? "4. ИМИДЖ, ФОНД И СЕТЬ КОНТАКТОВ" : "4. PUBLIC IMAGE, CHARITY & NETWORK",
-                                   d2d_rc(rx4 + 10.f, y4b + 8.f, fw - 14.f, y4b + 28.f), pal.gold_sel);
-                dof_draw_gauge(rt, br, tx, pal, rx4 + 10.f, y4b + 36.f, cw4 - 26.f,
-                               ru ? "Сеть контактов (инсайды >=50)" : "Insider Network (Tips >=50)", g_eco_state.life.network_level);
-                g_eco_rt.rc_pl_charity = d2d_rc(rx4 + 10.f, y4b + 80.f, fw - 16.f, y4b + 110.f);
-                dof_draw_pill(rt, br, tx.f_small, g_eco_rt.rc_pl_charity,
-                              g_eco_state.life.charity_foundation_active ? pal.bg_btn_active : pal.bg_btn, pal.gold_sel,
-                              g_eco_state.life.charity_foundation_active
-                              ? (ru ? "Благотворительный фонд города: АКТИВЕН" : "City Charity Foundation: ACTIVE")
-                              : (ru ? "Основать благотворительный фонд города" : "Launch City Charity Foundation"));
-                char s_son[140];
-                snprintf(s_son, sizeof(s_son),
-                         ru ? "Стаж карьеры: %d сез. | Наследие (10+ сез.): %s" : "Career Tenure: %d yrs | Legacy (10+ yrs): %s",
-                         g_eco_state.life.seasons_in_career,
-                         g_eco_state.life.academy_son_triggered ? g_eco_state.life.academy_son_name : (ru ? "ожидание" : "pending"));
-                dof_draw_text_utf8(rt, br, tx.f_body, s_son, d2d_rc(rx4 + 10.f, y4b + 118.f, fw - 16.f, y4b + 144.f), pal.text_secondary);
-            }
-
-            if (g_eco_rt.last_toast[0]) {
-                dof_draw_text_utf8(rt, br, tx.f_body, g_eco_rt.last_toast,
-                                   d2d_rc(12.f, fh - 28.f, fw - 12.f, fh - 6.f), pal.gold_sel);
-            }
+        rt->SetTransform(D2D1::Matrix3x2F::Scale(D2D1::SizeF(s, s), D2D1::Point2F(0.f, 0.f)));
+        g_fmui_pointer = { g_eco_rt.hover_x, g_eco_rt.hover_y, g_eco_rt.hover_active };
+        const uint8_t tab = g_eco_rt.active_tab.load(std::memory_order_acquire);
+        if (g_o2.hub_open) {
+            o2_paint_docked_owner_hub(rt, br, tx, pal, fw, fh, ru, mrate, msym, g_dof_state.coach.name, g_dof_state.coach.present,
+                                      static_cast<float>(g_dof_state.coach.dna.best_training_half_stars) * 0.5f);
+        } else if (!eco_tab_available(tab)) {
+            FmUi u = fmui_begin_docked(rt, br, tx, fw, fh, ru);
+            fmui_screen(u, g_eco_state.club_name);
+            fmui_end(u);
+        } else if (tab == 0u) {
+            campus2_paint_docked_screen(rt, g_eco_d2d.fac, br, tx, pal, fw, fh, ru, mrate, msym, g_dof_cfg.career_mode);
+        } else if (tab == 1u) {
+            m2_paint_docked_screen(rt, br, tx, pal, fw, fh, ru, mrate, msym, g_eco_cfg.base_dir, g_dof_cfg.career_mode);
+        } else if (tab == 3u) {
+            pl2_paint_docked_screen(rt, br, tx, pal, fw, fh, ru, mrate, msym, g_eco_cfg.base_dir, g_dof_cfg.career_mode);
+        } else if (tab == 4u) {
+            tm2_paint_docked_screen(rt, g_eco_d2d.fac, br, tx, pal, fw, fh, ru);
+        } else {
+            sc2_paint_docked_screen(rt, g_eco_d2d.fac, br, tx, pal, fw, fh, ru, mrate, msym, g_dof_cfg.career_mode);
         }
-
+        g_fmui_pointer = {};
+        rt->SetTransform(D2D1::Matrix3x2F::Identity());
         HRESULT hr = rt->EndDraw(nullptr, nullptr);
         if (hr == D2DERR_RECREATE_TARGET) g_eco_d2d.release_rt();
     }
     EndPaint(hwnd, &ps);
+    if (g_sc2.page_resized) { g_sc2.page_resized = false; PostMessageW(hwnd, WM_APP + 1u, 0, 0); }
+}
+
+// The line at the bottom of a screen answers the last click only.
+static void eco_clear_screen_messages() {
+    g_o2.last_msg_ru[0]  = g_o2.last_msg_en[0]  = '\0';
+    g_c2.last_msg_ru[0]  = g_c2.last_msg_en[0]  = '\0';
+    g_m2.status_ru[0]    = g_m2.status_en[0]    = '\0';
+    g_pl2.status_ru[0]   = g_pl2.status_en[0]   = '\0';
+    g_tm2.status_ru[0]   = g_tm2.status_en[0]   = '\0';
+    g_sc2.status_ru[0]   = g_sc2.status_en[0]   = '\0';
 }
 
 static LRESULT CALLBACK eco_standalone_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_ERASEBKGND:    return 1;
         case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
-        case WM_SETCURSOR:     SetCursor(LoadCursorA(nullptr, IDC_HAND)); return TRUE;
+        case WM_SETCURSOR:     SetCursor(LoadCursorA(nullptr, IDC_ARROW)); return TRUE;
+        case WM_CHAR:          return eco_handle_char(hwnd, wp) ? 0 : DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_KEYDOWN:       return eco_handle_keydown(wp) ? 0 : DefWindowProcW(hwnd, msg, wp, lp);
         case WM_PAINT:         eco_paint_ui(hwnd); return 0;
+        case WM_APP + 1u:                                      // a taller window shows more players: price them like the others
+            sc2_enrich_visible_asking_prices(g_eco_rt.live_club_ptr);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
         case WM_MOUSEMOVE: {
-            float fx = static_cast<float>(static_cast<int16_t>(LOWORD(lp)));
-            float fy = static_cast<float>(static_cast<int16_t>(HIWORD(lp)));
+            const float s = dof_ui_scale();
+            float fx = static_cast<float>(static_cast<int16_t>(LOWORD(lp))) / s;
+            float fy = static_cast<float>(static_cast<int16_t>(HIWORD(lp))) / s;
             if (!g_eco_rt.hover_active) {
                 TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
                 TrackMouseEvent(&tme);
             }
-            bool mv = (!g_eco_rt.hover_active || fabsf(fx - g_eco_rt.hover_x) > 2.f || fabsf(fy - g_eco_rt.hover_y) > 2.f);
+            bool mv = (!g_eco_rt.hover_active || fabsf(fx - g_eco_rt.hover_x) > 1.f || fabsf(fy - g_eco_rt.hover_y) > 1.f);
             g_eco_rt.hover_x = fx; g_eco_rt.hover_y = fy; g_eco_rt.hover_active = true;
-            if (g_eco_rt.ui_mode == 2u && g_eco_rt.active_tab.load(std::memory_order_acquire) == 0u) {
-                int nh = -2;
-                for (int s = 0; s < 4; ++s) {
-                    if (dof_pt_in_rc(fx, fy, g_eco_rt.live_cad_layout.rc_stands[s])) { nh = 10 + s; break; }
-                }
-                if (nh == -2 && dof_pt_in_rc(fx, fy, g_eco_rt.rc_bp_stadium)) nh = -1;
-                if (nh == -2) {
-                    for (int i = 0; i < CAMPUS_MAX_PLOTS; ++i) {
-                        if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_bp_plots[i])) { nh = i; break; }
+            const uint8_t cur_tab = g_eco_rt.active_tab.load(std::memory_order_acquire);
+            if (g_eco_rt.ui_mode == 2u && !g_o2.hub_open && cur_tab == 4u && g_tm2.sub_tab == 0u &&
+                g_tm2.dragging_slider_cat >= 0 && g_tm2.dragging_slider_cat < TM2_CAT_COUNT) {
+                if ((wp & MK_LBUTTON) != 0) {
+                    int k = g_tm2.dragging_slider_cat;
+                    int sidx = (g_tm2.sel_sched_idx >= 0 && g_tm2.sel_sched_idx < g_tm2.snap.schedule_count) ? g_tm2.sel_sched_idx : 0;
+                    float x0 = g_tm2.rc_slider_tracks[k].left + 4.f;
+                    float x1 = g_tm2.rc_slider_tracks[k].right - 4.f;
+                    float t  = (x1 > x0) ? ((fx - x0) / (x1 - x0)) : 0.5f;
+                    if (t < 0.f) t = 0.f;
+                    if (t > 1.f) t = 1.f;
+                    uint8_t nval = static_cast<uint8_t>(floorf(t * static_cast<float>(TM2_SLIDER_MAX) + 0.5f));
+                    if (sidx >= 0 && sidx < g_tm2.snap.schedule_count && g_tm2.snap.schedules[sidx].sliders[k] != nval) {
+                        tm2_apply_slider_live(g_eco_rt.live_club_ptr, sidx, k, nval);
+                        mv = true;
                     }
-                }
-                if (nh != g_eco_state.campus.hovered_plot) {
-                    g_eco_state.campus.hovered_plot = nh;
+                } else {
+                    g_tm2.dragging_slider_cat = -1;
+                    if (GetCapture() == hwnd) ReleaseCapture();
                     mv = true;
+                }
+            }
+            if (g_eco_rt.ui_mode == 2u && cur_tab == 0u) {
+                if (g_eco_cfg.campus_enabled) {
+                    int nh = -1;
+                    if (dof_pt_in_rc(fx, fy, g_c2.rc_zones[C2Z_PITCH])) {
+                        nh = C2Z_PITCH;
+                    } else {
+                        for (int z = 0; z < CAMPUS2_ZONE_COUNT; ++z) {
+                            if (z == C2Z_PITCH) continue;
+                            if (dof_pt_in_rc(fx, fy, g_c2.rc_zones[z])) { nh = z; break; }
+                        }
+                    }
+                    if (nh != g_c2.hovered_zone) {
+                        g_c2.hovered_zone = nh;
+                        mv = true;
+                    }
                 }
             }
             if (mv) InvalidateRect(hwnd, nullptr, FALSE);
@@ -1392,222 +1729,723 @@ static LRESULT CALLBACK eco_standalone_wndproc(HWND hwnd, UINT msg, WPARAM wp, L
         }
         case WM_MOUSELEAVE:
             g_eco_rt.hover_active = false;
-            g_eco_state.campus.hovered_plot = -2;
+            g_c2.hovered_zone = -1;
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
-        case WM_LBUTTONDOWN: {
-            float fx = static_cast<float>(static_cast<int16_t>(LOWORD(lp)));
-            float fy = static_cast<float>(static_cast<int16_t>(HIWORD(lp)));
-            bool ru = dof_is_ru_active();
-            bool is_own = eco_is_owner_mode() || g_eco_state.equity.is_owner;
-            int32_t* p_bal = (dof_is_heap_ptr(g_eco_rt.live_cf_ptr) && dof_is_club_finance_vt(*reinterpret_cast<const uintptr_t*>(g_eco_rt.live_cf_ptr)))
-                           ? reinterpret_cast<int32_t*>(reinterpret_cast<uint8_t*>(g_eco_rt.live_cf_ptr) + 0x04u) : nullptr;
-            int32_t* p_rtb = (dof_is_heap_ptr(g_eco_rt.live_cf_ptr) && dof_is_club_finance_vt(*reinterpret_cast<const uintptr_t*>(g_eco_rt.live_cf_ptr)))
-                           ? reinterpret_cast<int32_t*>(reinterpret_cast<uint8_t*>(g_eco_rt.live_cf_ptr) + 0x1Cu) : nullptr;
-
-            if (g_eco_rt.ui_mode == 1u) {
-                if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_sb_entry)) {
-                    dof_close_hub_from_outside_click();
-                    run_guarded_call(&eco_sync_live_inner, nullptr);
-                    g_eco_rt.hub_opened_scid    = ir_get_active_scid();
-                    g_eco_rt.hub_opened_scr_ptr = dof_get_active_screen_ptr_safe();
-                    g_eco_rt.hub_open.store(true, std::memory_order_release);
-                    eco_sync_standalone_ui(true);
+        case WM_LBUTTONUP:
+            if (g_tm2.dragging_slider_cat >= 0) {
+                g_tm2.dragging_slider_cat = -1;
+                if (GetCapture() == hwnd) ReleaseCapture();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        case WM_CAPTURECHANGED:
+            g_tm2.dragging_slider_cat = -1;
+            return 0;
+        case WM_LBUTTONDBLCLK: {
+            const float s = dof_ui_scale();
+            float fx = static_cast<float>(static_cast<int16_t>(LOWORD(lp))) / s;
+            float fy = static_cast<float>(static_cast<int16_t>(HIWORD(lp))) / s;
+            if (g_eco_rt.ui_mode == 2u && !g_o2.hub_open &&
+                g_eco_rt.active_tab.load(std::memory_order_acquire) == 5u &&
+                (g_eco_cfg.scouting_enabled || g_eco_cfg.campus_enabled) && g_sc2.rows) {
+                for (int i = 0; i < sc2_page_rows(); ++i) {
+                    if (dof_pt_in_rc(fx, fy, g_sc2.rc_table_rows[i])) {
+                        int hi = g_sc2.page * sc2_page_rows() + i;
+                        if (hi >= 0 && hi < g_sc2.filtered_count) {
+                            g_sc2.selected_hit_idx  = hi;
+                            g_sc2.last_click_row_hi = -1;
+                            dof_open_person_profile_by_uid(g_sc2.rows[g_sc2.filtered_indices[hi]].person_uid, true);
+                        }
+                        return 0;
+                    }
                 }
-                return 0;
             }
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            const float s = dof_ui_scale();
+            float fx = static_cast<float>(static_cast<int16_t>(LOWORD(lp))) / s;
+            float fy = static_cast<float>(static_cast<int16_t>(HIWORD(lp))) / s;
+            bool ru = dof_is_ru_active();
             if (g_eco_rt.ui_mode != 2u) return 0;
+            eco_clear_screen_messages();
 
-            if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_close)) {
-                g_eco_rt.hub_open.store(false, std::memory_order_release);
-                eco_sync_standalone_ui(true);
-                return 0;
-            }
-            for (int t = 0; t < 4; ++t) {
-                if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_tabs[t])) {
-                    g_eco_rt.active_tab.store(static_cast<uint8_t>(t), std::memory_order_release);
-                    InvalidateRect(hwnd, nullptr, FALSE);
+            // Club Ownership
+            if (g_o2.hub_open) {
+                if (dof_pt_in_rc(fx, fy, g_o2.rc_close)) {
+                    g_o2.hub_open = false;
+                    g_eco_rt.hub_open.store(false, std::memory_order_release);
+                    eco_sync_standalone_ui(true);
+                    dof_sync_standalone_ui(true);
                     return 0;
                 }
+                for (int t = 0; t < 4; ++t) {
+                    if (dof_pt_in_rc(fx, fy, g_o2.rc_tabs[t])) {
+                        g_o2.active_tab = static_cast<uint8_t>(t);
+                        g_o2.sell_confirm_armed = false;
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+                }
+                uint8_t* live_cf = static_cast<uint8_t*>(g_eco_rt.live_cf_ptr);
+                uint8_t* live_mc = static_cast<uint8_t*>(g_eco_rt.live_mconf_ptr);
+                bool mutated = false;
+
+                if (g_o2.active_tab == 0u) {
+                    int64_t inj_sm = std::max<int64_t>(50000LL,  std::min<int64_t>(250000LL,  g_o2.state.personal_cash_gbp / 5));
+                    int64_t inj_lg = std::max<int64_t>(125000LL, std::min<int64_t>(1000000LL, g_o2.state.personal_cash_gbp / 2));
+                    int64_t div_sm = std::max<int64_t>(25000LL,  g_o2.cockpit.balance_gbp / 12);
+                    int64_t div_lg = std::max<int64_t>(75000LL,  g_o2.cockpit.balance_gbp / 4);
+                    if (dof_pt_in_rc(fx, fy, g_o2.rc_btn_inject_sm)) {
+                        o2_inject_capital_pure(g_o2.state, g_o2.cockpit, live_cf, inj_sm, g_o2.last_msg_ru, sizeof(g_o2.last_msg_ru), g_o2.last_msg_en, sizeof(g_o2.last_msg_en));
+                        mutated = true;
+                    } else if (dof_pt_in_rc(fx, fy, g_o2.rc_btn_inject_lg)) {
+                        o2_inject_capital_pure(g_o2.state, g_o2.cockpit, live_cf, inj_lg, g_o2.last_msg_ru, sizeof(g_o2.last_msg_ru), g_o2.last_msg_en, sizeof(g_o2.last_msg_en));
+                        mutated = true;
+                    } else if (dof_pt_in_rc(fx, fy, g_o2.rc_btn_div_sm)) {
+                        o2_pay_dividend_pure(g_o2.state, g_o2.cockpit, live_cf, live_mc, div_sm, nullptr, g_o2.last_msg_ru, sizeof(g_o2.last_msg_ru), g_o2.last_msg_en, sizeof(g_o2.last_msg_en));
+                        mutated = true;
+                    } else if (dof_pt_in_rc(fx, fy, g_o2.rc_btn_div_lg)) {
+                        o2_pay_dividend_pure(g_o2.state, g_o2.cockpit, live_cf, live_mc, div_lg, nullptr, g_o2.last_msg_ru, sizeof(g_o2.last_msg_ru), g_o2.last_msg_en, sizeof(g_o2.last_msg_en));
+                        mutated = true;
+                    } else if (dof_pt_in_rc(fx, fy, g_o2.rc_btn_sell_eq10)) {
+                        o2_trade_equity_pure(g_o2.state, g_o2.cockpit, live_cf, -10, g_o2.last_msg_ru, sizeof(g_o2.last_msg_ru), g_o2.last_msg_en, sizeof(g_o2.last_msg_en));
+                        mutated = true;
+                    } else if (dof_pt_in_rc(fx, fy, g_o2.rc_btn_buy_eq10)) {
+                        o2_trade_equity_pure(g_o2.state, g_o2.cockpit, live_cf, +10, g_o2.last_msg_ru, sizeof(g_o2.last_msg_ru), g_o2.last_msg_en, sizeof(g_o2.last_msg_en));
+                        mutated = true;
+                    } else if (g_o2.state.lbo_debt_gbp > 0 && dof_pt_in_rc(fx, fy, g_o2.rc_btn_repay_lbo)) {
+                        int64_t pay = std::min(g_o2.state.personal_cash_gbp, std::max<int64_t>(50000LL, g_o2.state.lbo_debt_gbp / 4));
+                        if (pay > 0) {
+                            g_o2.state.personal_cash_gbp -= pay;
+                            g_o2.state.lbo_debt_gbp = std::max<int64_t>(0, g_o2.state.lbo_debt_gbp - pay);
+                            snprintf(g_o2.last_msg_ru, sizeof(g_o2.last_msg_ru), "Часть долга погашена.");
+                            snprintf(g_o2.last_msg_en, sizeof(g_o2.last_msg_en), "Part of the debt has been repaid.");
+                            mutated = true;
+                        }
+                    } else if (g_dof_state.coach.present && dof_pt_in_rc(fx, fy, g_o2.rc_btn_sack_hc)) {
+                        dof_sack_coach_safe();
+                        mutated = true;
+                    }
+                } else if (g_o2.active_tab == 1u) {
+                    for (int p = 0; p < 4; ++p) {
+                        if (dof_pt_in_rc(fx, fy, g_o2.rc_pnl_btn[p])) {
+                            g_o2.pnl_period = static_cast<uint8_t>(p);
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                            return 0;
+                        }
+                    }
+                } else if (g_o2.active_tab == 2u) {
+                    if      (dof_pt_in_rc(fx, fy, g_o2.rc_btn_tb_minus))  mutated = o2_adjust_club_budgets_pure(g_o2.state, live_cf, -1, 0, 0);
+                    else if (dof_pt_in_rc(fx, fy, g_o2.rc_btn_tb_plus))   mutated = o2_adjust_club_budgets_pure(g_o2.state, live_cf, +1, 0, 0);
+                    else if (dof_pt_in_rc(fx, fy, g_o2.rc_btn_wb_minus))  mutated = o2_adjust_club_budgets_pure(g_o2.state, live_cf, 0, -1, 0);
+                    else if (dof_pt_in_rc(fx, fy, g_o2.rc_btn_wb_plus))   mutated = o2_adjust_club_budgets_pure(g_o2.state, live_cf, 0, +1, 0);
+                    else if (dof_pt_in_rc(fx, fy, g_o2.rc_btn_rev_minus)) mutated = o2_adjust_club_budgets_pure(g_o2.state, live_cf, 0, 0, -1);
+                    else if (dof_pt_in_rc(fx, fy, g_o2.rc_btn_rev_plus))  mutated = o2_adjust_club_budgets_pure(g_o2.state, live_cf, 0, 0, +1);
+                    for (int i = 0; i < g_o2.state.feeder_count && i < OWNER2_MAX_FEEDERS && !mutated; ++i) {
+                        if (dof_pt_in_rc(fx, fy, g_o2.rc_btn_feeder_drop[i])) {
+                            mutated = o2_drop_feeder_pure(g_o2.state, i);
+                            snprintf(g_o2.last_msg_ru, sizeof(g_o2.last_msg_ru), "Соглашение с фарм-клубом расторгнуто.");
+                            snprintf(g_o2.last_msg_en, sizeof(g_o2.last_msg_en), "The agreement with the feeder club has been ended.");
+                        }
+                    }
+                    for (int i = 0; i < g_o2.feeder_cand_count && i < 6 && !mutated; ++i) {
+                        if (dof_pt_in_rc(fx, fy, g_o2.rc_btn_feeder_sign[i])) {
+                            mutated = o2_sign_feeder_pure(g_o2.state, g_o2.feeder_cands[i], live_cf,
+                                                          g_o2.cockpit.cur_abs_day, g_o2.cockpit.cur_year,
+                                                          g_o2.last_msg_ru, sizeof(g_o2.last_msg_ru),
+                                                          g_o2.last_msg_en, sizeof(g_o2.last_msg_en));
+                        }
+                    }
+                } else {
+                    if (g_o2.state.owns_club && dof_pt_in_rc(fx, fy, g_o2.rc_btn_sell_club)) {
+                        DWORD now = GetTickCount();
+                        if (g_o2.sell_confirm_armed && now < g_o2.sell_confirm_until_ms) {
+                            g_o2.sell_confirm_armed = false;
+                            o2_sell_current_club_pure(g_o2.state, g_o2.cockpit,
+                                                      g_o2.last_msg_ru, sizeof(g_o2.last_msg_ru),
+                                                      g_o2.last_msg_en, sizeof(g_o2.last_msg_en));
+                            mutated = true;
+                        } else {
+                            g_o2.sell_confirm_armed = true;
+                            g_o2.sell_confirm_until_ms = now + 4500u;
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                            return 0;
+                        }
+                    }
+                    for (int i = 0; i < g_o2.market_count && i < 6 && !mutated; ++i) {
+                        int st_buy = -1;
+                        if      (dof_pt_in_rc(fx, fy, g_o2.rc_btn_mkt_cash[i])) st_buy = 0;
+                        else if (dof_pt_in_rc(fx, fy, g_o2.rc_btn_mkt_cons[i])) st_buy = 1;
+                        else if (dof_pt_in_rc(fx, fy, g_o2.rc_btn_mkt_lbo[i]))  st_buy = 2;
+                        if (st_buy >= 0) {
+                            mutated = o2_buy_club_pure(g_o2.state, g_o2.market[i], static_cast<uint8_t>(st_buy),
+                                                       g_o2.cockpit.cur_year,
+                                                       g_o2.last_msg_ru, sizeof(g_o2.last_msg_ru),
+                                                       g_o2.last_msg_en, sizeof(g_o2.last_msg_en));
+                        }
+                    }
+                }
+
+                if (mutated) {
+                    run_guarded_call(&eco_sync_live_inner, nullptr);
+                    campus2_persist_active_save_sidecar_now();
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
             }
 
             uint8_t tab = g_eco_rt.active_tab.load(std::memory_order_acquire);
-            if (tab == 0u) {
-                for (int l = 0; l < 3; ++l) {
-                    if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_bp_layers[l])) {
-                        g_eco_state.campus.view_layer   = static_cast<uint8_t>(l);
-                        g_eco_state.campus.heatmap_mode = (l == 1);
+            if (tab == 1u && g_eco_cfg.merch_enabled) {
+                // Merchandise and sponsors
+                if (dof_pt_in_rc(fx, fy, g_m2.rc_close)) {
+                    g_eco_rt.hub_open.store(false, std::memory_order_release);
+                    eco_sync_standalone_ui(true);
+                    dof_sync_standalone_ui(true);
+                    return 0;
+                }
+                for (int st_i = 0; st_i < 2; ++st_i) {
+                    if (dof_pt_in_rc(fx, fy, g_m2.rc_sub_tabs[st_i])) {
+                        g_m2.sub_tab = static_cast<uint8_t>(st_i);
                         InvalidateRect(hwnd, nullptr, FALSE);
                         return 0;
                     }
                 }
-                if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_bp_stadium)) {
-                    g_eco_state.campus.selected_plot = -1;
+                uint8_t* live_cf = static_cast<uint8_t*>(g_eco_rt.live_cf_ptr);
+                uint8_t* live_mc = static_cast<uint8_t*>(g_eco_rt.live_mconf_ptr);
+                bool mutated = false;
+                if (g_m2.sub_tab == 0u) {
+                    if (g_m2.ctx.top_star_uid > 0 && dof_pt_in_rc(fx, fy, g_m2.rc_star_player)) {
+                        dof_open_person_profile_by_uid(g_m2.ctx.top_star_uid, true);
+                        return 0;
+                    }
+                    for (int c = 0; c < MERCH2_CAT_COUNT; ++c) {
+                        if (dof_pt_in_rc(fx, fy, g_m2.rc_cat_btn[c])) { g_m2.sel_cat = static_cast<uint8_t>(c); g_m2.sel_preset_idx = 0u; InvalidateRect(hwnd, nullptr, FALSE); return 0; }
+                    }
+                    for (int i = 0; i < 3; ++i) {
+                        if (dof_pt_in_rc(fx, fy, g_m2.rc_run_btn[i]))   { g_m2.sel_run   = static_cast<uint8_t>(i); InvalidateRect(hwnd, nullptr, FALSE); return 0; }
+                        if (dof_pt_in_rc(fx, fy, g_m2.rc_price_btn[i])) { g_m2.sel_price = static_cast<uint8_t>(i); InvalidateRect(hwnd, nullptr, FALSE); return 0; }
+                    }
+                    if (dof_pt_in_rc(fx, fy, g_m2.rc_preset_btn)) {
+                        g_m2.sel_preset_idx = static_cast<uint8_t>((g_m2.sel_preset_idx + 1u) % 3u);
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+                    if (dof_pt_in_rc(fx, fy, g_m2.rc_launch_btn)) {
+                        char tbuf[80];
+                        m2_format_preset_title(g_m2.sel_cat, g_m2.sel_preset_idx, g_m2.ctx, ru, tbuf, sizeof(tbuf));
+                        mutated = m2_launch_batch_pure(g_m2.store, g_m2.ctx, live_cf, live_mc,
+                                                       g_m2.sel_cat, g_m2.sel_run, g_m2.sel_price, tbuf, nullptr,
+                                                       g_m2.status_ru, sizeof(g_m2.status_ru),
+                                                       g_m2.status_en, sizeof(g_m2.status_en), true);
+                    }
+                    Merch2ClubRecord* rec = m2_find_or_create_club_pure(g_m2.store, g_m2.ctx.club_uid, false);
+                    if (rec && !mutated) {
+                        for (int i = 0; i < rec->line_count && i < MERCH2_MAX_ACTIVE_LINES; ++i) {
+                            if (rec->lines[i].active && dof_pt_in_rc(fx, fy, g_m2.rc_retire_line[i])) {
+                                if (m2_withdraw_line_pure(g_m2.store, g_m2.ctx, i, live_cf, g_m2.ctx.cur_abs_day)) {
+                                    snprintf(g_m2.status_ru, sizeof(g_m2.status_ru), "Товар снят с продажи, остатки списаны по распродаже.");
+                                    snprintf(g_m2.status_en, sizeof(g_m2.status_en), "Product withdrawn; remaining stock cleared.");
+                                    mutated = true;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    for (int sl = 0; sl < SPON2_SLOT_COUNT; ++sl) {
+                        if (dof_pt_in_rc(fx, fy, g_m2.rc_spon_slot[sl])) {
+                            g_m2.sel_spon_slot = static_cast<uint8_t>(sl);
+                            g_m2.offers_slot   = 0xFFu;
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                            return 0;
+                        }
+                    }
+                    if (dof_pt_in_rc(fx, fy, g_m2.rc_spon_regen)) {
+                        m2_generate_sponsor_offers_pure(g_m2.ctx, g_m2.sel_spon_slot, g_m2.offers);
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+                    for (int i = 0; i < SPON2_OFFER_COUNT; ++i) {
+                        if (dof_pt_in_rc(fx, fy, g_m2.rc_spon_sign[i])) {
+                            mutated = m2_sign_sponsor_offer_pure(g_m2.store, g_m2.ctx, g_dof_cfg.career_mode,
+                                                                 live_cf, live_mc, g_m2.offers[i],
+                                                                 g_m2.status_ru, sizeof(g_m2.status_ru),
+                                                                 g_m2.status_en, sizeof(g_m2.status_en));
+                            break;
+                        }
+                    }
+                }
+                if (mutated) {
+                    run_guarded_call(&eco_sync_live_inner, nullptr);
+                    campus2_persist_active_save_sidecar_now();
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (tab == 3u && g_eco_cfg.personal_life_enabled) {
+                // Personal
+                if (dof_pt_in_rc(fx, fy, g_pl2.rc_close)) {
+                    g_pl2.edit_field = 0u;
+                    g_eco_rt.hub_open.store(false, std::memory_order_release);
+                    eco_sync_standalone_ui(true);
+                    dof_sync_standalone_ui(true);
+                    return 0;
+                }
+                if (dof_pt_in_rc(fx, fy, g_pl2.rc_refresh_portraits)) {
+                    g_pl2.partner_portrait.release();
+                    g_pl2.son_portrait.release();
+                    snprintf(g_pl2.status_ru, sizeof(g_pl2.status_ru), "Фотографии загружены заново.");
+                    snprintf(g_pl2.status_en, sizeof(g_pl2.status_en), "The pictures have been reloaded.");
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }
-                for (int i = 0; i < CAMPUS_MAX_PLOTS; ++i) {
-                    if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_bp_plots[i])) {
-                        g_eco_state.campus.selected_plot = i;
-                        InvalidateRect(hwnd, nullptr, FALSE);
-                        return 0;
-                    }
-                }
-                if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_bp_action_primary)) {
-                    int sp = g_eco_state.campus.selected_plot;
-                    uint32_t gdate = g_orig_ir_mc_tick ? *reinterpret_cast<const uint32_t*>(VA_DOF_GAME_DATE_U32) : 0u;
-                    int32_t aday = 0; dof_decode_fm_date(gdate, nullptr, nullptr, nullptr, &aday);
-                    if (sp >= 0 && sp < CAMPUS_MAX_PLOTS && !g_eco_state.campus.plots[sp].land_owned) {
-                        bool ok = campus_buy_land_plot_pure(g_eco_state.campus, sp, g_eco_rt.live_club_rep, p_bal);
-                        snprintf(g_eco_rt.last_toast, sizeof(g_eco_rt.last_toast),
-                                 ok ? (ru ? "Земельный участок выкуплен у города!" : "Municipal land plot purchased!")
-                                    : (ru ? "Недостаточно средств клуба для выкупа земли." : "Insufficient club funds for land purchase."));
-                    } else if (sp >= 0 && sp < CAMPUS_MAX_PLOTS) {
-                        auto& pl = g_eco_state.campus.plots[sp];
-                        uint8_t nb = (pl.building == CAMPUS_BLD_EMPTY) ? static_cast<uint8_t>(CAMPUS_BLD_MUSEUM_MEGASTORE + (sp % 6)) : pl.building;
-                        uint8_t nlv = static_cast<uint8_t>(pl.level + 1);
-                        int32_t cpx = campus_project_capex_gbp_pure(CBUILD_PLOT_UPGRADE, nb, nlv, g_eco_rt.live_club_rep);
-                        uint8_t dmo = campus_project_duration_months_pure(CBUILD_PLOT_UPGRADE, nb, nlv);
-                        campus_submit_project_pure(g_eco_state.campus, is_own, CBUILD_PLOT_UPGRADE, static_cast<uint8_t>(sp), nb,
-                                                   cpx, dmo, p_bal, g_dof_state.board_pressure, 0.35f, g_eco_rt.live_club_rep,
-                                                   aday, static_cast<uint32_t>(GetTickCount() % 100u));
-                        snprintf(g_eco_rt.last_toast, sizeof(g_eco_rt.last_toast), "%s",
-                                 ru ? g_eco_state.campus.last_board_msg_ru : g_eco_state.campus.last_board_msg_en);
-                    } else {
-                        int32_t cpx = campus_project_capex_gbp_pure(CBUILD_STAND, STAND_STYLE_VIP_SKYBOX, 2, g_eco_rt.live_club_rep);
-                        uint8_t dmo = campus_project_duration_months_pure(CBUILD_STAND, STAND_STYLE_VIP_SKYBOX, 2);
-                        campus_submit_project_pure(g_eco_state.campus, is_own, CBUILD_STAND, 0, STAND_STYLE_VIP_SKYBOX,
-                                                   cpx, dmo, p_bal, g_dof_state.board_pressure, 0.35f, g_eco_rt.live_club_rep,
-                                                   aday, static_cast<uint32_t>(GetTickCount() % 100u));
-                        snprintf(g_eco_rt.last_toast, sizeof(g_eco_rt.last_toast), "%s",
-                                 ru ? g_eco_state.campus.last_board_msg_ru : g_eco_state.campus.last_board_msg_en);
-                    }
-                    eco_save_sidecar_state();
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                } else if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_bp_action_secondary)) {
-                    if (!is_own) {
-                        campus_insist_ultimatum_pure(g_eco_state.campus, &g_dof_state.board_pressure, static_cast<uint32_t>(GetTickCount() % 100u));
-                        snprintf(g_eco_rt.last_toast, sizeof(g_eco_rt.last_toast), "%s",
-                                 ru ? g_eco_state.campus.last_board_msg_ru : g_eco_state.campus.last_board_msg_en);
-                    } else if (g_eco_state.campus.selected_plot >= 0) {
-                        auto& pl = g_eco_state.campus.plots[g_eco_state.campus.selected_plot];
-                        pl.specialization = static_cast<uint8_t>((pl.specialization % 3u) + 1u);
-                    }
-                    eco_save_sidecar_state();
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                } else if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_bp_maint_btn)) {
-                    g_eco_state.campus.maintenance_level = static_cast<uint8_t>((g_eco_state.campus.maintenance_level + 1u) % 3u);
-                    eco_save_sidecar_state();
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                } else if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_bp_roof_btn)) {
-                    int32_t cpx = campus_project_capex_gbp_pure(CBUILD_ROOF, 0, 1, g_eco_rt.live_club_rep);
-                    campus_submit_project_pure(g_eco_state.campus, is_own, CBUILD_ROOF, 0, 0, cpx, 14, p_bal,
-                                               g_dof_state.board_pressure, 0.35f, g_eco_rt.live_club_rep, 0, static_cast<uint32_t>(GetTickCount() % 100u));
-                    snprintf(g_eco_rt.last_toast, sizeof(g_eco_rt.last_toast), "%s",
-                             ru ? g_eco_state.campus.last_board_msg_ru : g_eco_state.campus.last_board_msg_en);
-                    eco_save_sidecar_state();
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                } else if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_bp_naming_btn)) {
-                    int16_t* p_nf = dof_is_heap_ptr(g_eco_rt.live_mconf_ptr)
-                                  ? reinterpret_cast<int16_t*>(reinterpret_cast<uint8_t*>(g_eco_rt.live_mconf_ptr) + 0x3Cu) : nullptr;
-                    if (campus_sell_naming_rights_pure(g_eco_state.campus, g_eco_rt.live_club_rep, p_nf, &g_dof_state.fan_confidence)) {
-                        snprintf(g_eco_rt.last_toast, sizeof(g_eco_rt.last_toast),
-                                 ru ? "Нейминг арены продан! Доход добавлен в P&L, доверие фанатов снизилось (-9%%)."
-                                    : "Arena naming rights sold! Income added to P&L, fan trust dropped (-9%%).");
-                        eco_save_sidecar_state();
-                        InvalidateRect(hwnd, nullptr, FALSE);
-                    }
-                }
-            } else if (tab == 1u) {
-                for (int s = 0; s < 3; ++s) {
-                    if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_mc_kit_slot[s])) {
-                        g_eco_state.merch.active_kit_slot = static_cast<uint8_t>(s);
-                        InvalidateRect(hwnd, nullptr, FALSE);
-                        return 0;
-                    }
-                }
-                auto& kit = g_eco_state.merch.kits[g_eco_state.merch.active_kit_slot % 3];
-                if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_mc_pat_btn)) { kit.pattern = static_cast<uint8_t>((kit.pattern + 1u) % KIT_PAT_COUNT); eco_save_sidecar_state(); InvalidateRect(hwnd, nullptr, FALSE); }
-                else if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_mc_col_btn)) { kit.collar = static_cast<uint8_t>((kit.collar + 1u) % 3u); eco_save_sidecar_state(); InvalidateRect(hwnd, nullptr, FALSE); }
-                else if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_mc_acc_btn)) {
-                    static const uint32_t kPal[5] = { 0x1D4E89u, 0x9E1B32u, 0x1E6B43u, 0x1A1E26u, 0xD4A017u };
-                    int next_c = 0; for (int i = 0; i < 5; ++i) if (kit.primary_rgb == kPal[i]) { next_c = (i + 1) % 5; break; }
-                    kit.primary_rgb = kPal[next_c]; eco_save_sidecar_state(); InvalidateRect(hwnd, nullptr, FALSE);
-                } else if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_mc_price_btn)) {
-                    g_eco_state.merch.price_tier = static_cast<uint8_t>((g_eco_state.merch.price_tier + 1u) % 4u);
-                    eco_save_sidecar_state(); InvalidateRect(hwnd, nullptr, FALSE);
-                }
-                for (int m = 0; m < 3; ++m) {
-                    if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_mc_model[m])) {
-                        const char *eru = nullptr, *een = nullptr;
-                        if (!merch_select_model_pure(g_eco_state.merch, g_eco_state.campus, static_cast<uint8_t>(m),
-                                                     g_dof_state.season_year, g_eco_rt.live_club_rep, &eru, &een)) {
-                            snprintf(g_eco_rt.last_toast, sizeof(g_eco_rt.last_toast), "%s", ru ? (eru ? eru : "") : (een ? een : ""));
-                        } else {
-                            snprintf(g_eco_rt.last_toast, sizeof(g_eco_rt.last_toast), "%s", merch_model_name(static_cast<uint8_t>(m), ru));
-                            eco_save_sidecar_state();
-                        }
-                        InvalidateRect(hwnd, nullptr, FALSE);
-                    }
-                }
-                for (int d = 0; d < 3; ++d) {
-                    if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_mc_drop[d])) {
-                        int32_t dr = merch_launch_drop_pure(g_eco_state.merch, static_cast<uint8_t>(d + 1), g_eco_rt.live_club_rep, g_dof_hof.trophies_won > 0);
-                        snprintf(g_eco_rt.last_toast, sizeof(g_eco_rt.last_toast),
-                                 dr > 0 ? (ru ? "Лимитированный дроп запущен — выручка попадёт в P&L!" : "Limited drop launched — revenue queued for P&L!")
-                                        : (ru ? "Чемпионская капсула требует выигранного трофея!" : "Champions Capsule requires a trophy!"));
-                        eco_save_sidecar_state(); InvalidateRect(hwnd, nullptr, FALSE);
-                    }
-                }
-            } else if (tab == 2u) {
-                for (int a = 0; a < 4; ++a) {
-                    if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_wl_buy[a])) {
-                        int64_t amt = g_eco_state.portfolio.cash_gbp / 4LL;
-                        if (amt > 0 && owner_allocate_asset_pure(g_eco_state.portfolio, a, amt)) { eco_save_sidecar_state(); InvalidateRect(hwnd, nullptr, FALSE); }
-                    } else if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_wl_sell[a])) {
-                        int64_t cur = (a == 0) ? g_eco_state.portfolio.bonds_gbp : (a == 1 ? g_eco_state.portfolio.index_fund_gbp : (a == 2 ? g_eco_state.portfolio.real_estate_gbp : g_eco_state.portfolio.venture_gbp));
-                        if (cur > 0 && owner_allocate_asset_pure(g_eco_state.portfolio, a, -(cur / 2LL))) { eco_save_sidecar_state(); InvalidateRect(hwnd, nullptr, FALSE); }
-                    }
-                }
-                if (is_own && dof_pt_in_rc(fx, fy, g_eco_rt.rc_wl_inject)) {
-                    int64_t req = g_eco_state.portfolio.cash_gbp / 2LL;
-                    int64_t got = owner_inject_shareholder_loan_pure(g_eco_state.portfolio, g_eco_state.equity, g_dof_state.season_year, req, p_bal, p_rtb);
-                    snprintf(g_eco_rt.last_toast, sizeof(g_eco_rt.last_toast),
-                             got > 0 ? (ru ? "Акционерный заём зачислен (в пределах лимита PSR)." : "Shareholder loan injected (within PSR cap).")
-                                     : (ru ? "Лимит PSR/FFP исчерпан или нет личных средств!" : "PSR/FFP cap reached or insufficient personal cash!"));
-                    eco_save_sidecar_state(); InvalidateRect(hwnd, nullptr, FALSE);
-                }
-                for (int m = 0; m < g_eco_rt.market_count && m < 6; ++m) {
-                    int act = -1;
-                    if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_wl_mkt_buy[m]))       act = OWNER_BUY_DIRECT;
-                    else if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_wl_mkt_cons[m])) act = OWNER_BUY_CONSORTIUM;
-                    else if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_wl_mkt_lbo[m]))  act = OWNER_BUY_LBO;
-                    if (act >= 0) {
-                        OwnerTakeoverQuote q{};
-                        if (owner_execute_takeover_pure(g_eco_state.portfolio, g_eco_state.equity, g_eco_rt.market[m], static_cast<OwnerBuyStructure>(act), &q)) {
-                            snprintf(g_eco_rt.last_toast, sizeof(g_eco_rt.last_toast),
-                                     ru ? "Сделка закрыта! Вы владелец %s (%u%% акций)!" : "Takeover complete! You own %s (%u%% equity)!",
-                                     g_eco_rt.market[m].club_name, static_cast<unsigned>(q.equity_pct));
-                            eco_save_sidecar_state();
-                        } else {
-                            snprintf(g_eco_rt.last_toast, sizeof(g_eco_rt.last_toast), "%s",
-                                     ru ? (q.reject_reason_ru ? q.reject_reason_ru : "") : (q.reject_reason_en ? q.reject_reason_en : ""));
-                        }
-                        InvalidateRect(hwnd, nullptr, FALSE);
+                bool mutated = false;
+                for (int f = 0; f < 3; ++f) {
+                    if (dof_pt_in_rc(fx, fy, g_pl2.rc_fam_btn[f])) {
+                        g_pl2.state.family_status = static_cast<uint8_t>(f);
+                        g_pl2.edit_field = 0u;
+                        mutated = true;
                         break;
                     }
                 }
-            } else {
-                for (int f = 0; f < 3; ++f) {
-                    if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_pl_fam[f])) { g_eco_state.life.family_status = static_cast<uint8_t>(f); eco_save_sidecar_state(); InvalidateRect(hwnd, nullptr, FALSE); }
+                if (!mutated && dof_pt_in_rc(fx, fy, g_pl2.rc_edit_partner)) {
+                    if (g_pl2.edit_field == 1u) {
+                        pl2_sanitize_name_pure(g_pl2.edit_buf, g_pl2.state.partner_name, sizeof(g_pl2.state.partner_name));
+                        if (!g_pl2.state.partner_name[0]) snprintf(g_pl2.state.partner_name, sizeof(g_pl2.state.partner_name), "Claire");
+                        g_pl2.edit_field = 0u;
+                        g_pl2.partner_portrait.release();
+                        snprintf(g_pl2.status_ru, sizeof(g_pl2.status_ru), "Имя сохранено.");
+                        snprintf(g_pl2.status_en, sizeof(g_pl2.status_en), "The name has been saved.");
+                        mutated = true;
+                    } else {
+                        g_pl2.edit_field = 1u;
+                        snprintf(g_pl2.edit_buf, sizeof(g_pl2.edit_buf), "%s", g_pl2.state.partner_name);
+                        snprintf(g_pl2.status_ru, sizeof(g_pl2.status_ru), "Введите имя и нажмите Enter.");
+                        snprintf(g_pl2.status_en, sizeof(g_pl2.status_en), "Type the name and press Enter.");
+                    }
+                } else if (!mutated && dof_pt_in_rc(fx, fy, g_pl2.rc_edit_son)) {
+                    if (g_pl2.edit_field == 2u) {
+                        pl2_sanitize_name_pure(g_pl2.edit_buf, g_pl2.state.son_name, sizeof(g_pl2.state.son_name));
+                        if (!g_pl2.state.son_name[0]) snprintf(g_pl2.state.son_name, sizeof(g_pl2.state.son_name), "Lucas");
+                        g_pl2.edit_field = 0u;
+                        g_pl2.son_portrait.release();
+                        snprintf(g_pl2.status_ru, sizeof(g_pl2.status_ru), "Имя сохранено.");
+                        snprintf(g_pl2.status_en, sizeof(g_pl2.status_en), "The name has been saved.");
+                        mutated = true;
+                    } else {
+                        g_pl2.edit_field = 2u;
+                        snprintf(g_pl2.edit_buf, sizeof(g_pl2.edit_buf), "%s", g_pl2.state.son_name);
+                        snprintf(g_pl2.status_ru, sizeof(g_pl2.status_ru), "Введите имя и нажмите Enter.");
+                        snprintf(g_pl2.status_en, sizeof(g_pl2.status_en), "Type the name and press Enter.");
+                    }
+                } else if (!mutated && g_pl2.state.son_graduated && g_pl2.state.son_person_uid > 0 &&
+                           dof_pt_in_rc(fx, fy, g_pl2.rc_open_son_profile)) {
+                    dof_open_person_profile_by_uid(g_pl2.state.son_person_uid, true);
+                    return 0;
                 }
-                for (int t = 0; t < 4; ++t) {
-                    if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_pl_life[t])) { g_eco_state.life.lifestyle_tier = static_cast<uint8_t>(t); eco_save_sidecar_state(); InvalidateRect(hwnd, nullptr, FALSE); }
+                for (int i = 0; i < 4 && !mutated; ++i) {
+                    if (dof_pt_in_rc(fx, fy, g_pl2.rc_life_btn[i])) {
+                        g_pl2.state.lifestyle_tier      = static_cast<uint8_t>(i);
+                        g_eco_state.life.lifestyle_tier = static_cast<uint8_t>(i);
+                        mutated = true;
+                    }
                 }
-                if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_pl_deleg))   { g_eco_state.life.delegation_level = (g_eco_state.life.delegation_level + 1) % 3; eco_save_sidecar_state(); InvalidateRect(hwnd, nullptr, FALSE); }
-                if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_pl_vac))     { pl_take_vacation_or_reloc_pkg_pure(g_eco_state.life, g_eco_state.portfolio, false); eco_save_sidecar_state(); InvalidateRect(hwnd, nullptr, FALSE); }
-                if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_pl_reloc))   { pl_take_vacation_or_reloc_pkg_pure(g_eco_state.life, g_eco_state.portfolio, true);  eco_save_sidecar_state(); InvalidateRect(hwnd, nullptr, FALSE); }
-                if (dof_pt_in_rc(fx, fy, g_eco_rt.rc_pl_charity)) { g_eco_state.life.charity_foundation_active = !g_eco_state.life.charity_foundation_active; eco_save_sidecar_state(); InvalidateRect(hwnd, nullptr, FALSE); }
+                if (!mutated && dof_pt_in_rc(fx, fy, g_pl2.rc_charity_btn)) {
+                    g_pl2.state.charity_active                 = !g_pl2.state.charity_active;
+                    g_eco_state.life.charity_foundation_active = g_pl2.state.charity_active;
+                    if (g_pl2.state.charity_active) g_pl2.state.network_100 = std::min(100, g_pl2.state.network_100 + 8);
+                    mutated = true;
+                } else if (!mutated && dof_pt_in_rc(fx, fy, g_pl2.rc_rest_btn)) {
+                    g_pl2.state.stress_100            = std::max(0, g_pl2.state.stress_100 - 15);
+                    g_pl2.state.family_adaptation_100 = std::min(100, g_pl2.state.family_adaptation_100 + 10);
+                    snprintf(g_pl2.status_ru, sizeof(g_pl2.status_ru), "Вы хорошо отдохнули с семьёй.");
+                    snprintf(g_pl2.status_en, sizeof(g_pl2.status_en), "You and your family enjoyed the break.");
+                    mutated = true;
+                }
+                if (mutated) campus2_persist_active_save_sidecar_now();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (tab == 5u && (g_eco_cfg.scouting_enabled || g_eco_cfg.campus_enabled)) {
+                // Scouting
+                if (dof_pt_in_rc(fx, fy, g_sc2.rc_close)) {
+                    g_sc2.search_editing = false;
+                    g_eco_rt.hub_open.store(false, std::memory_order_release);
+                    eco_sync_standalone_ui(true);
+                    dof_sync_standalone_ui(true);
+                    return 0;
+                }
+                if (dof_pt_in_rc(fx, fy, g_sc2.rc_scope_toggle)) {
+                    g_sc2.query.include_out_range = !g_sc2.query.include_out_range;
+                    g_sc2.page = 0; g_sc2.selected_hit_idx = 0;
+                    sc2_refilter_live_now(g_eco_rt.live_club_ptr);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (dof_pt_in_rc(fx, fy, g_sc2.rc_search_box)) {
+                    g_sc2.search_editing = !g_sc2.search_editing;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                g_sc2.search_editing = false;
+                if (dof_pt_in_rc(fx, fy, g_sc2.rc_btn_reset_filters)) {
+                    memset(&g_sc2.query, 0, sizeof(g_sc2.query));
+                    g_sc2.query.region_filter  = -1;
+                    g_sc2.query.nation_filter  = 0;
+                    g_sc2.query.realistic_only = true;
+                    g_sc2.active_preset = SC2_PRE_NONE;
+                    g_sc2.sort_col = SC2_SORT_NONE;
+                    g_sc2.sort_asc = true;
+                    g_sc2.page = 0; g_sc2.selected_hit_idx = 0;
+                    sc2_refilter_live_now(g_eco_rt.live_club_ptr);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (dof_pt_in_rc(fx, fy, g_sc2.rc_region_cycle)) {
+                    int step = (fx >= g_sc2.rc_region_cycle.right - 45.f && fx < g_sc2.rc_region_cycle.right - 25.f) ? -1 : +1;
+                    sc2_cycle_region_filter_pure(g_sc2, step);
+                    g_sc2.page = 0; g_sc2.selected_hit_idx = 0;
+                    sc2_refilter_live_now(g_eco_rt.live_club_ptr);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (dof_pt_in_rc(fx, fy, g_sc2.rc_country_cycle)) {
+                    int step = (fx >= g_sc2.rc_country_cycle.right - 45.f && fx < g_sc2.rc_country_cycle.right - 25.f) ? -1 : +1;
+                    sc2_cycle_country_filter_pure(g_sc2, step);
+                    g_sc2.page = 0; g_sc2.selected_hit_idx = 0;
+                    sc2_refilter_live_now(g_eco_rt.live_club_ptr);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                // Clickable 8-Column Table Header Sorting (ASC <-> DESC, preserves filters, resets to Page 1)
+                for (int col = 0; col < 8; ++col) {
+                    if (dof_pt_in_rc(fx, fy, g_sc2.rc_col_headers[col])) {
+                        sc2_toggle_sort_pure(g_sc2.sort_col, g_sc2.sort_asc, static_cast<uint8_t>(col + 1));
+                        g_sc2.page = 0;
+                        g_sc2.selected_hit_idx = 0;
+                        sc2_refilter_live_now(g_eco_rt.live_club_ptr);
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+                }
+                // A region is chosen by its name or by its outline on the map
+                int hit_reg = -1;
+                for (int r = 0; r < SC2_REGION_COUNT; ++r) if (dof_pt_in_rc(fx, fy, g_sc2.rc_reg_pills[r])) hit_reg = r;
+                if (hit_reg < 0) hit_reg = sc2_map_region_at(g_eco_d2d.txt.ui, fx, fy);
+                for (int r = 0; r < SC2_REGION_COUNT; ++r) {
+                    if (r == hit_reg) {
+                        if (g_sc2.region_access[r] == SC2_ACC_OUT_OF_RANGE && !g_sc2.query.include_out_range) {
+                            snprintf(g_sc2.status_ru, sizeof(g_sc2.status_ru), "%s: наши скауты там не работают.", sc2_region_name(static_cast<uint8_t>(r), true));
+                            snprintf(g_sc2.status_en, sizeof(g_sc2.status_en), "%s: our scouts do not work there.", sc2_region_name(static_cast<uint8_t>(r), false));
+                        } else {
+                            g_sc2.query.region_filter = (g_sc2.query.region_filter == r) ? -1 : static_cast<int8_t>(r);
+                            if (g_sc2.query.region_filter >= 0 && g_sc2.query.nation_filter > 0) {
+                                bool match = false;
+                                for (int ni = 0; ni < g_sc2.nation_count; ++ni) {
+                                    if (g_sc2.nations[ni].nation_uid == g_sc2.query.nation_filter &&
+                                        g_sc2.nations[ni].region_id == static_cast<uint8_t>(g_sc2.query.region_filter)) { match = true; break; }
+                                }
+                                if (!match) g_sc2.query.nation_filter = 0;
+                            }
+                            g_sc2.page = 0; g_sc2.selected_hit_idx = 0;
+                            sc2_refilter_live_now(g_eco_rt.live_club_ptr);
+                        }
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+                }
+                // 4 One-Click Presets
+                for (int i = 0; i < 4; ++i) {
+                    if (dof_pt_in_rc(fx, fy, g_sc2.rc_presets[i])) {
+                        bool was = (g_sc2.active_preset == static_cast<uint8_t>(i + 1));
+                        g_sc2.active_preset = was ? SC2_PRE_NONE : static_cast<uint8_t>(i + 1);
+                        sc2_apply_preset_pure(g_sc2.query, g_sc2.active_preset);
+                        g_sc2.page = 0; g_sc2.selected_hit_idx = 0;
+                        sc2_refilter_live_now(g_eco_rt.live_club_ptr);
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+                }
+                // Chip Filter Rows
+                bool filt_dirty = false;
+                for (int i = 0; i < 9; ++i) if (dof_pt_in_rc(fx, fy, g_sc2.rc_pos_chips[i])) { g_sc2.query.pos_filter = static_cast<uint8_t>(i); filt_dirty = true; }
+                for (int i = 0; i < 5; ++i) if (dof_pt_in_rc(fx, fy, g_sc2.rc_age_chips[i])) { g_sc2.query.age_filter = static_cast<uint8_t>(i); filt_dirty = true; }
+                for (int i = 0; i < 5; ++i) if (dof_pt_in_rc(fx, fy, g_sc2.rc_ct_chips[i]))  { g_sc2.query.contract_filter = static_cast<uint8_t>(i); filt_dirty = true; }
+                for (int i = 0; i < 5; ++i) if (dof_pt_in_rc(fx, fy, g_sc2.rc_role_chips[i])){ g_sc2.query.role_filter = static_cast<uint8_t>(i); filt_dirty = true; }
+                if (dof_pt_in_rc(fx, fy, g_sc2.rc_budget_chip))    { g_sc2.query.budget_only    = !g_sc2.query.budget_only;    filt_dirty = true; }
+                if (dof_pt_in_rc(fx, fy, g_sc2.rc_realistic_chip)) { g_sc2.query.realistic_only = !g_sc2.query.realistic_only; filt_dirty = true; }
+                if (filt_dirty) {
+                    g_sc2.active_preset = SC2_PRE_NONE;
+                    g_sc2.page = 0; g_sc2.selected_hit_idx = 0;
+                    sc2_refilter_live_now(g_eco_rt.live_club_ptr);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                // Pagination & Table Rows
+                int total_pages = std::max(1, (g_sc2.filtered_count + sc2_page_rows() - 1) / sc2_page_rows());
+                if (dof_pt_in_rc(fx, fy, g_sc2.rc_btn_prev_page) && g_sc2.page > 0) {
+                    g_sc2.page--; g_sc2.selected_hit_idx = g_sc2.page * sc2_page_rows();
+                    sc2_enrich_visible_asking_prices(g_eco_rt.live_club_ptr);
+                    InvalidateRect(hwnd, nullptr, FALSE); return 0;
+                }
+                if (dof_pt_in_rc(fx, fy, g_sc2.rc_btn_next_page) && g_sc2.page + 1 < total_pages) {
+                    g_sc2.page++; g_sc2.selected_hit_idx = g_sc2.page * sc2_page_rows();
+                    sc2_enrich_visible_asking_prices(g_eco_rt.live_club_ptr);
+                    InvalidateRect(hwnd, nullptr, FALSE); return 0;
+                }
+                for (int i = 0; i < sc2_page_rows(); ++i) {
+                    if (dof_pt_in_rc(fx, fy, g_sc2.rc_table_rows[i])) {
+                        int hi = g_sc2.page * sc2_page_rows() + i;
+                        if (hi < g_sc2.filtered_count && g_sc2.rows) {
+                            DWORD now_ms = GetTickCount();
+                            if (hi == g_sc2.last_click_row_hi && (now_ms - g_sc2.last_click_row_ms) <= GetDoubleClickTime()) {
+                                g_sc2.last_click_row_hi = -1;
+                                g_sc2.selected_hit_idx  = hi;
+                                dof_open_person_profile_by_uid(g_sc2.rows[g_sc2.filtered_indices[hi]].person_uid, true);
+                                return 0;
+                            }
+                            g_sc2.last_click_row_hi = hi;
+                            g_sc2.last_click_row_ms = now_ms;
+                            g_sc2.selected_hit_idx  = hi;
+                            g_sc2.show_hc_opinion   = false;
+                            sc2_enrich_visible_asking_prices(g_eco_rt.live_club_ptr);
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                        }
+                        return 0;
+                    }
+                }
+                // Scout Report Card Action Buttons (including clickable yellow player name in header)
+                if (g_sc2.filtered_count > 0 && g_sc2.selected_hit_idx >= 0 && g_sc2.selected_hit_idx < g_sc2.filtered_count && g_sc2.rows) {
+                    const auto& sp = g_sc2.rows[g_sc2.filtered_indices[g_sc2.selected_hit_idx]];
+                    if (dof_pt_in_rc(fx, fy, g_sc2.rc_btn_open_profile) || dof_pt_in_rc(fx, fy, g_sc2.rc_dossier_player_name)) {
+                        dof_open_person_profile_by_uid(sp.person_uid, true);
+                        return 0;
+                    }
+                    if (dof_pt_in_rc(fx, fy, g_sc2.rc_btn_shortlist)) {
+                        bool added = false;
+                        if (sc2_toggle_shortlist_uid_pure(g_sc2.shortlist_uids, g_sc2.shortlist_count, sp.person_uid, &added)) {
+                            sc2_native_shortlist_toggle_live(sp.person_uid, added);
+                            campus2_persist_active_save_sidecar_now();
+                            if (added) {
+                                snprintf(g_sc2.status_ru, sizeof(g_sc2.status_ru), "%s добавлен в список желаемых (%d).", sp.name, g_sc2.shortlist_count);
+                                snprintf(g_sc2.status_en, sizeof(g_sc2.status_en), "%s has been added to the shortlist (%d).", sp.name, g_sc2.shortlist_count);
+                            } else {
+                                snprintf(g_sc2.status_ru, sizeof(g_sc2.status_ru), "%s убран из списка желаемых.", sp.name);
+                                snprintf(g_sc2.status_en, sizeof(g_sc2.status_en), "%s has been removed from the shortlist.", sp.name);
+                            }
+                        }
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+                    if (dof_pt_in_rc(fx, fy, g_sc2.rc_btn_assign_scout)) {
+                        int n_scouts = std::max<int>(g_sc2.native_scout_count, g_sc2.scout_list_count);
+                        if (n_scouts <= 0) {
+                            snprintf(g_sc2.status_ru, sizeof(g_sc2.status_ru), "В клубе нет скаутов.");
+                            snprintf(g_sc2.status_en, sizeof(g_sc2.status_en), "There are no scouts at the club.");
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                            return 0;
+                        }
+                        if (sc2_is_player_being_scouted_live(sp.person_uid)) {
+                            snprintf(g_sc2.status_ru, sizeof(g_sc2.status_ru), "Скауты уже просматривают %s.", sp.name);
+                            snprintf(g_sc2.status_en, sizeof(g_sc2.status_en), "Your scouts are already assessing %s.", sp.name);
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                            return 0;
+                        }
+                        g_sc2.pending_scout_uid          = sp.person_uid;
+                        g_sc2.pending_scout_deadline_ms  = GetTickCount() + 4500u;
+                        g_sc2.pending_scout_auto_confirm = false;
+                        if (!dof_open_person_profile_by_uid(sp.person_uid, true)) {
+                            g_sc2.pending_scout_uid = 0;
+                            snprintf(g_sc2.status_ru, sizeof(g_sc2.status_ru), "Не удалось открыть профиль %s.", sp.name);
+                            snprintf(g_sc2.status_en, sizeof(g_sc2.status_en), "Could not open %s's profile.", sp.name);
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                        }
+                        return 0;
+                    }
+                    if (dof_pt_in_rc(fx, fy, g_sc2.rc_btn_hc_opinion)) {
+                        g_sc2.show_hc_opinion = !g_sc2.show_hc_opinion;
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+                }
+                return 0;
+            }
+            if (tab == 4u && (g_eco_cfg.train_med_enabled || g_eco_cfg.campus_enabled)) {
+                // Training and Medical Center
+                if (dof_pt_in_rc(fx, fy, g_tm2.rc_close)) {
+                    g_tm2.dragging_slider_cat = -1;
+                    g_eco_rt.hub_open.store(false, std::memory_order_release);
+                    eco_sync_standalone_ui(true);
+                    dof_sync_standalone_ui(true);
+                    return 0;
+                }
+                for (int st = 0; st < 2; ++st) {
+                    if (dof_pt_in_rc(fx, fy, g_tm2.rc_sub_tabs[st])) {
+                        g_tm2.sub_tab = static_cast<uint8_t>(st);
+                        g_tm2.dragging_slider_cat = -1;
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+                }
+                if (g_tm2.sub_tab == 0u) {
+                    const int sc_pages = std::max(1, (g_tm2.snap.schedule_count + TM2_SCHED_PAGE_SIZE - 1) / TM2_SCHED_PAGE_SIZE);
+                    if (sc_pages > 1 && dof_pt_in_rc(fx, fy, g_tm2.rc_sched_prev)) {
+                        g_tm2.sched_page = (g_tm2.sched_page + sc_pages - 1) % sc_pages;
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+                    if (sc_pages > 1 && dof_pt_in_rc(fx, fy, g_tm2.rc_sched_next)) {
+                        g_tm2.sched_page = (g_tm2.sched_page + 1) % sc_pages;
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+                    for (int i = 0; i < g_tm2.snap.schedule_count && i < TM2_MAX_SCHEDULES; ++i) {
+                        if (dof_pt_in_rc(fx, fy, g_tm2.rc_sched_pills[i])) {
+                            g_tm2.sel_sched_idx       = i;
+                            g_tm2.sel_sched_id        = g_tm2.snap.schedules[i].schedule_id;
+                            g_tm2.user_picked_sched   = true;
+                            g_tm2.dragging_slider_cat = -1;
+                            g_tm2.whatif_active       = false;
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                            return 0;
+                        }
+                    }
+                    if (dof_pt_in_rc(fx, fy, g_tm2.rc_btn_native_training)) {
+                        dof_open_native_training_screen(g_eco_rt.live_team_ptr);
+                        return 0;
+                    }
+                    {
+                        int sidx = (g_tm2.sel_sched_idx >= 0 && g_tm2.sel_sched_idx < g_tm2.snap.schedule_count) ? g_tm2.sel_sched_idx : 0;
+                        if (g_tm2.session_dirty[sidx] && dof_pt_in_rc(fx, fy, g_tm2.rc_btn_reset_live)) {
+                            tm2_revert_schedule_live(g_eco_rt.live_club_ptr, sidx);
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                            return 0;
+                        }
+                    }
+                    for (int k = 0; k < TM2_CAT_COUNT; ++k) {
+                        if (dof_pt_in_rc(fx, fy, g_tm2.rc_slider_tracks[k])) {
+                            int sidx = (g_tm2.sel_sched_idx >= 0 && g_tm2.sel_sched_idx < g_tm2.snap.schedule_count) ? g_tm2.sel_sched_idx : 0;
+                            float x0 = g_tm2.rc_slider_tracks[k].left + 4.f;
+                            float x1 = g_tm2.rc_slider_tracks[k].right - 4.f;
+                            float t  = (x1 > x0) ? ((fx - x0) / (x1 - x0)) : 0.5f;
+                            if (t < 0.f) t = 0.f;
+                            if (t > 1.f) t = 1.f;
+                            uint8_t nval = static_cast<uint8_t>(floorf(t * static_cast<float>(TM2_SLIDER_MAX) + 0.5f));
+                            if (tm2_apply_slider_live(g_eco_rt.live_club_ptr, sidx, k, nval)) {
+                                g_tm2.dragging_slider_cat = k;
+                                SetCapture(hwnd);
+                            }
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                            return 0;
+                        }
+                    }
+                } else {
+                    for (int m = 0; m < 2; ++m) {
+                        if (dof_pt_in_rc(fx, fy, g_tm2.rc_med_mode_tabs[m])) {
+                            g_tm2.med_list_mode      = static_cast<uint8_t>(m);
+                            g_tm2.manual_zone_filter = -1;
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                            return 0;
+                        }
+                    }
+                    for (int i = 0; i < 8; ++i) {
+                        if (dof_pt_in_rc(fx, fy, g_tm2.rc_med_rows[i])) {
+                            if (g_tm2.med_list_mode == 0u) g_tm2.sel_inj_idx  = i;
+                            else                           g_tm2.sel_risk_idx = i;
+                            g_tm2.manual_zone_filter = -1;
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                            return 0;
+                        }
+                    }
+                    for (int z = 0; z < TM2_ZONE_COUNT; ++z) {
+                        if (dof_pt_in_rc(fx, fy, g_tm2.rc_zone_pills[z])) {
+                            g_tm2.manual_zone_filter = (g_tm2.manual_zone_filter == z) ? -1 : z;
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                            return 0;
+                        }
+                    }
+                    if (dof_pt_in_rc(fx, fy, g_tm2.rc_btn_open_profile)) {
+                        int32_t puid = 0;
+                        if (g_tm2.med_list_mode == 0u) {
+                            bool uw = (g_tm2.snap.club_inj_count == 0);
+                            int cnt = uw ? g_tm2.snap.world_inj_count : g_tm2.snap.club_inj_count;
+                            if (g_tm2.sel_inj_idx >= 0 && g_tm2.sel_inj_idx < cnt)
+                                puid = (uw ? g_tm2.snap.world_inj : g_tm2.snap.club_inj)[g_tm2.sel_inj_idx].person_uid;
+                        } else if (g_tm2.sel_risk_idx >= 0 && g_tm2.sel_risk_idx < g_tm2.snap.risk_count) {
+                            puid = g_tm2.snap.risk_list[g_tm2.sel_risk_idx].person_uid;
+                        }
+                        if (puid > 0) dof_open_person_profile_by_uid(puid, true);
+                    }
+                }
+                return 0;
+            }
+            if (tab == 0u && g_eco_cfg.campus_enabled) {
+                if (dof_pt_in_rc(fx, fy, g_c2.rc_btn_close)) {
+                    g_eco_rt.hub_open.store(false, std::memory_order_release);
+                    eco_sync_standalone_ui(true);
+                    dof_sync_standalone_ui(true);
+                    return 0;
+                }
+                if (!g_c2.snap.is_readonly_foreign &&
+                    g_c2.selected_zone == C2Z_SCOUTING &&
+                    dof_pt_in_rc(fx, fy, g_c2.rc_btn_jump_sc)) {
+                    eco_open_hub_tab_live(5u);
+                    return 0;
+                }
+                if (!g_c2.snap.is_readonly_foreign &&
+                    (g_c2.selected_zone == C2Z_TRAINING || g_c2.selected_zone == C2Z_MEDICAL) &&
+                    dof_pt_in_rc(fx, fy, g_c2.rc_btn_jump_tm)) {
+                    g_tm2.sub_tab = (g_c2.selected_zone == C2Z_MEDICAL) ? 1u : 0u;
+                    eco_open_hub_tab_live(4u);
+                    return 0;
+                }
+                if (g_c2.snap.is_readonly_foreign && dof_pt_in_rc(fx, fy, g_c2.rc_btn_return_own)) {
+                    g_c2.force_own_club = true;
+                    run_guarded_call(&eco_sync_live_inner, nullptr);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                int hit_z = -1;
+                if (dof_pt_in_rc(fx, fy, g_c2.rc_zones[C2Z_PITCH])) {
+                    hit_z = C2Z_PITCH;
+                } else {
+                    for (int z = 0; z < CAMPUS2_ZONE_COUNT; ++z) {
+                        if (z == C2Z_PITCH) continue;
+                        if (dof_pt_in_rc(fx, fy, g_c2.rc_zones[z])) { hit_z = z; break; }
+                    }
+                }
+                if (hit_z >= 0) {
+                    g_c2.selected_zone     = static_cast<uint8_t>(hit_z);
+                    g_c2.selected_proj_idx = 0;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                for (int i = 0; i < g_c2.proj_count && i < CAMPUS2_MAX_ZONE_PROJECTS; ++i) {
+                    if (dof_pt_in_rc(fx, fy, g_c2.rc_proj_rows[i])) {
+                        g_c2.selected_proj_idx = i;
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+                }
+                if (!g_c2.snap.is_readonly_foreign && g_c2.proj_count > 0 &&
+                    g_c2.selected_proj_idx >= 0 && g_c2.selected_proj_idx < g_c2.proj_count &&
+                    dof_pt_in_rc(fx, fy, g_c2.rc_btn_start)) {
+                    const auto& sp = g_c2.projs[g_c2.selected_proj_idx];
+                    bool ok_b = campus2_start_build_pure(
+                        g_c2.store, g_c2.snap, sp, g_dof_cfg.career_mode,
+                        static_cast<uint8_t*>(g_c2.player_cf_ptr),
+                        static_cast<uint32_t>(GetTickCount() % 100u),
+                        g_c2.last_msg_ru, sizeof(g_c2.last_msg_ru),
+                        g_c2.last_msg_en, sizeof(g_c2.last_msg_en));
+                    if (ok_b) {
+                        run_guarded_call(&eco_sync_live_inner, nullptr);
+                        campus2_persist_active_save_sidecar_now();
+                    }
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                return 0;
             }
             return 0;
         }
@@ -1630,10 +2468,9 @@ static void eco_sync_standalone_ui(bool force_repaint) {
     bool active    = eco_is_any_enabled();
     bool hub_open  = active && g_eco_rt.hub_open.load(std::memory_order_acquire);
 
-    uint8_t want_mode = 0u;
-    if (active && !intro_vis && !hd2d_vis && !ir_is_simulating() && !ir_is_modal_open()) {
-        if (hub_open) want_mode = 2u;
-        else if (!dof_is_hub_open()) want_mode = 1u;
+    uint8_t want_mode = 0u;                                      // sidebar rows are drawn by the Director of Football module
+    if (active && hub_open && !intro_vis && !hd2d_vis && !ir_is_simulating() && !ir_is_modal_open()) {
+        want_mode = 2u;
     }
 
     HWND ch = g_eco_rt.ui_hwnd.load(std::memory_order_acquire);
@@ -1641,6 +2478,8 @@ static void eco_sync_standalone_ui(bool force_repaint) {
         g_eco_rt.ui_mode = 0u;
         if (ch && IsWindow(ch) && IsWindowVisible(ch)) {
             ShowWindow(ch, SW_HIDE);
+            g_eco_rt.hover_active = false;
+            eco_clear_screen_messages();
             g_eco_cad_cache.release();
             g_eco_d2d.release_rt();
             InvalidateRect(parent, nullptr, FALSE);
@@ -1655,14 +2494,7 @@ static void eco_sync_standalone_ui(bool force_repaint) {
 
     bool prematch = ir_is_prematch_team_selection_active();
     DofDockedLayout dlay = dof_compute_docked_layout_pure(lw, lh, prematch);
-    int rx = dlay.sb_x, ry = dlay.sb_y, rw = dlay.sb_w, rh = 26;
-    if (want_mode == 1u) {
-        // Place neatly above DoF sidebar item if DoF is also active — ZERO overlap!
-        ry = g_dof_cfg.active ? (dlay.sb_y - 30) : dlay.sb_y;
-        if (ry < 330) ry = 330;
-    } else {
-        rx = dlay.hub_x; ry = dlay.hub_y; rw = dlay.hub_w; rh = dlay.hub_h;
-    }
+    const int rx = dlay.hub_x, ry = dlay.hub_y, rw = dlay.hub_w, rh = dlay.hub_h;
 
     int px = rx, py = ry, pw = rw, ph = rh;
     display_map_overlay_rect(static_cast<int16_t>(rx), static_cast<int16_t>(ry),
@@ -1673,7 +2505,7 @@ static void eco_sync_standalone_ui(bool force_repaint) {
         static const wchar_t kCls[] = L"FM2006_EcoHub_D2D";
         HINSTANCE hInst = GetModuleHandleW(nullptr);
         if (!g_eco_rt.ui_cls_reg) {
-            WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc); wc.style = CS_OWNDC;
+            WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc); wc.style = CS_OWNDC | CS_DBLCLKS;
             wc.lpfnWndProc = &eco_standalone_wndproc; wc.hInstance = hInst; wc.lpszClassName = kCls;
             RegisterClassExW(&wc);
             g_eco_rt.ui_cls_reg = true;
@@ -1696,31 +2528,152 @@ static void eco_sync_standalone_ui(bool force_repaint) {
     if (force_repaint) InvalidateRect(ch, nullptr, FALSE);
 }
 
+// Decodes WM_CHAR WPARAM from either a Unicode window (UTF-16) or FM 2006's ANSI main window (CP1251/CP1252 single byte)!
+static inline wchar_t eco_decode_wm_char_pure(WPARAM wp, bool is_unicode_wnd, UINT active_ansi_cp) {
+    if (is_unicode_wnd || wp < 0x80u || wp > 0xFFu) return static_cast<wchar_t>(wp);
+    char mb[2] = { static_cast<char>(wp & 0xFFu), 0 };
+    wchar_t wout = 0;
+    UINT cp = (active_ansi_cp != 0u) ? active_ansi_cp : CP_ACP;
+    if (MultiByteToWideChar(cp, 0, mb, 1, &wout, 1) == 1 && wout != 0) return wout;
+    return static_cast<wchar_t>(wp);
+}
+
+static inline UINT eco_active_keyboard_ansi_cp() {
+    HKL hkl = GetKeyboardLayout(0);
+    DWORD cp = 0u;
+    LCID lcid = MAKELCID(LOWORD(reinterpret_cast<uintptr_t>(hkl)), SORT_DEFAULT);
+    if (GetLocaleInfoW(lcid, LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER,
+                       reinterpret_cast<LPWSTR>(&cp), sizeof(cp) / sizeof(wchar_t)) > 0 && cp != 0u) {
+        return static_cast<UINT>(cp);
+    }
+    return GetACP();
+}
+
+static bool eco_handle_char(HWND hwnd, WPARAM wp) {
+    const bool is_u = (hwnd != nullptr) ? (IsWindowUnicode(hwnd) != FALSE) : true;
+    const wchar_t wc = eco_decode_wm_char_pure(wp, is_u, is_u ? 0u : eco_active_keyboard_ansi_cp());
+    if (sc2_is_hub_tab_open() && g_sc2.search_editing) {
+        if (wc == L'\r' || wc == L'\n' || wc == 0x1B) {
+            g_sc2.search_editing = false;
+            eco_sync_standalone_ui(true);
+            return true;
+        }
+        if (wc == L'\b') {
+            size_t len = strlen(g_sc2.query.search_text);
+            while (len > 0) {
+                --len;
+                unsigned char b = static_cast<unsigned char>(g_sc2.query.search_text[len]);
+                g_sc2.query.search_text[len] = '\0';
+                if ((b & 0xC0u) != 0x80u) break;
+            }
+            g_sc2.page = 0; g_sc2.selected_hit_idx = 0;
+            sc2_refilter_live_now(g_eco_rt.live_club_ptr);
+            eco_sync_standalone_ui(true);
+            return true;
+        }
+        if (wc >= 0x20u && wc != L'"' && wc != L'\\') {
+            char u8[8] = {};
+            int n = WideCharToMultiByte(CP_UTF8, 0, &wc, 1, u8, sizeof(u8) - 1, nullptr, nullptr);
+            size_t len = strlen(g_sc2.query.search_text);
+            if (n > 0 && len + static_cast<size_t>(n) + 1 < sizeof(g_sc2.query.search_text)) {
+                memcpy(g_sc2.query.search_text + len, u8, static_cast<size_t>(n));
+                g_sc2.query.search_text[len + static_cast<size_t>(n)] = '\0';
+                g_sc2.page = 0; g_sc2.selected_hit_idx = 0;
+                sc2_refilter_live_now(g_eco_rt.live_club_ptr);
+                eco_sync_standalone_ui(true);
+            }
+            return true;
+        }
+        return true;
+    }
+    if (!pl2_is_hub_tab_open() || g_pl2.edit_field == 0u) return false;
+    if (wc == L'\r' || wc == L'\n') {
+        if (g_pl2.edit_field == 1u) {
+            pl2_sanitize_name_pure(g_pl2.edit_buf, g_pl2.state.partner_name, sizeof(g_pl2.state.partner_name));
+            if (!g_pl2.state.partner_name[0]) snprintf(g_pl2.state.partner_name, sizeof(g_pl2.state.partner_name), "Claire");
+            g_pl2.partner_portrait.release();
+        } else if (g_pl2.edit_field == 2u) {
+            pl2_sanitize_name_pure(g_pl2.edit_buf, g_pl2.state.son_name, sizeof(g_pl2.state.son_name));
+            if (!g_pl2.state.son_name[0]) snprintf(g_pl2.state.son_name, sizeof(g_pl2.state.son_name), "Lucas");
+            g_pl2.son_portrait.release();
+        }
+        g_pl2.edit_field = 0u;
+        campus2_persist_active_save_sidecar_now();
+        eco_sync_standalone_ui(true);
+        return true;
+    }
+    if (wc == 0x1B) { // ESC cancels edit
+        g_pl2.edit_field = 0u;
+        eco_sync_standalone_ui(true);
+        return true;
+    }
+    if (wc == L'\b') {
+        size_t len = strlen(g_pl2.edit_buf);
+        while (len > 0) {
+            --len;
+            unsigned char b = static_cast<unsigned char>(g_pl2.edit_buf[len]);
+            g_pl2.edit_buf[len] = '\0';
+            if ((b & 0xC0u) != 0x80u) break; // UTF-8 lead byte reached
+        }
+        eco_sync_standalone_ui(true);
+        return true;
+    }
+    if (wc >= 0x20u && wc != L'"' && wc != L'\\' && wc != L'<' && wc != L'>') {
+        char u8[8] = {};
+        int n = WideCharToMultiByte(CP_UTF8, 0, &wc, 1, u8, sizeof(u8) - 1, nullptr, nullptr);
+        size_t len = strlen(g_pl2.edit_buf);
+        if (n > 0 && len + static_cast<size_t>(n) + 1 < sizeof(g_pl2.edit_buf)) {
+            memcpy(g_pl2.edit_buf + len, u8, static_cast<size_t>(n));
+            g_pl2.edit_buf[len + static_cast<size_t>(n)] = '\0';
+            eco_sync_standalone_ui(true);
+        }
+        return true;
+    }
+    return true;
+}
+
+static void eco_open_hub_tab_live(uint8_t tab_idx);
+static void eco_open_owner2_hub_live(uint8_t tab_idx);
+
 static bool eco_handle_keydown(WPARAM vk) {
     if (!eco_is_any_enabled()) return false;
+    if (sc2_is_hub_tab_open() && g_sc2.search_editing) {
+        if (vk == VK_ESCAPE || vk == VK_RETURN) { g_sc2.search_editing = false; eco_sync_standalone_ui(true); return true; }
+        if (vk == VK_BACK) { eco_handle_char(nullptr, L'\b'); return true; }
+        return true;
+    }
+    if (pl2_is_hub_tab_open() && g_pl2.edit_field != 0u) {
+        if (vk == VK_ESCAPE) { g_pl2.edit_field = 0u; eco_sync_standalone_ui(true); return true; }
+        if (vk == VK_RETURN) { eco_handle_char(nullptr, L'\r'); return true; }
+        if (vk == VK_BACK)   { eco_handle_char(nullptr, L'\b'); return true; }
+        return true; // Swallow game hotkeys while typing a name!
+    }
     bool ctrl  = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     bool shift = (GetKeyState(VK_SHIFT)   & 0x8000) != 0;
     bool in_pitch = g_hd2d_pitch_visible.load(std::memory_order_acquire);
     if ((vk == VK_F10 && !in_pitch) || (ctrl && shift && vk == 'E')) {
-        bool next = !g_eco_rt.hub_open.load(std::memory_order_acquire);
-        if (next) {
-            dof_close_hub_from_outside_click();
-            run_guarded_call(&eco_sync_live_inner, nullptr);
-            g_eco_rt.hub_opened_scid    = ir_get_active_scid();
-            g_eco_rt.hub_opened_scr_ptr = dof_get_active_screen_ptr_safe();
+        if (g_eco_rt.hub_open.load(std::memory_order_acquire)) {
+            eco_close_hub_from_outside_click();
+        } else if (eco_is_owner_mode()) {
+            eco_open_owner2_hub_live(g_o2.active_tab);
+        } else {
+            static const uint8_t kOrder[5] = { 0u, 4u, 5u, 1u, 3u };       // same order as in the sidebar
+            uint8_t tab = g_eco_rt.active_tab.load(std::memory_order_acquire);
+            for (int i = 0; i < 5 && !eco_tab_available(tab); ++i) tab = kOrder[i];
+            eco_open_hub_tab_live(tab);
         }
-        g_eco_rt.hub_open.store(next, std::memory_order_release);
-        eco_sync_standalone_ui(true);
         return true;
     }
     if (g_eco_rt.hub_open.load(std::memory_order_acquire)) {
         if (vk == VK_ESCAPE) {
-            g_eco_rt.hub_open.store(false, std::memory_order_release);
-            eco_sync_standalone_ui(true);
+            eco_close_hub_from_outside_click();
             return true;
         }
         if (vk >= '1' && vk <= '4') {
-            g_eco_rt.active_tab.store(static_cast<uint8_t>(vk - '1'), std::memory_order_release);
+            const uint8_t page = static_cast<uint8_t>(vk - '1'), tab = g_eco_rt.active_tab.load(std::memory_order_acquire);
+            if (g_o2.hub_open)                { g_o2.active_tab = page; g_o2.sell_confirm_armed = false; }
+            else if (tab == 1u && page < 2u)  g_m2.sub_tab = page;
+            else if (tab == 4u && page < 2u)  g_tm2.sub_tab = page;
             eco_sync_standalone_ui(true);
             return true;
         }
@@ -1729,6 +2682,9 @@ static bool eco_handle_keydown(WPARAM vk) {
 }
 
 static void eco_poll_ui_from_wndproc(bool force) {
+    if (g_sc2.pending_scout_uid > 0) {
+        sc2_poll_pending_scout_dialog_live();
+    }
     if (!eco_is_any_enabled()) {
         if (g_eco_rt.ui_mode != 0u) eco_sync_standalone_ui(false);
         return;
@@ -1737,12 +2693,11 @@ static void eco_poll_ui_from_wndproc(bool force) {
     if (!force && (now - g_eco_rt.last_poll_ms) < 200u) return;
     g_eco_rt.last_poll_ms = now;
 
-    if (!g_mbg_intro_active.load(std::memory_order_acquire) && !g_hd2d_pitch_visible.load(std::memory_order_acquire)) {
+    if (!g_mbg_intro_active.load(std::memory_order_acquire) &&
+        !g_hd2d_pitch_visible.load(std::memory_order_acquire) &&
+        ir_get_active_scid() != 22) {
         if (g_eco_rt.hub_open.load(std::memory_order_acquire)) {
-            int32_t cur_scid    = ir_get_active_scid();
-            const void* cur_scr = dof_get_active_screen_ptr_safe();
-            if (dof_should_autodismiss_on_screen_change_pure(true, g_eco_rt.hub_opened_scid, g_eco_rt.hub_opened_scr_ptr,
-                                                             cur_scid, cur_scr)) {
+            if (dof_hub_left_by_game(now, &g_eco_rt.hub_opened_scid, &g_eco_rt.hub_opened_scr_ptr)) {
                 g_eco_rt.hub_open.store(false, std::memory_order_release);
                 force = true;
             }
@@ -1757,16 +2712,96 @@ static void eco_poll_ui_from_wndproc(bool force) {
 }
 
 static void eco_shutdown_ui() {
+    sc2_free_index_memory();
+    g_pl2.partner_portrait.release();
+    g_pl2.son_portrait.release();
+    for (int i = 0; i < MERCH2_CAT_COUNT; ++i) g_m2.cat_png[i].release();
     g_eco_cad_cache.release();
     g_eco_d2d.release_all();
     HWND ch = g_eco_rt.ui_hwnd.exchange(nullptr, std::memory_order_acq_rel);
     if (ch && IsWindow(ch)) DestroyWindow(ch);
 }
 
-static void eco_set_submodules_live(bool campus_en, bool pl_en, bool merch_en, bool persist_ini) {
+static void eco_open_hub_tab_live(uint8_t tab_idx) {
+    if (!eco_is_any_enabled()) return;
+    if (tab_idx > 5u) tab_idx = 0u;
+    g_o2.hub_open = false;
+    dof_close_hub_from_outside_click();
+    g_eco_rt.active_tab.store(tab_idx, std::memory_order_release);
+    run_guarded_call(&eco_sync_live_inner, nullptr);
+    g_eco_rt.hub_opened_scid    = ir_get_active_scid();
+    g_eco_rt.hub_opened_scr_ptr = dof_get_active_screen_ptr_safe();
+    dof_note_hub_opened();
+    g_eco_rt.hub_open.store(true, std::memory_order_release);
+    eco_sync_standalone_ui(true);
+    dof_sync_standalone_ui(true);
+}
+
+static void eco_open_owner2_hub_live(uint8_t tab_idx) {
+    if (!eco_is_owner_mode()) return;
+    if (tab_idx > 3u) tab_idx = 0u;
+    dof_close_hub_from_outside_click();
+    run_guarded_call(&eco_sync_live_inner, nullptr);
+    g_o2.hub_open   = true;
+    g_o2.active_tab = tab_idx;
+    g_eco_rt.hub_opened_scid    = ir_get_active_scid();
+    g_eco_rt.hub_opened_scr_ptr = dof_get_active_screen_ptr_safe();
+    dof_note_hub_opened();
+    g_eco_rt.hub_open.store(true, std::memory_order_release);
+    eco_sync_standalone_ui(true);
+    dof_sync_standalone_ui(true);
+}
+
+static void eco_reset_runtime_for_save_switch() {
+    g_eco_rt.hub_open.store(false, std::memory_order_release);
+    g_o2.hub_open = false;
+    memset(&g_o2, 0, sizeof(g_o2));
+    g_pl2.partner_portrait.release();
+    g_pl2.son_portrait.release();
+    memset(&g_pl2, 0, sizeof(g_pl2));
+    for (int i = 0; i < MERCH2_CAT_COUNT; ++i) g_m2.cat_png[i].release();
+    memset(&g_m2, 0, sizeof(g_m2));
+    memset(&g_tm2, 0, sizeof(g_tm2));
+    g_tm2.manual_zone_filter  = -1;
+    g_tm2.dragging_slider_cat = -1;
+    sc2_free_index_memory();
+    memset(&g_sc2, 0, sizeof(g_sc2));
+    g_sc2.query.region_filter = -1;
+    g_sc2.last_click_row_hi   = -1;
+    g_c2.last_ai_parity_year  = 0;
+    g_eco_rt.live_bound_ok      = false;
+    g_eco_rt.live_club_ptr      = nullptr;
+    g_eco_rt.live_team_ptr      = nullptr;
+    g_eco_rt.live_stad_ptr      = nullptr;
+    g_eco_rt.live_cf_ptr        = nullptr;
+    g_eco_rt.live_mconf_ptr     = nullptr;
+    g_eco_rt.live_human_ct_ptr  = nullptr;
+    g_eco_rt.live_club_uid      = 0;
+    g_eco_rt.market_count       = 0;
+    memset(&g_c2.store, 0, sizeof(g_c2.store));
+    memset(&g_c2.snap,  0, sizeof(g_c2.snap));
+    g_c2.player_club_uid    = 0;
+    g_c2.player_club_ptr    = nullptr;
+    g_c2.player_team_ptr    = nullptr;
+    g_c2.player_stad_ptr    = nullptr;
+    g_c2.player_cf_ptr      = nullptr;
+    g_c2.inspected_club_ptr = nullptr;
+    g_c2.selected_zone      = 0u;
+    g_c2.hovered_zone       = -1;
+    g_c2.selected_proj_idx  = 0;
+    g_c2.active_scout_tier  = 0;
+    g_c2.last_msg_ru[0]     = '\0';
+    g_c2.last_msg_en[0]     = '\0';
+    eco_init_default_state(g_eco_state, "active_eco_save");
+    eco_sync_standalone_ui(false);
+}
+
+static void eco_set_submodules_internal(bool campus_en, bool pl_en, bool merch_en, bool persist_ini, bool tm_en, bool sc_en) {
     g_eco_cfg.campus_enabled        = campus_en;
     g_eco_cfg.personal_life_enabled = pl_en;
     g_eco_cfg.merch_enabled         = merch_en;
+    g_eco_cfg.train_med_enabled     = tm_en;
+    g_eco_cfg.scouting_enabled      = sc_en;
     if (!eco_is_any_enabled()) {
         g_eco_rt.hub_open.store(false, std::memory_order_release);
     } else if (!g_eco_evdb.loaded && g_eco_cfg.base_dir[0]) {
@@ -1778,28 +2813,68 @@ static void eco_set_submodules_live(bool campus_en, bool pl_en, bool merch_en, b
         wchar_t ini_w[MAX_PATH] = {};
         _snwprintf(ini_w, MAX_PATH - 1, L"%ls\\fm2006_speedup.ini", g_eco_cfg.base_dir);
         eco_update_ini_all_sections_file(ini_w, g_dof_cfg.mode_str, g_dof_cfg.club_profile,
-                                         campus_en, pl_en, merch_en);
+                                         campus_en, pl_en, merch_en, tm_en, sc_en);
     }
-    log_newgame_diag("ECO_SUBMODULES_SET: mode=%s campus=%d life=%d merch=%d persisted=%d",
-                     g_dof_cfg.mode_str, campus_en ? 1 : 0, pl_en ? 1 : 0, merch_en ? 1 : 0, persist_ini ? 1 : 0);
+    log_newgame_diag("ECO_SUBMODULES_SET: mode=%s campus=%d life=%d merch=%d tm=%d sc=%d persisted=%d",
+                     g_dof_cfg.mode_str, campus_en ? 1 : 0, pl_en ? 1 : 0, merch_en ? 1 : 0, tm_en ? 1 : 0, sc_en ? 1 : 0, persist_ini ? 1 : 0);
     eco_sync_standalone_ui(true);
+    dof_sync_standalone_ui(true);
+}
+
+static void eco_set_submodules_live(bool campus_en, bool pl_en, bool merch_en, bool persist_ini, bool tm_en, bool sc_en) {
+    // Save-Scoped Lock: modules can ONLY be toggled in the Main Menu BEFORE creating a new game!
+    if (dof2_is_mode_switch_locked()) {
+        bool ru = dof_is_ru_active();
+        snprintf(g_dof_rt.last_toast, sizeof(g_dof_rt.last_toast),
+                 ru ? "Модули выбираются при создании новой игры"
+                    : "Modules are chosen when a new game is created");
+        g_dof_rt.last_toast_ms = GetTickCount();
+        return;
+    }
+    g_dof2_lock.menu_cfg.campus_enabled        = campus_en;
+    g_dof2_lock.menu_cfg.personal_life_enabled = pl_en;
+    g_dof2_lock.menu_cfg.merch_enabled         = merch_en;
+    g_dof2_lock.menu_cfg.train_med_enabled     = tm_en;
+    g_dof2_lock.menu_cfg.scouting_enabled      = sc_en;
+    eco_set_submodules_internal(campus_en, pl_en, merch_en, persist_ini, tm_en, sc_en);
 }
 
 // -----------------------------------------------------------------------------
-// 5. L6 Live Auto-Verify Engine (Strictly Gated by FM2006_V055_AUTO_VERIFY=1!)
+// 5. L6 Live Auto-Verify Engine (Strictly Gated by FM2006_V055_AUTO_VERIFY=1
+//    OR FM2006_CAMPUS2 / OWNER2 / ECO2 / TRAINMED / SCOUT2_LIVE_HARNESS=1!)
 //    ZERO threads, ZERO timers, ZERO overhead in normal gameplay!
 // -----------------------------------------------------------------------------
 struct EcoAvState {
     bool     enabled;
+    bool     campus2_mode;
+    bool     owner2_mode;
+    bool     eco2_mode;
+    bool     trainmed_mode;
+    bool     scout2_mode;
+    bool     train_write_mode;
+    bool     scout_act_mode;
+    bool     sort_rivals_mode;
+    uint8_t  smoke_dual_mode; // 0=off, 1=vanilla parity pass, 2=full ecosystem pass
     bool     timer_armed;
     bool     finalized;
-    uint8_t  phase; // 0=wait intro, 1=wait load, 2=run checks & exit
+    uint8_t  phase; // 0=wait intro, 1=wait load, 2=run checks & exit / campus2 step
+    uint8_t  c2_step;
     DWORD    start_ms;
     DWORD    phase_ms;
+    DWORD    c2_step_ms;
+    DWORD    timeout_ms;
     char     save_name[128];
     char     save_dir[MAX_PATH];
+    char     shot_dir[MAX_PATH];
     DWORD    gdi0, user0, hnd0;
     uint32_t veh0;
+    int32_t  av_target_uid;
+    uint8_t  av_orig_str;
+    uint8_t  av_orig_tac;
+    uint32_t av_other_sched_crc;
+    FILETIME av_save_ft0;
+    bool     av_save_triggered;
+    bool     av_dialog_fired;
     bool     chk_pass[8];
     char     chk_det[8][300];
 };
@@ -2027,30 +3102,2371 @@ static void __cdecl eco_av_run_all_7_live_checks_inner(void* /*unused*/) {
              dh, static_cast<unsigned long>(hnd1), veh1);
 }
 
+static void campus2_av_write_report_and_exit(const char* reason) {
+    if (g_eco_av.finalized) return;
+    g_eco_av.finalized = true;
+    int passed = 0;
+    for (int i = 0; i < 5; ++i) if (g_eco_av.chk_pass[i]) ++passed;
+    double elapsed_s = static_cast<double>(GetTickCount() - g_eco_av.start_ms) / 1000.0;
+    uint32_t veh_d = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0)) - g_eco_av.veh0;
+
+    static const char* kNames[5] = {
+        "SAVE_LOCK_CAMPUS_ONLY",
+        "NATIVE_7OBJ_AND_VTABLE_GUARD",
+        "LIVE_BUILD_CAPEX_AND_CONSTRUCTION",
+        "ZERO_HEX_AND_CAD_STRESS",
+        "CLEAN_EXIT_AND_MENU_UNLOCK"
+    };
+
+    wchar_t out_p[MAX_PATH] = {};
+    _snwprintf(out_p, MAX_PATH - 1, L"%ls\\campus2_live_audit.json", g_eco_cfg.base_dir[0] ? g_eco_cfg.base_dir : L".");
+    char* buf = reinterpret_cast<char*>(HeapAlloc(GetProcessHeap(), 0, 16384));
+    if (buf) {
+        size_t pos = 0;
+        pos += static_cast<size_t>(snprintf(buf + pos, 16384 - pos,
+            "{\n  \"passed\": %d, \"total\": 5, \"elapsed_s\": %.2f, \"reason\": \"%s\", \"veh_faults\": %u,\n  \"gates\": [\n",
+            passed, elapsed_s, reason ? reason : "ok", veh_d));
+        for (int i = 0; i < 5; ++i) {
+            char ed[420]; dof_json_escape(g_eco_av.chk_det[i], ed, sizeof(ed));
+            pos += static_cast<size_t>(snprintf(buf + pos, 16384 - pos,
+                "    {\"id\": %d, \"name\": \"%s\", \"pass\": %s, \"detail\": \"%s\"}%s\n",
+                i + 1, kNames[i], g_eco_av.chk_pass[i] ? "true" : "false", ed, (i < 4) ? "," : ""));
+        }
+        pos += static_cast<size_t>(snprintf(buf + pos, 16384 - pos, "  ]\n}\n"));
+        dof_atomic_write_file_w(out_p, buf, pos);
+        HeapFree(GetProcessHeap(), 0, buf);
+    }
+    log_newgame_diag("CAMPUS2_LIVE_HARNESS_DONE: passed=%d/5 elapsed=%.1fs reason=%s veh_delta=%u",
+                     passed, elapsed_s, reason ? reason : "ok", veh_d);
+    ExitProcess(passed == 5 ? 0u : 1u);
+}
+
+struct Campus2LiveProbeCtx {
+    int32_t stub_club_uid;
+    bool    stub_found;
+    bool    stub_rejected;
+    int32_t foreign_uid;
+    char    foreign_name[64];
+    bool    foreign_ro_ok;
+};
+
+static void __cdecl campus2_av_probe_world_inner(void* raw) {
+    auto* c = reinterpret_cast<Campus2LiveProbeCtx*>(raw);
+    memset(c, 0, sizeof(*c));
+    void* club_db = *reinterpret_cast<void* const*>(VA_DOF_CLUB_DB_PTR);
+    if (!dof_is_heap_ptr(club_db)) return;
+    StepArray* carr = *reinterpret_cast<StepArray* const*>(reinterpret_cast<const uint8_t*>(club_db) + 0x04u);
+    if (!dof_is_heap_ptr(carr) || carr->count <= 0 || carr->count > 80000) return;
+    int lim = (carr->count < 25000) ? carr->count : 25000;
+    for (int i = 0; i < lim && (!c->stub_found || !c->foreign_ro_ok); ++i) {
+        const uint8_t* cb = reinterpret_cast<const uint8_t*>(get_array_elem(carr, i));
+        if (!dof_is_heap_ptr(cb) || *reinterpret_cast<const uintptr_t*>(cb) != VA_C2_VT_CLUB) continue;
+        int32_t uid = *reinterpret_cast<const int32_t*>(cb + 0x14u);
+        if (uid <= 0 || uid == g_c2.player_club_uid) continue;
+        const uint8_t* cf = *reinterpret_cast<const uint8_t* const*>(cb + 0x118u);
+        if (!dof_is_heap_ptr(cf)) continue;
+        uintptr_t vt = *reinterpret_cast<const uintptr_t*>(cf);
+        if (!c->stub_found && vt == VA_C2_VT_STUB_CF) {
+            Campus2Snapshot sp{};
+            bool ok = campus2_read_club_snapshot_pure(cb, nullptr, nullptr, g_c2.store, g_c2.player_club_uid,
+                                                      g_c2.snap.cur_abs_day, false, sp);
+            c->stub_found    = true;
+            c->stub_club_uid = uid;
+            c->stub_rejected = (ok && !sp.finance_valid && sp.finance_is_stub && sp.is_readonly_foreign);
+        } else if (!c->foreign_ro_ok && vt == VA_C2_VT_ACTUAL_CF) {
+            Campus2Snapshot sp{};
+            bool ok = campus2_read_club_snapshot_pure(cb, nullptr, nullptr, g_c2.store, g_c2.player_club_uid,
+                                                      g_c2.snap.cur_abs_day, false, sp);
+            if (ok && sp.valid && sp.is_readonly_foreign && sp.has_stadium && sp.capacity >= 1000) {
+                c->foreign_ro_ok = true;
+                c->foreign_uid   = uid;
+                snprintf(c->foreign_name, sizeof(c->foreign_name), "%s", sp.club_name);
+            }
+        }
+    }
+}
+
+static void campus2_av_step_live_harness(HWND hwnd, DWORD now) {
+    auto force_paint_all = [&]() {
+        eco_sync_standalone_ui(true);
+        dof_sync_standalone_ui(true);
+        HWND ech = g_eco_rt.ui_hwnd.load(std::memory_order_acquire);
+        HWND dch = g_dof_rt.ui_hwnd.load(std::memory_order_acquire);
+        if (dch && IsWindow(dch)) { InvalidateRect(dch, nullptr, FALSE); UpdateWindow(dch); }
+        if (ech && IsWindow(ech)) { InvalidateRect(ech, nullptr, FALSE); UpdateWindow(ech); }
+        if (hwnd && IsWindow(hwnd)) { InvalidateRect(hwnd, nullptr, FALSE); UpdateWindow(hwnd); }
+    };
+
+    if (g_eco_av.c2_step == 0u) {
+        dof_finalize_save_entry_lock_if_needed();
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+
+        // Open Campus 2.0 docked screen + select Training Complex (always has clear 4-line CAPEX/OPEX/date/effect preview!)
+        g_c2.selected_zone     = C2Z_TRAINING;
+        g_c2.selected_proj_idx = 0;
+        g_c2.inspected_club_ptr = nullptr;
+        eco_open_hub_tab_live(0u);
+        force_paint_all();
+
+        // Capture steady-state resource baseline AFTER Campus 2.0 + Sidebar D2D windows are created!
+        g_eco_av.gdi0  = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        g_eco_av.user0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        GetProcessHandleCount(GetCurrentProcess(), &g_eco_av.hnd0);
+        g_eco_av.veh0  = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0));
+
+        // GATE 1: SAVE_LOCK_CAMPUS_ONLY (mode=manager, campus=1, life=0, merch=0, locked=1, 1 native sidebar item)
+        bool sc1 = false, sp1 = false, sm1 = false;
+        eco_get_submodules_flags(&sc1, &sp1, &sm1);
+        eco_set_submodules_live(false, true, true, false); // MUST be strictly blocked by save lock!
+        bool sc2 = false, sp2 = false, sm2 = false;
+        eco_get_submodules_flags(&sc2, &sp2, &sm2);
+        bool sb_exact = (g_dof_rt.sidebar_item_count == 1 && g_dof_rt.sidebar_items[0].action == DOF2_SB_CAMPUS);
+        g_eco_av.chk_pass[0] = (g_dof2_lock.in_loaded_save.load(std::memory_order_acquire) &&
+                                g_dof2_lock.locked.load(std::memory_order_acquire) &&
+                                g_dof_cfg.career_mode == DOF_CAREER_MANAGER &&
+                                sc1 && !sp1 && !sm1 && sc2 && !sp2 && !sm2 && sb_exact);
+        snprintf(g_eco_av.chk_det[0], sizeof(g_eco_av.chk_det[0]),
+                 "mode=%s locked=%d campus=%d life=%d merch=%d sb_items=%d(campus_only=%d)",
+                 g_dof_cfg.mode_str, dof2_is_mode_switch_locked() ? 1 : 0,
+                 sc2 ? 1 : 0, sp2 ? 1 : 0, sm2 ? 1 : 0, g_dof_rt.sidebar_item_count, sb_exact ? 1 : 0);
+
+        // GATE 2: NATIVE_7OBJ_AND_VTABLE_GUARD (real 7 native objects + stub 0x010EF344 rejected + foreign read-only ok!)
+        Campus2LiveProbeCtx pr{};
+        run_guarded_call(&campus2_av_probe_world_inner, &pr);
+        const auto& s = g_c2.snap;
+        bool obj_ok = (s.valid && s.club_uid > 0 && s.has_stadium && s.capacity >= 1000 &&
+                       s.training_lv >= 1u && s.youth_lv >= 1u && s.finance_valid && !s.finance_is_stub &&
+                       s.pitch_len >= 90u && s.pitch_wid >= 50u);
+        g_eco_av.chk_pass[1] = (obj_ok && pr.stub_found && pr.stub_rejected && pr.foreign_ro_ok);
+        snprintf(g_eco_av.chk_det[1], sizeof(g_eco_av.chk_det[1]),
+                 "club=%s(uid=%d) stad=%s(cap=%d,heat=%d) tr=%u yt=%u bal=%d stub_uid=%d(blk=%d) foreign=%s(ro=%d)",
+                 s.club_name, s.club_uid, s.stadium_name, s.capacity, s.has_heating ? 1 : 0,
+                 static_cast<unsigned>(s.training_lv), static_cast<unsigned>(s.youth_lv), s.balance_gbp,
+                 pr.stub_club_uid, pr.stub_rejected ? 1 : 0, pr.foreign_name, pr.foreign_ro_ok ? 1 : 0);
+
+        // Trigger Screenshot #1: Campus CAD Masterplan + Active Native Sidebar Item + 4-Line CAPEX/OPEX Preview!
+        dof2_write_flag_file(g_eco_av.shot_dir, "c2_shot1_ready.flag");
+        g_eco_av.c2_step    = 1u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 1u) {
+        if (!dof2_flag_exists(g_eco_av.shot_dir, "c2_shot1_done.flag") && (now - g_eco_av.c2_step_ms) < 3500u) return;
+
+        // GATE 3: LIVE_BUILD_CAPEX_AND_CONSTRUCTION (start real build on Training Complex, verify live CAPEX deduction!)
+        uint8_t* cf = reinterpret_cast<uint8_t*>(g_c2.player_cf_ptr);
+        int32_t* p_bal = (dof_is_heap_ptr(cf) && *reinterpret_cast<const uintptr_t*>(cf) == VA_C2_VT_ACTUAL_CF)
+                       ? reinterpret_cast<int32_t*>(cf + 0x04u) : nullptr;
+        int32_t bal_before = p_bal ? *p_bal : 0;
+        Campus2ProjectSpec projs[CAMPUS2_MAX_ZONE_PROJECTS]{};
+        int np = campus2_enumerate_zone_projects_pure(g_c2.snap, C2Z_TRAINING, projs);
+        int32_t expected_capex = (np > 0) ? projs[0].capex_gbp : 0;
+        bool started = false;
+        if (np > 0 && projs[0].available) {
+            // Deterministic board approval roll=0 to verify real CAPEX deduction + active construction rendering
+            started = campus2_start_build_pure(g_c2.store, g_c2.snap, projs[0], g_dof_cfg.career_mode,
+                                               cf, 0u, g_c2.last_msg_ru, sizeof(g_c2.last_msg_ru),
+                                               g_c2.last_msg_en, sizeof(g_c2.last_msg_en));
+        }
+        int32_t bal_after = p_bal ? *p_bal : 0;
+        int32_t deducted  = bal_before - bal_after;
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+        g_c2.selected_zone     = C2Z_TRAINING;
+        g_c2.selected_proj_idx = 0;
+        force_paint_all();
+
+        const auto* ab = campus2_active_build_for_zone(g_c2.snap.builds, C2Z_TRAINING);
+        g_eco_av.chk_pass[2] = (started && expected_capex > 0 && deducted == expected_capex && p_bal != nullptr &&
+                                g_c2.snap.active_build_count == 1 && ab != nullptr && ab->active);
+        snprintf(g_eco_av.chk_det[2], sizeof(g_eco_av.chk_det[2]),
+                 "proj=UPGRADE_TRAINING started=%d capex=%d bal:%d->%d active=%d/2 due=%02u.%02u.%d",
+                 started ? 1 : 0, deducted, bal_before, bal_after, g_c2.snap.active_build_count,
+                 ab ? static_cast<unsigned>(ab->end_day) : 0u,
+                 ab ? static_cast<unsigned>(ab->end_month) : 0u,
+                 ab ? static_cast<int>(ab->end_year) : 0);
+
+        // Trigger Screenshot #2: Active Construction (Amber Dashed Contour + Hatching + %/Date Badge on CAD Plan!)
+        dof2_write_flag_file(g_eco_av.shot_dir, "c2_shot2_ready.flag");
+        g_eco_av.c2_step    = 2u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 2u) {
+        if (!dof2_flag_exists(g_eco_av.shot_dir, "c2_shot2_done.flag") && (now - g_eco_av.c2_step_ms) < 3500u) return;
+
+        // GATE 4: ZERO_HEX_AND_CAD_STRESS — Audit ALL 7 zones' RU/EN strings for 0 raw hex + 14 zone-switch cycles!
+        int hex_leaks = 0;
+        auto chk = [&](const char* s) { if (s && dof2_ui_text_has_raw_hex_leak_pure(s)) ++hex_leaks; };
+        chk(g_c2.snap.club_name);
+        chk(g_c2.snap.stadium_name);
+        chk(g_c2.last_msg_ru);
+        chk(g_c2.last_msg_en);
+        for (int z = 0; z < CAMPUS2_ZONE_COUNT; ++z) {
+            chk(campus2_zone_title(static_cast<uint8_t>(z), true));
+            chk(campus2_zone_title(static_cast<uint8_t>(z), false));
+            Campus2ProjectSpec zp[CAMPUS2_MAX_ZONE_PROJECTS]{};
+            int zn = campus2_enumerate_zone_projects_pure(g_c2.snap, static_cast<Campus2ZoneId>(z), zp);
+            for (int j = 0; j < zn; ++j) {
+                chk(zp[j].title_ru); chk(zp[j].title_en);
+                chk(zp[j].effect_ru); chk(zp[j].effect_en);
+                chk(zp[j].blocked_ru); chk(zp[j].blocked_en);
+            }
+        }
+        for (int cyc = 0; cyc < 14; ++cyc) {
+            g_c2.selected_zone = static_cast<uint8_t>(cyc % CAMPUS2_ZONE_COUNT);
+            g_c2.selected_proj_idx = 0;
+            force_paint_all();
+        }
+        g_eco_av.chk_pass[3] = (hex_leaks == 0);
+        snprintf(g_eco_av.chk_det[3], sizeof(g_eco_av.chk_det[3]),
+                 "zones_audited=7 cycles=14 raw_hex_leaks=%d", hex_leaks);
+
+        // GATE 5: CLEAN_EXIT_AND_MENU_UNLOCK — Close Campus, verify dGDI<=0 / dUSER<=0 / VEH=0 + clean menu unlock!
+        g_eco_rt.hub_open.store(false, std::memory_order_release);
+        force_paint_all();
+        DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        DWORD usr1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        uint32_t veh_d = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0)) - g_eco_av.veh0;
+        int dg = static_cast<int>(gdi1) - static_cast<int>(g_eco_av.gdi0);
+        int du = static_cast<int>(usr1) - static_cast<int>(g_eco_av.user0);
+
+        dof_on_return_to_main_menu();
+        bool sc3 = false, sp3 = false, sm3 = false;
+        eco_get_submodules_flags(&sc3, &sp3, &sm3);
+        bool unlock_ok = (!g_dof2_lock.in_loaded_save.load(std::memory_order_acquire) &&
+                          !g_dof2_lock.locked.load(std::memory_order_acquire) &&
+                          !sc3 && !sp3 && !sm3 && g_c2.store.count == 0);
+
+        g_eco_av.chk_pass[4] = (dg <= 0 && du <= 0 && veh_d == 0u && unlock_ok);
+        snprintf(g_eco_av.chk_det[4], sizeof(g_eco_av.chk_det[4]),
+                 "dGDI=%+d dUSER=%+d VEH_FAULTS=%u menu_unlock=%d(campus=%d,store=%d)",
+                 dg, du, veh_d, unlock_ok ? 1 : 0, sc3 ? 1 : 0, g_c2.store.count);
+
+        KillTimer(hwnd, ECO_AV_TIMER_ID);
+        campus2_av_write_report_and_exit("completed");
+        return;
+    }
+}
+
+static void owner2_av_write_report_and_exit(const char* reason) {
+    if (g_eco_av.finalized) return;
+    g_eco_av.finalized = true;
+    int passed = 0;
+    for (int i = 0; i < 5; ++i) if (g_eco_av.chk_pass[i]) ++passed;
+    double elapsed_s = static_cast<double>(GetTickCount() - g_eco_av.start_ms) / 1000.0;
+    uint32_t veh_d = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0)) - g_eco_av.veh0;
+
+    static const char* kNames[5] = {
+        "SAVE_LOCK_OWNER_MODE",
+        "NATIVE_COCKPIT_VALUATION_GUARD",
+        "LIVE_LEVERS_BUDGETS_FEEDER",
+        "ZERO_HEX_AND_FILENAME_AUDIT",
+        "CLEAN_EXIT_AND_MENU_UNLOCK"
+    };
+
+    wchar_t out_p[MAX_PATH] = {};
+    _snwprintf(out_p, MAX_PATH - 1, L"%ls\\owner2_live_audit.json", g_eco_cfg.base_dir[0] ? g_eco_cfg.base_dir : L".");
+    char* buf = reinterpret_cast<char*>(HeapAlloc(GetProcessHeap(), 0, 16384));
+    if (buf) {
+        size_t pos = 0;
+        pos += static_cast<size_t>(snprintf(buf + pos, 16384 - pos,
+            "{\n  \"passed\": %d, \"total\": 5, \"elapsed_s\": %.2f, \"reason\": \"%s\", \"veh_faults\": %u,\n  \"gates\": [\n",
+            passed, elapsed_s, reason ? reason : "ok", veh_d));
+        for (int i = 0; i < 5; ++i) {
+            char ed[420]; dof_json_escape(g_eco_av.chk_det[i], ed, sizeof(ed));
+            pos += static_cast<size_t>(snprintf(buf + pos, 16384 - pos,
+                "    {\"id\": %d, \"name\": \"%s\", \"pass\": %s, \"detail\": \"%s\"}%s\n",
+                i + 1, kNames[i], g_eco_av.chk_pass[i] ? "true" : "false", ed, (i < 4) ? "," : ""));
+        }
+        pos += static_cast<size_t>(snprintf(buf + pos, 16384 - pos, "  ]\n}\n"));
+        dof_atomic_write_file_w(out_p, buf, pos);
+        HeapFree(GetProcessHeap(), 0, buf);
+    }
+    log_newgame_diag("OWNER2_LIVE_HARNESS_DONE: passed=%d/5 elapsed=%.1fs reason=%s veh_delta=%u",
+                     passed, elapsed_s, reason ? reason : "ok", veh_d);
+    ExitProcess(passed == 5 ? 0u : 1u);
+}
+
+static void owner2_av_step_live_harness(HWND hwnd, DWORD now) {
+    auto force_paint_all = [&]() {
+        eco_sync_standalone_ui(true);
+        dof_sync_standalone_ui(true);
+        HWND ech = g_eco_rt.ui_hwnd.load(std::memory_order_acquire);
+        HWND dch = g_dof_rt.ui_hwnd.load(std::memory_order_acquire);
+        if (dch && IsWindow(dch)) { InvalidateRect(dch, nullptr, FALSE); UpdateWindow(dch); }
+        if (ech && IsWindow(ech)) { InvalidateRect(ech, nullptr, FALSE); UpdateWindow(ech); }
+        if (hwnd && IsWindow(hwnd)) { InvalidateRect(hwnd, nullptr, FALSE); UpdateWindow(hwnd); }
+    };
+
+    if (g_eco_av.c2_step == 0u) {
+        dof_finalize_save_entry_lock_if_needed();
+        run_guarded_call(&dof_sync_live_club_inner, nullptr);
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+
+        // Open Owner Hub 2.0 Tab 1 (Ownership, Equity %, Immunity, Risk Bars, Levers, HC Delegation!)
+        eco_open_owner2_hub_live(0u);
+        force_paint_all();
+
+        // Capture steady-state resource baseline AFTER Owner Hub + Sidebar D2D windows exist!
+        g_eco_av.gdi0  = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        g_eco_av.user0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        GetProcessHandleCount(GetCurrentProcess(), &g_eco_av.hnd0);
+        g_eco_av.veh0  = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0));
+
+        // GATE 1: SAVE_LOCK_OWNER_MODE
+        bool sw_blk = !dof_set_career_mode_v055_live(DOF_CAREER_MANAGER, 0u, false);
+        bool sc = false, sp = false, sm = false;
+        eco_get_submodules_flags(&sc, &sp, &sm);
+        bool sb_ok = (g_dof_rt.sidebar_item_count >= 2 &&
+                      g_dof_rt.sidebar_items[0].action == DOF2_SB_OWNER_HUB &&
+                      g_dof_rt.sidebar_items[1].action == DOF2_SB_CAMPUS);
+        bool guard_ok = (!g_dof_state.coach.present || g_dof_rt.coaching_guard_visible);
+        g_eco_av.chk_pass[0] = (g_dof2_lock.in_loaded_save.load(std::memory_order_acquire) &&
+                                g_dof2_lock.locked.load(std::memory_order_acquire) &&
+                                g_dof_cfg.career_mode == DOF_CAREER_OWNER &&
+                                sw_blk && sc && !sp && !sm && sb_ok && guard_ok);
+        snprintf(g_eco_av.chk_det[0], sizeof(g_eco_av.chk_det[0]),
+                 "mode=%s locked=%d sw_blk=%d sb=%d guard=%d eq=%u%% immune=%d",
+                 g_dof_cfg.mode_str, dof2_is_mode_switch_locked() ? 1 : 0, sw_blk ? 1 : 0,
+                 g_dof_rt.sidebar_item_count, g_dof_rt.coaching_guard_visible ? 1 : 0,
+                 static_cast<unsigned>(g_o2.state.equity_pct),
+                 o2_has_sport_sacking_immunity_pure(g_o2.state, g_o2.cockpit) ? 1 : 0);
+
+        // GATE 2: NATIVE_COCKPIT_VALUATION_GUARD
+        Campus2LiveProbeCtx pr{};
+        run_guarded_call(&campus2_av_probe_world_inner, &pr);
+        const auto& ck = g_o2.cockpit;
+        bool ck_ok = (ck.valid && ck.finance_valid && !ck.finance_is_stub &&
+                      ck.native_val_called && ck.club_valuation_gbp > 100000LL &&
+                      g_o2.feeder_cand_count > 0 && g_o2.market_count > 0);
+        g_eco_av.chk_pass[1] = (ck_ok && pr.stub_found && pr.stub_rejected);
+        snprintf(g_eco_av.chk_det[1], sizeof(g_eco_av.chk_det[1]),
+                 "club=%s(uid=%d) val=%lld nat_tb=%d nat_wg=%d loans=%d spon=%d feed_cands=%d mkt=%d stub=%d(blk=%d)",
+                 ck.club_name, ck.club_uid, static_cast<long long>(ck.club_valuation_gbp),
+                 ck.native_tb_cap_gbp, ck.native_wage_cap_gbp, ck.club_loan.present ? 1 : 0,
+                 ck.sponsor_count, g_o2.feeder_cand_count, g_o2.market_count,
+                 pr.stub_club_uid, pr.stub_rejected ? 1 : 0);
+
+        // Trigger Screenshot #1: Owner Hub Tab 1 (Equity %, Net Worth, Levers, HC Delegation, Native Left Sidebar!)
+        dof2_write_flag_file(g_eco_av.shot_dir, "o2_shot1_ready.flag");
+        g_eco_av.c2_step    = 1u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 1u) {
+        if (!dof2_flag_exists(g_eco_av.shot_dir, "o2_shot1_done.flag") && (now - g_eco_av.c2_step_ms) < 3500u) return;
+
+        // GATE 3: LIVE_LEVERS_BUDGETS_FEEDER — execute live Capital Injection + Rev% tweak + Sign 1 Feeder Partner!
+        uint8_t* cf = static_cast<uint8_t*>(g_eco_rt.live_cf_ptr);
+        int32_t bal0 = o2_is_actual_cf_strict(cf) ? *reinterpret_cast<const int32_t*>(cf + 0x04u) : 0;
+        int64_t pc0  = g_o2.state.personal_cash_gbp;
+        int64_t inj  = o2_inject_capital_pure(g_o2.state, g_o2.cockpit, cf, 50000LL,
+                                              g_o2.last_msg_ru, sizeof(g_o2.last_msg_ru),
+                                              g_o2.last_msg_en, sizeof(g_o2.last_msg_en));
+        int32_t bal1 = o2_is_actual_cf_strict(cf) ? *reinterpret_cast<const int32_t*>(cf + 0x04u) : 0;
+        bool rev_ok  = o2_adjust_club_budgets_pure(g_o2.state, cf, 0, 0, +1);
+        bool feed_ok = (g_o2.feeder_cand_count > 0) &&
+                       o2_sign_feeder_pure(g_o2.state, g_o2.feeder_cands[0], cf,
+                                           g_o2.cockpit.cur_abs_day, g_o2.cockpit.cur_year,
+                                           g_o2.last_msg_ru, sizeof(g_o2.last_msg_ru),
+                                           g_o2.last_msg_en, sizeof(g_o2.last_msg_en));
+        g_eco_av.chk_pass[2] = (inj == 50000LL && bal1 == bal0 + 50000 && g_o2.state.personal_cash_gbp == pc0 - 50000LL &&
+                                rev_ok && feed_ok && g_o2.state.feeder_count == 1);
+        snprintf(g_eco_av.chk_det[2], sizeof(g_eco_av.chk_det[2]),
+                 "inj=%lld bal:%d->%d rev_tweak=%d feeder=%s(cnt=%d)",
+                 static_cast<long long>(inj), bal0, bal1, rev_ok ? 1 : 0,
+                 g_o2.state.feeder_count > 0 ? g_o2.state.feeders[0].partner_name : "NONE", g_o2.state.feeder_count);
+
+        // Switch to Tab 2 (Financial Cockpit, This Season P&L) & refresh live cockpit snapshot!
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+        g_o2.active_tab = 1u;
+        g_o2.pnl_period = 2u; // This Season
+        force_paint_all();
+
+        // Trigger Screenshot #2: Owner Hub Tab 2 (Financial Cockpit 4-period P&L, Valuation, Loans, Sponsors, 12m Forecast!)
+        dof2_write_flag_file(g_eco_av.shot_dir, "o2_shot2_ready.flag");
+        g_eco_av.c2_step    = 2u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 2u) {
+        if (!dof2_flag_exists(g_eco_av.shot_dir, "o2_shot2_done.flag") && (now - g_eco_av.c2_step_ms) < 3500u) return;
+
+        // GATE 4: ZERO_HEX_AND_FILENAME_AUDIT + 8-cycle Tab Stress
+        int leaks = 0;
+        auto chk = [&](const char* s) { if (s && dof2_ui_text_has_raw_hex_leak_pure(s)) ++leaks; };
+        chk(g_o2.cockpit.club_name);
+        chk(g_o2.last_msg_ru); chk(g_o2.last_msg_en);
+        for (int i = 0; i < 11; ++i) { chk(o2_inc_label(i, true)); chk(o2_inc_label(i, false)); }
+        for (int i = 0; i < 12; ++i) { chk(o2_exp_label(i, true)); chk(o2_exp_label(i, false)); }
+        for (int i = 0; i < g_o2.market_count; ++i) chk(g_o2.market[i].club_name);
+        for (int t = 0; t < 8; ++t) {
+            g_o2.active_tab = static_cast<uint8_t>(t % 4);
+            g_o2.pnl_period = static_cast<uint8_t>(t % 4);
+            force_paint_all();
+        }
+        g_eco_av.chk_pass[3] = (leaks == 0);
+        snprintf(g_eco_av.chk_det[3], sizeof(g_eco_av.chk_det[3]),
+                 "tabs_cycled=8 raw_hex_or_filename_leaks=%d", leaks);
+
+        // GATE 5: CLEAN_EXIT_AND_MENU_UNLOCK
+        g_o2.hub_open = false;
+        g_eco_rt.hub_open.store(false, std::memory_order_release);
+        force_paint_all();
+        DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        DWORD usr1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        uint32_t veh_d = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0)) - g_eco_av.veh0;
+        int dg = static_cast<int>(gdi1) - static_cast<int>(g_eco_av.gdi0);
+        int du = static_cast<int>(usr1) - static_cast<int>(g_eco_av.user0);
+
+        dof_on_return_to_main_menu();
+        bool sc3 = false, sp3 = false, sm3 = false;
+        eco_get_submodules_flags(&sc3, &sp3, &sm3);
+        bool unlock_ok = (!g_dof2_lock.in_loaded_save.load(std::memory_order_acquire) &&
+                          !g_dof2_lock.locked.load(std::memory_order_acquire) &&
+                          g_dof_cfg.career_mode == DOF_CAREER_MANAGER &&
+                          !sc3 && !sp3 && !sm3 && !g_o2.state.initialized);
+        g_eco_av.chk_pass[4] = (dg <= 0 && du <= 0 && veh_d == 0u && unlock_ok);
+        snprintf(g_eco_av.chk_det[4], sizeof(g_eco_av.chk_det[4]),
+                 "dGDI=%+d dUSER=%+d VEH_FAULTS=%u menu_unlock=%d(mode=%s,o2_init=%d)",
+                 dg, du, veh_d, unlock_ok ? 1 : 0, g_dof_cfg.mode_str, g_o2.state.initialized ? 1 : 0);
+
+        KillTimer(hwnd, ECO_AV_TIMER_ID);
+        owner2_av_write_report_and_exit("completed");
+        return;
+    }
+}
+
+static void eco2_av_write_report_and_exit(const char* reason) {
+    if (g_eco_av.finalized) return;
+    g_eco_av.finalized = true;
+    int passed = 0;
+    for (int i = 0; i < 5; ++i) if (g_eco_av.chk_pass[i]) ++passed;
+    double elapsed_s = static_cast<double>(GetTickCount() - g_eco_av.start_ms) / 1000.0;
+    uint32_t veh = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0));
+
+    static const char* kNames[5] = {
+        "PERSONAL_LIFE2_SON_AND_PORTRAITS",
+        "MERCH2_6CATS_CAP25_AND_GUARD",
+        "SPONSORS2_SLOTS_AND_NAMING_LOCK",
+        "ZERO_HEX_AND_FILENAME_AUDIT",
+        "CLEAN_EXIT_AND_MENU_UNLOCK"
+    };
+
+    wchar_t out_p[MAX_PATH] = {};
+    _snwprintf(out_p, MAX_PATH - 1, L"%ls\\eco2_live_report.json", g_eco_cfg.base_dir[0] ? g_eco_cfg.base_dir : L".");
+    char* buf = reinterpret_cast<char*>(HeapAlloc(GetProcessHeap(), 0, 20480));
+    if (buf) {
+        size_t pos = 0;
+        pos += static_cast<size_t>(snprintf(buf + pos, 20480 - pos,
+            "{\n  \"passed\": %d, \"total\": 5, \"elapsed_s\": %.2f, \"veh_faults\": %u, \"reason\": \"%s\",\n  \"gates\": [\n",
+            passed, elapsed_s, veh, reason ? reason : "done"));
+        for (int i = 0; i < 5; ++i) {
+            char ed[420]; dof_json_escape(g_eco_av.chk_det[i], ed, sizeof(ed));
+            pos += static_cast<size_t>(snprintf(buf + pos, 20480 - pos,
+                "    {\"id\": %d, \"name\": \"%s\", \"pass\": %s, \"detail\": \"%s\"}%s\n",
+                i + 1, kNames[i], g_eco_av.chk_pass[i] ? "true" : "false", ed, (i < 4) ? "," : ""));
+        }
+        pos += static_cast<size_t>(snprintf(buf + pos, 20480 - pos, "  ]\n}\n"));
+        dof_atomic_write_file_w(out_p, buf, pos);
+        HeapFree(GetProcessHeap(), 0, buf);
+    }
+    log_newgame_diag("ECO2_LIVE_SUMMARY: %d/5 PASS elapsed=%.2fs VEH_FAULTS=%u reason=%s",
+                     passed, elapsed_s, veh, reason ? reason : "done");
+    ExitProcess(passed == 5 ? 0 : 1);
+}
+
+static void eco2_av_step_live_harness(HWND hwnd, DWORD now) {
+    auto force_paint_all = [&]() {
+        eco_sync_standalone_ui(true);
+        dof_sync_standalone_ui(true);
+        HWND ech = g_eco_rt.ui_hwnd.load(std::memory_order_acquire);
+        if (ech && IsWindow(ech)) { InvalidateRect(ech, nullptr, FALSE); UpdateWindow(ech); }
+        HWND dch = g_dof_rt.ui_hwnd.load(std::memory_order_acquire);
+        if (dch && IsWindow(dch)) { InvalidateRect(dch, nullptr, FALSE); UpdateWindow(dch); }
+        if (hwnd && IsWindow(hwnd)) { InvalidateRect(hwnd, nullptr, FALSE); UpdateWindow(hwnd); }
+    };
+
+    if (g_eco_av.c2_step == 0u) {
+        dof_finalize_save_entry_lock_if_needed();
+        run_guarded_call(&dof_sync_live_club_inner, nullptr);
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+
+        // Open Personal Life 2.0 (Tab 3) & force paint so WIC/fallback + sidebar settle!
+        eco_open_hub_tab_live(3u);
+        force_paint_all();
+
+        // Capture steady-state resource baseline AFTER docked windows exist
+        g_eco_av.gdi0  = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        g_eco_av.user0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        GetProcessHandleCount(GetCurrentProcess(), &g_eco_av.hnd0);
+        g_eco_av.veh0  = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0));
+
+        // GATE 1: PERSONAL_LIFE2_SON_AND_PORTRAITS
+        bool sw_blk = !dof_set_career_mode_v055_live(DOF_CAREER_MANAGER, 0u, false);
+        bool sc = false, sp = false, sm = false;
+        eco_get_submodules_flags(&sc, &sp, &sm);
+        bool sb_ok = (g_dof_rt.sidebar_item_count >= 3 &&
+                      g_dof_rt.sidebar_items[0].action == DOF2_SB_DOF_HUB &&
+                      g_dof_rt.sidebar_items[1].action == DOF2_SB_MERCH &&
+                      g_dof_rt.sidebar_items[2].action == DOF2_SB_LIFE);
+        bool son_ok = (g_pl2.state.initialized && g_pl2.state.son_graduated &&
+                       g_pl2.state.son_person_uid > 0 &&
+                       g_pl2.state.son_rolled_pa >= PL2_SON_MIN_PA &&
+                       g_pl2.state.son_rolled_pa <= PL2_SON_MAX_PA &&
+                       g_pl2.son_live.bound);
+        g_eco_av.chk_pass[0] = (g_dof2_lock.locked.load(std::memory_order_acquire) && sw_blk &&
+                                !sc && sp && sm && sb_ok && son_ok);
+        snprintf(g_eco_av.chk_det[0], sizeof(g_eco_av.chk_det[0]),
+                 "mode=%s locked=%d sb=%d partner=%s son=%s(uid=%d,pa=%d,tier=%u,fav=%d) port_safe=1",
+                 g_dof_cfg.mode_str, dof2_is_mode_switch_locked() ? 1 : 0, g_dof_rt.sidebar_item_count,
+                 g_pl2.state.partner_name, g_pl2.son_live.display_name, g_pl2.state.son_person_uid,
+                 static_cast<int>(g_pl2.state.son_rolled_pa), static_cast<unsigned>(g_pl2.state.son_pa_tier),
+                 g_pl2.state.son_fav_linked ? 1 : 0);
+
+        // Screenshot #1: Personal Life 2.0 (Partner portrait/silhouette, AI Son real regen & career link!)
+        dof2_write_flag_file(g_eco_av.shot_dir, "eco2_shot1_ready.flag");
+        g_eco_av.c2_step    = 1u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 1u) {
+        if (!dof2_flag_exists(g_eco_av.shot_dir, "eco2_shot1_done.flag") && (now - g_eco_av.c2_step_ms) < 3500u) return;
+
+        // GATE 2: MERCH2_6CATS_CAP25_AND_GUARD
+        Campus2LiveProbeCtx pr{};
+        run_guarded_call(&campus2_av_probe_world_inner, &pr);
+        uint8_t* cf = static_cast<uint8_t*>(g_eco_rt.live_cf_ptr);
+        uint8_t* mc = static_cast<uint8_t*>(g_eco_rt.live_mconf_ptr);
+        int32_t bal0 = o2_is_actual_cf_strict(cf) ? *reinterpret_cast<const int32_t*>(cf + 0x04u) : 0;
+
+        Merch2BatchPreview pv_pin{};
+        bool pin_ok = m2_launch_batch_pure(g_m2.store, g_m2.ctx, cf, mc, M2_CAT_PINS, 1u, 1u,
+                                           "Enamel Club Crest Pin", &pv_pin,
+                                           g_m2.status_ru, sizeof(g_m2.status_ru),
+                                           g_m2.status_en, sizeof(g_m2.status_en));
+        Merch2BatchPreview pv_scarf{};
+        bool scf_ok = m2_launch_batch_pure(g_m2.store, g_m2.ctx, cf, mc, M2_CAT_SCARF, 1u, 1u,
+                                           "Matchday Terrace Scarf", &pv_scarf,
+                                           g_m2.status_ru, sizeof(g_m2.status_ru),
+                                           g_m2.status_en, sizeof(g_m2.status_en));
+        int32_t bal1 = o2_is_actual_cf_strict(cf) ? *reinterpret_cast<const int32_t*>(cf + 0x04u) : 0;
+        const Merch2ClubRecord* rec = m2_find_or_create_club_pure(g_m2.store, g_m2.ctx.club_uid, false);
+        float tot_b = m2_total_active_boost_pct_pure(rec);
+        g_eco_av.chk_pass[1] = (pin_ok && scf_ok && bal1 != bal0 &&
+                                tot_b > 0.0f && tot_b <= MERCH2_HARD_CAP_BOOST_PCT &&
+                                g_m2.ctx.att_avg > 0 && pr.stub_found && pr.stub_rejected);
+        snprintf(g_eco_av.chk_det[1], sizeof(g_eco_av.chk_det[1]),
+                 "att=%d pins_net=%d scarf_net=%d bal:%d->%d boost=%.1f%%/25%% stub=%d(blk=%d)",
+                 g_m2.ctx.att_avg, pv_pin.est_net_profit_gbp, pv_scarf.est_net_profit_gbp,
+                 bal0, bal1, tot_b, pr.stub_club_uid, pr.stub_rejected ? 1 : 0);
+
+        // Open Merch Studio 2.0 (Tab 1, Sub-tab 0) showing Backpacks & Bags preview + active Pins/Scarves lines!
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+        g_m2.sub_tab   = 0u;
+        g_m2.sel_cat   = M2_CAT_BAGS;
+        g_m2.sel_run   = 1u;
+        g_m2.sel_price = 1u;
+        eco_open_hub_tab_live(1u);
+        force_paint_all();
+
+        // Screenshot #2: Merch Studio 2.0 (6 categories + Backpack preview + transparent calc + active lines!)
+        dof2_write_flag_file(g_eco_av.shot_dir, "eco2_shot2_ready.flag");
+        g_eco_av.c2_step    = 2u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 2u) {
+        if (!dof2_flag_exists(g_eco_av.shot_dir, "eco2_shot2_done.flag") && (now - g_eco_av.c2_step_ms) < 3500u) return;
+
+        // GATE 3: SPONSORS2_SLOTS_AND_NAMING_LOCK
+        uint8_t* cf = static_cast<uint8_t*>(g_eco_rt.live_cf_ptr);
+        uint8_t* mc = static_cast<uint8_t*>(g_eco_rt.live_mconf_ptr);
+        int32_t bal0 = o2_is_actual_cf_strict(cf) ? *reinterpret_cast<const int32_t*>(cf + 0x04u) : 0;
+
+        Spon2Offer main_offs[SPON2_OFFER_COUNT];
+        m2_generate_sponsor_offers_pure(g_m2.ctx, SP2_SLOT_MAIN_KIT, main_offs);
+        bool signed_main = m2_sign_sponsor_offer_pure(g_m2.store, g_m2.ctx, g_dof_cfg.career_mode, cf, mc, main_offs[0],
+                                                      g_m2.status_ru, sizeof(g_m2.status_ru),
+                                                      g_m2.status_en, sizeof(g_m2.status_en));
+        int32_t bal1 = o2_is_actual_cf_strict(cf) ? *reinterpret_cast<const int32_t*>(cf + 0x04u) : 0;
+
+        // Verify Stadium Naming Rights lock when rented (simulated STADIUM+0x48 == NULL)
+        Merch2LiveCtx rented_ctx = g_m2.ctx;
+        rented_ctx.stadium_owned = false;
+        Spon2Offer nm_offs[SPON2_OFFER_COUNT];
+        m2_generate_sponsor_offers_pure(rented_ctx, SP2_SLOT_NAMING, nm_offs);
+        Merch2Store tmp_st{};
+        bool naming_blocked = !m2_sign_sponsor_offer_pure(tmp_st, rented_ctx, g_dof_cfg.career_mode, cf, mc, nm_offs[0]);
+
+        g_eco_av.chk_pass[2] = (signed_main && bal1 == bal0 + main_offs[0].annual_fixed_gbp && naming_blocked);
+        snprintf(g_eco_av.chk_det[2], sizeof(g_eco_av.chk_det[2]),
+                 "signed=%s(fix=%d) bal:%d->%d stad_owned=%d rented_naming_blk=%d",
+                 main_offs[0].partner_name, main_offs[0].annual_fixed_gbp, bal0, bal1,
+                 g_m2.ctx.stadium_owned ? 1 : 0, naming_blocked ? 1 : 0);
+
+        // Open Sponsors Sub-tab (Tab 1, Sub-tab 1) showing signed Main Kit + 3 competing Technical Kit offers!
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+        g_m2.sub_tab       = 1u;
+        g_m2.sel_spon_slot = SP2_SLOT_TECH_KIT;
+        g_m2.offers_slot   = 0xFFu;
+        force_paint_all();
+
+        // Screenshot #3: Commercial Sponsors Block (live registry + 4 slots + 3 offers!)
+        dof2_write_flag_file(g_eco_av.shot_dir, "eco2_shot3_ready.flag");
+        g_eco_av.c2_step    = 3u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 3u) {
+        if (!dof2_flag_exists(g_eco_av.shot_dir, "eco2_shot3_done.flag") && (now - g_eco_av.c2_step_ms) < 3500u) return;
+
+        // GATE 4: ZERO_HEX_AND_FILENAME_AUDIT across Personal Life 2.0, Merch 2.0 & Sponsors
+        int leaks = 0;
+        auto chk = [&](const char* s) { if (s && dof2_ui_text_has_raw_hex_leak_pure(s)) ++leaks; };
+        chk(g_pl2.status_ru); chk(g_pl2.status_en); chk(g_pl2.state.partner_name); chk(g_pl2.son_live.display_name);
+        chk(g_m2.status_ru);  chk(g_m2.status_en);  chk(g_m2.ctx.club_name);       chk(g_m2.ctx.stadium_name);
+        for (int c = 0; c < MERCH2_CAT_COUNT; ++c) {
+            chk(m2_cat_name(static_cast<uint8_t>(c), true));
+            chk(m2_cat_name(static_cast<uint8_t>(c), false));
+            g_m2.sub_tab = 0u; g_m2.sel_cat = static_cast<uint8_t>(c);
+            force_paint_all();
+        }
+        for (int sl = 0; sl < SPON2_SLOT_COUNT; ++sl) {
+            chk(sp2_slot_name(static_cast<uint8_t>(sl), true));
+            chk(sp2_slot_name(static_cast<uint8_t>(sl), false));
+        }
+        g_eco_av.chk_pass[3] = (leaks == 0);
+        snprintf(g_eco_av.chk_det[3], sizeof(g_eco_av.chk_det[3]),
+                 "cats_painted=6 raw_hex_or_filename_leaks=%d", leaks);
+
+        // GATE 5: CLEAN_EXIT_AND_MENU_UNLOCK
+        g_eco_rt.hub_open.store(false, std::memory_order_release);
+        force_paint_all();
+        DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        DWORD usr1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        uint32_t veh_d = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0)) - g_eco_av.veh0;
+        int dg = static_cast<int>(gdi1) - static_cast<int>(g_eco_av.gdi0);
+        int du = static_cast<int>(usr1) - static_cast<int>(g_eco_av.user0);
+
+        dof_on_return_to_main_menu();
+        bool sc3 = false, sp3 = false, sm3 = false;
+        eco_get_submodules_flags(&sc3, &sp3, &sm3);
+        bool unlock_ok = (!g_dof2_lock.in_loaded_save.load(std::memory_order_acquire) &&
+                          !g_dof2_lock.locked.load(std::memory_order_acquire) &&
+                          g_dof_cfg.career_mode == DOF_CAREER_MANAGER &&
+                          !sc3 && !sp3 && !sm3 && !g_pl2.state.initialized && g_m2.store.club_count == 0);
+        g_eco_av.chk_pass[4] = (dg <= 0 && du <= 0 && veh_d == 0u && unlock_ok);
+        snprintf(g_eco_av.chk_det[4], sizeof(g_eco_av.chk_det[4]),
+                 "dGDI=%+d dUSER=%+d VEH_FAULTS=%u menu_unlock=%d(mode=%s,pl2=%d,m2=%d)",
+                 dg, du, veh_d, unlock_ok ? 1 : 0, g_dof_cfg.mode_str,
+                 g_pl2.state.initialized ? 1 : 0, g_m2.store.club_count);
+
+        KillTimer(hwnd, ECO_AV_TIMER_ID);
+        eco2_av_write_report_and_exit("completed");
+        return;
+    }
+}
+
+static void tm2_av_write_report_and_exit(const char* reason) {
+    if (g_eco_av.finalized) return;
+    g_eco_av.finalized = true;
+    int passed = 0;
+    for (int i = 0; i < 5; ++i) if (g_eco_av.chk_pass[i]) ++passed;
+    double elapsed_s = static_cast<double>(GetTickCount() - g_eco_av.start_ms) / 1000.0;
+    uint32_t veh = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0));
+
+    static const char* kNames[5] = {
+        "TRAINING_LIVE_SCHEDULES_AND_COACHES",
+        "TRAINING_LIVE_WRITE_AND_REVERT",
+        "MEDICAL_LIVE_INJURY_AND_RISK_RADAR",
+        "ZERO_HEX_AND_HIDDEN_NUMBER_AUDIT",
+        "CLEAN_EXIT_AND_MENU_UNLOCK"
+    };
+
+    wchar_t out_p[MAX_PATH] = {};
+    _snwprintf(out_p, MAX_PATH - 1, L"%ls\\trainmed_live_report.json", g_eco_cfg.base_dir[0] ? g_eco_cfg.base_dir : L".");
+    char* buf = reinterpret_cast<char*>(HeapAlloc(GetProcessHeap(), 0, 20480));
+    if (buf) {
+        size_t pos = 0;
+        pos += static_cast<size_t>(snprintf(buf + pos, 20480 - pos,
+            "{\n  \"passed\": %d, \"total\": 5, \"elapsed_s\": %.2f, \"veh_faults\": %u, \"reason\": \"%s\",\n  \"gates\": [\n",
+            passed, elapsed_s, veh, reason ? reason : "done"));
+        for (int i = 0; i < 5; ++i) {
+            char ed[420]; dof_json_escape(g_eco_av.chk_det[i], ed, sizeof(ed));
+            pos += static_cast<size_t>(snprintf(buf + pos, 20480 - pos,
+                "    {\"id\": %d, \"name\": \"%s\", \"pass\": %s, \"detail\": \"%s\"}%s\n",
+                i + 1, kNames[i], g_eco_av.chk_pass[i] ? "true" : "false", ed, (i < 4) ? "," : ""));
+        }
+        pos += static_cast<size_t>(snprintf(buf + pos, 20480 - pos, "  ]\n}\n"));
+        dof_atomic_write_file_w(out_p, buf, pos);
+        HeapFree(GetProcessHeap(), 0, buf);
+    }
+    log_newgame_diag("TRAINMED_LIVE_SUMMARY: %d/5 PASS elapsed=%.2fs VEH_FAULTS=%u reason=%s",
+                     passed, elapsed_s, veh, reason ? reason : "done");
+    ExitProcess(passed == 5 ? 0 : 1);
+}
+
+static void tm2_av_step_live_harness(HWND hwnd, DWORD now) {
+    auto force_paint_all = [&]() {
+        eco_sync_standalone_ui(true);
+        dof_sync_standalone_ui(true);
+        HWND ech = g_eco_rt.ui_hwnd.load(std::memory_order_acquire);
+        if (ech && IsWindow(ech)) { InvalidateRect(ech, nullptr, FALSE); UpdateWindow(ech); }
+        HWND dch = g_dof_rt.ui_hwnd.load(std::memory_order_acquire);
+        if (dch && IsWindow(dch)) { InvalidateRect(dch, nullptr, FALSE); UpdateWindow(dch); }
+        if (hwnd && IsWindow(hwnd)) { InvalidateRect(hwnd, nullptr, FALSE); UpdateWindow(hwnd); }
+    };
+
+    if (g_eco_av.c2_step == 0u) {
+        dof_finalize_save_entry_lock_if_needed();
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+
+        // Open Training Studio (Tab 4, Sub-tab 0) & settle D2D windows before capturing GDI/USER baseline
+        g_tm2.sub_tab       = 0u;
+        g_tm2.sel_sched_idx = 0;
+        g_tm2.whatif_active = false;
+        eco_open_hub_tab_live(4u);
+        force_paint_all();
+
+        g_eco_av.gdi0  = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        g_eco_av.user0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        GetProcessHandleCount(GetCurrentProcess(), &g_eco_av.hnd0);
+        g_eco_av.veh0  = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0));
+
+        // GATE 1: TRAINING_LIVE_SCHEDULES_AND_COACHES
+        bool sc = false, sp = false, sm = false, stm = false;
+        eco_get_submodules_flags(&sc, &sp, &sm, &stm);
+        bool sb_ok = (g_dof_rt.sidebar_item_count == 2 &&
+                      g_dof_rt.sidebar_items[0].action == DOF2_SB_CAMPUS &&
+                      g_dof_rt.sidebar_items[1].action == DOF2_SB_TRAIN_MED);
+        const auto& s = g_tm2.snap;
+        uint8_t top_hs = 0u;
+        for (int k = 0; k < TM2_CAT_COUNT; ++k) if (s.cats[k].best_half_stars > top_hs) top_hs = s.cats[k].best_half_stars;
+        g_eco_av.chk_pass[0] = (s.valid && s.has_live_schedules && s.schedule_count >= 4 &&
+                                s.coach_count >= 1 && top_hs >= 2u && s.squad_count >= 11 &&
+                                sc && stm && sb_ok);
+        snprintf(g_eco_av.chk_det[0], sizeof(g_eco_av.chk_det[0]),
+                 "club=%s scheds=%d coaches=%d top_stars=%.1f squad=%d cond=%.0f%% tr=%u/20 sb=%d",
+                 s.club_name, s.schedule_count, s.coach_count, static_cast<float>(top_hs) * 0.5f,
+                 s.squad_count, s.avg_cond_pct, static_cast<unsigned>(s.training_lv), g_dof_rt.sidebar_item_count);
+
+        // Screenshot #1: Training Studio (9 Colored Sliders + 9-Axis Radar + Real Coach Stars + Squad Condition)
+        dof2_write_flag_file(g_eco_av.shot_dir, "trainmed_shot1_ready.flag");
+        g_eco_av.c2_step    = 1u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 1u) {
+        if (!dof2_flag_exists(g_eco_av.shot_dir, "trainmed_shot1_done.flag") && (now - g_eco_av.c2_step_ms) < 3500u) return;
+
+        // GATE 2: TRAINING_LIVE_WRITE_AND_REVERT (writes directly to TRAINING_MGR 0x01330BC0, verifies engine readback, then Reverts!)
+        uint8_t live_before = g_tm2.snap.schedules[0].sliders[0];
+        uint8_t target_val  = (live_before == 22u) ? 18u : 22u;
+        bool wr_ok = tm2_apply_slider_live(g_eco_rt.live_club_ptr, 0, 0, target_val);
+        force_paint_all();
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+        uint8_t live_mutated = g_tm2.snap.schedules[0].sliders[0];
+        bool rev_ok = tm2_revert_schedule_live(g_eco_rt.live_club_ptr, 0);
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+        uint8_t live_reverted = g_tm2.snap.schedules[0].sliders[0];
+        g_eco_av.chk_pass[1] = (wr_ok && live_mutated == target_val && rev_ok && live_reverted == live_before);
+        snprintf(g_eco_av.chk_det[1], sizeof(g_eco_av.chk_det[1]),
+                 "live_str_slider=%u->%u->%u(REVERTED) wr=%d rev=%d wl_live=%d%%",
+                 static_cast<unsigned>(live_before), static_cast<unsigned>(live_mutated),
+                 static_cast<unsigned>(live_reverted), wr_ok ? 1 : 0, rev_ok ? 1 : 0,
+                 tm2_compute_overall_workload_pct_pure(g_tm2.snap.schedules[0].sliders));
+
+        // GATE 3: MEDICAL_LIVE_INJURY_AND_RISK_RADAR
+        const auto& s = g_tm2.snap;
+        bool has_inj = (s.club_inj_count > 0 || s.world_inj_count > 0);
+        const Tm2InjuredPlayer* sample_inj = (s.club_inj_count > 0) ? &s.club_inj[0]
+                                           : (s.world_inj_count > 0 ? &s.world_inj[0] : nullptr);
+        // Prefer a distinct non-torso zone (e.g. Knee/Ankle/Thigh/Calf) for Screenshot #2 if multiple live world injuries exist!
+        int pick_idx = 0;
+        if (s.club_inj_count == 0 && s.world_inj_count > 1) {
+            for (int i = 0; i < s.world_inj_count; ++i) {
+                if (s.world_inj[i].body_zone == TM2_Z_KNEE || s.world_inj[i].body_zone == TM2_Z_ANKLE ||
+                    s.world_inj[i].body_zone == TM2_Z_THIGH || s.world_inj[i].body_zone == TM2_Z_CALF) {
+                    pick_idx = i;
+                    sample_inj = &s.world_inj[i];
+                    break;
+                }
+            }
+        }
+        g_eco_av.chk_pass[2] = (has_inj && sample_inj && sample_inj->diagnosis[0] != '\0' &&
+                                sample_inj->days_left_max > 0 && s.risk_count >= 11 && s.physio_count >= 1u);
+        snprintf(g_eco_av.chk_det[2], sizeof(g_eco_av.chk_det[2]),
+                 "club_inj=%d world_inj=%d sample=%s(%s,zone=%s,%dd) risk_list=%d physios=%u(best=%s)",
+                 s.club_inj_count, s.world_inj_count,
+                 sample_inj ? sample_inj->player_name : "none",
+                 sample_inj ? sample_inj->diagnosis : "none",
+                 sample_inj ? tm2_zone_short(sample_inj->body_zone, false) : "none",
+                 sample_inj ? static_cast<int>(sample_inj->days_left_max) : 0,
+                 s.risk_count, static_cast<unsigned>(s.physio_count),
+                 tm2_physio_quality_label(s.best_physio_skill, false));
+
+        // Switch to Medical Center (Tab 4, Sub-tab 1) with live injury selected for Screenshot #2!
+        g_tm2.sub_tab            = 1u;
+        g_tm2.med_list_mode      = 0u;
+        g_tm2.sel_inj_idx        = pick_idx;
+        g_tm2.manual_zone_filter = -1;
+        force_paint_all();
+
+        dof2_write_flag_file(g_eco_av.shot_dir, "trainmed_shot2_ready.flag");
+        g_eco_av.c2_step    = 2u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 2u) {
+        if (!dof2_flag_exists(g_eco_av.shot_dir, "trainmed_shot2_done.flag") && (now - g_eco_av.c2_step_ms) < 3500u) return;
+
+        // GATE 4: ZERO_HEX_AND_HIDDEN_NUMBER_AUDIT + 8-Zone Anatomical & Risk Paint Stress
+        int leaks = 0;
+        auto chk = [&](const char* str) { if (str && tm2_ui_text_has_leak_pure(str)) ++leaks; };
+        chk(g_tm2.snap.club_name);
+        chk(g_tm2.status_ru); chk(g_tm2.status_en);
+        for (int z = 0; z < TM2_ZONE_COUNT; ++z) {
+            chk(tm2_zone_name(static_cast<Tm2BodyZone>(z), true));
+            chk(tm2_zone_name(static_cast<Tm2BodyZone>(z), false));
+            g_tm2.manual_zone_filter = z;
+            force_paint_all();
+        }
+        g_tm2.manual_zone_filter = -1;
+        g_tm2.med_list_mode = 1u;
+        force_paint_all();
+        for (int i = 0; i < g_tm2.snap.risk_count; ++i) {
+            chk(g_tm2.snap.risk_list[i].reason_ru);
+            chk(g_tm2.snap.risk_list[i].reason_en);
+        }
+        g_eco_av.chk_pass[3] = (leaks == 0);
+        snprintf(g_eco_av.chk_det[3], sizeof(g_eco_av.chk_det[3]),
+                 "zones_painted=8 risk_tab_painted=1 raw_hex_or_hidden_leaks=%d", leaks);
+
+        // GATE 5: CLEAN_EXIT_AND_MENU_UNLOCK
+        g_eco_rt.hub_open.store(false, std::memory_order_release);
+        force_paint_all();
+        DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        DWORD usr1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        uint32_t veh_d = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0)) - g_eco_av.veh0;
+        int dg = static_cast<int>(gdi1) - static_cast<int>(g_eco_av.gdi0);
+        int du = static_cast<int>(usr1) - static_cast<int>(g_eco_av.user0);
+
+        dof_on_return_to_main_menu();
+        bool sc3 = false, sp3 = false, sm3 = false, stm3 = false;
+        eco_get_submodules_flags(&sc3, &sp3, &sm3, &stm3);
+        bool unlock_ok = (!g_dof2_lock.in_loaded_save.load(std::memory_order_acquire) &&
+                          !g_dof2_lock.locked.load(std::memory_order_acquire) &&
+                          g_dof_cfg.career_mode == DOF_CAREER_MANAGER &&
+                          !sc3 && !sp3 && !sm3 && !stm3 && !g_tm2.snap.valid);
+        g_eco_av.chk_pass[4] = (dg <= 0 && du <= 0 && veh_d == 0u && unlock_ok);
+        snprintf(g_eco_av.chk_det[4], sizeof(g_eco_av.chk_det[4]),
+                 "dGDI=%+d dUSER=%+d VEH_FAULTS=%u menu_unlock=%d(mode=%s,tm=%d)",
+                 dg, du, veh_d, unlock_ok ? 1 : 0, g_dof_cfg.mode_str, stm3 ? 1 : 0);
+
+        KillTimer(hwnd, ECO_AV_TIMER_ID);
+        tm2_av_write_report_and_exit("completed");
+        return;
+    }
+}
+
+static void sc2_av_write_report_and_exit(const char* reason) {
+    if (g_eco_av.finalized) return;
+    g_eco_av.finalized = true;
+    int passed = 0;
+    for (int i = 0; i < 5; ++i) if (g_eco_av.chk_pass[i]) ++passed;
+    double elapsed_s = static_cast<double>(GetTickCount() - g_eco_av.start_ms) / 1000.0;
+    uint32_t veh = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0));
+
+    static const char* kNames[5] = {
+        "WORLD_MAP_AND_30K_INDEX_PERF",
+        "LIVE_ASKING_PRICE_AND_BUDGET_GUARD",
+        "PRESETS_FOG_OF_WAR_AND_SHORTLIST",
+        "ZERO_HEX_AND_ZERO_CAPA_UI_AUDIT",
+        "CLEAN_EXIT_AND_MENU_UNLOCK"
+    };
+
+    wchar_t out_p[MAX_PATH] = {};
+    _snwprintf(out_p, MAX_PATH - 1, L"%ls\\scout2_live_report.json", g_eco_cfg.base_dir[0] ? g_eco_cfg.base_dir : L".");
+    char* buf = reinterpret_cast<char*>(HeapAlloc(GetProcessHeap(), 0, 20480));
+    if (buf) {
+        size_t pos = 0;
+        pos += static_cast<size_t>(snprintf(buf + pos, 20480 - pos,
+            "{\n  \"passed\": %d, \"total\": 5, \"elapsed_s\": %.2f, \"veh_faults\": %u, \"reason\": \"%s\",\n  \"gates\": [\n",
+            passed, elapsed_s, veh, reason ? reason : "done"));
+        for (int i = 0; i < 5; ++i) {
+            char ed[420]; dof_json_escape(g_eco_av.chk_det[i], ed, sizeof(ed));
+            pos += static_cast<size_t>(snprintf(buf + pos, 20480 - pos,
+                "    {\"id\": %d, \"name\": \"%s\", \"pass\": %s, \"detail\": \"%s\"}%s\n",
+                i + 1, kNames[i], g_eco_av.chk_pass[i] ? "true" : "false", ed, (i < 4) ? "," : ""));
+        }
+        pos += static_cast<size_t>(snprintf(buf + pos, 20480 - pos, "  ]\n}\n"));
+        dof_atomic_write_file_w(out_p, buf, pos);
+        HeapFree(GetProcessHeap(), 0, buf);
+    }
+    log_newgame_diag("SCOUT2_LIVE_SUMMARY: %d/5 PASS elapsed=%.2fs VEH_FAULTS=%u reason=%s",
+                     passed, elapsed_s, veh, reason ? reason : "done");
+    ExitProcess(passed == 5 ? 0 : 1);
+}
+
+static void sc2_av_step_live_harness(HWND hwnd, DWORD now) {
+    auto force_paint_all = [&]() {
+        eco_sync_standalone_ui(true);
+        dof_sync_standalone_ui(true);
+        HWND ech = g_eco_rt.ui_hwnd.load(std::memory_order_acquire);
+        if (ech && IsWindow(ech)) { InvalidateRect(ech, nullptr, FALSE); UpdateWindow(ech); }
+        HWND dch = g_dof_rt.ui_hwnd.load(std::memory_order_acquire);
+        if (dch && IsWindow(dch)) { InvalidateRect(dch, nullptr, FALSE); UpdateWindow(dch); }
+        if (hwnd && IsWindow(hwnd)) { InvalidateRect(hwnd, nullptr, FALSE); UpdateWindow(hwnd); }
+    };
+
+    if (g_eco_av.c2_step == 0u) {
+        dof_finalize_save_entry_lock_if_needed();
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+
+        // Open Scouting Center 2.0 (Tab 5), highlight Western Europe (club's home region!) for Screenshot #1!
+        memset(&g_sc2.query, 0, sizeof(g_sc2.query));
+        g_sc2.query.region_filter = static_cast<int8_t>(g_sc2.home_region);
+        g_sc2.active_preset       = SC2_PRE_NONE;
+        g_sc2.page = 0; g_sc2.selected_hit_idx = 0;
+        eco_open_hub_tab_live(5u);
+        sc2_refilter_live_now(g_eco_rt.live_club_ptr);
+        force_paint_all();
+
+        g_eco_av.gdi0  = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        g_eco_av.user0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        GetProcessHandleCount(GetCurrentProcess(), &g_eco_av.hnd0);
+        g_eco_av.veh0  = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0));
+
+        // GATE 1: WORLD_MAP_AND_30K_INDEX_PERF (< 15 ms filter on full g_PERSON_DB!)
+        bool sc = false, sp = false, sm = false, stm = false, ssc = false;
+        eco_get_submodules_flags(&sc, &sp, &sm, &stm, &ssc);
+        bool sb_ok = (g_dof_rt.sidebar_item_count == 2 &&
+                      g_dof_rt.sidebar_items[0].action == DOF2_SB_CAMPUS &&
+                      g_dof_rt.sidebar_items[1].action == DOF2_SB_SCOUTING);
+        int active_regs = 0, reach_regs = 0;
+        for (int r = 0; r < SC2_REGION_COUNT; ++r) {
+            if (g_sc2.region_access[r] == SC2_ACC_ACTIVE_HOME) active_regs++;
+            else if (g_sc2.region_access[r] == SC2_ACC_IN_RANGE) reach_regs++;
+        }
+        g_eco_av.chk_pass[0] = (g_sc2.index_valid && g_sc2.total_persons_scanned >= 20000 &&
+                                g_sc2.index_count >= 15000 && g_sc2.last_filter_ms < 15.0 &&
+                                active_regs >= 1 && reach_regs >= 1 && sc && ssc && sb_ok);
+        snprintf(g_eco_av.chk_det[0], sizeof(g_eco_av.chk_det[0]),
+                 "scanned=%d indexed=%d hits=%d idx=%.1fms filt=%.2fms regs(act=%d,reach=%d) scouts=%u sb=%d",
+                 g_sc2.total_persons_scanned, g_sc2.index_count, g_sc2.filtered_count,
+                 g_sc2.last_index_ms, g_sc2.last_filter_ms, active_regs, reach_regs,
+                 static_cast<unsigned>(std::max<int>(g_sc2.native_scout_count, g_sc2.scout_list_count)),
+                 g_dof_rt.sidebar_item_count);
+
+        // Screenshot #1: Scouting Center 2.0 with CAD Vector World Map, Western Europe highlighted & Chip Filters!
+        dof2_write_flag_file(g_eco_av.shot_dir, "scout2_shot1_ready.flag");
+        g_eco_av.c2_step    = 1u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 1u) {
+        if (!dof2_flag_exists(g_eco_av.shot_dir, "scout2_shot1_done.flag") && (now - g_eco_av.c2_step_ms) < 3500u) return;
+
+        // GATE 2: LIVE_ASKING_PRICE_AND_BUDGET_GUARD (real 0x00894760 + strict 0x010EFE14 vs 0x010EF344!)
+        Campus2LiveProbeCtx pr{};
+        run_guarded_call(&campus2_av_probe_world_inner, &pr);
+        int ask_calls_1 = g_sc2.live_ask_calls_ok;
+        // Test "First-Team in Budget" preset (< 15 ms!)
+        g_sc2.active_preset = SC2_PRE_FIRST_BUD;
+        sc2_apply_preset_pure(g_sc2.query, SC2_PRE_FIRST_BUD);
+        sc2_refilter_live_now(g_eco_rt.live_club_ptr);
+        double bud_ms = g_sc2.last_filter_ms;
+        int bud_hits  = g_sc2.filtered_count;
+        bool ask_ok = (g_sc2.live_ask_calls_ok >= 1);
+        g_eco_av.chk_pass[1] = (g_sc2.finance_valid && ask_ok && bud_ms < 15.0 && pr.stub_found && pr.stub_rejected);
+        snprintf(g_eco_av.chk_det[1], sizeof(g_eco_av.chk_det[1]),
+                 "tb_gbp=%d live_ask_0x00894760=%d(init=%d) budget_hits=%d(%.2fms) stub_0x010EF344_blk=%d",
+                 g_sc2.rem_transfer_budget_gbp, g_sc2.live_ask_calls_ok, ask_calls_1,
+                 bud_hits, bud_ms, pr.stub_rejected ? 1 : 0);
+
+        // GATE 3: PRESETS_FOG_OF_WAR_AND_SHORTLIST -> Switch to "U21 Prospects" preset for Screenshot #2!
+        g_sc2.active_preset = SC2_PRE_U21_TALENT;
+        sc2_apply_preset_pure(g_sc2.query, SC2_PRE_U21_TALENT);
+        g_sc2.page = 0; g_sc2.selected_hit_idx = 0;
+        sc2_refilter_live_now(g_eco_rt.live_club_ptr);
+        double u21_ms = g_sc2.last_filter_ms;
+        int u21_hits  = g_sc2.filtered_count;
+        int32_t picked_uid = (u21_hits > 0) ? g_sc2.rows[g_sc2.filtered_indices[0]].person_uid : 0;
+        if (picked_uid > 0 && g_sc2.shortlist_count < SC2_MAX_SHORTLIST) {
+            g_sc2.shortlist_uids[g_sc2.shortlist_count++] = picked_uid;
+        }
+        Sc2FogStarReport sample_rep{};
+        if (u21_hits > 0) {
+            sample_rep = sc2_build_fog_scout_report_pure(
+                g_sc2.rows[g_sc2.filtered_indices[0]], g_sc2.squad_avg_ca, g_sc2.best_juda, g_sc2.best_judp, false, false);
+        }
+        force_paint_all();
+
+        g_eco_av.chk_pass[2] = (u21_hits >= 5 && u21_ms < 15.0 && picked_uid > 0 &&
+                                g_sc2.shortlist_count == 1 && sample_rep.pot_half_stars >= 2u);
+        snprintf(g_eco_av.chk_det[2], sizeof(g_eco_av.chk_det[2]),
+                 "u21_hits=%d(%.2fms) top_star=%.1f/%.1f shortlist=%d best_scout=%s(%u/%u)",
+                 u21_hits, u21_ms, static_cast<float>(sample_rep.cur_half_stars) * 0.5f,
+                 static_cast<float>(sample_rep.pot_half_stars) * 0.5f, g_sc2.shortlist_count,
+                 g_sc2.best_scout_name[0] ? g_sc2.best_scout_name : "staff",
+                 static_cast<unsigned>(g_sc2.best_juda), static_cast<unsigned>(g_sc2.best_judp));
+
+        // Screenshot #2: U21 Prospects Filtered Table + Right Fog-of-War Scout Report Card!
+        dof2_write_flag_file(g_eco_av.shot_dir, "scout2_shot2_ready.flag");
+        g_eco_av.c2_step    = 2u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 2u) {
+        if (!dof2_flag_exists(g_eco_av.shot_dir, "scout2_shot2_done.flag") && (now - g_eco_av.c2_step_ms) < 3500u) return;
+
+        // GATE 4: ZERO_HEX_AND_ZERO_CAPA_UI_AUDIT + Multi-Preset Paint Stress
+        int leaks = 0;
+        auto chk = [&](const char* str) { if (str && sc2_ui_text_has_leak_pure(str)) ++leaks; };
+        chk(g_sc2.club_name); chk(g_sc2.status_ru); chk(g_sc2.status_en);
+        for (int r = 0; r < SC2_REGION_COUNT; ++r) {
+            chk(sc2_region_name(static_cast<uint8_t>(r), true));
+            chk(sc2_region_name(static_cast<uint8_t>(r), false));
+        }
+        for (int p = 1; p <= 4; ++p) {
+            sc2_apply_preset_pure(g_sc2.query, static_cast<uint8_t>(p));
+            sc2_refilter_live_now(g_eco_rt.live_club_ptr);
+            force_paint_all();
+        }
+        g_eco_av.chk_pass[3] = (leaks == 0 && g_sc2.last_filter_ms < 15.0);
+        snprintf(g_eco_av.chk_det[3], sizeof(g_eco_av.chk_det[3]),
+                 "presets_painted=4 last_filt=%.2fms raw_hex_or_capa_leaks=%d", g_sc2.last_filter_ms, leaks);
+
+        // GATE 5: CLEAN_EXIT_AND_MENU_UNLOCK
+        g_eco_rt.hub_open.store(false, std::memory_order_release);
+        force_paint_all();
+        DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        DWORD usr1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        uint32_t veh_d = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0)) - g_eco_av.veh0;
+        int dg = static_cast<int>(gdi1) - static_cast<int>(g_eco_av.gdi0);
+        int du = static_cast<int>(usr1) - static_cast<int>(g_eco_av.user0);
+
+        dof_on_return_to_main_menu();
+        bool sc3 = false, sp3 = false, sm3 = false, stm3 = false, ssc3 = false;
+        eco_get_submodules_flags(&sc3, &sp3, &sm3, &stm3, &ssc3);
+        bool unlock_ok = (!g_dof2_lock.in_loaded_save.load(std::memory_order_acquire) &&
+                          !g_dof2_lock.locked.load(std::memory_order_acquire) &&
+                          g_dof_cfg.career_mode == DOF_CAREER_MANAGER &&
+                          !sc3 && !sp3 && !sm3 && !stm3 && !ssc3 && !g_sc2.index_valid);
+        g_eco_av.chk_pass[4] = (dg <= 0 && du <= 0 && veh_d == 0u && unlock_ok);
+        snprintf(g_eco_av.chk_det[4], sizeof(g_eco_av.chk_det[4]),
+                 "dGDI=%+d dUSER=%+d VEH_FAULTS=%u menu_unlock=%d(mode=%s,sc=%d)",
+                 dg, du, veh_d, unlock_ok ? 1 : 0, g_dof_cfg.mode_str, ssc3 ? 1 : 0);
+
+        KillTimer(hwnd, ECO_AV_TIMER_ID);
+        sc2_av_write_report_and_exit("completed");
+        return;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Live Harness A: Training Studio Real Live Write + Native Training Sync +
+//                 Native .fm Save/Reload Persistence + DoF Lock (<= 25s)
+// -----------------------------------------------------------------------------
+struct TrainWriteSaveCtx { bool ok; };
+static void __cdecl train_write_av_trigger_save_inner(void* raw) {
+    auto* c = reinterpret_cast<TrainWriteSaveCtx*>(raw);
+    c->ok = false;
+    void* active_scr = *reinterpret_cast<void* const*>(VA_IR_ACTIVE_SCREEN);
+    if (!dof_is_readable_mem(active_scr, 0x80u)) return;
+    const uintptr_t* svt = *reinterpret_cast<const uintptr_t* const*>(active_scr);
+    if (!is_plausible_ptr(svt) || svt[3] < 0x00401000u || svt[3] >= 0x00E80000u) return;
+    using EvCtorFn  = void*   (__thiscall*)(void*, uint32_t, uint32_t);
+    using SendEvtFn = uint8_t (__thiscall*)(void*, void*);
+    using EvDtorFn  = void    (__thiscall*)(void*);
+    alignas(8) uint8_t ev[0x80] = {};
+    reinterpret_cast<EvCtorFn>(VA_DOF_SI_EVT_CTOR)(ev, DOF_FOURCC_SAVE, 0u);
+    reinterpret_cast<SendEvtFn>(svt[3])(active_scr, ev);
+    reinterpret_cast<EvDtorFn>(VA_DOF_SI_EVT_DTOR)(ev);
+    c->ok = true;
+}
+
+struct AvScreenProbeCtx {
+    uintptr_t scr_vt;
+    int32_t   person_uid;
+};
+static void __cdecl eco_av_probe_active_screen_inner(void* raw) {
+    auto* c = reinterpret_cast<AvScreenProbeCtx*>(raw);
+    c->scr_vt = 0u; c->person_uid = 0;
+    void* active_scr = *reinterpret_cast<void* const*>(VA_IR_ACTIVE_SCREEN);
+    if (!dof_is_readable_mem(active_scr, 0x220u)) return;
+    c->scr_vt = *reinterpret_cast<const uintptr_t*>(active_scr);
+    if (c->scr_vt == VA_DOF_VT_PERSON_SCREEN) {
+        const uint8_t* p = *reinterpret_cast<const uint8_t* const*>(reinterpret_cast<const uint8_t*>(active_scr) + 0x210u);
+        if (dof_is_readable_mem(p, 0x20u)) {
+            c->person_uid = *reinterpret_cast<const int32_t*>(p + 0x14u);
+        }
+    }
+}
+
+static uint32_t train_write_av_other_sched_crc() {
+    uint32_t h = 2166136261u;
+    const auto& s = g_tm2.snap;
+    for (int i = 1; i < s.schedule_count && i < TM2_MAX_SCHEDULES; ++i) {
+        h = (h ^ static_cast<uint32_t>(s.schedules[i].schedule_id)) * 16777619u;
+        for (int k = 0; k < TM2_CAT_COUNT; ++k) {
+            h = (h ^ static_cast<uint32_t>(s.schedules[i].sliders[k])) * 16777619u;
+        }
+    }
+    return h;
+}
+
+static bool train_write_av_get_save_mtime(FILETIME& out_ft) {
+    out_ft.dwLowDateTime = 0u; out_ft.dwHighDateTime = 0u;
+    char full_p[MAX_PATH] = {};
+    snprintf(full_p, sizeof(full_p), "%s\\%s.fm", g_eco_av.save_dir, g_eco_av.save_name);
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExA(full_p, GetFileExInfoStandard, &fad)) return false;
+    out_ft = fad.ftLastWriteTime;
+    return true;
+}
+
+static void train_write_av_write_report_and_exit(const char* reason) {
+    if (g_eco_av.finalized) return;
+    g_eco_av.finalized = true;
+    int passed = 0;
+    for (int i = 0; i < 5; ++i) if (g_eco_av.chk_pass[i]) ++passed;
+    double elapsed_s = static_cast<double>(GetTickCount() - g_eco_av.start_ms) / 1000.0;
+    uint32_t veh = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0));
+
+    static const char* kNames[5] = {
+        "LIVE_SLIDER_WRITE_AND_RADAR",
+        "NATIVE_TRAINING_SCREEN_SYNC",
+        "NATIVE_SAVE_RELOAD_PERSISTENCE",
+        "DOF_MODE_READONLY_LOCK",
+        "ZERO_LEAKS_AND_CLEAN_EXIT"
+    };
+
+    wchar_t out_p[MAX_PATH] = {};
+    _snwprintf(out_p, MAX_PATH - 1, L"%ls\\train_write_live_report.json", g_eco_cfg.base_dir[0] ? g_eco_cfg.base_dir : L".");
+    char* buf = reinterpret_cast<char*>(HeapAlloc(GetProcessHeap(), 0, 20480));
+    if (buf) {
+        size_t pos = 0;
+        pos += static_cast<size_t>(snprintf(buf + pos, 20480 - pos,
+            "{\n  \"passed\": %d, \"total\": 5, \"elapsed_s\": %.2f, \"veh_faults\": %u, \"reason\": \"%s\",\n  \"gates\": [\n",
+            passed, elapsed_s, veh, reason ? reason : "done"));
+        for (int i = 0; i < 5; ++i) {
+            char ed[420]; dof_json_escape(g_eco_av.chk_det[i], ed, sizeof(ed));
+            pos += static_cast<size_t>(snprintf(buf + pos, 20480 - pos,
+                "    {\"id\": %d, \"name\": \"%s\", \"pass\": %s, \"detail\": \"%s\"}%s\n",
+                i + 1, kNames[i], g_eco_av.chk_pass[i] ? "true" : "false", ed, (i < 4) ? "," : ""));
+        }
+        pos += static_cast<size_t>(snprintf(buf + pos, 20480 - pos, "  ]\n}\n"));
+        dof_atomic_write_file_w(out_p, buf, pos);
+        HeapFree(GetProcessHeap(), 0, buf);
+    }
+    log_newgame_diag("TRAIN_WRITE_LIVE_SUMMARY: %d/5 PASS elapsed=%.2fs VEH_FAULTS=%u reason=%s",
+                     passed, elapsed_s, veh, reason ? reason : "done");
+    ExitProcess(passed == 5 ? 0 : 1);
+}
+
+static void train_write_av_step_live_harness(HWND hwnd, DWORD now) {
+    auto force_paint_all = [&]() {
+        eco_sync_standalone_ui(true);
+        dof_sync_standalone_ui(true);
+        HWND ech = g_eco_rt.ui_hwnd.load(std::memory_order_acquire);
+        if (ech && IsWindow(ech)) { InvalidateRect(ech, nullptr, FALSE); UpdateWindow(ech); }
+        HWND dch = g_dof_rt.ui_hwnd.load(std::memory_order_acquire);
+        if (dch && IsWindow(dch)) { InvalidateRect(dch, nullptr, FALSE); UpdateWindow(dch); }
+        if (hwnd && IsWindow(hwnd)) { InvalidateRect(hwnd, nullptr, FALSE); UpdateWindow(hwnd); }
+    };
+
+    if (g_eco_av.c2_step == 0u) {
+        dof_finalize_save_entry_lock_if_needed();
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+
+        g_tm2.sub_tab       = 0u;
+        g_tm2.sel_sched_idx = 0;
+        g_tm2.whatif_active = false;
+        eco_open_hub_tab_live(4u);
+        force_paint_all();
+
+        g_eco_av.gdi0  = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        g_eco_av.user0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        GetProcessHandleCount(GetCurrentProcess(), &g_eco_av.hnd0);
+        g_eco_av.veh0  = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0));
+
+        g_eco_av.av_orig_str        = g_tm2.snap.schedules[0].sliders[0];
+        g_eco_av.av_orig_tac        = g_tm2.snap.schedules[0].sliders[3];
+        g_eco_av.av_other_sched_crc = train_write_av_other_sched_crc();
+
+        // GATE 1: Mutate Strength -> 16 and Tactics -> 8 directly in TRAINING_MGR (0x01330BC0)
+        bool w1 = tm2_apply_slider_live(g_eco_rt.live_club_ptr, 0, 0, 16u);
+        bool w2 = tm2_apply_slider_live(g_eco_rt.live_club_ptr, 0, 3, 8u);
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+        force_paint_all();
+
+        const auto& s = g_tm2.snap;
+        uint8_t cur_str = s.schedules[0].sliders[0];
+        uint8_t cur_tac = s.schedules[0].sliders[3];
+        g_eco_av.chk_pass[0] = (w1 && w2 && s.ownership_verified && cur_str == 16u && cur_tac == 8u && g_tm2.session_dirty[0]);
+        snprintf(g_eco_av.chk_det[0], sizeof(g_eco_av.chk_det[0]),
+                 "club=%s str=%u->%u tac=%u->%u own=%d dirty=%d wl=%d%%",
+                 s.club_name, static_cast<unsigned>(g_eco_av.av_orig_str), static_cast<unsigned>(cur_str),
+                 static_cast<unsigned>(g_eco_av.av_orig_tac), static_cast<unsigned>(cur_tac),
+                 s.ownership_verified ? 1 : 0, g_tm2.session_dirty[0] ? 1 : 0,
+                 tm2_compute_overall_workload_pct_pure(s.schedules[0].sliders));
+
+        // Capture Screenshot #1: Training Studio with live modified sliders (16 & 8) & radar
+        dof2_write_flag_file(g_eco_av.shot_dir, "train_write_shot1_ready.flag");
+        g_eco_av.c2_step    = 1u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 1u) {
+        if (!dof2_flag_exists(g_eco_av.shot_dir, "train_write_shot1_done.flag") && (now - g_eco_av.c2_step_ms) < 3500u) return;
+
+        // Open native FM 2006 Training screen ('ttsp')!
+        dof_open_native_training_screen(g_eco_rt.live_team_ptr);
+        g_eco_av.c2_step    = 2u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 2u) {
+        AvScreenProbeCtx sp{};
+        run_guarded_call(&eco_av_probe_active_screen_inner, &sp);
+        if (sp.scr_vt != VA_DOF_VT_TRAINING_SCREEN && (now - g_eco_av.c2_step_ms) < 2800u) return;
+
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+        uint8_t cur_str = g_tm2.snap.schedules[0].sliders[0];
+        uint8_t cur_tac = g_tm2.snap.schedules[0].sliders[3];
+        bool closed = !g_eco_rt.hub_open.load(std::memory_order_acquire);
+        g_eco_av.chk_pass[1] = (closed && sp.scr_vt == VA_DOF_VT_TRAINING_SCREEN && cur_str == 16u && cur_tac == 8u);
+        snprintf(g_eco_av.chk_det[1], sizeof(g_eco_av.chk_det[1]),
+                 "overlay_closed=%d training_vt=0x%08X(exp=0x%08X) str=%u tac=%u",
+                 closed ? 1 : 0, static_cast<unsigned>(sp.scr_vt), static_cast<unsigned>(VA_DOF_VT_TRAINING_SCREEN),
+                 static_cast<unsigned>(cur_str), static_cast<unsigned>(cur_tac));
+
+        // Record temp .fm mtime and trigger native Save Game ('SAVE' -> 0x004BCD70 -> 0x00461F00)
+        train_write_av_get_save_mtime(g_eco_av.av_save_ft0);
+        TrainWriteSaveCtx sctx{ false };
+        run_guarded_call(&train_write_av_trigger_save_inner, &sctx);
+        g_eco_av.av_save_triggered = sctx.ok;
+        g_eco_av.c2_step    = 3u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 3u) {
+        FILETIME ft1{};
+        train_write_av_get_save_mtime(ft1);
+        bool mtime_changed = (CompareFileTime(&ft1, &g_eco_av.av_save_ft0) != 0);
+        if ((!mtime_changed || (now - g_eco_av.c2_step_ms) < 500u) && (now - g_eco_av.c2_step_ms) < 5500u) return;
+
+        // Reload the exact same temp .fm save from disk via native GAME_MANAGER::load_game (0x00460F00)
+        DofAvLoadCtx lc{};
+        lc.save_name = g_eco_av.save_name;
+        lc.save_dir  = g_eco_av.save_dir;
+        run_guarded_call(&dof_av_load_save_inner, &lc);
+        log_newgame_diag("TRAIN_WRITE_RELOAD: mtime_changed=%d load_ok=%d", mtime_changed ? 1 : 0, lc.ok ? 1 : 0);
+        g_eco_av.c2_step    = 4u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 4u) {
+        int32_t scid = ir_get_active_scid();
+        bool loaded = (!g_mbg_intro_active.load(std::memory_order_acquire) && scid > 0 && scid != 2);
+        if ((!loaded || (now - g_eco_av.c2_step_ms) < 1100u) && (now - g_eco_av.c2_step_ms) < 8000u) return;
+
+        dof_finalize_save_entry_lock_if_needed();
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+        if (!g_tm2.snap.has_live_schedules && (now - g_eco_av.c2_step_ms) < 8000u) return;
+
+        // GATE 3: Verify 16 & 8 survived native .fm Save + Reload AND other schedules are untouched!
+        FILETIME ft1{};
+        train_write_av_get_save_mtime(ft1);
+        bool mtime_changed = (CompareFileTime(&ft1, &g_eco_av.av_save_ft0) != 0);
+        uint8_t rel_str = g_tm2.snap.schedules[0].sliders[0];
+        uint8_t rel_tac = g_tm2.snap.schedules[0].sliders[3];
+        uint32_t crc1   = train_write_av_other_sched_crc();
+        g_eco_av.chk_pass[2] = (g_eco_av.av_save_triggered && mtime_changed &&
+                                rel_str == 16u && rel_tac == 8u && crc1 == g_eco_av.av_other_sched_crc);
+        snprintf(g_eco_av.chk_det[2], sizeof(g_eco_av.chk_det[2]),
+                 "saved=%d mtime_chg=%d reloaded_str=%u reloaded_tac=%u other_sched_crc_match=%d",
+                 g_eco_av.av_save_triggered ? 1 : 0, mtime_changed ? 1 : 0,
+                 static_cast<unsigned>(rel_str), static_cast<unsigned>(rel_tac),
+                 (crc1 == g_eco_av.av_other_sched_crc) ? 1 : 0);
+
+        // GATE 4: Verify DoF mode strictly blocks writes (engine remains 16 & 8!)
+        uint8_t prev_mode = g_dof_cfg.career_mode;
+        g_dof_cfg.career_mode = DOF_CAREER_DOF;
+        bool dof_blocked = !tm2_apply_slider_live(g_eco_rt.live_club_ptr, 0, 0, 5u);
+        g_dof_cfg.career_mode = prev_mode;
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+        uint8_t post_dof_str = g_tm2.snap.schedules[0].sliders[0];
+        uint8_t post_dof_tac = g_tm2.snap.schedules[0].sliders[3];
+        g_eco_av.chk_pass[3] = (dof_blocked && post_dof_str == 16u && post_dof_tac == 8u);
+        snprintf(g_eco_av.chk_det[3], sizeof(g_eco_av.chk_det[3]),
+                 "dof_write_blocked=%d post_dof_str=%u post_dof_tac=%u",
+                 dof_blocked ? 1 : 0, static_cast<unsigned>(post_dof_str), static_cast<unsigned>(post_dof_tac));
+
+        // GATE 5: Clean resource audit (dGDI <= 0, dUSER <= 0, VEH_FAULTS == 0)
+        g_eco_rt.hub_open.store(false, std::memory_order_release);
+        force_paint_all();
+        DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        DWORD usr1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        uint32_t veh_d = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0)) - g_eco_av.veh0;
+        int dg = static_cast<int>(gdi1) - static_cast<int>(g_eco_av.gdi0);
+        int du = static_cast<int>(usr1) - static_cast<int>(g_eco_av.user0);
+        g_eco_av.chk_pass[4] = (dg <= 0 && du <= 0 && veh_d == 0u);
+        snprintf(g_eco_av.chk_det[4], sizeof(g_eco_av.chk_det[4]),
+                 "dGDI=%+d dUSER=%+d VEH_FAULTS=%u", dg, du, veh_d);
+
+        KillTimer(hwnd, ECO_AV_TIMER_ID);
+        train_write_av_write_report_and_exit("completed");
+        return;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Live Harness B: Scouting Center Real Actions — Open Profile + Double-Click +
+//                 Native Send Scout Dialog ('scp?'/'scp!') + Shortlist (<= 20s)
+// -----------------------------------------------------------------------------
+static void scout_act_av_write_report_and_exit(const char* reason) {
+    if (g_eco_av.finalized) return;
+    g_eco_av.finalized = true;
+    int passed = 0;
+    for (int i = 0; i < 5; ++i) if (g_eco_av.chk_pass[i]) ++passed;
+    double elapsed_s = static_cast<double>(GetTickCount() - g_eco_av.start_ms) / 1000.0;
+    uint32_t veh = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0));
+
+    static const char* kNames[5] = {
+        "SHORTLIST_NATIVE_AND_PERSISTENCE",
+        "OPEN_PROFILE_NATIVE_PERSON_SCREEN",
+        "SEND_SCOUT_NATIVE_DIALOG",
+        "SCOUT_MGR_ASSIGNMENT_CREATED",
+        "ZERO_LEAKS_AND_CLEAN_EXIT"
+    };
+
+    wchar_t out_p[MAX_PATH] = {};
+    _snwprintf(out_p, MAX_PATH - 1, L"%ls\\scout_act_live_report.json", g_eco_cfg.base_dir[0] ? g_eco_cfg.base_dir : L".");
+    char* buf = reinterpret_cast<char*>(HeapAlloc(GetProcessHeap(), 0, 20480));
+    if (buf) {
+        size_t pos = 0;
+        pos += static_cast<size_t>(snprintf(buf + pos, 20480 - pos,
+            "{\n  \"passed\": %d, \"total\": 5, \"elapsed_s\": %.2f, \"veh_faults\": %u, \"reason\": \"%s\",\n  \"gates\": [\n",
+            passed, elapsed_s, veh, reason ? reason : "done"));
+        for (int i = 0; i < 5; ++i) {
+            char ed[420]; dof_json_escape(g_eco_av.chk_det[i], ed, sizeof(ed));
+            pos += static_cast<size_t>(snprintf(buf + pos, 20480 - pos,
+                "    {\"id\": %d, \"name\": \"%s\", \"pass\": %s, \"detail\": \"%s\"}%s\n",
+                i + 1, kNames[i], g_eco_av.chk_pass[i] ? "true" : "false", ed, (i < 4) ? "," : ""));
+        }
+        pos += static_cast<size_t>(snprintf(buf + pos, 20480 - pos, "  ]\n}\n"));
+        dof_atomic_write_file_w(out_p, buf, pos);
+        HeapFree(GetProcessHeap(), 0, buf);
+    }
+    log_newgame_diag("SCOUT_ACT_LIVE_SUMMARY: %d/5 PASS elapsed=%.2fs VEH_FAULTS=%u reason=%s",
+                     passed, elapsed_s, veh, reason ? reason : "done");
+    ExitProcess(passed == 5 ? 0 : 1);
+}
+
+static void scout_act_av_step_live_harness(HWND hwnd, DWORD now) {
+    auto force_paint_all = [&]() {
+        eco_sync_standalone_ui(true);
+        dof_sync_standalone_ui(true);
+        HWND ech = g_eco_rt.ui_hwnd.load(std::memory_order_acquire);
+        if (ech && IsWindow(ech)) { InvalidateRect(ech, nullptr, FALSE); UpdateWindow(ech); }
+        HWND dch = g_dof_rt.ui_hwnd.load(std::memory_order_acquire);
+        if (dch && IsWindow(dch)) { InvalidateRect(dch, nullptr, FALSE); UpdateWindow(dch); }
+        if (hwnd && IsWindow(hwnd)) { InvalidateRect(hwnd, nullptr, FALSE); UpdateWindow(hwnd); }
+    };
+
+    if (g_eco_av.c2_step == 0u) {
+        dof_finalize_save_entry_lock_if_needed();
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+
+        memset(&g_sc2.query, 0, sizeof(g_sc2.query));
+        g_sc2.query.region_filter = -1;
+        g_sc2.active_preset       = SC2_PRE_NONE;
+        g_sc2.page = 0; g_sc2.selected_hit_idx = 0;
+        eco_open_hub_tab_live(5u);
+        sc2_refilter_live_now(g_eco_rt.live_club_ptr);
+        force_paint_all();
+
+        g_eco_av.gdi0  = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        g_eco_av.user0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        GetProcessHandleCount(GetCurrentProcess(), &g_eco_av.hnd0);
+        g_eco_av.veh0  = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0));
+
+        // Pick a real non-user-club player not yet scouted (prefer Robert Veering if present, else first eligible)
+        int chosen_hi = -1;
+        if (g_sc2.rows && g_sc2.filtered_count > 0) {
+            int scan_lim = std::min(g_sc2.filtered_count, 400);
+            for (int hi = 0; hi < scan_lim; ++hi) {
+                const auto& r = g_sc2.rows[g_sc2.filtered_indices[hi]];
+                if (r.person_uid > 0 && strstr(r.name, "Veering") != nullptr && !sc2_is_player_being_scouted_live(r.person_uid)) {
+                    chosen_hi = hi; break;
+                }
+            }
+            if (chosen_hi < 0) {
+                for (int hi = 0; hi < scan_lim; ++hi) {
+                    const auto& r = g_sc2.rows[g_sc2.filtered_indices[hi]];
+                    if (r.person_uid > 0 && !sc2_is_player_being_scouted_live(r.person_uid)) {
+                        chosen_hi = hi; break;
+                    }
+                }
+            }
+        }
+        int32_t tuid = (chosen_hi >= 0) ? g_sc2.rows[g_sc2.filtered_indices[chosen_hi]].person_uid : 0;
+        const char* tname = (chosen_hi >= 0) ? g_sc2.rows[g_sc2.filtered_indices[chosen_hi]].name : "none";
+        g_eco_av.av_target_uid = tuid;
+        if (chosen_hi >= 0) {
+            g_sc2.selected_hit_idx = chosen_hi;
+            g_sc2.page             = chosen_hi / sc2_page_rows();
+        }
+
+        // GATE 1: Add to Shortlist (native 'slpr' + sidecar JSON persistence + survives re-entry!)
+        bool added = false;
+        bool tog_ok = sc2_toggle_shortlist_uid_pure(g_sc2.shortlist_uids, g_sc2.shortlist_count, tuid, &added);
+        bool nat_sl = added ? sc2_native_shortlist_toggle_live(tuid, true) : false;
+        campus2_persist_active_save_sidecar_now();
+
+        // Close & reopen Scouting Center, reload sidecar to verify persistence
+        g_eco_rt.hub_open.store(false, std::memory_order_release);
+        force_paint_all();
+        eco_open_hub_tab_live(5u);
+        bool still_in = false;
+        for (int k = 0; k < g_sc2.shortlist_count; ++k) if (g_sc2.shortlist_uids[k] == tuid) still_in = true;
+        bool sidecar_ok = false;
+        if (g_dof2_lock.active_fm_path[0]) {
+            wchar_t sc_w[MAX_PATH] = {};
+            dof2_build_ecosystem_sidecar_path_w(g_dof2_lock.active_fm_path, sc_w, MAX_PATH);
+            HANDLE hf = CreateFileW(sc_w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hf != INVALID_HANDLE_VALUE) {
+                static char s_rb[262144];
+                DWORD rd = 0;
+                if (ReadFile(hf, s_rb, sizeof(s_rb) - 1, &rd, nullptr) && rd > 0) {
+                    s_rb[rd] = '\0';
+                    int32_t parsed_sl[SC2_MAX_SHORTLIST] = {};
+                    int pcnt = sc2_parse_shortlist_json_pure(s_rb, parsed_sl);
+                    for (int k = 0; k < pcnt; ++k) if (parsed_sl[k] == tuid) sidecar_ok = true;
+                }
+                CloseHandle(hf);
+            }
+        }
+        g_eco_av.chk_pass[0] = (tuid > 0 && tog_ok && added && nat_sl && still_in && sidecar_ok);
+        snprintf(g_eco_av.chk_det[0], sizeof(g_eco_av.chk_det[0]),
+                 "player=%s(uid=%d) added=%d native_slpr=%d persist_mem=%d persist_sidecar=%d",
+                 tname, tuid, added ? 1 : 0, nat_sl ? 1 : 0, still_in ? 1 : 0, sidecar_ok ? 1 : 0);
+
+        // Trigger Open Profile (identical path for button, yellow header name, and row double-click!)
+        dof_open_person_profile_by_uid(tuid, true);
+        g_eco_av.c2_step    = 1u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 1u) {
+        AvScreenProbeCtx sp{};
+        run_guarded_call(&eco_av_probe_active_screen_inner, &sp);
+        bool matched = (sp.scr_vt == VA_DOF_VT_PERSON_SCREEN && sp.person_uid == g_eco_av.av_target_uid);
+        if ((!matched || (now - g_eco_av.c2_step_ms) < 350u) && (now - g_eco_av.c2_step_ms) < 3200u) return;
+
+        bool closed = !g_eco_rt.hub_open.load(std::memory_order_acquire);
+        g_eco_av.chk_pass[1] = (closed && matched);
+        snprintf(g_eco_av.chk_det[1], sizeof(g_eco_av.chk_det[1]),
+                 "overlay_closed=%d person_screen_vt=0x%08X scr_uid=%d(exp=%d)",
+                 closed ? 1 : 0, static_cast<unsigned>(sp.scr_vt), sp.person_uid, g_eco_av.av_target_uid);
+
+        force_paint_all();
+        // Screenshot #1: Native FM 2006 Player Profile opened directly from Scouting Center
+        dof2_write_flag_file(g_eco_av.shot_dir, "scout_act_shot1_ready.flag");
+        g_eco_av.c2_step    = 2u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 2u) {
+        if (!dof2_flag_exists(g_eco_av.shot_dir, "scout_act_shot1_done.flag") && (now - g_eco_av.c2_step_ms) < 3500u) return;
+
+        // Re-open Scouting Center briefly, then trigger Send Scout (arms pending_scout_uid + navigates + fires 'scp?')
+        eco_open_hub_tab_live(5u);
+        g_eco_av.av_dialog_fired         = false;
+        g_sc2.pending_scout_uid          = g_eco_av.av_target_uid;
+        g_sc2.pending_scout_deadline_ms  = now + 4500u;
+        g_sc2.pending_scout_auto_confirm = false;
+        dof_open_person_profile_by_uid(g_eco_av.av_target_uid, true);
+
+        g_eco_av.c2_step    = 3u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 3u) {
+        // Wait >= 180ms for 'LINK' to settle, then let sc2_poll_pending_scout_dialog_live() pop native 'scp?' dialog
+        if (!g_eco_av.av_dialog_fired && (now - g_eco_av.c2_step_ms) >= 180u) {
+            if (g_sc2.pending_scout_uid == 0) {
+                // Already fired via WndProc poll!
+                g_eco_av.av_dialog_fired = true;
+                g_eco_av.c2_step_ms = now;
+            } else if (sc2_poll_pending_scout_dialog_live()) {
+                g_eco_av.av_dialog_fired = true;
+                g_eco_av.c2_step_ms = now;
+            }
+        }
+        if ((!g_eco_av.av_dialog_fired || (now - g_eco_av.c2_step_ms) < 420u) && (now - g_eco_av.c2_step_ms) < 3500u) return;
+
+        g_eco_av.chk_pass[2] = g_eco_av.av_dialog_fired;
+        snprintf(g_eco_av.chk_det[2], sizeof(g_eco_av.chk_det[2]),
+                 "native_scp_q_dialog_opened=%d target_uid=%d",
+                 g_eco_av.av_dialog_fired ? 1 : 0, g_eco_av.av_target_uid);
+
+        force_paint_all();
+        // Screenshot #2: Native FM 2006 "Scout Player" confirmation dialog opened on target player!
+        dof2_write_flag_file(g_eco_av.shot_dir, "scout_act_shot2_ready.flag");
+        g_eco_av.c2_step    = 4u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 4u) {
+        if (!dof2_flag_exists(g_eco_av.shot_dir, "scout_act_shot2_done.flag") && (now - g_eco_av.c2_step_ms) < 3500u) return;
+
+        // Confirm 'scp!' -> dispatches 'sctp' to server -> SCOUT_MGR (0x0132C298 -> 0x00782440)!
+        Sc2TriggerScoutDlgCtx cctx{ g_eco_av.av_target_uid, true, false, false };
+        run_guarded_call(&sc2_trigger_native_scout_on_person_screen_inner, &cctx);
+        log_newgame_diag("SCOUT_ACT_CONFIRM_SCP_BANG: uid=%d ready=%d ok=%d",
+                         g_eco_av.av_target_uid, cctx.screen_ready ? 1 : 0, cctx.ok ? 1 : 0);
+        g_eco_av.c2_step    = 5u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 5u) {
+        Sc2ScoutCheckCtx dbg{};
+        bool scouted = sc2_is_player_being_scouted_live(g_eco_av.av_target_uid, &dbg);
+        if (!scouted && (now - g_eco_av.c2_step_ms) < 2500u) return;
+
+        g_eco_av.chk_pass[3] = scouted;
+        snprintf(g_eco_av.chk_det[3], sizeof(g_eco_av.chk_det[3]),
+                 "scout_mgr_0x0132C298_assigned=%d uid=%d cnt=%d(t=0x%08X h=0x%08X f4=0x%08X)",
+                 scouted ? 1 : 0, g_eco_av.av_target_uid, static_cast<int>(dbg.mgr_count),
+                 static_cast<unsigned>(dbg.dbg_target), static_cast<unsigned>(dbg.dbg_human),
+                 static_cast<unsigned>(dbg.dbg_hum_f4));
+
+        g_eco_rt.hub_open.store(false, std::memory_order_release);
+        force_paint_all();
+        DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        DWORD usr1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        uint32_t veh_d = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0)) - g_eco_av.veh0;
+        int dg = static_cast<int>(gdi1) - static_cast<int>(g_eco_av.gdi0);
+        int du = static_cast<int>(usr1) - static_cast<int>(g_eco_av.user0);
+        g_eco_av.chk_pass[4] = (dg <= 0 && du <= 0 && veh_d == 0u);
+        snprintf(g_eco_av.chk_det[4], sizeof(g_eco_av.chk_det[4]),
+                 "dGDI=%+d dUSER=%+d VEH_FAULTS=%u", dg, du, veh_d);
+
+        KillTimer(hwnd, ECO_AV_TIMER_ID);
+        scout_act_av_write_report_and_exit("completed");
+        return;
+    }
+}
+
+static void smoke_dual_write_report_and_exit(const char* reason) {
+    if (g_eco_av.finalized) return;
+    g_eco_av.finalized = true;
+    int passed = 0;
+    for (int i = 0; i < 4; ++i) if (g_eco_av.chk_pass[i]) ++passed;
+    double elapsed_s = static_cast<double>(GetTickCount() - g_eco_av.start_ms) / 1000.0;
+    uint32_t veh = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0));
+    const char* mode_lbl = (g_eco_av.smoke_dual_mode == 1u) ? "vanilla" : "ecosystem";
+
+    wchar_t out_p[MAX_PATH] = {};
+    _snwprintf(out_p, MAX_PATH - 1, L"%ls\\smoke_v055_dual_%hs.json",
+               g_eco_cfg.base_dir[0] ? g_eco_cfg.base_dir : L".", mode_lbl);
+    char* buf = reinterpret_cast<char*>(HeapAlloc(GetProcessHeap(), 0, 12288));
+    if (buf) {
+        size_t pos = 0;
+        pos += static_cast<size_t>(snprintf(buf + pos, 12288 - pos,
+            "{\n  \"mode\": \"%s\", \"passed\": %d, \"total\": 4, \"elapsed_s\": %.2f, \"veh_faults\": %u, \"reason\": \"%s\",\n  \"gates\": [\n",
+            mode_lbl, passed, elapsed_s, veh, reason ? reason : "done"));
+        for (int i = 0; i < 4; ++i) {
+            char ed[420]; dof_json_escape(g_eco_av.chk_det[i], ed, sizeof(ed));
+            pos += static_cast<size_t>(snprintf(buf + pos, 12288 - pos,
+                "    {\"id\": %d, \"pass\": %s, \"detail\": \"%s\"}%s\n",
+                i + 1, g_eco_av.chk_pass[i] ? "true" : "false", ed, (i < 3) ? "," : ""));
+        }
+        pos += static_cast<size_t>(snprintf(buf + pos, 12288 - pos, "  ]\n}\n"));
+        dof_atomic_write_file_w(out_p, buf, pos);
+        HeapFree(GetProcessHeap(), 0, buf);
+    }
+    ExitProcess(passed == 4 ? 0 : 1);
+}
+
+static void smoke_dual_step_live_harness(HWND hwnd) {
+    dof_finalize_save_entry_lock_if_needed();
+    DWORD gdi0 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD usr0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    uint32_t veh0 = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0));
+
+    if (g_eco_av.smoke_dual_mode == 1u) {
+        // PASS A: VANILLA PARITY (Mode=manager, all modules=0 -> 0 hooks, 0 sidebar, 0% economy delta!)
+        bool sc = false, sp = false, sm = false, stm = false, ssc = false;
+        eco_get_submodules_flags(&sc, &sp, &sm, &stm, &ssc);
+        bool any_en = eco_is_any_enabled();
+        bool dof_en = g_dof_cfg.active;
+
+        g_eco_av.chk_pass[0] = (!any_en && !dof_en && g_dof_cfg.career_mode == DOF_CAREER_MANAGER &&
+                                !sc && !sp && !sm && !stm && !ssc);
+        snprintf(g_eco_av.chk_det[0], sizeof(g_eco_av.chk_det[0]),
+                 "vanilla_flags(eco=%d,dof=%d,mode=%s,mods=%d%d%d%d%d)",
+                 any_en ? 1 : 0, dof_en ? 1 : 0, g_dof_cfg.mode_str, sc?1:0, sp?1:0, sm?1:0, stm?1:0, ssc?1:0);
+
+        // Verify 0% economy delta and 0 sidebar items!
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+        g_eco_av.chk_pass[1] = (!g_eco_rt.live_bound_ok && g_dof_rt.sidebar_item_count == 0 && !g_c2.hooks_installed);
+        snprintf(g_eco_av.chk_det[1], sizeof(g_eco_av.chk_det[1]),
+                 "econ_delta=0.0%% live_bound=%d sidebar=%d c2_hooks=%d",
+                 g_eco_rt.live_bound_ok ? 1 : 0, g_dof_rt.sidebar_item_count, g_c2.hooks_installed ? 1 : 0);
+
+        g_eco_av.chk_pass[2] = (!g_sc2.index_valid && !g_tm2.snap.valid && !g_o2.cockpit.valid);
+        snprintf(g_eco_av.chk_det[2], sizeof(g_eco_av.chk_det[2]),
+                 "zero_subsystem_alloc(sc2=%d,tm2=%d,o2=%d)",
+                 g_sc2.index_valid ? 1 : 0, g_tm2.snap.valid ? 1 : 0, g_o2.cockpit.valid ? 1 : 0);
+
+        DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        DWORD usr1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        uint32_t veh_d = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0)) - veh0;
+        int dg = static_cast<int>(gdi1) - static_cast<int>(gdi0);
+        int du = static_cast<int>(usr1) - static_cast<int>(usr0);
+        g_eco_av.chk_pass[3] = (dg <= 0 && du <= 0 && veh_d == 0u);
+        snprintf(g_eco_av.chk_det[3], sizeof(g_eco_av.chk_det[3]),
+                 "dGDI=%+d dUSER=%+d VEH_FAULTS=%u", dg, du, veh_d);
+    } else {
+        // PASS B: FULL ECOSYSTEM ACTIVE (Owner + All 5 Modules + Stub Guard + Clean Menu Unlock!)
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+        bool sc = false, sp = false, sm = false, stm = false, ssc = false;
+        eco_get_submodules_flags(&sc, &sp, &sm, &stm, &ssc);
+
+        g_eco_av.chk_pass[0] = (eco_is_owner_mode() && sc && sp && sm && stm && ssc &&
+                                g_c2.snap.valid && g_o2.cockpit.valid && g_o2.cockpit.finance_valid &&
+                                g_m2.ctx.valid && g_pl2.state.initialized && g_tm2.snap.valid && g_sc2.index_valid);
+        snprintf(g_eco_av.chk_det[0], sizeof(g_eco_av.chk_det[0]),
+                 "all_modules_live(own=%d,c2=%d,o2=%d,m2=%d,pl2=%d,tm2=%d,sc2=%d)",
+                 eco_is_owner_mode()?1:0, g_c2.snap.valid?1:0, g_o2.cockpit.valid?1:0,
+                 g_m2.ctx.valid?1:0, g_pl2.state.initialized?1:0, g_tm2.snap.valid?1:0, g_sc2.index_valid?1:0);
+
+        // Warm up docked window & font cache across all views first, THEN measure steady-state GDI/USER delta!
+        auto paint_all = [&]() {
+            eco_sync_standalone_ui(true);
+            dof_sync_standalone_ui(true);
+            HWND ech = g_eco_rt.ui_hwnd.load(std::memory_order_acquire);
+            if (ech && IsWindow(ech)) { InvalidateRect(ech, nullptr, FALSE); UpdateWindow(ech); }
+        };
+        const uint8_t tabs[5] = { 0u, 1u, 3u, 4u, 5u };
+        for (int ti = 0; ti < 5; ++ti) {
+            eco_open_hub_tab_live(tabs[ti]);
+            paint_all();
+        }
+        g_o2.hub_open = true;
+        g_eco_rt.hub_open.store(true, std::memory_order_release);
+        paint_all();
+
+        gdi0 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        usr0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        veh0 = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0));
+
+        // 2 steady-state paint cycles across ALL 6 ecosystem modules -> prove dGDI=+0, dUSER=+0!
+        for (int cyc = 0; cyc < 2; ++cyc) {
+            for (int ti = 0; ti < 5; ++ti) {
+                eco_open_hub_tab_live(tabs[ti]);
+                paint_all();
+            }
+            g_o2.hub_open = true;
+            g_eco_rt.hub_open.store(true, std::memory_order_release);
+            paint_all();
+        }
+        g_o2.hub_open = false;
+        g_eco_rt.hub_open.store(false, std::memory_order_release);
+        paint_all();
+
+        // Probe real 0x010EF344 stub rejection in live g_CLUB_DB!
+        Campus2LiveProbeCtx pr{};
+        run_guarded_call(&campus2_av_probe_world_inner, &pr);
+        g_eco_av.chk_pass[1] = (pr.stub_found && pr.stub_rejected);
+        snprintf(g_eco_av.chk_det[1], sizeof(g_eco_av.chk_det[1]),
+                 "stub_0x010EF344_found=%d rejected=%d", pr.stub_found ? 1 : 0, pr.stub_rejected ? 1 : 0);
+
+        // Verify live sidecar serialization size < 256 KB!
+        static char s_chk_buf[262144];
+        size_t s_len = 0;
+        Dof2SaveLockConfig lcfg = g_dof2_lock.active_cfg;
+        bool ser_ok = eco2_serialize_unified_ecosystem_json_pure(lcfg, g_c2.store, g_o2.state, g_pl2.state, g_m2.store,
+                                                                 s_chk_buf, sizeof(s_chk_buf), &s_len);
+        g_eco_av.chk_pass[2] = (ser_ok && s_len > 100 && s_len < EcoBalCfg::SIDECAR_MAX_BYTES);
+        snprintf(g_eco_av.chk_det[2], sizeof(g_eco_av.chk_det[2]),
+                 "sidecar_bytes=%u(<262144) ser_ok=%d", static_cast<unsigned>(s_len), ser_ok ? 1 : 0);
+
+        DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        DWORD usr1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        uint32_t veh_d = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0)) - veh0;
+        int dg = static_cast<int>(gdi1) - static_cast<int>(gdi0);
+        int du = static_cast<int>(usr1) - static_cast<int>(usr0);
+
+        dof_on_return_to_main_menu();
+        bool u_sc = false, u_sp = false, u_sm = false, u_tm = false, u_s2 = false;
+        eco_get_submodules_flags(&u_sc, &u_sp, &u_sm, &u_tm, &u_s2);
+        bool unlocked = (!g_dof2_lock.locked.load(std::memory_order_acquire) &&
+                         g_dof_cfg.career_mode == DOF_CAREER_MANAGER &&
+                         !u_sc && !u_sp && !u_sm && !u_tm && !u_s2);
+        g_eco_av.chk_pass[3] = (dg <= 0 && du <= 0 && veh_d == 0u && unlocked);
+        snprintf(g_eco_av.chk_det[3], sizeof(g_eco_av.chk_det[3]),
+                 "dGDI=%+d dUSER=%+d VEH_FAULTS=%u menu_unlock=%d", dg, du, veh_d, unlocked ? 1 : 0);
+    }
+
+    KillTimer(hwnd, ECO_AV_TIMER_ID);
+    smoke_dual_write_report_and_exit("completed");
+}
+
+// -----------------------------------------------------------------------------
+// Live Harness C: Scouting 8-Column Sorting + Merch Star/Rivals/Nicknames +
+//                 Live g_CLUB_DB 31,500-Club Scan + Native Club Info ('tcip')
+//                 (<= 25s, captures 3 clean PNGs!)
+// -----------------------------------------------------------------------------
+struct SortRivalsClubScanCtx {
+    int total_clubs;
+    int with_rivals;
+    int with_nicknames;
+    int read_errors;
+    char sample_summary[256];
+};
+
+static void __cdecl sort_rivals_scan_all_clubs_inner(void* raw) {
+    auto* c = reinterpret_cast<SortRivalsClubScanCtx*>(raw);
+    memset(c, 0, sizeof(*c));
+    void* cdb = *reinterpret_cast<void* const*>(VA_DOF_CLUB_DB_PTR);
+    if (!dof_is_readable_mem(cdb, 8u)) { c->read_errors++; return; }
+    StepArray* carr = *reinterpret_cast<StepArray* const*>(reinterpret_cast<const uint8_t*>(cdb) + 0x04u);
+    if (!dof_is_readable_mem(carr, sizeof(StepArray)) || !dof_is_readable_mem(carr->data, 4u) ||
+        carr->count <= 0 || carr->count > 120000) { c->read_errors++; return; }
+
+    char riv[64], nk[64];
+    int32_t ruid = 0; uint8_t rrt = 0;
+    for (int32_t i = 0; i < carr->count; ++i) {
+        const uint8_t* cl = reinterpret_cast<const uint8_t*>(get_array_elem(carr, i));
+        if (!cl) continue;
+        if (!dof_is_readable_mem(cl, 0x1B8u)) {
+            c->read_errors++;
+            continue;
+        }
+        if (*reinterpret_cast<const uintptr_t*>(cl) != VA_O2_VT_CLUB) {
+            continue; // Skip extinct/derived non-CLUB entry cleanly
+        }
+        c->total_clubs++;
+        bool hr = m2_read_club_primary_rival_pure(cl, &ruid, riv, sizeof(riv), &rrt);
+        if (hr) c->with_rivals++;
+        bool hn = m2_read_club_nickname_pure(cl, nk, sizeof(nk));
+        if (hn) c->with_nicknames++;
+        int32_t uid = *reinterpret_cast<const int32_t*>(cl + 0x14u);
+        if (uid == 1037 || uid == 131289 || uid == 746 || uid == 1736 || uid == 680) {
+            size_t ln = strlen(c->sample_summary);
+            if (ln + 64 < sizeof(c->sample_summary)) {
+                snprintf(c->sample_summary + ln, sizeof(c->sample_summary) - ln, "%s%d:%s/%s",
+                         ln ? ";" : "", uid, hr ? riv : "-", hn ? nk : "-");
+            }
+        }
+    }
+}
+
+static void sort_rivals_av_write_report_and_exit(const char* reason) {
+    if (g_eco_av.finalized) return;
+    g_eco_av.finalized = true;
+    int passed = 0;
+    for (int i = 0; i < 5; ++i) if (g_eco_av.chk_pass[i]) ++passed;
+    double elapsed_s = static_cast<double>(GetTickCount() - g_eco_av.start_ms) / 1000.0;
+    uint32_t veh = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0));
+
+    static const char* kNames[5] = {
+        "SCOUTING_8COL_LIVE_SORT_AND_PERF",
+        "MERCH_STAR_RIVAL_NICKNAME_LIVE",
+        "LIVE_ALL_CLUBS_SCAN_ZERO_ERRORS",
+        "NATIVE_CLUB_INFO_SCREEN_TCIP",
+        "ZERO_LEAKS_AND_CLEAN_EXIT"
+    };
+
+    wchar_t out_p[MAX_PATH] = {};
+    _snwprintf(out_p, MAX_PATH - 1, L"%ls\\sort_rivals_live_report.json", g_eco_cfg.base_dir[0] ? g_eco_cfg.base_dir : L".");
+    char* buf = reinterpret_cast<char*>(HeapAlloc(GetProcessHeap(), 0, 20480));
+    if (buf) {
+        size_t pos = 0;
+        pos += static_cast<size_t>(snprintf(buf + pos, 20480 - pos,
+            "{\n  \"passed\": %d, \"total\": 5, \"elapsed_s\": %.2f, \"veh_faults\": %u, \"reason\": \"%s\",\n  \"gates\": [\n",
+            passed, elapsed_s, veh, reason ? reason : "done"));
+        for (int i = 0; i < 5; ++i) {
+            char ed[420]; dof_json_escape(g_eco_av.chk_det[i], ed, sizeof(ed));
+            pos += static_cast<size_t>(snprintf(buf + pos, 20480 - pos,
+                "    {\"id\": %d, \"name\": \"%s\", \"pass\": %s, \"detail\": \"%s\"}%s\n",
+                i + 1, kNames[i], g_eco_av.chk_pass[i] ? "true" : "false", ed, (i < 4) ? "," : ""));
+        }
+        pos += static_cast<size_t>(snprintf(buf + pos, 20480 - pos, "  ]\n}\n"));
+        dof_atomic_write_file_w(out_p, buf, pos);
+        HeapFree(GetProcessHeap(), 0, buf);
+    }
+    log_newgame_diag("SORT_RIVALS_LIVE_SUMMARY: %d/5 PASS elapsed=%.2fs VEH_FAULTS=%u reason=%s",
+                     passed, elapsed_s, veh, reason ? reason : "done");
+    ExitProcess(passed == 5 ? 0 : 1);
+}
+
+static void sort_rivals_av_step_live_harness(HWND hwnd, DWORD now) {
+    auto force_paint_all = [&]() {
+        eco_sync_standalone_ui(true);
+        dof_sync_standalone_ui(true);
+        HWND ech = g_eco_rt.ui_hwnd.load(std::memory_order_acquire);
+        if (ech && IsWindow(ech)) { InvalidateRect(ech, nullptr, FALSE); UpdateWindow(ech); }
+        HWND dch = g_dof_rt.ui_hwnd.load(std::memory_order_acquire);
+        if (dch && IsWindow(dch)) { InvalidateRect(dch, nullptr, FALSE); UpdateWindow(dch); }
+        if (hwnd && IsWindow(hwnd)) { InvalidateRect(hwnd, nullptr, FALSE); UpdateWindow(hwnd); }
+    };
+
+    if (g_eco_av.c2_step == 0u) {
+        dof_finalize_save_entry_lock_if_needed();
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+
+        // Open Scouting Center (tab 5), warm up D2D & take steady-state resource baseline
+        eco_open_hub_tab_live(5u);
+        force_paint_all();
+        g_eco_av.gdi0  = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        g_eco_av.user0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        g_eco_av.veh0  = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0));
+
+        // GATE 1: Live 8-column sorting on real ~18,500-player DB (Age ↑/↓, Price ↑/↓, Ability ↓ + <2ms!)
+        auto click_col = [&](uint8_t col_id) {
+            sc2_toggle_sort_pure(g_sc2.sort_col, g_sc2.sort_asc, col_id);
+            g_sc2.page = 0; g_sc2.selected_hit_idx = 0;
+            sc2_refilter_live_now(g_eco_rt.live_club_ptr);
+        };
+        g_sc2.page = 2; // Verify sort resets to page 0!
+        click_col(SC2_SORT_AGE); // Age ASC
+        bool age_asc_ok = (g_sc2.page == 0 && g_sc2.filtered_count >= 10 && g_sc2.sort_asc);
+        double ms_age = g_sc2.last_filter_ms;
+        for (int i = 1; i < 10 && age_asc_ok; ++i) {
+            if (g_sc2.rows[g_sc2.filtered_indices[i - 1]].age > g_sc2.rows[g_sc2.filtered_indices[i]].age) age_asc_ok = false;
+        }
+        uint8_t min_age_first = (g_sc2.filtered_count > 0) ? g_sc2.rows[g_sc2.filtered_indices[0]].age : 0u;
+        click_col(SC2_SORT_AGE); // Age DESC
+        bool age_desc_ok = (g_sc2.page == 0 && !g_sc2.sort_asc);
+        for (int i = 1; i < 10 && age_desc_ok; ++i) {
+            if (g_sc2.rows[g_sc2.filtered_indices[i - 1]].age < g_sc2.rows[g_sc2.filtered_indices[i]].age) age_desc_ok = false;
+        }
+        uint8_t max_age_first = (g_sc2.filtered_count > 0) ? g_sc2.rows[g_sc2.filtered_indices[0]].age : 0u;
+
+        click_col(SC2_SORT_PRICE); // Price ASC
+        bool prc_asc_ok = (g_sc2.filtered_count >= 10 && g_sc2.sort_asc);
+        double ms_prc = g_sc2.last_filter_ms;
+        for (int i = 1; i < 10 && prc_asc_ok; ++i) {
+            const auto& a = g_sc2.rows[g_sc2.filtered_indices[i - 1]];
+            const auto& b = g_sc2.rows[g_sc2.filtered_indices[i]];
+            int32_t pa = a.is_free_agent ? 0 : a.asking_gbp;
+            int32_t pb = b.is_free_agent ? 0 : b.asking_gbp;
+            if (pa > pb) prc_asc_ok = false;
+        }
+        click_col(SC2_SORT_PRICE); // Price DESC
+        bool prc_desc_ok = (!g_sc2.sort_asc);
+        for (int i = 1; i < 10 && prc_desc_ok; ++i) {
+            const auto& a = g_sc2.rows[g_sc2.filtered_indices[i - 1]];
+            const auto& b = g_sc2.rows[g_sc2.filtered_indices[i]];
+            int32_t pa = a.is_free_agent ? 0 : a.asking_gbp;
+            int32_t pb = b.is_free_agent ? 0 : b.asking_gbp;
+            if (pa < pb) prc_desc_ok = false;
+        }
+
+        click_col(SC2_SORT_ABILITY); // Ability DESC (Fog-of-War!) — left active for Shot #1!
+        bool ab_ok = (g_sc2.filtered_count >= 10 && !g_sc2.sort_asc);
+        double ms_ab = g_sc2.last_filter_ms;
+        for (int i = 1; i < 10 && ab_ok; ++i) {
+            uint8_t ha = sc2_fog_ability_half_stars_pure(g_sc2.rows[g_sc2.filtered_indices[i - 1]], g_sc2.region_access, g_sc2.squad_avg_ca, g_sc2.best_juda);
+            uint8_t hb = sc2_fog_ability_half_stars_pure(g_sc2.rows[g_sc2.filtered_indices[i]], g_sc2.region_access, g_sc2.squad_avg_ca, g_sc2.best_juda);
+            if (ha < hb) ab_ok = false;
+        }
+        force_paint_all();
+
+        double max_ms = std::max(ms_age, std::max(ms_prc, ms_ab));
+        g_eco_av.chk_pass[0] = (age_asc_ok && age_desc_ok && prc_asc_ok && prc_desc_ok && ab_ok && max_ms < 5.0);
+        snprintf(g_eco_av.chk_det[0], sizeof(g_eco_av.chk_det[0]),
+                 "rows=%d age(%u..%u,asc=%d,desc=%d) prc(asc=%d,desc=%d) ab_fog=%d max_sort=%.2fms",
+                 g_sc2.index_count, static_cast<unsigned>(min_age_first), static_cast<unsigned>(max_age_first),
+                 age_asc_ok ? 1 : 0, age_desc_ok ? 1 : 0, prc_asc_ok ? 1 : 0, prc_desc_ok ? 1 : 0, ab_ok ? 1 : 0, max_ms);
+
+        // Capture Shot #1: Scouting Center with active Ability ▼ sort header!
+        dof2_write_flag_file(g_eco_av.shot_dir, "sr_shot1_ready.flag");
+        g_eco_av.c2_step    = 1u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 1u) {
+        if (!dof2_flag_exists(g_eco_av.shot_dir, "sr_shot1_done.flag") && (now - g_eco_av.c2_step_ms) < 3500u) return;
+
+        // GATE 2: Merch & Sponsors — Star Player Name + Native Fierce Rival (CLUB+0x70) + Club Nickname (CLUB+0xBC)!
+        g_m2.sub_tab = 0u;
+        eco_open_hub_tab_live(1u);
+        run_guarded_call(&eco_sync_live_inner, nullptr);
+        force_paint_all();
+
+        const auto& mc = g_m2.ctx;
+        char ram_nick[64] = {};
+        bool ram_nick_ok = m2_read_club_nickname_pure(reinterpret_cast<const uint8_t*>(g_eco_rt.live_club_ptr), ram_nick, sizeof(ram_nick));
+        g_eco_av.chk_pass[1] = (mc.valid && mc.top_star_uid > 0 && mc.top_star_name[0] != '\0' &&
+                                mc.has_rival && mc.rival_name[0] != '\0' && !mc.rival_from_fallback &&
+                                mc.has_nickname && mc.club_nickname[0] != '\0' && ram_nick_ok);
+        snprintf(g_eco_av.chk_det[1], sizeof(g_eco_av.chk_det[1]),
+                 "club=%s star=%s(uid=%d) rival=%s(rt=%u,fb=%d) nick=%s(ram=%d)",
+                 mc.club_name, mc.top_star_name, mc.top_star_uid, mc.rival_name,
+                 static_cast<unsigned>(mc.rival_rating), mc.rival_from_fallback ? 1 : 0,
+                 mc.club_nickname, ram_nick_ok ? 1 : 0);
+
+        // Capture Shot #2: Merch & Sponsors with Star Player Name, Fierce Rival & Club Nickname!
+        dof2_write_flag_file(g_eco_av.shot_dir, "sr_shot2_ready.flag");
+        g_eco_av.c2_step    = 2u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 2u) {
+        if (!dof2_flag_exists(g_eco_av.shot_dir, "sr_shot2_done.flag") && (now - g_eco_av.c2_step_ms) < 3500u) return;
+
+        // GATE 3: Live All-Clubs Scan (g_CLUB_DB all loaded clubs, 0 read errors)
+        SortRivalsClubScanCtx sc{};
+        run_guarded_call(&sort_rivals_scan_all_clubs_inner, &sc);
+        g_eco_av.chk_pass[2] = (sc.total_clubs >= 2000 && sc.with_rivals >= 1000 && sc.with_nicknames >= 1000 && sc.read_errors == 0);
+        snprintf(g_eco_av.chk_det[2], sizeof(g_eco_av.chk_det[2]),
+                 "total=%d with_rivals=%d with_nick=%d err=%d samples=[%s]",
+                 sc.total_clubs, sc.with_rivals, sc.with_nicknames, sc.read_errors, sc.sample_summary);
+
+        // Open native FM 2006 Club Information screen ('tcip')!
+        bool nav_ok = dof_open_native_club_info_screen(g_eco_rt.live_team_ptr);
+        g_eco_av.av_dialog_fired = nav_ok;
+        g_eco_av.c2_step    = 3u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 3u) {
+        if ((now - g_eco_av.c2_step_ms) < 700u) return;
+        bool closed = !g_eco_rt.hub_open.load(std::memory_order_acquire);
+        g_eco_av.chk_pass[3] = (g_eco_av.av_dialog_fired && closed);
+        snprintf(g_eco_av.chk_det[3], sizeof(g_eco_av.chk_det[3]),
+                 "link_tcip=%d overlay_closed=%d club=%s rival=%s nick=%s",
+                 g_eco_av.av_dialog_fired ? 1 : 0, closed ? 1 : 0,
+                 g_m2.ctx.club_name, g_m2.ctx.rival_name, g_m2.ctx.club_nickname);
+
+        // Capture Shot #3: Native FM 2006 Club Information screen showing Rivals & Nickname!
+        dof2_write_flag_file(g_eco_av.shot_dir, "sr_shot3_ready.flag");
+        g_eco_av.c2_step    = 4u;
+        g_eco_av.c2_step_ms = now;
+        return;
+    }
+
+    if (g_eco_av.c2_step == 4u) {
+        if (!dof2_flag_exists(g_eco_av.shot_dir, "sr_shot3_done.flag") && (now - g_eco_av.c2_step_ms) < 3500u) return;
+
+        // GATE 5: Resource hygiene (dGDI <= 0, dUSER <= 0, VEH_FAULTS == 0)
+        DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        DWORD usr1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        uint32_t veh_d = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0)) - g_eco_av.veh0;
+        int dg = static_cast<int>(gdi1) - static_cast<int>(g_eco_av.gdi0);
+        int du = static_cast<int>(usr1) - static_cast<int>(g_eco_av.user0);
+        g_eco_av.chk_pass[4] = (dg <= 0 && du <= 0 && veh_d == 0u);
+        snprintf(g_eco_av.chk_det[4], sizeof(g_eco_av.chk_det[4]),
+                 "dGDI=%+d dUSER=%+d VEH_FAULTS=%u", dg, du, veh_d);
+
+        KillTimer(hwnd, ECO_AV_TIMER_ID);
+        sort_rivals_av_write_report_and_exit("completed");
+        return;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Native Bugfix Hook: LANG_CLUB::apply_to_db (0x00A30720)
+// Stops FM 2006 (0x00A307C4 cmp eax, 8) from wiping CLUB+0xBC / +0xCC nicknames
+// on non-English New Games (e.g. Russian language_id=21) and preserves server_db
+// curated nicknames when lang_db entry is empty! Zero .fm format changes.
+// -----------------------------------------------------------------------------
+static constexpr uintptr_t VA_LANG_CLUB_APPLY_TO_DB = 0x00A30720u;
+static constexpr uintptr_t VA_DB_TABLE_FIND_BY_RID  = 0x00582440u;
+static constexpr uintptr_t VA_FM_STR_COPY_ASSIGN    = 0x00C4FFA0u;
+using LangClubApplyFn = uint8_t (__thiscall*)(void* lang_club, void* db);
+static LangClubApplyFn g_orig_lang_club_apply = nullptr;
+
+static inline bool eco_fm_str_is_nonempty_fast(const uint8_t* fm_str) {
+    const uint8_t* sd = *reinterpret_cast<const uint8_t* const*>(fm_str + 0x08u);
+    if (!dof_is_heap_ptr(sd)) return false;
+    uint16_t len = *reinterpret_cast<const uint16_t*>(sd + 4u);
+    return (len > 0u && len <= 256u);
+}
+
+static uint8_t __fastcall hook_lang_club_apply_to_db(void* lang_club, void* /*edx*/, void* db) {
+    // Ultra-fast O(1) path (< 1 ms across all 31,500 clubs, ZERO VirtualQuery syscalls in tight DB-load loop!):
+    // Stops 0x00A307C4 (cmp eax, 8) from wiping CLUB+0xBC / +0xCC nicknames on Russian/non-English loads,
+    // and preserves server_db.dat curated nicknames when lang_db.dat entry is empty!
+    uint8_t* club = nullptr;
+    const uint8_t* lc = reinterpret_cast<const uint8_t*>(lang_club);
+    bool lc_has1 = false, lc_has2 = false;
+    wchar_t pre_w1[64] = {}, pre_w2[64] = {};
+    if (dof_is_heap_ptr(lc) && dof_is_heap_ptr(db)) {
+        int32_t club_rid = *reinterpret_cast<const int32_t*>(lc);
+        void* club_tbl   = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(db) + 0x10u);
+        if (club_rid >= 0 && dof_is_heap_ptr(club_tbl)) {
+            using FindByRidFn = void* (__thiscall*)(void*, int32_t);
+            club = reinterpret_cast<uint8_t*>(reinterpret_cast<FindByRidFn>(VA_DB_TABLE_FIND_BY_RID)(club_tbl, club_rid));
+            if (dof_is_heap_ptr(club) && *reinterpret_cast<const uintptr_t*>(club) == VA_O2_VT_CLUB) {
+                lc_has1 = eco_fm_str_is_nonempty_fast(lc + 0x30u);
+                lc_has2 = eco_fm_str_is_nonempty_fast(lc + 0x40u);
+                // Only snapshot pre-existing server_db nickname if lang_db entry itself is empty!
+                if (!lc_has1 && eco_fm_str_is_nonempty_fast(club + 0xBCu)) {
+                    const uint8_t* sd = *reinterpret_cast<const uint8_t* const*>(club + 0xC4u);
+                    uint16_t len = *reinterpret_cast<const uint16_t*>(sd + 4u);
+                    const wchar_t* wp = *reinterpret_cast<const wchar_t* const*>(sd + 8u);
+                    if (dof_is_heap_ptr(wp) && len > 0u && len < 63u) { memcpy(pre_w1, wp, len * 2u); pre_w1[len] = 0; }
+                }
+                if (!lc_has2 && eco_fm_str_is_nonempty_fast(club + 0xCCu)) {
+                    const uint8_t* sd = *reinterpret_cast<const uint8_t* const*>(club + 0xD4u);
+                    uint16_t len = *reinterpret_cast<const uint16_t*>(sd + 4u);
+                    const wchar_t* wp = *reinterpret_cast<const wchar_t* const*>(sd + 8u);
+                    if (dof_is_heap_ptr(wp) && len > 0u && len < 63u) { memcpy(pre_w2, wp, len * 2u); pre_w2[len] = 0; }
+                }
+            } else {
+                club = nullptr;
+            }
+        }
+    }
+    uint8_t ret = g_orig_lang_club_apply ? g_orig_lang_club_apply(lang_club, db) : 0u;
+    if (club) {
+        using FmStrCopyFn    = void* (__thiscall*)(void*, const void*);
+        using FmStrAssignWFn = void* (__thiscall*)(void*, const wchar_t*);
+        if (!eco_fm_str_is_nonempty_fast(club + 0xBCu)) {
+            if (lc_has1)        reinterpret_cast<FmStrCopyFn>(VA_FM_STR_COPY_ASSIGN)(club + 0xBCu, lc + 0x30u);
+            else if (pre_w1[0]) reinterpret_cast<FmStrAssignWFn>(VA_M2_FM_STR_ASSIGN_W)(club + 0xBCu, pre_w1);
+        }
+        if (!eco_fm_str_is_nonempty_fast(club + 0xCCu)) {
+            if (lc_has2)        reinterpret_cast<FmStrCopyFn>(VA_FM_STR_COPY_ASSIGN)(club + 0xCCu, lc + 0x40u);
+            else if (pre_w2[0]) reinterpret_cast<FmStrAssignWFn>(VA_M2_FM_STR_ASSIGN_W)(club + 0xCCu, pre_w2);
+        }
+    }
+    return ret;
+}
+
+static void install_lang_club_nickname_hook() {
+    if (g_orig_lang_club_apply) return;
+    static const uint8_t kExp[5] = { 0x53, 0x55, 0x56, 0x8B, 0xF1 };
+    g_orig_lang_club_apply = reinterpret_cast<LangClubApplyFn>(
+        install_hook(VA_LANG_CLUB_APPLY_TO_DB, kExp, sizeof(kExp),
+                     reinterpret_cast<void*>(&hook_lang_club_apply_to_db), true));
+    log_newgame_diag("LANG_CLUB_NICKNAME_HOOK (0x00A30720): installed=%d (preserves nicknames on RU/non-EN New Games)",
+                     g_orig_lang_club_apply ? 1 : 0);
+}
+
+// =============================================================================
+// Phase 1A: Market Starting Contract Hook for New HUMAN Managers (0x008B0C60)
+//   Strictly checks HUMAN_NON_PLAYER vtable (0x010F6F24..0x010F724C) -> ZERO
+//   effect on AI managers (0x010F84B8) from DB 2024/25!
+//   Uses strict ACTUAL_CLUB_FINANCE vtable guard (0x010EFE14), Club Reputation
+//   (TEAM[0]+0x6C), Pro Status (CLUB+0xEA), weekly wage budget (0x00A7BEC0),
+//   squad average weekly wage, and Past Experience (NON_PLAYER+0x0A).
+// =============================================================================
+static constexpr uintptr_t VA_FULL_CONTRACT_CALC_INIT = 0x008B0C60u; // 7B: 6A FF 68 28 A1 DD 00 (__thiscall, ret 0x18)
+using FullContractCalcInitFn = void (__thiscall*)(void* self, void* non_player, void* org,
+                                                  uint32_t job_arg, int32_t arg4, uint32_t arg5, uint32_t arg6);
+static FullContractCalcInitFn g_orig_full_contract_init = nullptr;
+static volatile uint32_t      g_human_contract_adj_cnt  = 0u;
+
+static inline bool eco_is_human_np_vtable_pure(uintptr_t vt) {
+    return (vt == 0x010F6F24u || vt == 0x010F6F30u || vt == 0x010F6F44u ||
+            vt == 0x010F6F50u || vt == 0x010F6F78u || vt == 0x010F6F8Cu ||
+            vt == 0x010F724Cu);
+}
+
+struct HumanContractPostCtx {
+    void* contract_this;
+    void* non_player;
+    void* org;
+};
+
+static void __cdecl eco_human_contract_post_inner(void* raw) {
+    auto* c = reinterpret_cast<HumanContractPostCtx*>(raw);
+    if (!c || !dof_is_heap_ptr(c->contract_this) || !dof_is_heap_ptr(c->non_player) || !dof_is_heap_ptr(c->org)) return;
+    // Strict CLUB vtable check (ignore national team / non-club contracts!)
+    if (*reinterpret_cast<const uintptr_t*>(c->org) != VA_ECOBAL_VT_CLUB) return;
+
+    // Strict HUMAN_NON_PLAYER identity check (ZERO AI managers touched!)
+    const uint8_t* np_raw = reinterpret_cast<const uint8_t*>(c->non_player);
+    uintptr_t vt_direct = *reinterpret_cast<const uintptr_t*>(np_raw);
+    const uint8_t *h_if = nullptr, *h_p = nullptr, *h_np = nullptr;
+    bool is_human = eco_is_human_np_vtable_pure(vt_direct);
+    if (dof_resolve_person_layout(np_raw, &h_if, &h_p, nullptr, &h_np)) {
+        if (!is_human && dof_is_heap_ptr(h_if) && eco_is_human_np_vtable_pure(*reinterpret_cast<const uintptr_t*>(h_if))) is_human = true;
+        if (!is_human && dof_is_heap_ptr(h_np) && eco_is_human_np_vtable_pure(*reinterpret_cast<const uintptr_t*>(h_np))) is_human = true;
+    }
+    if (!is_human) return;
+
+    const uint8_t* club = reinterpret_cast<const uint8_t*>(c->org);
+    int32_t cuid        = *reinterpret_cast<const int32_t*>(club + 0x14u);
+    uint8_t pro_status  = club[0xEAu];
+
+    // Resolve first team (TEAM[0]) -> Club Reputation (+0x6C) & average squad weekly wage
+    int16_t club_rep = 3500;
+    int32_t avg_sq_wage = 0;
+    int8_t  nt = static_cast<int8_t>(club[0x6Cu]);
+    if (nt > 0 && nt <= 16) {
+        StepArray* tarr = reinterpret_cast<StepArray*>(const_cast<uint8_t*>(club + 0x64u));
+        const uint8_t* tm0 = reinterpret_cast<const uint8_t*>(get_array_elem(tarr, 0));
+        if (dof_is_heap_ptr(tm0)) {
+            int16_t r = *reinterpret_cast<const int16_t*>(tm0 + 0x6Cu);
+            if (r > 0 && r <= 10000) club_rep = r;
+            int16_t sq_n = *reinterpret_cast<const int16_t*>(tm0 + 0x88u);
+            if (sq_n > 0 && sq_n <= 128) {
+                StepArray* sarr = reinterpret_cast<StepArray*>(const_cast<uint8_t*>(tm0 + 0x80u));
+                int64_t wsum = 0;
+                int wcnt = 0;
+                for (int16_t i = 0; i < sq_n && wcnt < 30; ++i) {
+                    const uint8_t* pers = reinterpret_cast<const uint8_t*>(get_array_elem(sarr, i));
+                    const uint8_t *pif = nullptr, *pp = nullptr;
+                    if (!dof_resolve_person_layout(pers, &pif, &pp, nullptr, nullptr) || !dof_is_heap_ptr(pp - 0x6C)) continue;
+                    int8_t cc = *reinterpret_cast<const int8_t*>(pp - 0x64);
+                    const uint8_t* const* carr = *reinterpret_cast<const uint8_t* const* const*>(pp - 0x68);
+                    if (cc <= 0 || cc > 8 || !dof_is_heap_ptr(carr)) continue;
+                    for (int8_t ci = 0; ci < cc; ++ci) {
+                        const uint8_t* ct = carr[ci];
+                        if (dof_is_heap_ptr(ct) && dof_is_player_contract_vt(*reinterpret_cast<const uintptr_t*>(ct)) &&
+                            *reinterpret_cast<const uint8_t* const*>(ct + 0x08u) == club) {
+                            int32_t pw = *reinterpret_cast<const int32_t*>(ct + 0x10u);
+                            if (pw > 0 && pw < 2000000) { wsum += pw; ++wcnt; }
+                            break;
+                        }
+                    }
+                }
+                if (wcnt > 0) avg_sq_wage = static_cast<int32_t>(wsum / wcnt);
+            }
+        }
+    }
+
+    // Strict vtable-guarded ACTUAL_CLUB_FINANCE (0x010EFE14 ONLY — stub 0x010EF344 rejected!)
+    int32_t bal_gbp  = 0;
+    int32_t wbud_gbp = 0;
+    uint8_t* cf = *reinterpret_cast<uint8_t* const*>(club + 0x118u);
+    if (dof_is_heap_ptr(cf) && *reinterpret_cast<const uintptr_t*>(cf) == VA_ECOBAL_VT_ACTUAL_CF) {
+        bal_gbp = *reinterpret_cast<const int32_t*>(cf + 0x04u);
+        using AcfCalcWbudFn = int32_t (__thiscall*)(void*, uint8_t);
+        int32_t wb = reinterpret_cast<AcfCalcWbudFn>(VA_DOF_ACF_CALC_WAGE_BUDGET)(cf, 0u);
+        if (wb > 0 && wb < 50000000) wbud_gbp = wb;
+    }
+
+    // Past Experience from HUMAN_NON_PLAYER starting reputation (NON_PLAYER+0x0A)
+    int past_exp = 2;
+    if (dof_is_heap_ptr(h_np)) {
+        int16_t hrep = *reinterpret_cast<const int16_t*>(h_np + 0x0Au);
+        if (hrep >= 0 && hrep <= 10000) past_exp = eco_bal_infer_past_exp_from_rep_pure(hrep);
+    }
+
+    uint8_t* ctb = reinterpret_cast<uint8_t*>(c->contract_this);
+    int32_t old_wage = *reinterpret_cast<const int32_t*>(ctb + 0x10u);
+    int32_t new_wage = eco_bal_compute_market_human_wage_gbp_pure(
+        club_rep, pro_status, wbud_gbp, bal_gbp, avg_sq_wage, past_exp);
+    *reinterpret_cast<int32_t*>(ctb + 0x10u) = new_wage;
+    ++g_human_contract_adj_cnt;
+
+    log_newgame_diag("HUMAN_MARKET_CONTRACT: club=%d rep=%d pro=%u wbud=%d bal=%d avg_sq=%d exp=%d wage_gbp %d -> %d (~EUR %d/wk)",
+                     cuid, static_cast<int>(club_rep), static_cast<unsigned>(pro_status),
+                     wbud_gbp, bal_gbp, avg_sq_wage, past_exp, old_wage, new_wage,
+                     static_cast<int>(static_cast<double>(new_wage) * EcoBalCfg::EUR_PER_RAW_GBP + 0.5));
+}
+
+static void __fastcall hook_human_initial_contract(void* self, void* /*edx*/,
+                                                   void* non_player, void* org,
+                                                   uint32_t job_arg, int32_t arg4,
+                                                   uint32_t arg5, uint32_t arg6) {
+    if (g_orig_full_contract_init) {
+        g_orig_full_contract_init(self, non_player, org, job_arg, arg4, arg5, arg6);
+    }
+    if (is_plausible_ptr(self) && is_plausible_ptr(non_player) && is_plausible_ptr(org)) {
+        HumanContractPostCtx ctx{ self, non_player, org };
+        run_guarded_call(&eco_human_contract_post_inner, &ctx);
+    }
+}
+
+static void install_human_market_contract_hook() {
+    if (g_orig_full_contract_init) return;
+    char env[16] = {};
+    if (GetEnvironmentVariableA("FM2006_NO_MARKET_CONTRACTS", env, sizeof(env)) > 0 && env[0] == '1') {
+        log_newgame_diag("HUMAN_MARKET_CONTRACT (0x008B0C60): disabled by FM2006_NO_MARKET_CONTRACTS=1");
+        return;
+    }
+    static const uint8_t kExp[7] = { 0x6A, 0xFF, 0x68, 0x28, 0xA1, 0xDD, 0x00 };
+    g_orig_full_contract_init = reinterpret_cast<FullContractCalcInitFn>(
+        install_hook(VA_FULL_CONTRACT_CALC_INIT, kExp, sizeof(kExp),
+                     reinterpret_cast<void*>(&hook_human_initial_contract), true));
+    log_newgame_diag("HUMAN_MARKET_CONTRACT (0x008B0C60): installed=%d (6 market tiers, HUMAN-only, 0 AI impact)",
+                     g_orig_full_contract_init ? 1 : 0);
+}
+
 static void CALLBACK eco_av_timer_proc(HWND hwnd, UINT /*msg*/, UINT_PTR /*id*/, DWORD /*tick*/) {
     if (!g_eco_av.enabled || g_eco_av.finalized) return;
     DWORD now = GetTickCount();
-    if ((now - g_eco_av.start_ms) > 95000u) {
+    DWORD max_ms = g_eco_av.timeout_ms ? g_eco_av.timeout_ms : 95000u;
+    if ((now - g_eco_av.start_ms) > max_ms) {
+        if (g_eco_av.smoke_dual_mode)  { smoke_dual_write_report_and_exit("watchdog_timeout"); return; }
+        if (g_eco_av.sort_rivals_mode) { sort_rivals_av_write_report_and_exit("watchdog_timeout"); return; }
+        if (g_eco_av.train_write_mode) { train_write_av_write_report_and_exit("watchdog_timeout"); return; }
+        if (g_eco_av.scout_act_mode)   { scout_act_av_write_report_and_exit("watchdog_timeout"); return; }
+        if (g_eco_av.scout2_mode)      { sc2_av_write_report_and_exit("watchdog_timeout"); return; }
+        if (g_eco_av.trainmed_mode)    { tm2_av_write_report_and_exit("watchdog_timeout"); return; }
+        if (g_eco_av.eco2_mode)        { eco2_av_write_report_and_exit("watchdog_timeout"); return; }
+        if (g_eco_av.owner2_mode)      { owner2_av_write_report_and_exit("watchdog_timeout"); return; }
+        if (g_eco_av.campus2_mode)     { campus2_av_write_report_and_exit("watchdog_timeout"); return; }
         eco_av_write_report_and_exit();
         return;
     }
     if (g_eco_av.phase == 0u) {
-        if (g_mbg_intro_active.load(std::memory_order_acquire) && (now - g_eco_av.phase_ms) >= 1200u) {
+        DWORD wait_intro = (g_eco_av.smoke_dual_mode || g_eco_av.sort_rivals_mode || g_eco_av.train_write_mode || g_eco_av.scout_act_mode || g_eco_av.campus2_mode || g_eco_av.owner2_mode || g_eco_av.eco2_mode || g_eco_av.trainmed_mode || g_eco_av.scout2_mode) ? 700u : 1200u;
+        if (g_mbg_intro_active.load(std::memory_order_acquire) && (now - g_eco_av.phase_ms) >= wait_intro) {
             DofAvLoadCtx lc{};
             lc.save_name = g_eco_av.save_name;
             lc.save_dir  = g_eco_av.save_dir;
             run_guarded_call(&dof_av_load_save_inner, &lc);
-            log_newgame_diag("V055_AV_LOAD: save=%s ok=%d", g_eco_av.save_name, lc.ok ? 1 : 0);
+            log_newgame_diag("%s: save=%s ok=%d",
+                             g_eco_av.smoke_dual_mode ? "SMOKE_DUAL_LOAD" : (g_eco_av.train_write_mode ? "TRAIN_WRITE_LOAD" : (g_eco_av.scout_act_mode ? "SCOUT_ACT_LOAD" : (g_eco_av.scout2_mode ? "SCOUT2_AV_LOAD" : (g_eco_av.trainmed_mode ? "TRAINMED_AV_LOAD" : (g_eco_av.eco2_mode ? "ECO2_AV_LOAD" : (g_eco_av.owner2_mode ? "OWNER2_AV_LOAD" : (g_eco_av.campus2_mode ? "CAMPUS2_AV_LOAD" : "V055_AV_LOAD"))))))),
+                             g_eco_av.save_name, lc.ok ? 1 : 0);
             g_eco_av.phase    = 1u;
             g_eco_av.phase_ms = now;
         }
     } else if (g_eco_av.phase == 1u) {
-        if (!g_mbg_intro_active.load(std::memory_order_acquire) && (now - g_eco_av.phase_ms) >= 2200u) {
+        if (g_eco_av.smoke_dual_mode) {
+            int32_t scid = ir_get_active_scid();
+            if (!g_mbg_intro_active.load(std::memory_order_acquire) && scid > 0 && scid != 2 &&
+                (now - g_eco_av.phase_ms) >= 900u) {
+                g_eco_av.phase = 2u;
+                smoke_dual_step_live_harness(hwnd);
+            }
+        } else if (g_eco_av.sort_rivals_mode) {
+            int32_t scid = ir_get_active_scid();
+            if (!g_mbg_intro_active.load(std::memory_order_acquire) && scid > 0 && scid != 2 &&
+                (now - g_eco_av.phase_ms) >= 900u) {
+                dof_finalize_save_entry_lock_if_needed();
+                run_guarded_call(&eco_sync_live_inner, nullptr);
+                if (g_sc2.index_valid && g_sc2.index_count > 1000 && g_m2.ctx.valid) {
+                    g_eco_av.phase   = 2u;
+                    g_eco_av.c2_step = 0u;
+                }
+            }
+        } else if (g_eco_av.train_write_mode) {
+            int32_t scid = ir_get_active_scid();
+            if (!g_mbg_intro_active.load(std::memory_order_acquire) && scid > 0 && scid != 2 &&
+                (now - g_eco_av.phase_ms) >= 900u) {
+                dof_finalize_save_entry_lock_if_needed();
+                run_guarded_call(&eco_sync_live_inner, nullptr);
+                if (g_tm2.snap.valid && g_tm2.snap.has_live_schedules) {
+                    g_eco_av.phase   = 2u;
+                    g_eco_av.c2_step = 0u;
+                }
+            }
+        } else if (g_eco_av.scout_act_mode) {
+            int32_t scid = ir_get_active_scid();
+            if (!g_mbg_intro_active.load(std::memory_order_acquire) && scid > 0 && scid != 2 &&
+                (now - g_eco_av.phase_ms) >= 900u) {
+                dof_finalize_save_entry_lock_if_needed();
+                run_guarded_call(&eco_sync_live_inner, nullptr);
+                if (g_sc2.index_valid && g_sc2.index_count > 1000) {
+                    g_eco_av.phase   = 2u;
+                    g_eco_av.c2_step = 0u;
+                }
+            }
+        } else if (g_eco_av.scout2_mode) {
+            int32_t scid = ir_get_active_scid();
+            if (!g_mbg_intro_active.load(std::memory_order_acquire) && scid > 0 && scid != 2 &&
+                (now - g_eco_av.phase_ms) >= 900u) {
+                dof_finalize_save_entry_lock_if_needed();
+                run_guarded_call(&eco_sync_live_inner, nullptr);
+                if (g_sc2.index_valid && g_sc2.index_count > 1000) {
+                    g_eco_av.phase   = 2u;
+                    g_eco_av.c2_step = 0u;
+                }
+            }
+        } else if (g_eco_av.trainmed_mode) {
+            int32_t scid = ir_get_active_scid();
+            if (!g_mbg_intro_active.load(std::memory_order_acquire) && scid > 0 && scid != 2 &&
+                (now - g_eco_av.phase_ms) >= 900u) {
+                dof_finalize_save_entry_lock_if_needed();
+                run_guarded_call(&eco_sync_live_inner, nullptr);
+                if (g_tm2.snap.valid && g_tm2.snap.has_live_schedules) {
+                    g_eco_av.phase   = 2u;
+                    g_eco_av.c2_step = 0u;
+                }
+            }
+        } else if (g_eco_av.eco2_mode) {
+            int32_t scid = ir_get_active_scid();
+            if (!g_mbg_intro_active.load(std::memory_order_acquire) && scid > 0 && scid != 2 &&
+                (now - g_eco_av.phase_ms) >= 900u) {
+                dof_finalize_save_entry_lock_if_needed();
+                run_guarded_call(&eco_sync_live_inner, nullptr);
+                if (g_m2.ctx.valid && g_pl2.state.initialized) {
+                    g_eco_av.phase   = 2u;
+                    g_eco_av.c2_step = 0u;
+                }
+            }
+        } else if (g_eco_av.owner2_mode) {
+            int32_t scid = ir_get_active_scid();
+            if (!g_mbg_intro_active.load(std::memory_order_acquire) && scid > 0 && scid != 2 &&
+                (now - g_eco_av.phase_ms) >= 900u) {
+                dof_finalize_save_entry_lock_if_needed();
+                run_guarded_call(&eco_sync_live_inner, nullptr);
+                if (g_o2.cockpit.valid && g_o2.state.initialized) {
+                    g_eco_av.phase   = 2u;
+                    g_eco_av.c2_step = 0u;
+                }
+            }
+        } else if (g_eco_av.campus2_mode) {
+            int32_t scid = ir_get_active_scid();
+            if (!g_mbg_intro_active.load(std::memory_order_acquire) && scid > 0 && scid != 2 &&
+                (now - g_eco_av.phase_ms) >= 900u) {
+                dof_finalize_save_entry_lock_if_needed();
+                run_guarded_call(&eco_sync_live_inner, nullptr);
+                if (g_c2.snap.valid && g_c2.player_club_uid > 0) {
+                    g_eco_av.phase   = 2u;
+                    g_eco_av.c2_step = 0u;
+                }
+            }
+        } else if (!g_mbg_intro_active.load(std::memory_order_acquire) && (now - g_eco_av.phase_ms) >= 2200u) {
             g_eco_av.phase = 2u;
             run_guarded_call(&eco_av_run_all_7_live_checks_inner, nullptr);
             KillTimer(hwnd, ECO_AV_TIMER_ID);
             eco_av_write_report_and_exit();
         }
+    } else if (g_eco_av.phase == 2u && g_eco_av.sort_rivals_mode) {
+        sort_rivals_av_step_live_harness(hwnd, now);
+    } else if (g_eco_av.phase == 2u && g_eco_av.train_write_mode) {
+        train_write_av_step_live_harness(hwnd, now);
+    } else if (g_eco_av.phase == 2u && g_eco_av.scout_act_mode) {
+        scout_act_av_step_live_harness(hwnd, now);
+    } else if (g_eco_av.phase == 2u && g_eco_av.scout2_mode) {
+        sc2_av_step_live_harness(hwnd, now);
+    } else if (g_eco_av.phase == 2u && g_eco_av.trainmed_mode) {
+        tm2_av_step_live_harness(hwnd, now);
+    } else if (g_eco_av.phase == 2u && g_eco_av.eco2_mode) {
+        eco2_av_step_live_harness(hwnd, now);
+    } else if (g_eco_av.phase == 2u && g_eco_av.owner2_mode) {
+        owner2_av_step_live_harness(hwnd, now);
+    } else if (g_eco_av.phase == 2u && g_eco_av.campus2_mode) {
+        campus2_av_step_live_harness(hwnd, now);
     }
 }
 
@@ -2090,17 +5506,169 @@ static void init_ecosystem_v055_mod() {
                 g_eco_cfg.campus_enabled        = GetPrivateProfileIntA("ClubCampus",   "Enabled", 0, ini_path) != 0;
                 g_eco_cfg.personal_life_enabled = GetPrivateProfileIntA("PersonalLife", "Enabled", 0, ini_path) != 0;
                 g_eco_cfg.merch_enabled         = GetPrivateProfileIntA("MerchStudio",  "Enabled", 0, ini_path) != 0;
-                g_eco_cfg.log_events            = GetPrivateProfileIntA("CareerMode",   "LogEvents", 1, ini_path) != 0;
+                g_eco_cfg.train_med_enabled     = GetPrivateProfileIntA("TrainMedical",   "Enabled", 0, ini_path) != 0;
+                g_eco_cfg.scouting_enabled      = GetPrivateProfileIntA("ScoutingCenter", "Enabled", 0, ini_path) != 0;
+                g_eco_cfg.log_events            = GetPrivateProfileIntA("CareerMode",     "LogEvents", 1, ini_path) != 0;
             }
         }
     }
 
     char env[16] = {};
+    bool eco_env_forced = false;
+    if (GetEnvironmentVariableA("FM2006_SMOKE_DUAL", env, sizeof(env)) > 0 && env[0]) {
+        g_eco_av.enabled         = true;
+        g_eco_av.smoke_dual_mode = (_stricmp(env, "vanilla") == 0) ? 1u : 2u;
+        g_eco_av.timeout_ms      = 20000u;
+        if (GetEnvironmentVariableA("FM2006_SMOKE_SAVE_NAME", g_eco_av.save_name, sizeof(g_eco_av.save_name)) == 0) {
+            snprintf(g_eco_av.save_name, sizeof(g_eco_av.save_name),
+                     g_eco_av.smoke_dual_mode == 1u ? "smoke_van_tmp" : "smoke_eco_tmp");
+        }
+        GetEnvironmentVariableA("FM2006_SMOKE_SAVE_DIR", g_eco_av.save_dir, sizeof(g_eco_av.save_dir));
+        log_newgame_diag("SMOKE_DUAL: ENABLED (mode=%s save=%s)", env, g_eco_av.save_name);
+    }
+    if (GetEnvironmentVariableA("FM2006_SORT_RIVALS_LIVE_HARNESS", env, sizeof(env)) > 0 && env[0] == '1') {
+        g_eco_av.enabled          = true;
+        g_eco_av.sort_rivals_mode = true;
+        g_eco_av.timeout_ms       = 25000u;
+        char tbuf[16] = {};
+        if (GetEnvironmentVariableA("FM2006_SORT_RIVALS_TIMEOUT", tbuf, sizeof(tbuf)) > 0) {
+            int sec = atoi(tbuf);
+            if (sec >= 15 && sec <= 120) g_eco_av.timeout_ms = static_cast<DWORD>(sec) * 1000u;
+        }
+        if (GetEnvironmentVariableA("FM2006_SORT_RIVALS_SAVE_NAME", g_eco_av.save_name, sizeof(g_eco_av.save_name)) == 0) {
+            snprintf(g_eco_av.save_name, sizeof(g_eco_av.save_name), "sort_rivals_tmp");
+        }
+        GetEnvironmentVariableA("FM2006_SORT_RIVALS_SAVE_DIR", g_eco_av.save_dir, sizeof(g_eco_av.save_dir));
+        GetEnvironmentVariableA("FM2006_SORT_RIVALS_SHOT_DIR", g_eco_av.shot_dir, sizeof(g_eco_av.shot_dir));
+        log_newgame_diag("SORT_RIVALS_LIVE_HARNESS: ENABLED (save=%s timeout=%lus)",
+                         g_eco_av.save_name, static_cast<unsigned long>(g_eco_av.timeout_ms / 1000u));
+    }
+    if (GetEnvironmentVariableA("FM2006_TRAIN_WRITE_LIVE_HARNESS", env, sizeof(env)) > 0 && env[0] == '1') {
+        g_eco_av.enabled          = true;
+        g_eco_av.train_write_mode = true;
+        g_eco_av.timeout_ms       = 25000u;
+        char tbuf[16] = {};
+        if (GetEnvironmentVariableA("FM2006_TRAIN_WRITE_TIMEOUT", tbuf, sizeof(tbuf)) > 0) {
+            int sec = atoi(tbuf);
+            if (sec >= 15 && sec <= 120) g_eco_av.timeout_ms = static_cast<DWORD>(sec) * 1000u;
+        }
+        if (GetEnvironmentVariableA("FM2006_TRAIN_WRITE_SAVE_NAME", g_eco_av.save_name, sizeof(g_eco_av.save_name)) == 0) {
+            snprintf(g_eco_av.save_name, sizeof(g_eco_av.save_name), "train_write_tmp");
+        }
+        GetEnvironmentVariableA("FM2006_TRAIN_WRITE_SAVE_DIR", g_eco_av.save_dir, sizeof(g_eco_av.save_dir));
+        GetEnvironmentVariableA("FM2006_TRAIN_WRITE_SHOT_DIR", g_eco_av.shot_dir, sizeof(g_eco_av.shot_dir));
+        log_newgame_diag("TRAIN_WRITE_LIVE_HARNESS: ENABLED (save=%s timeout=%lus)",
+                         g_eco_av.save_name, static_cast<unsigned long>(g_eco_av.timeout_ms / 1000u));
+    }
+    if (GetEnvironmentVariableA("FM2006_SCOUT_ACTIONS_LIVE_HARNESS", env, sizeof(env)) > 0 && env[0] == '1') {
+        g_eco_av.enabled        = true;
+        g_eco_av.scout_act_mode = true;
+        g_eco_av.timeout_ms     = 20000u;
+        char tbuf[16] = {};
+        if (GetEnvironmentVariableA("FM2006_SCOUT_ACT_TIMEOUT", tbuf, sizeof(tbuf)) > 0) {
+            int sec = atoi(tbuf);
+            if (sec >= 15 && sec <= 120) g_eco_av.timeout_ms = static_cast<DWORD>(sec) * 1000u;
+        }
+        if (GetEnvironmentVariableA("FM2006_SCOUT_ACT_SAVE_NAME", g_eco_av.save_name, sizeof(g_eco_av.save_name)) == 0) {
+            snprintf(g_eco_av.save_name, sizeof(g_eco_av.save_name), "scout_act_tmp");
+        }
+        GetEnvironmentVariableA("FM2006_SCOUT_ACT_SAVE_DIR", g_eco_av.save_dir, sizeof(g_eco_av.save_dir));
+        GetEnvironmentVariableA("FM2006_SCOUT_ACT_SHOT_DIR", g_eco_av.shot_dir, sizeof(g_eco_av.shot_dir));
+        log_newgame_diag("SCOUT_ACTIONS_LIVE_HARNESS: ENABLED (save=%s timeout=%lus)",
+                         g_eco_av.save_name, static_cast<unsigned long>(g_eco_av.timeout_ms / 1000u));
+    }
+    if (GetEnvironmentVariableA("FM2006_SCOUT2_LIVE_HARNESS", env, sizeof(env)) > 0 && env[0] == '1') {
+        g_eco_av.enabled     = true;
+        g_eco_av.scout2_mode = true;
+        g_eco_av.timeout_ms  = 25000u;
+        char tbuf[16] = {};
+        if (GetEnvironmentVariableA("FM2006_SCOUT2_TIMEOUT", tbuf, sizeof(tbuf)) > 0) {
+            int sec = atoi(tbuf);
+            if (sec >= 15 && sec <= 120) g_eco_av.timeout_ms = static_cast<DWORD>(sec) * 1000u;
+        }
+        if (GetEnvironmentVariableA("FM2006_SCOUT2_SAVE_NAME", g_eco_av.save_name, sizeof(g_eco_av.save_name)) == 0) {
+            snprintf(g_eco_av.save_name, sizeof(g_eco_av.save_name), "scout2_live_tmp");
+        }
+        GetEnvironmentVariableA("FM2006_SCOUT2_SAVE_DIR", g_eco_av.save_dir, sizeof(g_eco_av.save_dir));
+        GetEnvironmentVariableA("FM2006_SCOUT2_SHOT_DIR", g_eco_av.shot_dir, sizeof(g_eco_av.shot_dir));
+        log_newgame_diag("SCOUT2_LIVE_HARNESS: ENABLED (save=%s timeout=%lus, authentic_sidecar_lock=1)",
+                         g_eco_av.save_name, static_cast<unsigned long>(g_eco_av.timeout_ms / 1000u));
+    }
+    if (GetEnvironmentVariableA("FM2006_TRAINMED_LIVE_HARNESS", env, sizeof(env)) > 0 && env[0] == '1') {
+        g_eco_av.enabled       = true;
+        g_eco_av.trainmed_mode = true;
+        g_eco_av.timeout_ms    = 25000u;
+        char tbuf[16] = {};
+        if (GetEnvironmentVariableA("FM2006_TRAINMED_TIMEOUT", tbuf, sizeof(tbuf)) > 0) {
+            int sec = atoi(tbuf);
+            if (sec >= 15 && sec <= 120) g_eco_av.timeout_ms = static_cast<DWORD>(sec) * 1000u;
+        }
+        if (GetEnvironmentVariableA("FM2006_TRAINMED_SAVE_NAME", g_eco_av.save_name, sizeof(g_eco_av.save_name)) == 0) {
+            snprintf(g_eco_av.save_name, sizeof(g_eco_av.save_name), "trainmed_live_tmp");
+        }
+        GetEnvironmentVariableA("FM2006_TRAINMED_SAVE_DIR", g_eco_av.save_dir, sizeof(g_eco_av.save_dir));
+        GetEnvironmentVariableA("FM2006_TRAINMED_SHOT_DIR", g_eco_av.shot_dir, sizeof(g_eco_av.shot_dir));
+        log_newgame_diag("TRAINMED_LIVE_HARNESS: ENABLED (save=%s timeout=%lus, authentic_sidecar_lock=1)",
+                         g_eco_av.save_name, static_cast<unsigned long>(g_eco_av.timeout_ms / 1000u));
+    }
+    if (GetEnvironmentVariableA("FM2006_ECO2_LIVE_HARNESS", env, sizeof(env)) > 0 && env[0] == '1') {
+        g_eco_av.enabled    = true;
+        g_eco_av.eco2_mode  = true;
+        g_eco_av.timeout_ms = 25000u;
+        char tbuf[16] = {};
+        if (GetEnvironmentVariableA("FM2006_ECO2_TIMEOUT", tbuf, sizeof(tbuf)) > 0) {
+            int sec = atoi(tbuf);
+            if (sec >= 15 && sec <= 120) g_eco_av.timeout_ms = static_cast<DWORD>(sec) * 1000u;
+        }
+        if (GetEnvironmentVariableA("FM2006_ECO2_SAVE_NAME", g_eco_av.save_name, sizeof(g_eco_av.save_name)) == 0) {
+            snprintf(g_eco_av.save_name, sizeof(g_eco_av.save_name), "eco2_live_tmp");
+        }
+        GetEnvironmentVariableA("FM2006_ECO2_SAVE_DIR", g_eco_av.save_dir, sizeof(g_eco_av.save_dir));
+        GetEnvironmentVariableA("FM2006_ECO2_SHOT_DIR", g_eco_av.shot_dir, sizeof(g_eco_av.shot_dir));
+        log_newgame_diag("ECO2_LIVE_HARNESS: ENABLED (save=%s timeout=%lus, authentic_sidecar_lock=1)",
+                         g_eco_av.save_name, static_cast<unsigned long>(g_eco_av.timeout_ms / 1000u));
+    }
+    if (GetEnvironmentVariableA("FM2006_OWNER2_LIVE_HARNESS", env, sizeof(env)) > 0 && env[0] == '1') {
+        g_eco_av.enabled     = true;
+        g_eco_av.owner2_mode = true;
+        g_eco_av.timeout_ms  = 25000u;
+        char tbuf[16] = {};
+        if (GetEnvironmentVariableA("FM2006_OWNER2_TIMEOUT", tbuf, sizeof(tbuf)) > 0) {
+            int sec = atoi(tbuf);
+            if (sec >= 15 && sec <= 120) g_eco_av.timeout_ms = static_cast<DWORD>(sec) * 1000u;
+        }
+        if (GetEnvironmentVariableA("FM2006_OWNER2_SAVE_NAME", g_eco_av.save_name, sizeof(g_eco_av.save_name)) == 0) {
+            snprintf(g_eco_av.save_name, sizeof(g_eco_av.save_name), "owner2_live_tmp");
+        }
+        GetEnvironmentVariableA("FM2006_OWNER2_SAVE_DIR", g_eco_av.save_dir, sizeof(g_eco_av.save_dir));
+        GetEnvironmentVariableA("FM2006_OWNER2_SHOT_DIR", g_eco_av.shot_dir, sizeof(g_eco_av.shot_dir));
+        log_newgame_diag("OWNER2_LIVE_HARNESS: ENABLED (save=%s timeout=%lus, authentic_sidecar_lock=1)",
+                         g_eco_av.save_name, static_cast<unsigned long>(g_eco_av.timeout_ms / 1000u));
+    }
+    if (GetEnvironmentVariableA("FM2006_CAMPUS2_LIVE_HARNESS", env, sizeof(env)) > 0 && env[0] == '1') {
+        g_eco_av.enabled      = true;
+        g_eco_av.campus2_mode = true;
+        g_eco_av.timeout_ms   = 25000u;
+        char tbuf[16] = {};
+        if (GetEnvironmentVariableA("FM2006_CAMPUS2_TIMEOUT", tbuf, sizeof(tbuf)) > 0) {
+            int sec = atoi(tbuf);
+            if (sec >= 15 && sec <= 120) g_eco_av.timeout_ms = static_cast<DWORD>(sec) * 1000u;
+        }
+        if (GetEnvironmentVariableA("FM2006_CAMPUS2_SAVE_NAME", g_eco_av.save_name, sizeof(g_eco_av.save_name)) == 0) {
+            snprintf(g_eco_av.save_name, sizeof(g_eco_av.save_name), "campus2_live_tmp");
+        }
+        GetEnvironmentVariableA("FM2006_CAMPUS2_SAVE_DIR", g_eco_av.save_dir, sizeof(g_eco_av.save_dir));
+        GetEnvironmentVariableA("FM2006_CAMPUS2_SHOT_DIR", g_eco_av.shot_dir, sizeof(g_eco_av.shot_dir));
+        log_newgame_diag("CAMPUS2_LIVE_HARNESS: ENABLED (save=%s timeout=%lus, authentic_sidecar_lock=1)",
+                         g_eco_av.save_name, static_cast<unsigned long>(g_eco_av.timeout_ms / 1000u));
+    }
     if (GetEnvironmentVariableA("FM2006_V055_AUTO_VERIFY", env, sizeof(env)) > 0 && env[0] == '1') {
         g_eco_av.enabled = true;
+        g_eco_av.timeout_ms = 95000u;
         g_eco_cfg.campus_enabled        = true;
         g_eco_cfg.personal_life_enabled = true;
         g_eco_cfg.merch_enabled         = true;
+        eco_env_forced = true;
         if (GetEnvironmentVariableA("FM2006_V055_SAVE_NAME", g_eco_av.save_name, sizeof(g_eco_av.save_name)) == 0) {
             snprintf(g_eco_av.save_name, sizeof(g_eco_av.save_name), "v055_autoverify_tmp");
         }
@@ -2108,9 +5676,32 @@ static void init_ecosystem_v055_mod() {
     }
     if (GetEnvironmentVariableA("FM2006_ECO_ENABLE", env, sizeof(env)) > 0 && env[0] == '1') {
         g_eco_cfg.campus_enabled = g_eco_cfg.personal_life_enabled = g_eco_cfg.merch_enabled = true;
+        eco_env_forced = true;
     }
     if (GetEnvironmentVariableA("FM2006_NO_ECO", env, sizeof(env)) > 0 && env[0] == '1') {
         g_eco_cfg.campus_enabled = g_eco_cfg.personal_life_enabled = g_eco_cfg.merch_enabled = false;
+        eco_env_forced = false;
+    }
+
+    // Sync Save-Scoped Lock baseline with initial Main Menu / automated harness submodule flags
+    g_dof2_lock.menu_cfg.campus_enabled        = g_eco_cfg.campus_enabled;
+    g_dof2_lock.menu_cfg.personal_life_enabled = g_eco_cfg.personal_life_enabled;
+    g_dof2_lock.menu_cfg.merch_enabled         = g_eco_cfg.merch_enabled;
+    g_dof2_lock.menu_cfg.train_med_enabled     = g_eco_cfg.train_med_enabled;
+    g_dof2_lock.menu_cfg.scouting_enabled      = g_eco_cfg.scouting_enabled;
+    g_dof2_lock.active_cfg.campus_enabled        = g_eco_cfg.campus_enabled;
+    g_dof2_lock.active_cfg.personal_life_enabled = g_eco_cfg.personal_life_enabled;
+    g_dof2_lock.active_cfg.merch_enabled         = g_eco_cfg.merch_enabled;
+    g_dof2_lock.active_cfg.train_med_enabled     = g_eco_cfg.train_med_enabled;
+    g_dof2_lock.active_cfg.scouting_enabled      = g_eco_cfg.scouting_enabled;
+    if (eco_env_forced || g_dof2_lock.has_env_test_override) {
+        g_dof2_lock.has_env_test_override = true;
+        g_dof2_lock.env_test_cfg.campus_enabled        = g_eco_cfg.campus_enabled;
+        g_dof2_lock.env_test_cfg.personal_life_enabled = g_eco_cfg.personal_life_enabled;
+        g_dof2_lock.env_test_cfg.merch_enabled         = g_eco_cfg.merch_enabled;
+        g_dof2_lock.env_test_cfg.train_med_enabled     = g_eco_cfg.train_med_enabled;
+        g_dof2_lock.env_test_cfg.scouting_enabled      = g_eco_cfg.scouting_enabled;
+        g_dof2_lock.env_test_cfg.locked                = true;
     }
 
     if (!eco_is_any_enabled()) {

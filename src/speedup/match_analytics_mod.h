@@ -927,6 +927,10 @@ static inline void ana_read_team_short_name_inner(const uint8_t* team, wchar_t* 
     }
 }
 
+static inline bool ana_is_live_table_visible() {
+    return g_ana.show_live_table != 0u;
+}
+
 // Read-only LEAGUE_STAGE capture from FIXTURE_CORE* (called <= 1 Hz on UI thread inside VEH!)
 static inline void ana_read_live_standings_from_fcore_inner(const uint8_t* fcore) {
     if (!g_ana_cfg.enabled || !hd2d_ptr_plausible(fcore)) return;
@@ -1902,9 +1906,12 @@ struct MatchAnalyticsRenderer {
     int64_t               side_last_rebuild_qpc;       // v0.4.1.8: throttle soft metric rebuilds (>= 0.65s)
     uint32_t              side_panel_rebuilds;         // v0.4.1.8: telemetry counter for 5-goal stress benchmark
     uint32_t              panel_rt_allocs;             // v0.4.1.9: CreateCompatibleRenderTarget allocs (0 on Goal #2+!)
-    ID2D1Bitmap*          stam_arc_bmp[11];
-    float                 stam_arc_r;
-    ID2D1StrokeStyle*     stroke_dash;
+    ID2D1Bitmap*             stam_arc_bmp[11];
+    ID2D1BitmapRenderTarget* stam_scratch_brt;
+    ID2D1Bitmap*             stam_scratch_bmp;
+    ID2D1SolidColorBrush*    stam_scratch_br;
+    float                    stam_arc_r;
+    ID2D1StrokeStyle*        stroke_dash;
     FmUiRes               ui;
     uint8_t               heat_px[ANA_HEAT_TEX_W * ANA_HEAT_TEX_H * 4];
 
@@ -1913,6 +1920,9 @@ struct MatchAnalyticsRenderer {
         for (int i = 0; i < 11; ++i) {
             if (stam_arc_bmp[i]) { stam_arc_bmp[i]->Release(); stam_arc_bmp[i] = nullptr; }
         }
+        if (stam_scratch_bmp) { stam_scratch_bmp->Release(); stam_scratch_bmp = nullptr; }
+        if (stam_scratch_br)  { stam_scratch_br->Release();  stam_scratch_br  = nullptr; }
+        if (stam_scratch_brt) { stam_scratch_brt->Release(); stam_scratch_brt = nullptr; }
         stam_arc_r = 0.0f;
         side_urgent_key = 0u;
         side_last_rebuild_qpc = 0;
@@ -2135,43 +2145,69 @@ struct MatchAnalyticsRenderer {
         float dip_w  = half_d * 2.0f;
         uint32_t px_w = static_cast<uint32_t>(dip_w);
         if (px_w < 16u) px_w = 16u;
-        D2D1_SIZE_F dip_sz{ dip_w, dip_w };
-        D2D1_SIZE_U px_sz{ px_w, px_w };
         D2D1_PIXEL_FORMAT pf{ DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED };
-        ID2D1BitmapRenderTarget* brt = nullptr;
-        if (FAILED(rt->CreateCompatibleRenderTarget(&dip_sz, &px_sz, &pf,
-                                                    D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &brt)) || !brt) {
-            return nullptr;
-        }
-        ID2D1SolidColorBrush* sbr = nullptr;
-        D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f);
-        if (SUCCEEDED(brt->CreateSolidColorBrush(&white, nullptr, &sbr)) && sbr) {
-            brt->BeginDraw();
-            brt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            D2D1_COLOR_F clr = d2d_rgba(0.f, 0.f, 0.f, 0.f);
-            brt->Clear(&clr);
 
-            float frac = static_cast<float>(bucket) * 0.10f;
-            D2D1_COLOR_F scol = (frac > 0.65f) ? d2d_rgba(0.42f, 0.78f, 0.50f, 0.72f)
-                              : ((frac > 0.40f) ? d2d_rgba(0.93f, 0.76f, 0.32f, 0.80f)
-                                                : d2d_rgba(0.88f, 0.36f, 0.32f, 0.86f));
-            sbr->SetColor(&scol);
-            float a0 = 0.35f;
-            float a1 = a0 + (2.44f * frac);
-            const int segs = 12;
-            float step = (a1 - a0) / static_cast<float>(segs);
-            for (int k = 0; k < segs; ++k) {
-                float t0 = a0 + step * static_cast<float>(k);
-                float t1 = t0 + step;
-                brt->DrawLine(d2d_pt(half_d + cosf(t0) * ar, half_d + sinf(t0) * ar),
-                              d2d_pt(half_d + cosf(t1) * ar, half_d + sinf(t1) * ar), sbr, 1.4f, nullptr);
+        // v0.5.9-fix: Reuse a single persistent scratch BRT for all 10 stamina buckets ->
+        // ZERO CreateCompatibleRenderTarget allocations when players tire in 2nd half (Goal #2+)!
+        if (!stam_scratch_brt || !stam_scratch_br || !stam_scratch_bmp) {
+            if (stam_scratch_bmp) { stam_scratch_bmp->Release(); stam_scratch_bmp = nullptr; }
+            if (stam_scratch_br)  { stam_scratch_br->Release();  stam_scratch_br  = nullptr; }
+            if (stam_scratch_brt) { stam_scratch_brt->Release(); stam_scratch_brt = nullptr; }
+            D2D1_SIZE_F dip_sz{ dip_w, dip_w };
+            D2D1_SIZE_U px_sz{ px_w, px_w };
+            if (FAILED(rt->CreateCompatibleRenderTarget(&dip_sz, &px_sz, &pf,
+                                                        D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &stam_scratch_brt)) || !stam_scratch_brt) {
+                return nullptr;
             }
-            if (SUCCEEDED(brt->EndDraw(nullptr, nullptr))) {
-                brt->GetBitmap(&stam_arc_bmp[bucket]);
+            D2D1_COLOR_F white = d2d_rgba(1.f, 1.f, 1.f, 1.f);
+            if (FAILED(stam_scratch_brt->CreateSolidColorBrush(&white, nullptr, &stam_scratch_br)) || !stam_scratch_br) {
+                stam_scratch_brt->Release(); stam_scratch_brt = nullptr;
+                return nullptr;
             }
-            sbr->Release();
+            if (FAILED(stam_scratch_brt->GetBitmap(&stam_scratch_bmp)) || !stam_scratch_bmp) {
+                stam_scratch_br->Release(); stam_scratch_br = nullptr;
+                stam_scratch_brt->Release(); stam_scratch_brt = nullptr;
+                return nullptr;
+            }
+            ++panel_rt_allocs;
         }
-        brt->Release();
+
+        stam_scratch_brt->BeginDraw();
+        stam_scratch_brt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        D2D1_COLOR_F clr = d2d_rgba(0.f, 0.f, 0.f, 0.f);
+        stam_scratch_brt->Clear(&clr);
+
+        float frac = static_cast<float>(bucket) * 0.10f;
+        D2D1_COLOR_F scol = (frac > 0.65f) ? d2d_rgba(0.42f, 0.78f, 0.50f, 0.72f)
+                          : ((frac > 0.40f) ? d2d_rgba(0.93f, 0.76f, 0.32f, 0.80f)
+                                            : d2d_rgba(0.88f, 0.36f, 0.32f, 0.86f));
+        stam_scratch_br->SetColor(&scol);
+        float a0 = 0.35f;
+        float a1 = a0 + (2.44f * frac);
+        const int segs = 12;
+        float step = (a1 - a0) / static_cast<float>(segs);
+        for (int k = 0; k < segs; ++k) {
+            float t0 = a0 + step * static_cast<float>(k);
+            float t1 = t0 + step;
+            stam_scratch_brt->DrawLine(d2d_pt(half_d + cosf(t0) * ar, half_d + sinf(t0) * ar),
+                                       d2d_pt(half_d + cosf(t1) * ar, half_d + sinf(t1) * ar), stam_scratch_br, 1.4f, nullptr);
+        }
+        if (SUCCEEDED(stam_scratch_brt->EndDraw(nullptr, nullptr))) {
+            D2D1_BITMAP_PROPERTIES bp{};
+            bp.pixelFormat = pf;
+            stam_scratch_brt->GetDpi(&bp.dpiX, &bp.dpiY);
+            D2D1_SIZE_U bsz{ px_w, px_w };
+            ID2D1Bitmap* dst_b = nullptr;
+            if (SUCCEEDED(rt->CreateBitmap(bsz, nullptr, 0, &bp, &dst_b)) && dst_b) {
+                D2D1_POINT_2U dpt{ 0u, 0u };
+                D2D1_RECT_U   src{ 0u, 0u, px_w, px_w };
+                if (SUCCEEDED(dst_b->CopyFromBitmap(&dpt, stam_scratch_bmp, &src))) {
+                    stam_arc_bmp[bucket] = dst_b;
+                } else {
+                    dst_b->Release();
+                }
+            }
+        }
         return stam_arc_bmp[bucket];
     }
 

@@ -588,7 +588,7 @@ static void dof_autoverify_on_timer(HWND hwnd);
 static inline bool eco_is_hub_open();
 static inline void eco_close_hub_from_outside_click();
 static bool eco_handle_keydown(WPARAM vk);
-static bool eco_handle_char(WPARAM wp);
+static bool eco_handle_char(HWND hwnd, WPARAM wp);
 static void eco_poll_ui_from_wndproc(bool force = false);
 static void eco_av_arm_timer_if_enabled(HWND hwnd);
 static bool clv_is_enabled();
@@ -739,7 +739,7 @@ static LRESULT CALLBACK display_hidpi_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
             break;
         }
         case WM_CHAR:
-            if (eco_handle_char(wp)) return 0;
+            if (eco_handle_char(hwnd, wp)) return 0;
             break;
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN:

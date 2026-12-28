@@ -185,6 +185,7 @@ struct IrRuntimeState {
 
     // Live rollback snapshot (NEVER touches HUMAN_NON_PLAYER::on_holiday!)
     void*           active_mc;
+    void*           last_idle_ko_mc;      // Avoids per-tick VEH overhead when Instant Result is idle!
     void*           active_tb;
     uint8_t         saved_view_mode;      // [mc + 0x3138]
     uint8_t         saved_highlight_mode; // [mc + 0x32DC] (0=Full, 1=Ext, 2=Key, 3=OnlyComm)
@@ -470,6 +471,7 @@ static bool ir_should_stop_on_mpp_close() {
 }
 
 static inline bool dof_is_active();
+static inline bool dof_is_dof_coaching_locked();
 static void dof_on_live_mc_tick(void* mc);
 static inline void dof_end_match_rollback(const char* reason, int user_goals, int opp_goals, float user_xg,
                                           int subs_made_override = -1, const void* fx_ptr = nullptr, int user_side = 0);
@@ -483,6 +485,7 @@ static bool dof_read_fixture_score_safe(const void* fx_ptr, int user_side, int* 
 static void ir_rollback_and_stop(bool aborted, const char* reason) {
     bool was_active = g_ir_rt.simulating.exchange(false, std::memory_order_acq_rel);
     g_ir_rt.pending_instant_result.store(false, std::memory_order_release);
+    g_ir_rt.last_idle_ko_mc = nullptr;
     g_ir_rt.state3_first_seen_qpc = 0;
     g_ir_rt.state3_space_fallback_sent = false;
     g_ir_rt.rotate_prematch_applied = false;
@@ -1793,12 +1796,26 @@ static int ir_poll_live_autosubs(void* mc, int32_t mc_state, int32_t cur_slice, 
     return ac.executed;
 }
 
+// Pure testable idle fast-skip gate for MATCH_CONTROLLER::tick (0x0064A0F0):
+// when Instant Result is neither simulating nor armed and knockout detection already ran once for this mc,
+// bypass run_guarded_call completely (0 VEH/setjmp overhead on 2D Pitch & Player Ratings!).
+static inline bool ir_tick_should_fast_skip_pure(bool enabled, bool in_reentrant,
+                                                 bool simulating, bool pending_ir,
+                                                 bool ko_already_probed_for_mc) {
+    if (!enabled || in_reentrant) return true;
+    return (!simulating && !pending_ir && ko_already_probed_for_mc);
+}
+
 // Primary Turbo Pump — drives MATCH_CONTROLLER::tick (0x0064A0F0) in fast bounded batches!
 // Also directly unit-testable with a mock tick/resume pair!
 static void ir_on_mc_tick_core(void* mc, void* edx, IrMcTickFn orig_tick,
                                bool poll_live_esc = true,
                                IrResumeMockFn mock_resume_fn = nullptr) {
-    if (!g_ir_cfg.enabled || g_ir_rt.in_reentrant_pump || !orig_tick) {
+    bool is_sim  = g_ir_rt.simulating.load(std::memory_order_acquire);
+    bool is_pend = g_ir_rt.pending_instant_result.load(std::memory_order_acquire);
+    if (!orig_tick || ir_tick_should_fast_skip_pure(g_ir_cfg.enabled, g_ir_rt.in_reentrant_pump,
+                                                    is_sim, is_pend,
+                                                    (mc != nullptr && mc == g_ir_rt.last_idle_ko_mc))) {
         if (orig_tick) orig_tick(mc, edx);
         return;
     }
@@ -1809,6 +1826,10 @@ static void ir_on_mc_tick_core(void* mc, void* edx, IrMcTickFn orig_tick,
         ir_rollback_and_stop(true, "veh_fault_tick");
         orig_tick(mc, edx);
         return;
+    }
+    if (!g_ir_rt.simulating.load(std::memory_order_acquire) &&
+        !g_ir_rt.pending_instant_result.load(std::memory_order_acquire)) {
+        g_ir_rt.last_idle_ko_mc = mc;
     }
     if (ctx.finished_ft) {
         ir_rollback_and_stop(false, "full_time");
@@ -1952,6 +1973,8 @@ static void ir_on_mc_tick_core(void* mc, void* edx, IrMcTickFn orig_tick,
 }
 
 static void __fastcall hook_ir_mc_tick(void* mc, void* edx) {
+    // Keep 5-in-3 subs & Half-Time pause state synced on ALL match screens (incl. Player Ratings / Commentary!)
+    mr_poll_mc_tick_throttled(mc);
     if (dof_is_active()) dof_on_live_mc_tick(mc);
     ir_on_mc_tick_core(mc, edx, g_orig_ir_mc_tick, true, nullptr);
 }
@@ -2030,6 +2053,13 @@ static uint8_t __fastcall hook_ir_team_sel_event(void* panel, void* edx, uint32_
             if (run_guarded_call(&ir_inspect_team_sel_inner, &ins) && ins.is_prematch) {
                 dof_on_team_selection_submit(panel, ins.tact);
             }
+        } else if (dof_is_dof_coaching_locked() &&
+                   !g_dof_ai_sub_in_progress.load(std::memory_order_acquire) &&
+                   (ev_id == 0x636C7273u /* 'clrs' Clear Selection */ ||
+                    ev_id == 0x736C6374u /* 'slct' Manual Slot Select */ ||
+                    ev_id == 0x7377706Cu /* 'swpl' Manual Player Swap */)) {
+            // Strictly in active DoF save with a live Head Coach: block direct manual lineup micromanagement!
+            return 1u;
         }
     }
     return g_orig_ir_team_sel_event ? g_orig_ir_team_sel_event(panel, edx, ev_id, ev_data) : 0u;
@@ -2808,6 +2838,14 @@ static void init_instant_result_mod() {
         g_orig_ir_team_sel_event = reinterpret_cast<IrTeamSelEventFn>(
             install_hook(VA_IR_TEAM_SEL_EVENT, exp_tsel, sizeof(exp_tsel),
                          reinterpret_cast<void*>(&hook_ir_team_sel_event), true));
+    }
+    // Ensure 0x006452A0 playback hook is installed whenever HD 2D++ or Match3D is active,
+    // even if both [VAR] enabled=0 and [InstantResult] enabled=0!
+    if (!g_orig_mc_master_step && (g_hd2d_cfg.enabled || match3d_is_configured())) {
+        static const uint8_t exp_mc_step[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8 };
+        g_orig_mc_master_step = reinterpret_cast<McMasterStepFn>(
+            install_hook(VA_VAR_MC_MASTER_STEP, exp_mc_step, sizeof(exp_mc_step),
+                         reinterpret_cast<void*>(&hook_var_mc_master_step), true));
     }
     log_newgame_diag("InstantResult (Module 39 Turbo): %s (mc_tick=%d mc_step=%d team_sel=%d steps_per_tick=%d stop_before_et=%d hotkey=Ctrl+Shift+I)",
                      g_ir_cfg.enabled ? "ENABLED" : "OFF",

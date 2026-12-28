@@ -95,12 +95,7 @@ static inline const char* pl_lifestyle_name(uint8_t t, bool is_ru) {
 }
 
 static inline int64_t pl_lifestyle_monthly_burn_gbp_pure(uint8_t tier) {
-    switch (tier) {
-        case PL_LIFE_COMFORT: return 8000LL;
-        case PL_LIFE_PREMIUM: return 26000LL;
-        case PL_LIFE_TYCOON:  return 85000LL;
-        default:              return 2000LL;
-    }
+    return EcoBalCfg::LIFE_BURN_MONTHLY_GBP[tier % 4u];
 }
 
 static inline int pl_lifestyle_negotiation_bonus_pure(uint8_t tier) {
@@ -227,8 +222,8 @@ static inline PersonalMonthlyReport pl_step_month_pure(PersonalLifeState& st, Ow
 
     int64_t burn = pl_lifestyle_monthly_burn_gbp_pure(st.lifestyle_tier);
     if (st.charity_foundation_active) {
-        burn += 4500LL; // Ongoing city charity contribution
-        st.charity_donated_gbp += 4500LL;
+        burn += EcoBalCfg::LIFE_CHARITY_MONTHLY_GBP; // Ongoing city charity contribution
+        st.charity_donated_gbp += EcoBalCfg::LIFE_CHARITY_MONTHLY_GBP;
         rep.fan_patience_bonus   = 2;
         rep.board_patience_bonus = 1;
     }
