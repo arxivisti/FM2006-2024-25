@@ -26,6 +26,16 @@ Both releases share the audited **2024/25 world database** (Part 2 `lang_db.dat`
 - **8-Frame Cycles & 8 New Animation Groups:** Smooth 8-frame run/sprint cycles plus pass/shot/volley swings, sliding tackles with grass/water/snow/dust particles, 2-player aerial headers, GK dives/catches/punches/throws, fatigue idle, set pieces, and live-only goal celebrations that never bleed into replays.
 - **Match-Loop Performance:** 0 heap allocations and 0 disk reads in the live match loop (`0.5-0.8 ms` per 1080p frame).
 
+
+<p align="center">
+  <img src="https://github.com/user-attachments/assets/2fc4fb9b-b1b9-4c3c-aaab-9e7b11fa0ed7" alt="Pixel 2.5D v2 - Mbappe Live Match" width="49%">
+  <img src="https://github.com/user-attachments/assets/7335e411-e72d-4366-b489-87b01eb9e3ff" alt="Pixel 2.5D v2 - De Bruyne Live Match" width="49%">
+</p>
+<p align="center">
+  <img src="https://github.com/user-attachments/assets/dc3684d8-5f45-4abc-95a3-7f52e0a64f31" alt="Pixel 2.5D v2 - 16 Body Types" width="49%">
+  <img src="https://github.com/user-attachments/assets/9d8e892a-5bae-4b9e-a00c-6a48f720ce07" alt="Pixel 2.5D v2 - Star Player Likeness" width="49%">
+</p>
+
 ### 2024/25 World Database, Tournaments, xG v2 & Engine Fixes (`v0.4.2` Base + `v0.6.0` Full)
 - **+48 New Playable Divisions:** +22 D2 and +26 D3 leagues across 115 nations with D2+ and **204/204** playable nations (including England D1-D6 and the lowest-tier New Game crash fix across Brazil's 23 state championships and Portugal).
 - **FM24 Database Enrichment:** 193,762 player heights and weights updated from FM24, 245,182 places of birth filled/updated, and city mapping fixes.
