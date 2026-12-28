@@ -1,0 +1,16 @@
+FM2006 Pixel 2.5D Match Viewer
+CC0 1.0 Universal - Public Domain Dedication
+
+To the extent possible under law, the authors have waived all copyright and related or
+neighbouring rights to the source code, the pixel art, the fonts, the animations and the
+made-up team and brand names in this folder. You may copy, change and use them, also
+commercially, without asking.
+
+Legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode
+
+contracts_readonly/fm2006_3d_shm.h is an exact copy of the header in ../speedup.
+tools/face_labels.csv holds player ids and four letters each: what is to be seen on a
+portrait, labelled by Claude, an AI, from thumbnails. No picture, no name and no weight of a net trained on pictures is part of this
+folder.
+
+Football Manager is a trademark of its owners. This project is not connected with them.
