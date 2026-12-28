@@ -450,6 +450,26 @@ static void __cdecl pixel25d_listen_inner(void* arg) {
     g_px25_heard_ok.store(true, std::memory_order_release);
 }
 
+static void pixel25d_on_discontinuity() {
+    g_px25_heard_seq.fetch_add(1u, std::memory_order_acq_rel);
+    g_px25_heard_n    = 0;
+    g_px25_pace_us    = 0u;
+    g_px25_pace_from  = 0;
+    g_px25_heard_seq.fetch_add(1u, std::memory_order_acq_rel);
+}
+
+static void pixel25d_reset_match_state() {
+    g_px25_heard_seq.fetch_add(1u, std::memory_order_acq_rel);
+    g_px25_heard_n      = 0;
+    g_px25_heard_us     = 0u;
+    g_px25_pace_us      = 0u;
+    g_px25_pace_from    = 0;
+    g_px25_pace         = 5.4;
+    g_px25_last_us      = 0u;
+    g_px25_heard_logged = 0u;
+    g_px25_heard_seq.fetch_add(1u, std::memory_order_acq_rel);
+}
+
 static void pixel25d_listen(const void* mc) { // about twenty-five times a second, and only while the mode is on
     const uint64_t now = match3d_now_us();
     if (!g_px25_enabled || g_px25_heard_faults >= 3u || now - g_px25_heard_us < 40000u || !hd2d_ptr_plausible(mc) || g_match3d_work_frame.match_phase == FM3D_PHASE_REPLAY) return;
@@ -505,11 +525,11 @@ static bool pixel25d_open_section() {
     return true;
 }
 
-// About thirty times a second, and only while somebody watches.
+// Match 60 Hz pace with Fm3dMatchFrame while Pixel 2.5D is active (eliminates 33 Hz channel desync!).
 static void pixel25d_publish_extra_inner() {
     if (!g_px25_enabled || !g_match3d_enabled_f10.load()) return;
     const uint64_t now = match3d_now_us();
-    if (now - g_px25_last_us < 30000u || !pixel25d_open_section()) return;
+    if (now - g_px25_last_us < 15000u || !pixel25d_open_section()) return;
     g_px25_last_us = now;
     static HD2DTickSnapshot s_before, s_now;
     double step = 0.0;

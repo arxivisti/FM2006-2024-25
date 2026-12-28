@@ -52,6 +52,8 @@
 static inline bool match3d_is_configured();
 static inline bool match3d_is_active();
 static inline bool match3d_viewer_is_rendering();
+static inline bool match3d_telemetry_wanted();
+static inline bool pixel25d_is_actively_covering();
 static void match3d_on_pwp_render(const void* pwp, const void* mc);
 static void match3d_on_pwp_bounds(int16_t wx, int16_t wy, int16_t ww, int16_t wh);
 static void match3d_on_pitch_hidden(const char* reason);
@@ -2528,6 +2530,7 @@ static void ir_release_d2d_resources();
 static void ir_release_target_resources();
 static void ir_reset_transient_ui_for_bench();
 static bool ir_should_stop_on_mpp_close();
+static void ir_sync_trigger_rect_headless(uint32_t rt_w, uint32_t rt_h);
 static void ir_draw_d2d_overlay(IDWriteFactory* dw,
                                 ID2D1RenderTarget* rt,
                                 ID2D1SolidColorBrush* br,
@@ -6217,11 +6220,14 @@ static DWORD WINAPI hd2d_render_thread_proc(LPVOID) {
             hd2d_poll_f9_hotkey();
         }
 
+        const bool px25_cover = pixel25d_is_actively_covering();
+        const bool pitch_vis  = g_hd2d_pitch_visible.load(std::memory_order_acquire);
+
         if (!g_hd2d_cfg.enabled ||
             match3d_is_active() ||
             g_hd2d_fault_disabled.load(std::memory_order_acquire) ||
-            !g_hd2d_user_enabled.load(std::memory_order_acquire) ||
-            !g_hd2d_pitch_visible.load(std::memory_order_acquire)) {
+            (!g_hd2d_user_enabled.load(std::memory_order_acquire) && !px25_cover) ||
+            !pitch_vis) {
             Sleep(40);
             QueryPerformanceCounter(&prev_qpc);
             continue;
@@ -6229,7 +6235,7 @@ static DWORD WINAPI hd2d_render_thread_proc(LPVOID) {
 
         HWND gw = g_hd2d_game_hwnd.load(std::memory_order_acquire);
         HWND ov = g_hd2d_overlay_hwnd.load(std::memory_order_acquire);
-        if (!gw || !ov ||
+        if (!gw || (!ov && !px25_cover) ||
             (g_hd2d_api.IsIconic && g_hd2d_api.IsIconic(gw)) ||
             (g_hd2d_api.IsWindowVisible && !g_hd2d_api.IsWindowVisible(gw))) {
             if (ov && g_hd2d_api.ShowWindowAsync) g_hd2d_api.ShowWindowAsync(ov, SW_HIDE);
@@ -6257,42 +6263,55 @@ static DWORD WINAPI hd2d_render_thread_proc(LPVOID) {
         if (dt_s > 0.10f)   dt_s = 0.016f;
         prev_qpc = t0;
 
-        HD2DRenderCallArgs rargs{
-            &g_hd2d_renderer, ov, w, h, &prev_snap, &curr_snap,
-            interval_s, has_prev, t0.QuadPart, dt_s, E_FAIL
-        };
-        int ok = run_guarded_call(&hd2d_render_step_guarded, &rargs);
-        if (!ok) {
-            consecutive_faults++;
-            if (consecutive_faults >= 3) {
-                g_hd2d_fault_disabled.store(true, std::memory_order_release);
-                if (g_hd2d_api.ShowWindowAsync) g_hd2d_api.ShowWindowAsync(ov, SW_HIDE);
-                log_newgame_diag("HD2D: VEH fault x%d in GPU renderer -> silently disabled, restored native GDI 2D",
-                                 consecutive_faults);
+        // When Pixel 2.5D is actively covering the pitch rectangle, skip hidden 60 FPS Direct2D GPU
+        // draws & DWM presents underneath it (zero double-GPU contention!) while keeping MatchAnalytics,
+        // hotkeys (F6/F7/F8/Ctrl+Shift+S), Skip-to-FT button rect, and 60 Hz Px25Extra fully alive!
+        const bool skip_hidden_d2d = px25_cover &&
+            (g_hd2d_frames_rendered.load(std::memory_order_acquire) >= 2u ||
+             !g_hd2d_user_enabled.load(std::memory_order_acquire));
+        if (skip_hidden_d2d) {
+            ana_ingest_tick(g_ana, curr_snap, dt_s, t0.QuadPart, static_cast<double>(g_hd2d_qpc_freq));
+            ana_poll_hotkeys_and_clicks(g_ana, gw, ov, curr_snap, w, h,
+                                        g_hd2d_renderer.d2d_factory, g_hd2d_renderer.dw_factory, t0.QuadPart);
+            ir_sync_trigger_rect_headless(w, h);
+        } else {
+            HD2DRenderCallArgs rargs{
+                &g_hd2d_renderer, ov, w, h, &prev_snap, &curr_snap,
+                interval_s, has_prev, t0.QuadPart, dt_s, E_FAIL
+            };
+            int ok = run_guarded_call(&hd2d_render_step_guarded, &rargs);
+            if (!ok) {
+                consecutive_faults++;
+                if (consecutive_faults >= 3) {
+                    g_hd2d_fault_disabled.store(true, std::memory_order_release);
+                    if (g_hd2d_api.ShowWindowAsync) g_hd2d_api.ShowWindowAsync(ov, SW_HIDE);
+                    log_newgame_diag("HD2D: VEH fault x%d in GPU renderer -> silently disabled, restored native GDI 2D",
+                                     consecutive_faults);
+                }
+                Sleep(50);
+                continue;
             }
-            Sleep(50);
-            continue;
-        }
 
-        if (rargs.hr == static_cast<HRESULT>(D2DERR_RECREATE_TARGET)) {
-            g_hd2d_renderer.release_target_resources();
-            Sleep(16);
-            continue;
-        }
-        if (FAILED(rargs.hr)) {
-            consecutive_faults++;
-            if (consecutive_faults >= 5) {
-                g_hd2d_fault_disabled.store(true, std::memory_order_release);
-                if (g_hd2d_api.ShowWindowAsync) g_hd2d_api.ShowWindowAsync(ov, SW_HIDE);
-                log_newgame_diag("HD2D: D2D1 init/render failed (hr=0x%08lX) -> silently disabled, restored native GDI 2D",
-                                 static_cast<unsigned long>(rargs.hr));
+            if (rargs.hr == static_cast<HRESULT>(D2DERR_RECREATE_TARGET)) {
+                g_hd2d_renderer.release_target_resources();
+                Sleep(16);
+                continue;
             }
-            Sleep(50);
-            continue;
-        }
+            if (FAILED(rargs.hr)) {
+                consecutive_faults++;
+                if (consecutive_faults >= 5) {
+                    g_hd2d_fault_disabled.store(true, std::memory_order_release);
+                    if (g_hd2d_api.ShowWindowAsync) g_hd2d_api.ShowWindowAsync(ov, SW_HIDE);
+                    log_newgame_diag("HD2D: D2D1 init/render failed (hr=0x%08lX) -> silently disabled, restored native GDI 2D",
+                                     static_cast<unsigned long>(rargs.hr));
+                }
+                Sleep(50);
+                continue;
+            }
 
-        consecutive_faults = 0;
-        g_hd2d_frames_rendered.fetch_add(1u, std::memory_order_relaxed);
+            consecutive_faults = 0;
+            g_hd2d_frames_rendered.fetch_add(1u, std::memory_order_relaxed);
+        }
 
         LARGE_INTEGER t1{};
         QueryPerformanceCounter(&t1);
@@ -6372,13 +6391,15 @@ static void __fastcall hook_pwp_rebuild_bg(void* self, void* edx, uint8_t force)
                                           : (self == g_hd2d_active_pwp.load(std::memory_order_acquire));
     bool overlay_warm = (g_hd2d_overlay_hwnd.load(std::memory_order_acquire) != nullptr &&
                          g_hd2d_frames_rendered.load(std::memory_order_acquire) >= 2u);
-    if (hd2d_should_skip_gdi_bg_rebuild_pure(
+    bool viewer_cover = (is_match_pwp && (match3d_viewer_is_rendering() || pixel25d_is_actively_covering()));
+    if (viewer_cover ||
+        hd2d_should_skip_gdi_bg_rebuild_pure(
             is_match_pwp, g_hd2d_cfg.enabled,
             g_hd2d_user_enabled.load(std::memory_order_acquire),
             g_hd2d_fault_disabled.load(std::memory_order_acquire),
             match3d_is_active(), overlay_warm)) {
-        // Skip FM 2006's 108-139ms hidden software GDI pitch bitmap repaint while HD 2D++ covers it!
-        // If user ever hits F9 to switch back to Native GDI 2D, hook_pwp_render sets [pwp+0xC48]=1 to restore it.
+        // Skip FM 2006's 108-139ms hidden software GDI pitch bitmap repaint while HD 2D++ or Pixel 2.5D/3D covers it!
+        // If user switches back to Native GDI 2D, hook_pwp_render sets [pwp+0xC48]=1 to restore it cleanly.
         g_hd2d_gdi_bg_deferred.store(true, std::memory_order_release);
         return;
     }
@@ -6475,7 +6496,8 @@ static void __fastcall hook_pwp_render(void* self, void* edx, void* surface) {
     bool is_match_pwp = (!mpwp || self == mpwp);
     bool strict_match = (mpwp != nullptr) ? (self == mpwp) : (mc != nullptr);
     bool m3d_active   = (strict_match && match3d_is_active());
-    bool m3d_covering = (strict_match && match3d_viewer_is_rendering());
+    bool px25_cover   = (strict_match && pixel25d_is_actively_covering());
+    bool m3d_covering = (strict_match && (match3d_viewer_is_rendering() || px25_cover));
 
     // v0.5.9-fix: Keep D2D active seamlessly across mid-match highlight re-entries (HIDN/HIDP -> SHWN)
     // once our overlay HWND & static cache are already warm (>= 2 frames), eliminating 4-108ms GDI fallback stalls!
@@ -6491,8 +6513,9 @@ static void __fastcall hook_pwp_render(void* self, void* edx, void* surface) {
     }
 
     // v0.5.9-fix: O(1) redundant-call fast-skip cuts 90-95% of FM 2006's 800-1000Hz pitch repaint storm,
-    // slashing UI-thread CPU work & seqlock contention with the GPU render thread!
-    if (d2d_active && g_hd2d_ui_shown && !m3d_covering && self == g_hd2d_fp_pwp && g_hd2d_qpc_freq > 0) {
+    // slashing UI-thread CPU work & seqlock contention with both HD 2D++ and Pixel 2.5D!
+    if ((d2d_active && g_hd2d_ui_shown && (!m3d_covering || px25_cover)) &&
+        self == g_hd2d_fp_pwp && g_hd2d_qpc_freq > 0) {
         LARGE_INTEGER now_li{};
         QueryPerformanceCounter(&now_li);
         double el_ms = static_cast<double>(now_li.QuadPart - g_hd2d_fp_qpc) * 1000.0 / static_cast<double>(g_hd2d_qpc_freq);
@@ -6612,36 +6635,45 @@ static void hd2d_on_mc_master_step_post(void* mc) {
     if (!mc || g_hd2d_fault_disabled.load(std::memory_order_acquire)) return;
     bool m3d_active = match3d_is_active();
     bool m3d_render = match3d_viewer_is_rendering();
+    bool tel_wanted = match3d_telemetry_wanted(); // Covers BOTH Pixel 2.5D (g_px25_3d_covers==false) AND 3D!
     bool hd2d_ready = (g_hd2d_cfg.enabled && !m3d_active &&
                        g_hd2d_user_enabled.load(std::memory_order_acquire));
-    if (!hd2d_ready && !m3d_render) return;
+    if (!hd2d_ready && !m3d_render && !tel_wanted) return;
 
-    if (hd2d_ready && hd2d_is_idle_when_pitch_hidden_pure(
-            g_hd2d_pitch_visible.load(std::memory_order_acquire), g_hd2d_ui_shown, m3d_render)) {
+    const bool pitch_vis = g_hd2d_pitch_visible.load(std::memory_order_acquire);
+    if (!m3d_render && !tel_wanted &&
+        hd2d_is_idle_when_pitch_hidden_pure(pitch_vis, g_hd2d_ui_shown, false)) {
+        return;
+    }
+    // On Player Ratings / Overview / Commentary (pitch hidden), exit immediately with 0 VEH overhead!
+    if (!pitch_vis && !m3d_render) {
         return;
     }
 
-    int64_t now_qpc = 0;
+    bool pump_hd2d = hd2d_ready && (g_hd2d_ui_shown || tel_wanted);
     if (g_hd2d_qpc_freq > 0) {
         LARGE_INTEGER li{};
         QueryPerformanceCounter(&li);
-        now_qpc = li.QuadPart;
         int64_t last_pub = g_hd2d_last_pub_qpc.load(std::memory_order_acquire);
         double el_ms = (last_pub > 0)
-            ? (static_cast<double>(now_qpc - last_pub) * 1000.0 / static_cast<double>(g_hd2d_qpc_freq))
+            ? (static_cast<double>(li.QuadPart - last_pub) * 1000.0 / static_cast<double>(g_hd2d_qpc_freq))
             : 999.0;
-        if (!m3d_render && !hd2d_should_pump_mc_step_pure(true, true, el_ms, 14.0)) {
-            return;
+        if (!hd2d_should_pump_mc_step_pure(true, true, el_ms, 14.0)) {
+            pump_hd2d = false;
+            if (!m3d_render && !tel_wanted) return;
         }
     }
 
     HD2DMcPostProbeArgs pr{ mc, nullptr, false };
     if (!run_guarded_call(&hd2d_mc_post_probe_inner, &pr) || !pr.pwp || !pr.vis) return;
 
-    if (m3d_render && pr.pwp == g_hd2d_match_pwp.load(std::memory_order_acquire)) {
+    // Pump Pixel 2.5D / 3D telemetry directly after master_playback_step (0x006452A0) so it stays
+    // at steady 60+ Hz after Goal #1 / Goal #2+ even when FM 2006 collapses PWP::render to 4 Hz!
+    // Monotonic deduplication inside match3d_on_pwp_render guarantees 0 duplicate-position jitter!
+    if ((m3d_render || tel_wanted) && pr.pwp == g_hd2d_match_pwp.load(std::memory_order_acquire)) {
         match3d_on_pwp_render(pr.pwp, mc);
     }
-    if (!hd2d_ready) return;
+    if (!pump_hd2d) return;
     if (pr.pwp != g_hd2d_active_pwp.load(std::memory_order_acquire)) return;
 
     HD2DTickSnapshot snap{};
@@ -6680,7 +6712,10 @@ static void __fastcall hook_pwp_set_bounds(void* self, void* edx, const void* re
     if (!rect_s16) return;
     const int16_t* r = reinterpret_cast<const int16_t*>(rect_s16);
     if (self == g_hd2d_match_pwp.load(std::memory_order_acquire)) {
-        match3d_on_pwp_bounds(r[0], r[1], r[2], r[3]);
+        int px = r[0], py = r[1], pw = r[2], ph = r[3];
+        display_map_overlay_rect(r[0], r[1], r[2], r[3], &px, &py, &pw, &ph);
+        match3d_on_pwp_bounds(static_cast<int16_t>(px), static_cast<int16_t>(py),
+                              static_cast<int16_t>(pw), static_cast<int16_t>(ph));
     }
     if (!g_hd2d_cfg.enabled) return;
     if (self == g_hd2d_active_pwp.load(std::memory_order_acquire) &&
@@ -6743,6 +6778,11 @@ static void __fastcall hook_mpp_handle_event(void* self, void* edx, uint32_t eve
         if (hd2d_ptr_plausible(mc)) g_hd2d_active_mc.store(mc, std::memory_order_release);
         if (hd2d_ptr_plausible(pwp) && reinterpret_cast<uintptr_t>(pwp) != 0xFFFFFFFFu) {
             g_hd2d_match_pwp.store(pwp, std::memory_order_release);
+            // When MATCH_PITCH_PANEL transitions HIDN/HIDP -> SHWN for Goal #2+ / next highlight,
+            // wake up hd2d_on_mc_master_step_post immediately (eliminating the 234ms post-Goal-#1 re-entry stall!)
+            if (event_4cc == HD2D_EV_SHWN) {
+                g_hd2d_pitch_visible.store(true, std::memory_order_release);
+            }
         }
     }
 }

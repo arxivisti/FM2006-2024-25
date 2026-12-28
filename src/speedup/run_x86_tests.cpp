@@ -2770,6 +2770,18 @@ int main(int argc, char** argv) {
         printf("         HT+Ratings Fix: stop45p2=%.0f | save_reset=%.0f | ratings_ht_free=%.0f | idle_fast_path=%.0f\n",
                m[0], m[1], m[2], m[3]);
     }
+
+    // 182. v0.5.9.4 Complete 17-Scenario 5-in-3 + Extra-Time (90'->91' / 105' ET HT / 0x008FF8FB +1 Sub / Repeat Confirm)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0594_5in3_full_17scenario_and_et_matrix"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0594_5in3_full_17scenario_and_et_matrix", rc);
+        printf("         5-in-3 17-Matrix: scenarios=%.0f/%.0f | all_ok=%.0f | et_0x8FF8FB_native=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

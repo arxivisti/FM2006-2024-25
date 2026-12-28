@@ -67,7 +67,16 @@ enum MatchSubPeriod : uint8_t {
     MR_PERIOD_HALFTIME    = 1,
     MR_PERIOD_SECOND_HALF = 2,
     MR_PERIOD_EXTRA_TIME  = 3,
+    MR_PERIOD_ET_BREAK    = 4, // Free ET break: 90'->91' Pre-ET (0x220261) & 105' ET Half-Time (0x2202A1)!
 };
+
+static inline bool mr_is_et_period_pure(MatchSubPeriod p) {
+    return (p == MR_PERIOD_EXTRA_TIME || p == MR_PERIOD_ET_BREAK);
+}
+
+static inline bool mr_is_free_break_period_pure(MatchSubPeriod p) {
+    return (p == MR_PERIOD_HALFTIME || p == MR_PERIOD_ET_BREAK);
+}
 
 // Pure deterministic stoppage key: encodes (period, minute, half-minute slice bucket)
 // so distinct in-play stoppages (e.g. 36', 72', 85', 89') NEVER collide even if raw
@@ -87,14 +96,18 @@ struct MatchSubWindowState {
     bool    et_reached;
     bool    second_half_reached; // v0.4.1.8 sticky latch: once 2nd half starts (>=46' or 2H flag), HT is impossible!
     bool    live_2h_46_tick_seen; // v0.4.1.9: true ONLY after >=46' live 2nd-half play tick (never at 45:00 HT->2H kickoff!)
+    bool    live_et1_91_tick_seen;  // true ONLY after >=91' live ET1 play tick (never during 90'->91' pre-ET break!)
+    bool    live_et2_106_tick_seen; // true ONLY after >=106' live ET2 play tick (never during 105' ET HT break!)
 
     void reset_kickoff() {
-        subs_used[0]         = 0u; subs_used[1]         = 0u;
-        windows_used[0]      = 0u; windows_used[1]      = 0u;
-        last_batch_slice[0]  = -1; last_batch_slice[1]  = -1;
-        et_reached           = false;
-        second_half_reached  = false;
-        live_2h_46_tick_seen = false;
+        subs_used[0]           = 0u; subs_used[1]           = 0u;
+        windows_used[0]        = 0u; windows_used[1]        = 0u;
+        last_batch_slice[0]    = -1; last_batch_slice[1]    = -1;
+        et_reached             = false;
+        second_half_reached    = false;
+        live_2h_46_tick_seen   = false;
+        live_et1_91_tick_seen  = false;
+        live_et2_106_tick_seen = false;
     }
 
     int max_subs_now(const MatchRulesConfig& cfg, bool in_et) const {
@@ -114,12 +127,12 @@ struct MatchSubWindowState {
                       const MatchRulesConfig& cfg) const {
         if (side < 0 || side > 1) return false;
         if (!cfg.enabled || !cfg.five_subs_three_windows) return true;
-        bool in_et = (period == MR_PERIOD_EXTRA_TIME);
+        bool in_et = mr_is_et_period_pure(period);
         if (static_cast<int>(subs_used[side]) >= max_subs_now(cfg, in_et)) {
             return false;
         }
-        // Halftime substitutions NEVER consume a window when halftime_free_window=1
-        if (period == MR_PERIOD_HALFTIME && cfg.halftime_free_window) {
+        // Halftime (45'), Pre-ET break (90'->91'), and ET Half-Time (105') NEVER consume a window!
+        if (mr_is_free_break_period_pure(period) && cfg.halftime_free_window) {
             return true;
         }
         // Additional sub in the SAME stoppage batch reuses the already-opened window
@@ -134,16 +147,16 @@ struct MatchSubWindowState {
     bool apply_sub_batch(int side, int count, MatchSubPeriod period, int32_t stoppage_slice,
                          const MatchRulesConfig& cfg) {
         if (side < 0 || side > 1 || count <= 0) return false;
-        bool in_et = (period == MR_PERIOD_EXTRA_TIME);
+        bool in_et = mr_is_et_period_pure(period);
         if (in_et) et_reached = true;
         if (period == MR_PERIOD_SECOND_HALF || in_et) second_half_reached = true;
 
         if (!can_make_sub(side, period, stoppage_slice, cfg)) return false;
         if (static_cast<int>(subs_used[side]) + count > max_subs_now(cfg, in_et)) return false;
 
-        bool consumes_window = !(period == MR_PERIOD_HALFTIME && cfg.halftime_free_window);
+        bool consumes_window = !(mr_is_free_break_period_pure(period) && cfg.halftime_free_window);
         if (!consumes_window) {
-            // Halftime closes any 1st-half stoppage so 2nd-half subs always open fresh windows!
+            // Free break closes any prior stoppage so subsequent live-play subs open fresh windows!
             last_batch_slice[side] = -1;
         } else if (stoppage_slice < 0 || last_batch_slice[side] != stoppage_slice) {
             if (static_cast<int>(windows_used[side]) >= max_windows_now(cfg, in_et)) {
@@ -557,6 +570,7 @@ static constexpr uintptr_t VA_MR_RECV_TACTICS    = 0x00648150u; // 6B: 64 A1 00 
 static constexpr uintptr_t VA_MR_CAN_MORE_SUBS   = 0x00623480u; // 7B: 56 8B F1 80 7E 24 00 (__thiscall, ret 0)
 static constexpr uintptr_t VA_MR_MAKE_SUB        = 0x006264D0u; // 6B: 64 A1 00 00 00 00 (__thiscall, ret 8)
 static constexpr uintptr_t VA_MR_COUNT_PEND_SUBS = 0x00627670u; // MATCH_TACTICS_DATA::count_pending_subs
+static constexpr uintptr_t VA_MR_ET_BONUS_SUB    = 0x008FF8FBu; // 7B: 0F BE 46 44 83 C0 F5 (MATCH_INFO ET entry +1 sub switch)
 static constexpr uintptr_t VA_MR_EUR_FIX_RULES   = 0x00B668A0u; // 5B: 8A 44 24 04 56 (__cdecl)
 static constexpr uintptr_t VA_MR_UEFA_HG_RULES   = 0x00B660E0u; // 6B: 64 A1 00 00 00 00 (__cdecl)
 static constexpr uintptr_t VA_MR_UEFA_HG_PATCH   = 0x00B661E7u; // 29B rule 0x26(4) & 0x27(8) sequence
@@ -592,6 +606,8 @@ static const void*           g_mr_last_fx_ptr            = nullptr;
 static uint64_t              g_mr_last_match_key         = 0ull;
 static uint8_t               g_mr_ht_sub_ceiling[2]      = { 0u, 0u };
 static bool                  g_mr_ht_confirmed_pending[2]= { false, false };
+static uint8_t               g_mr_et_brk_sub_ceiling[2]  = { 0u, 0u };
+static bool                  g_mr_et_brk_confirmed[2]    = { false, false };
 static std::atomic<const void*> g_mr_live_mi_ptr{ nullptr };
 static std::atomic<int32_t>  g_mr_live_cur_slice{ 0 };
 static std::atomic<int32_t>  g_mr_live_real_minute{ 0 };
@@ -677,6 +693,10 @@ static inline void mr_reset_all_live_match_state() {
     g_mr_ht_sub_ceiling[1]       = 0u;
     g_mr_ht_confirmed_pending[0] = false;
     g_mr_ht_confirmed_pending[1] = false;
+    g_mr_et_brk_sub_ceiling[0]   = 0u;
+    g_mr_et_brk_sub_ceiling[1]   = 0u;
+    g_mr_et_brk_confirmed[0]     = false;
+    g_mr_et_brk_confirmed[1]     = false;
     g_mr_live_mi_ptr.store(nullptr, std::memory_order_release);
     g_mr_live_cur_slice.store(0, std::memory_order_release);
     g_mr_live_real_minute.store(0, std::memory_order_release);
@@ -701,6 +721,10 @@ static inline bool mr_is_same_or_new_match_reset(const void* fx, bool is_fr_init
     g_mr_ht_sub_ceiling[1]       = 0u;
     g_mr_ht_confirmed_pending[0] = false;
     g_mr_ht_confirmed_pending[1] = false;
+    g_mr_et_brk_sub_ceiling[0]   = 0u;
+    g_mr_et_brk_sub_ceiling[1]   = 0u;
+    g_mr_et_brk_confirmed[0]     = false;
+    g_mr_et_brk_confirmed[1]     = false;
     g_mr_live_mi_ptr.store(nullptr, std::memory_order_release);
     g_mr_live_cur_slice.store(0, std::memory_order_release);
     g_mr_live_real_minute.store(0, std::memory_order_release);
@@ -710,38 +734,44 @@ static inline bool mr_is_same_or_new_match_reset(const void* fx, bool is_fr_init
     return true;
 }
 
-// Unified Friendly / Friendly-Cup detector (covers comp == NULL, comp_type == 4, and >6-sub friendlies!)
-// NOTE (verified at 0x006234CC & 0x00623F9C): [tb + 0x27] is REMAINING subs allowed, NOT total!
-// Never falsely mark a known official non-friendly competition as Friendly from a stale tb[0x27] snapshot!
+// Unified Friendly / Friendly-Cup detector (covers comp == NULL, COMP+0x73 == 4, >6 total subs,
+// and sticky same-match friendly state!).
+// Binary-verified (0x00A8C202 / 0x00A8C229 / 0x006234CC / 0x00623F9C):
+//   * COMP+0x70 is int16_t reputation (1..20) — NEVER read +0x70 as comp_type!
+//   * COMP+0x73 is uint8_t comp_type (0=Domestic League, 1=Cup, 4=Friendly)!
+//   * [tb+0x27] is REMAINING subs allowed, NOT total -> total_allowed = committed + tb[0x27]!
 static inline bool mr_is_friendly_match_live(const void* fx, const void* tb, const void** out_comp = nullptr) {
     if (out_comp) *out_comp = nullptr;
     bool friendly = false;
-    bool known_official_comp = false;
+    uint64_t mkey = 0ull;
     if (is_plausible_ptr(fx)) {
+        mkey = mr_compute_match_key_veh(fx);
         const uint8_t* fcore = *reinterpret_cast<const uint8_t* const*>(reinterpret_cast<const uint8_t*>(fx) + 0x08u);
         if (is_plausible_ptr(fcore) && *reinterpret_cast<const uintptr_t*>(fcore) == 0x010A1854u) {
             const uint8_t* comp = *reinterpret_cast<const uint8_t* const*>(fcore + 0x08u);
             if (out_comp) *out_comp = comp;
             if (!is_plausible_ptr(comp)) {
                 friendly = true; // Standalone club/national Friendly (comp == NULL!)
-            } else if (comp[0x70u] == 4u) {
-                friendly = true; // Friendly competition type
-            } else {
-                known_official_comp = true;
+            } else if (comp[0x73u] == 4u) {
+                friendly = true; // Official FM 2006 Friendly competition type (COMP+0x73 == 4)
             }
         }
     }
     if (!friendly && is_plausible_ptr(tb)) {
         const uint8_t* tbb = reinterpret_cast<const uint8_t*>(tb);
         uint8_t rem = tbb[0x27u];
-        if (rem > 6u && rem <= 20u) {
+        int side = static_cast<int>(static_cast<int8_t>(tbb[0x14u]));
+        uint8_t committed = (is_plausible_ptr(fx) && side >= 0 && side <= 1) ? mr_count_committed_subs_fx(fx, side) : 0u;
+        uint32_t total_allowed = static_cast<uint32_t>(committed) + static_cast<uint32_t>(rem);
+        // Official competitive matches NEVER exceed 6 total subs (3, 5, or 6 with ET bonus);
+        // Friendlies / Friendly Cups with 7..12 total subs stay friendly even after 6 subs drop rem to <= 6!
+        if ((rem > 6u && rem <= 20u) || (total_allowed > 6u && total_allowed <= 20u)) {
             friendly = true;
-        } else if (!known_official_comp) {
-            int side = static_cast<int>(static_cast<int8_t>(tbb[0x14u]));
-            uint8_t committed = (is_plausible_ptr(fx) && side >= 0 && side <= 1) ? mr_count_committed_subs_fx(fx, side) : 0u;
-            uint32_t total_allowed = static_cast<uint32_t>(committed) + static_cast<uint32_t>(rem);
-            if (total_allowed > 6u && total_allowed <= 20u) friendly = true;
         }
+    }
+    if (!friendly && mkey != 0ull && mkey == g_mr_last_match_key &&
+        g_mr_live_is_friendly.load(std::memory_order_acquire)) {
+        friendly = true;
     }
     return friendly;
 }
@@ -758,6 +788,66 @@ static inline bool mr_flags_is_official_1h_pure(uint32_t mi_flags) {
 }
 static inline bool mr_flags_is_official_2h_pure(uint32_t mi_flags) {
     return ((mi_flags & 0x10u) != 0u && (mi_flags & 0x51u) == 0x10u);
+}
+static inline bool mr_flags_is_official_et_pre_break_pure(uint32_t mi_flags) {
+    // 0x008EE0B0 == 4 (0x00220261): 90'->91' Pre-ET break (before ET1 kickoff)
+    return ((mi_flags & 0x20u) != 0u && (mi_flags & 0x61u) == 0x61u);
+}
+static inline bool mr_flags_is_official_et_ht_pure(uint32_t mi_flags) {
+    // 0x008EE0B0 == 5 (0x002202A1): 105' ET Half-Time pause (0x008FBD06)
+    return ((mi_flags & 0x20u) != 0u && (mi_flags & 0x61u) == 0x21u);
+}
+static inline bool mr_flags_is_official_et1_play_pure(uint32_t mi_flags) {
+    // 0x008EE0B0 == 6 (0x00220260): ET 1st Half IN PLAY (91'..105+X')
+    return ((mi_flags & 0x20u) != 0u && (mi_flags & 0x61u) == 0x60u);
+}
+static inline bool mr_flags_is_official_et2_play_pure(uint32_t mi_flags) {
+    // 0x008EE0B0 == 7 (0x002202A0): ET 2nd Half IN PLAY (106'..120+X')
+    return ((mi_flags & 0x20u) != 0u && (mi_flags & 0x61u) == 0x20u);
+}
+
+// Pure Extra-Time native bonus-sub switch resolver for 0x008FF8FB (MATCH_INFO+0x44 sub_rule):
+// Returns 0..3 for FM 2006's native jump table at 0x00900208 (0 -> 0x008FFDB6: +1 sub to Home & Away tts+0xF78!).
+static inline int32_t mr_eval_et_sub_rule_switch_pure(int8_t sub_rule, bool mr_5in3_active,
+                                                      bool et_bonus_sub, bool is_friendly) {
+    int32_t idx = static_cast<int32_t>(sub_rule) - 11;
+    if (idx >= 0 && idx <= 3) return idx; // Already grants native ET bonus sub
+    if (mr_5in3_active && et_bonus_sub && !is_friendly) return 0; // Native 0x008FFDB6 (+1 sub to both teams!)
+    return idx;
+}
+
+// Pure Extra-Time Free Break Classifier (90'->91' Pre-ET break 0x220261 & 105' ET Half-Time 0x2202A1):
+// Returns TRUE ONLY during Pre-ET break (before live ET1 >=91' play) or 105' ET Half-Time (before live ET2 >=106' play),
+// or when executing a sub staged during those breaks right across the 90'->91' / 105'->106' kickoff boundary!
+// Strictly FALSE for live ET1 play (91'..105+X') and live ET2 play (106'..120+X')!
+static inline bool mr_is_free_et_break_window_pure(uint32_t mi_flags, int real_min,
+                                                   bool live_et1_91_tick_seen,
+                                                   bool live_et2_106_tick_seen,
+                                                   bool et_break_ceiling_active) {
+    if ((mi_flags & 0x20u) == 0u) return false;
+    // 1. Sub staged during 90'->91' or 105' break executing right on ET kickoff (90..92' or 105..107')
+    if (et_break_ceiling_active && ((real_min >= 89 && real_min <= 92) || (real_min >= 104 && real_min <= 107))) {
+        return true;
+    }
+    // 2. Official Pre-ET break (0x00220261, state 4) before live ET1 >=91' play starts (incl. after 90+X'!)
+    if (mr_flags_is_official_et_pre_break_pure(mi_flags) && !live_et1_91_tick_seen &&
+        (real_min == 0 || (real_min >= 89 && real_min <= 97))) {
+        return true;
+    }
+    // 3. Exact 90:00 Pre-ET -> ET1 kickoff commit (0x00220260 at real_min==90 before 91'+)
+    if (mr_flags_is_official_et1_play_pure(mi_flags) && real_min == 90 && !live_et1_91_tick_seen) {
+        return true;
+    }
+    // 4. Official 105' ET Half-Time pause (0x002202A1, state 5) before live ET2 >=106' play starts (incl. after 105+X'!)
+    if (mr_flags_is_official_et_ht_pure(mi_flags) && !live_et2_106_tick_seen &&
+        (real_min == 0 || (real_min >= 104 && real_min <= 112))) {
+        return true;
+    }
+    // 5. Exact 105:00 ET-HT -> ET2 kickoff commit (0x002202A0 at real_min==105 before 106'+)
+    if (mr_flags_is_official_et2_play_pure(mi_flags) && real_min == 105 && !live_et2_106_tick_seen) {
+        return true;
+    }
+    return false;
 }
 
 // Latch live_2h_46_tick_seen ONLY when genuine 2nd-half (or ET) live play has reached >=46'!
@@ -871,6 +961,7 @@ static inline const char* mr_period_name(MatchSubPeriod p) {
         case MR_PERIOD_HALFTIME:    return "HT";
         case MR_PERIOD_SECOND_HALF: return "2H";
         case MR_PERIOD_EXTRA_TIME:  return "ET";
+        case MR_PERIOD_ET_BREAK:    return "ET_BRK";
         default:                    return "??";
     }
 }
@@ -942,18 +1033,29 @@ static inline void mr_reconcile_committed_subs_live(const void* fx, int side,
         uint32_t live_fl = g_mr_live_period_flags.load(std::memory_order_acquire);
         bool mc_ht_pause = (g_mr_live_mc_state.load(std::memory_order_acquire) == 3);
         bool ht_staged_exec = (g_mr_ht_sub_ceiling[side] > 0u && committed <= g_mr_ht_sub_ceiling[side] && real_min <= 47);
+        bool et_brk_staged  = (g_mr_et_brk_sub_ceiling[side] > 0u && committed <= g_mr_et_brk_sub_ceiling[side] &&
+                               ((real_min >= 89 && real_min <= 92) || (real_min >= 104 && real_min <= 107)));
         bool ht_45_free = mr_is_free_halftime_window_pure(live_fl, real_min,
                                                           g_mr_live_match_subs.live_2h_46_tick_seen,
                                                           ht_staged_exec, mc_ht_pause);
-        bool free_ht = ((per == MR_PERIOD_HALFTIME || ht_staged_exec || ht_45_free) && g_mr_cfg.halftime_free_window);
+        bool et_brk_free = mr_is_free_et_break_window_pure(live_fl, real_min,
+                                                           g_mr_live_match_subs.live_et1_91_tick_seen,
+                                                           g_mr_live_match_subs.live_et2_106_tick_seen,
+                                                           et_brk_staged);
+        bool free_ht = ((mr_is_free_break_period_pure(per) || ht_staged_exec || ht_45_free || et_brk_staged || et_brk_free)
+                        && g_mr_cfg.halftime_free_window);
         if (ht_staged_exec && committed >= g_mr_ht_sub_ceiling[side]) {
             g_mr_ht_sub_ceiling[side]       = 0u;
             g_mr_ht_confirmed_pending[side] = false;
         }
+        if (et_brk_staged && committed >= g_mr_et_brk_sub_ceiling[side]) {
+            g_mr_et_brk_sub_ceiling[side] = 0u;
+            g_mr_et_brk_confirmed[side]   = false;
+        }
         if (free_ht) {
             g_mr_live_match_subs.last_batch_slice[side] = -1;
         } else if (!friendly_now && g_mr_live_match_subs.last_batch_slice[side] != stop_key) {
-            int max_w = g_mr_live_match_subs.max_windows_now(g_mr_cfg, per == MR_PERIOD_EXTRA_TIME);
+            int max_w = g_mr_live_match_subs.max_windows_now(g_mr_cfg, mr_is_et_period_pure(per));
             if (static_cast<int>(g_mr_live_match_subs.windows_used[side]) < max_w) {
                 g_mr_live_match_subs.windows_used[side]++;
             }
@@ -963,18 +1065,23 @@ static inline void mr_reconcile_committed_subs_live(const void* fx, int side,
         if (g_mr_cfg.log_events && delta > 0u) {
             int lim_s = friendly_now
                 ? static_cast<int>(g_mr_live_max_subs_side[side].load(std::memory_order_relaxed))
-                : g_mr_live_match_subs.max_subs_now(g_mr_cfg, per == MR_PERIOD_EXTRA_TIME);
+                : g_mr_live_match_subs.max_subs_now(g_mr_cfg, mr_is_et_period_pure(per));
             log_newgame_diag("MATCH_RULES_5IN3_EXEC: side=%d +%u min=%d' period=%s friendly=%d subs=%u/%d win=%u/%d",
                              side, static_cast<unsigned>(delta), real_min, mr_period_name(per),
                              friendly_now ? 1 : 0,
                              static_cast<unsigned>(g_mr_live_match_subs.subs_used[side]), lim_s,
                              static_cast<unsigned>(g_mr_live_match_subs.windows_used[side]),
-                             g_mr_live_match_subs.max_windows_now(g_mr_cfg, per == MR_PERIOD_EXTRA_TIME));
+                             g_mr_live_match_subs.max_windows_now(g_mr_cfg, mr_is_et_period_pure(per)));
         }
     }
     if (real_min >= 48 && g_mr_live_match_subs.live_2h_46_tick_seen) {
         g_mr_ht_sub_ceiling[side]       = 0u;
         g_mr_ht_confirmed_pending[side] = false;
+    }
+    if ((real_min >= 93 && real_min <= 103 && g_mr_live_match_subs.live_et1_91_tick_seen) ||
+        (real_min >= 108 && g_mr_live_match_subs.live_et2_106_tick_seen)) {
+        g_mr_et_brk_sub_ceiling[side] = 0u;
+        g_mr_et_brk_confirmed[side]   = false;
     }
 }
 
@@ -1041,13 +1148,27 @@ static inline void mr_on_live_match_tick_veh_ex(const void* mi, const void* fx, 
     if (mr_should_latch_2h_46_tick_pure(fl, real_min, mc_ht_pause)) {
         g_mr_live_match_subs.live_2h_46_tick_seen = true;
     }
+    if (mr_flags_is_official_et1_play_pure(fl) && real_min >= 91 && eff_mc_state != 3) {
+        g_mr_live_match_subs.live_et1_91_tick_seen = true;
+    }
+    if (mr_flags_is_official_et2_play_pure(fl) && real_min >= 106 && eff_mc_state != 3) {
+        g_mr_live_match_subs.live_et1_91_tick_seen  = true;
+        g_mr_live_match_subs.live_et2_106_tick_seen = true;
+    }
     if (mr_flags_indicate_second_half_pure(fl, real_min)) {
         g_mr_live_match_subs.second_half_reached = true;
     }
-    // If live 2nd-half play started and the user cancelled any unconfirmed HT sub drag, drop stale ceiling!
+    // If live 2nd-half or ET play started and the user cancelled any unconfirmed break drag, drop stale ceiling!
     if (g_mr_live_match_subs.live_2h_46_tick_seen && eff_mc_state == 4 && real_min >= 46) {
         for (int s = 0; s < 2; ++s) {
             if (!g_mr_ht_confirmed_pending[s]) g_mr_ht_sub_ceiling[s] = 0u;
+        }
+    }
+    if (eff_mc_state == 4 &&
+        ((g_mr_live_match_subs.live_et1_91_tick_seen && real_min >= 91 && real_min <= 103) ||
+         (g_mr_live_match_subs.live_et2_106_tick_seen && real_min >= 106))) {
+        for (int s = 0; s < 2; ++s) {
+            if (!g_mr_et_brk_confirmed[s]) g_mr_et_brk_sub_ceiling[s] = 0u;
         }
     }
 
@@ -1058,8 +1179,13 @@ static inline void mr_on_live_match_tick_veh_ex(const void* mi, const void* fx, 
     if (mr_is_free_halftime_window_pure(fl, real_min, g_mr_live_match_subs.live_2h_46_tick_seen, false, mc_ht_pause)) {
         per = MR_PERIOD_HALFTIME;
     }
+    if (mr_is_free_et_break_window_pure(fl, real_min,
+                                        g_mr_live_match_subs.live_et1_91_tick_seen,
+                                        g_mr_live_match_subs.live_et2_106_tick_seen, false)) {
+        per = MR_PERIOD_ET_BREAK;
+    }
     // Strictly require actual Extra Time flag (0x20) or post-90' non-regular period — NEVER show Win Y/4 in 1st/2nd half!
-    if ((fl & 0x20u) != 0u && real_min >= 90) {
+    if ((fl & 0x20u) != 0u && real_min >= 89) {
         g_mr_live_match_subs.et_reached = true;
     } else if (real_min < 90 || (fl & 0x10u) != 0u) {
         g_mr_live_match_subs.et_reached = false;
@@ -1179,6 +1305,13 @@ static inline void mr_sync_fx_and_period(const void* fx, int side,
     if (mr_should_latch_2h_46_tick_pure(fl, real_min, mc_ht_pause)) {
         g_mr_live_match_subs.live_2h_46_tick_seen = true;
     }
+    if (mr_flags_is_official_et1_play_pure(fl) && real_min >= 91 && mc_st != 3) {
+        g_mr_live_match_subs.live_et1_91_tick_seen = true;
+    }
+    if (mr_flags_is_official_et2_play_pure(fl) && real_min >= 106 && mc_st != 3) {
+        g_mr_live_match_subs.live_et1_91_tick_seen  = true;
+        g_mr_live_match_subs.live_et2_106_tick_seen = true;
+    }
     if (mr_flags_indicate_second_half_pure(fl, real_min)) {
         g_mr_live_match_subs.second_half_reached = true;
     }
@@ -1190,7 +1323,13 @@ static inline void mr_sync_fx_and_period(const void* fx, int side,
     if (mr_is_free_halftime_window_pure(fl, real_min, g_mr_live_match_subs.live_2h_46_tick_seen, side_ht_ceil, mc_ht_pause)) {
         per = MR_PERIOD_HALFTIME;
     }
-    if ((fl & 0x20u) != 0u && real_min >= 90) {
+    bool side_et_ceil = (side >= 0 && side <= 1 && g_mr_et_brk_sub_ceiling[side] > 0u);
+    if (mr_is_free_et_break_window_pure(fl, real_min,
+                                        g_mr_live_match_subs.live_et1_91_tick_seen,
+                                        g_mr_live_match_subs.live_et2_106_tick_seen, side_et_ceil)) {
+        per = MR_PERIOD_ET_BREAK;
+    }
+    if ((fl & 0x20u) != 0u && real_min >= 89) {
         g_mr_live_match_subs.et_reached = true;
     } else if (real_min < 90 || (fl & 0x10u) != 0u) {
         g_mr_live_match_subs.et_reached = false;
@@ -1279,6 +1418,9 @@ static void __fastcall hook_mr_recv_tactics(void* mc, void* /*edx*/, void* tb) {
             bool ht_ceil_act = (g_mr_ht_sub_ceiling[side] > 0u &&
                                 static_cast<uint32_t>(committed_now) + static_cast<uint32_t>(pending) <= g_mr_ht_sub_ceiling[side] &&
                                 rmin <= 47);
+            bool et_ceil_act = (g_mr_et_brk_sub_ceiling[side] > 0u &&
+                                static_cast<uint32_t>(committed_now) + static_cast<uint32_t>(pending) <= g_mr_et_brk_sub_ceiling[side] &&
+                                ((rmin >= 89 && rmin <= 92) || (rmin >= 104 && rmin <= 107)));
             if (mr_is_free_halftime_window_pure(live_fl, rmin, g_mr_live_match_subs.live_2h_46_tick_seen,
                                                 ht_ceil_act, mc_ht_pause)) {
                 per = MR_PERIOD_HALFTIME;
@@ -1289,6 +1431,17 @@ static void __fastcall hook_mr_recv_tactics(void* mc, void* /*edx*/, void* tb) {
                     g_mr_ht_sub_ceiling[side] = static_cast<uint8_t>(ceil_u);
                 }
                 g_mr_ht_confirmed_pending[side] = true;
+            } else if (mr_is_free_et_break_window_pure(live_fl, rmin,
+                                                       g_mr_live_match_subs.live_et1_91_tick_seen,
+                                                       g_mr_live_match_subs.live_et2_106_tick_seen,
+                                                       et_ceil_act)) {
+                per = MR_PERIOD_ET_BREAK;
+                uint32_t ceil_u = static_cast<uint32_t>(committed_now) + static_cast<uint32_t>(pending);
+                if (ceil_u > 25u) ceil_u = 25u;
+                if (static_cast<uint8_t>(ceil_u) > g_mr_et_brk_sub_ceiling[side]) {
+                    g_mr_et_brk_sub_ceiling[side] = static_cast<uint8_t>(ceil_u);
+                }
+                g_mr_et_brk_confirmed[side] = true;
             } else if (per == MR_PERIOD_HALFTIME &&
                        (g_mr_live_match_subs.live_2h_46_tick_seen || (rmin > 0 && rmin < 44) || rmin > 52)) {
                 per = (rmin < 45 && !g_mr_live_match_subs.live_2h_46_tick_seen)
@@ -1303,16 +1456,22 @@ static void __fastcall hook_mr_recv_tactics(void* mc, void* /*edx*/, void* tb) {
                     g_mr_live_match_subs.subs_used[side] = static_cast<uint8_t>(ns > 25u ? 25u : ns);
                 }
             } else {
-                // Account cleanly for editing an already-staged unexecuted batch in the same stoppage
-                int add_cnt = pending;
+                // Authoritative delta calculation:
+                //   tot_if_applied = committed_now + pending
+                // A repeated Confirm / tactics edit with already-accounted pending subs NEVER double-counts
+                // subs_used or burns an extra window (fixes HT repeat-Confirm & 2nd-edit HT sub bugs)!
                 uint32_t tot_if_applied = static_cast<uint32_t>(committed_now) + static_cast<uint32_t>(pending);
-                if (g_mr_live_match_subs.last_batch_slice[side] == stop_key &&
-                    tot_if_applied >= g_mr_live_match_subs.subs_used[side]) {
-                    add_cnt = static_cast<int>(tot_if_applied - g_mr_live_match_subs.subs_used[side]);
-                    if (add_cnt == 0) ok_win = true;
-                    else ok_win = g_mr_live_match_subs.apply_sub_batch(side, add_cnt, per, stop_key, g_mr_cfg);
+                if (tot_if_applied <= g_mr_live_match_subs.subs_used[side]) {
+                    ok_win = true;
                 } else {
-                    ok_win = g_mr_live_match_subs.apply_sub_batch(side, add_cnt, per, stop_key, g_mr_cfg);
+                    int add_cnt = static_cast<int>(tot_if_applied - g_mr_live_match_subs.subs_used[side]);
+                    int32_t eff_stop_key = stop_key;
+                    if (!mr_is_free_break_period_pure(per) &&
+                        g_mr_live_match_subs.last_batch_slice[side] >= 0 &&
+                        committed_now == g_mr_last_committed_subs[side]) {
+                        eff_stop_key = g_mr_live_match_subs.last_batch_slice[side];
+                    }
+                    ok_win = g_mr_live_match_subs.apply_sub_batch(side, add_cnt, per, eff_stop_key, g_mr_cfg);
                 }
             }
             if (!ok_win) {
@@ -1323,20 +1482,20 @@ static void __fastcall hook_mr_recv_tactics(void* mc, void* /*edx*/, void* tb) {
                     log_newgame_diag("MATCH_RULES_5IN3_CONFIRM_BLOCK: side=%d min=%d' period=%s pending=%d subs=%u/%d win=%u/%d",
                                      side, rmin, mr_period_name(per), pending,
                                      static_cast<unsigned>(g_mr_live_match_subs.subs_used[side]),
-                                     g_mr_live_match_subs.max_subs_now(g_mr_cfg, per == MR_PERIOD_EXTRA_TIME),
+                                     g_mr_live_match_subs.max_subs_now(g_mr_cfg, mr_is_et_period_pure(per)),
                                      static_cast<unsigned>(g_mr_live_match_subs.windows_used[side]),
-                                     g_mr_live_match_subs.max_windows_now(g_mr_cfg, per == MR_PERIOD_EXTRA_TIME));
+                                     g_mr_live_match_subs.max_windows_now(g_mr_cfg, mr_is_et_period_pure(per)));
                 }
             } else {
                 g_mr_live_sub_confirms.fetch_add(1u, std::memory_order_relaxed);
                 if (g_mr_cfg.log_events) {
                     int lim_s = is_friendly ? static_cast<int>(total_allowed ? total_allowed : 12u)
-                                            : g_mr_live_match_subs.max_subs_now(g_mr_cfg, per == MR_PERIOD_EXTRA_TIME);
+                                            : g_mr_live_match_subs.max_subs_now(g_mr_cfg, mr_is_et_period_pure(per));
                     log_newgame_diag("MATCH_RULES_5IN3_CONFIRM: side=%d min=%d' period=%s friendly=%d batch=%d subs=%u/%d win=%u/%d",
                                      side, rmin, mr_period_name(per), is_friendly ? 1 : 0, pending,
                                      static_cast<unsigned>(g_mr_live_match_subs.subs_used[side]), lim_s,
                                      static_cast<unsigned>(g_mr_live_match_subs.windows_used[side]),
-                                     g_mr_live_match_subs.max_windows_now(g_mr_cfg, per == MR_PERIOD_EXTRA_TIME));
+                                     g_mr_live_match_subs.max_windows_now(g_mr_cfg, mr_is_et_period_pure(per)));
                 }
             }
         }
@@ -1373,16 +1532,20 @@ static uint8_t __fastcall hook_mr_can_more_subs(void* self, void* /*edx*/) {
         return base_ok;
     }
 
-    // If user already staged >= 1 pending sub in THIS Tactics visit, allow staging subs #2..#5 in the SAME window!
+    // If user already staged >= 1 pending sub in THIS Tactics visit, allow staging subs #2..#max in the SAME window!
     int pending = mr_count_pending_subs_tb(self);
-    if (pending > 0) return base_ok;
-
     int32_t csl = 0;
     MatchSubPeriod per = MR_PERIOD_FIRST_HALF;
     mr_sync_fx_and_period(fx, side, &csl, &per);
 
+    if (pending > 0) {
+        int max_s = g_mr_live_match_subs.max_subs_now(g_mr_cfg, mr_is_et_period_pure(per));
+        if (static_cast<int>(committed_now) + pending >= max_s) return 0u;
+        return base_ok;
+    }
+
     if (!g_mr_live_match_subs.can_make_sub(side, per, -1, g_mr_cfg)) {
-        return 0u; // Blocks 4th window right in UI before user can even queue another sub!
+        return 0u; // Blocks 4th window (or 5th ET window / 6th reg sub / 7th ET sub) right in UI!
     }
     return base_ok;
 }
@@ -1425,8 +1588,8 @@ static uint8_t __fastcall hook_mr_make_sub(void* self, void* /*edx*/, uint32_t s
                     return g_orig_mr_make_sub(self, slot_a, slot_b);
                 }
             }
-            // If user stages a sub during Halftime (even if confirmed via Continue 'sccl' instead of Confirm 'aptt'),
-            // mark the expected post-HT committed sub ceiling so 2H kickoff execution stays FREE (0 windows)!
+            // If user stages a sub during Halftime or Extra-Time Break (90'->91' / 105'),
+            // mark the expected post-break committed sub ceiling so kickoff execution stays FREE (0 windows)!
             uint8_t res_ok = g_orig_mr_make_sub(self, slot_a, slot_b);
             if (res_ok && side >= 0 && side <= 1) {
                 int32_t csl_ht = 0;
@@ -1437,12 +1600,48 @@ static uint8_t __fastcall hook_mr_make_sub(void* self, void* /*edx*/, uint32_t s
                     int pend_after = mr_count_pending_subs_tb(self);
                     uint8_t ceil_ht = static_cast<uint8_t>(com_ht + pend_after);
                     if (ceil_ht > g_mr_ht_sub_ceiling[side]) g_mr_ht_sub_ceiling[side] = ceil_ht;
+                } else if (per_ht == MR_PERIOD_ET_BREAK) {
+                    uint8_t com_et = mr_count_committed_subs_fx(fx, side);
+                    int pend_after = mr_count_pending_subs_tb(self);
+                    uint8_t ceil_et = static_cast<uint8_t>(com_et + pend_after);
+                    if (ceil_et > g_mr_et_brk_sub_ceiling[side]) g_mr_et_brk_sub_ceiling[side] = ceil_et;
                 }
             }
             return res_ok;
         }
     }
     return g_orig_mr_make_sub(self, slot_a, slot_b);
+}
+
+// HOOK 3B (0x008FF8FB): Native Extra-Time +1 Bonus Sub Hook (grants +1 to Home & Away tts+0xF78 via 0x008FFDB6!)
+extern "C" int32_t __cdecl mr_et_bonus_sub_helper(const void* mi) {
+    if (!is_plausible_ptr(mi)) return -11;
+    const uint8_t* mib = reinterpret_cast<const uint8_t*>(mi);
+    int8_t sr = static_cast<int8_t>(mib[0x44u]);
+    const void* fx = *reinterpret_cast<const void* const*>(mib + 0xA8u);
+    bool is_fr = mr_is_friendly_match_live(fx, nullptr);
+    int32_t idx = mr_eval_et_sub_rule_switch_pure(sr, g_mr_cfg.enabled && g_mr_cfg.five_subs_three_windows,
+                                                  g_mr_cfg.extra_time_bonus_sub, is_fr);
+    if (idx == 0 && (sr < 11 || sr > 14) && g_mr_cfg.log_events) {
+        log_newgame_diag("MATCH_RULES_ET_BONUS_SUB_NATIVE: sub_rule=%d friendly=%d -> +1 sub granted to Home & Away (tts+0xF78)",
+                         static_cast<int>(sr), is_fr ? 1 : 0);
+    }
+    return idx;
+}
+
+__attribute__((naked)) static void mr_et_bonus_sub_stub() {
+    __asm__ volatile(
+        "pushl %%ecx\n\t"
+        "pushl %%edx\n\t"
+        "pushl %%esi\n\t"
+        "call _mr_et_bonus_sub_helper\n\t"
+        "addl $4, %%esp\n\t"
+        "popl %%edx\n\t"
+        "popl %%ecx\n\t"
+        "pushl $0x008FF902\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
 }
 
 // Helper to safely read an ASCII-converted SI_STRING name from COMP* or CLUB* for audit logs (VEH-guarded + vtbl check!)
@@ -2243,13 +2442,14 @@ static void install_match_rules_v04_hooks() {
         return;
     }
 
-    bool ok_recv = false, ok_can = false, ok_sub = false;
+    bool ok_recv = false, ok_can = false, ok_sub = false, ok_et_sub = false;
     bool ok_eur = false, ok_hg_fn = false, ok_hg_imm = false, ok_reg = false, ok_viol = false, ok_eval = false;
 
     // 1. Live 5-in-3 Substitution Window Hooks:
     //    - 0x00648150 (MATCH_CONTROLLER::receive_human_tactics -> real Confirm commit!)
     //    - 0x00623480 (MATCH_TACTICS::can_make_more_subs -> UI 4th-window gate!)
     //    - 0x006264D0 (MATCH_TACTICS::make_sub -> drag guard!)
+    //    - 0x008FF8FB (MATCH_INFO ET entry -> native +1 bonus sub to Home & Away tts+0xF78!)
     if (g_mr_cfg.five_subs_three_windows) {
         static const uint8_t exp_recv[6] = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
         g_orig_mr_recv_tactics = reinterpret_cast<MrRecvTacticsFn>(
@@ -2268,6 +2468,17 @@ static void install_match_rules_v04_hooks() {
             install_hook(VA_MR_MAKE_SUB, exp_sub, sizeof(exp_sub),
                          reinterpret_cast<void*>(&hook_mr_make_sub), true));
         ok_sub = (g_orig_mr_make_sub != nullptr);
+
+        if (g_mr_cfg.extra_time_bonus_sub) {
+            static const uint8_t exp_et[7] = { 0x0F, 0xBE, 0x46, 0x44, 0x83, 0xC0, 0xF5 };
+            if (verify_bytes(VA_MR_ET_BONUS_SUB, exp_et, sizeof(exp_et))) {
+                uint8_t pat_et[7] = { 0xE9, 0, 0, 0, 0, 0x90, 0x90 };
+                int32_t rel = static_cast<int32_t>(
+                    reinterpret_cast<uintptr_t>(&mr_et_bonus_sub_stub) - (VA_MR_ET_BONUS_SUB + 5u));
+                memcpy(pat_et + 1, &rel, 4);
+                ok_et_sub = patch_code_bytes(VA_MR_ET_BONUS_SUB, pat_et, sizeof(pat_et));
+            }
+        }
     }
 
     // 2. Live UEFA Homegrown List A (25) / HGC (4) / HGN (8) / List B Hooks (UCL + UEL + UECL!)
@@ -2316,8 +2527,8 @@ static void install_match_rules_v04_hooks() {
         }
     }
 
-    log_newgame_diag("MatchRules v0.4 (Module 35): installed (recv=0x648150:%d can=0x623480:%d sub=0x6264D0:%d | eur=0xB668A0:%d hg=0xB660E0:%d imm=%d reg=0xAE03B0:%d viol=0xA578B0:%d eval=0xA51080:%d | 5in3=%d/%d | UEFA_HG=%d+%d/%d)",
-                     ok_recv ? 1 : 0, ok_can ? 1 : 0, ok_sub ? 1 : 0,
+    log_newgame_diag("MatchRules v0.4 (Module 35): installed (recv=0x648150:%d can=0x623480:%d sub=0x6264D0:%d et_sub=0x8FF8FB:%d | eur=0xB668A0:%d hg=0xB660E0:%d imm=%d reg=0xAE03B0:%d viol=0xA578B0:%d eval=0xA51080:%d | 5in3=%d/%d | UEFA_HG=%d+%d/%d)",
+                     ok_recv ? 1 : 0, ok_can ? 1 : 0, ok_sub ? 1 : 0, ok_et_sub ? 1 : 0,
                      ok_eur ? 1 : 0, ok_hg_fn ? 1 : 0, ok_hg_imm ? 1 : 0, ok_reg ? 1 : 0, ok_viol ? 1 : 0, ok_eval ? 1 : 0,
                      g_mr_cfg.max_subs_regular, g_mr_cfg.max_windows_regular,
                      g_mr_cfg.uefa_min_hgc, g_mr_cfg.uefa_min_hgn, g_mr_cfg.uefa_list_a_max);

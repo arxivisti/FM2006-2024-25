@@ -1280,7 +1280,7 @@ static void __fastcall hook_var_mc_master_step(void* mc, void* edx) {
                     var_clear_overlay();
                     log_newgame_diag("VAR: disabled after %u VEH faults (safe fallback)", fc);
                 }
-            } else if (!pk.match_stopped_or_paused && pk.found && pk.comp_valid) {
+            } else if (!pk.match_stopped_or_paused && pk.comp_valid && pk.mi_ptr) {
                 if (g_var_rt.active_mi != pk.mi_ptr) {
                     g_var_rt.active_mi             = pk.mi_ptr;
                     g_var_rt.active_comp_uid       = pk.comp_uid;
@@ -1308,11 +1308,12 @@ static void __fastcall hook_var_mc_master_step(void* mc, void* edx) {
                                              pk.match_yyyymmdd) ? 1 : 0,
                                          g_var_rt.active_comp_eligible ? "ACTIVE" : "OFF");
                     }
-                } else {
+                } else if (pk.found) {
                     g_var_rt.booked_mask[0] = pk.booked_mask[0];
                     g_var_rt.booked_mask[1] = pk.booked_mask[1];
                 }
 
+                if (pk.found) {
                 g_var_rt.last_checked_ev_idx = pk.ev_idx;
 
                 if (g_var_rt.active_comp_eligible && (pk.ev_slice - g_var_rt.last_checked_slice) >= 20) {
@@ -1382,6 +1383,7 @@ static void __fastcall hook_var_mc_master_step(void* mc, void* edx) {
                         return;
                     }
                 }
+                } // end if (pk.found)
             }
         }
     }

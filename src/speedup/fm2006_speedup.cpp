@@ -5057,6 +5057,8 @@ static inline uint8_t fm_read_comp_div_level_0based(const void* comp) {
 static inline bool match3d_is_configured() { return false; }
 static inline bool match3d_is_active() { return false; }
 static inline bool match3d_viewer_is_rendering() { return false; }
+static inline bool match3d_telemetry_wanted() { return false; }
+static inline bool pixel25d_is_actively_covering() { return false; }
 static inline void match3d_on_pwp_render(const void*, const void*) {}
 static inline void match3d_on_pwp_bounds(int16_t, int16_t, int16_t, int16_t) {}
 static inline void match3d_on_pitch_hidden(const char*) {}
@@ -29386,6 +29388,363 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v059_ht_sub_ratings_sav
         out_m[1] = static_cast<double>(save_reset_ok);
         out_m[2] = static_cast<double>(ratings_ht_ok);
         out_m[3] = static_cast<double>(idle_fast_ok);
+    }
+    return rc;
+}
+
+// -----------------------------------------------------------------------------
+// v0.5.9.4 Regression Test (#183): Complete 17-Scenario 5-in-3 + Extra-Time Matrix
+//   Verifies all 90' regular-time, stoppage (45+2' / 90+3'), Half-Time (incl.
+//   3-win-in-1H + 2-edit HT subs & BoldFatCat repeat-Confirm), Extra-Time 120'
+//   (90'->91' pre-ET free + 0x008FF8FB native +1 sub, ET-1 5/5->6th->7th blk,
+//   ET-2 3/3->pre-ET+ET->6, 105' ET HT free + 114' ET2, late ET 117'/120+1'),
+//   Friendly (10 subs in 6 wins), and Save A (ET+5subs) -> Save B full reset!
+// -----------------------------------------------------------------------------
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0594_5in3_full_17scenario_and_et_matrix(double* out_m) {
+    struct LocalMockMatch {
+        uint8_t mc[0x100];
+        uint8_t fx[0xE00];
+        uint8_t fcore[0x100];
+        uint8_t comp[0x100];
+        uint8_t mps[2][23 * 0x50];
+        uint8_t tb[2][0x700];
+        uint8_t tts[2][0x1000];
+        uint8_t mt[2][0x600];
+        uint8_t* big_mi;
+        bool et_bonus_applied;
+
+        static uint8_t __thiscall mock_can_more(void* self) {
+            const uint8_t* tbb = reinterpret_cast<const uint8_t*>(self);
+            return (mr_count_pending_subs_tb(self) < static_cast<int>(tbb[0x27])) ? 1u : 0u;
+        }
+        static uint8_t __thiscall mock_make_sub(void* self, uint32_t slot_a, uint32_t slot_b) {
+            if (!hook_mr_can_more_subs(self, nullptr)) return 0u;
+            uint8_t* p = reinterpret_cast<uint8_t*>(self) + 0x608;
+            for (int i = 0; i < 11; ++i) {
+                if (static_cast<int8_t>(p[0]) < 0) {
+                    p[0] = static_cast<uint8_t>(slot_b);
+                    p[1] = static_cast<uint8_t>(slot_a);
+                    return 1u;
+                }
+                p += 12;
+            }
+            return 0u;
+        }
+        static void __thiscall mock_recv(void*, void*) {}
+
+        void init(uint16_t doy, uint16_t yr, uint8_t comp_type, uint8_t reg_subs, int8_t sub_rule = 6) {
+            memset(mc, 0, sizeof(mc));
+            memset(fx, 0, sizeof(fx));
+            memset(fcore, 0, sizeof(fcore));
+            memset(comp, 0, sizeof(comp));
+            memset(mps, 0, sizeof(mps));
+            memset(tb, 0, sizeof(tb));
+            memset(tts, 0, sizeof(tts));
+            memset(mt, 0, sizeof(mt));
+            memset(big_mi, 0, 0xAC000);
+            et_bonus_applied = false;
+            *reinterpret_cast<uintptr_t*>(fcore + 0x00) = 0x010A1854u;
+            *reinterpret_cast<void**>(fcore + 0x08)     = (comp_type == 0xFFu) ? nullptr : comp;
+            *reinterpret_cast<void**>(fcore + 0x1C)     = reinterpret_cast<void*>(0x20001000u + doy * 16u);
+            *reinterpret_cast<void**>(fcore + 0x28)     = reinterpret_cast<void*>(0x20009000u + doy * 16u);
+            *reinterpret_cast<uint16_t*>(fcore + 0x3C)  = doy;
+            *reinterpret_cast<uint16_t*>(fcore + 0x3E)  = yr;
+            fcore[0x40] = 20u;
+            *reinterpret_cast<int16_t*>(comp + 0x70) = 12; // Reputation (COMP+0x70)
+            comp[0x73]  = comp_type;                       // Competition type (COMP+0x73)
+            *reinterpret_cast<void**>(fx + 0x08) = fcore;
+            for (int s = 0; s < 2; ++s) {
+                uint8_t* ts = fx + (s == 0 ? 0xB80u : 0xC70u);
+                ts[0x0C] = 23u;
+                *reinterpret_cast<void**>(ts + 0xCC) = mps[s];
+                *reinterpret_cast<void**>(mt[s] + 0x524) = tts[s];
+                tts[s][0xF78] = reg_subs;
+                *reinterpret_cast<void**>(big_mi + 0xA0 + s * 4) = mt[s];
+                tb[s][0x14] = static_cast<uint8_t>(s);
+                tb[s][0x26] = 1u;
+                tb[s][0x27] = reg_subs;
+                *reinterpret_cast<void**>(tb[s] + 0x1C) = fx;
+                *reinterpret_cast<void**>(tb[s] + 0x38) = mc;
+                mr_clear_pending_subs_tb(tb[s]);
+            }
+            big_mi[0x44] = static_cast<uint8_t>(sub_rule);
+            *reinterpret_cast<void**>(big_mi + 0xA8) = fx;
+            *reinterpret_cast<double*>(big_mi + 0xAB330) = 2.0;
+            *reinterpret_cast<void**>(mc + 0x38) = big_mi;
+            set_clock(0, 0x00220251u, 1);
+        }
+        void set_clock(int min, uint32_t fl, int32_t mc_state) {
+            *reinterpret_cast<int32_t*>(mc + 0x10)       = mc_state;
+            *reinterpret_cast<int32_t*>(big_mi + 0xC4)   = min * 240;
+            *reinterpret_cast<int32_t*>(big_mi + 0xC8)   = min * 240;
+            *reinterpret_cast<uint32_t*>(big_mi + 0xA0C) = fl;
+            if (!et_bonus_applied && (fl & 0x20u) != 0u) {
+                et_bonus_applied = true;
+                int32_t idx = mr_et_bonus_sub_helper(big_mi);
+                if (idx >= 0 && idx <= 3) {
+                    tts[0][0xF78] += 1u;
+                    tts[1][0xF78] += 1u;
+                }
+            }
+            tb[0][0x27] = tts[0][0xF78];
+            tb[1][0x27] = tts[1][0xF78];
+        }
+        void poll() { g_mr_last_poll_qpc = 0; mr_poll_mc_tick_throttled(mc); }
+        bool sub(int side, int cnt, bool exec_now = true) {
+            tb[side][0x27] = tts[side][0xF78];
+            int prev_p = mr_count_pending_subs_tb(tb[side]);
+            int stg = 0;
+            int base = mr_count_committed_subs_fx(fx, side) + prev_p;
+            for (int k = 0; k < cnt; ++k) {
+                if (hook_mr_make_sub(tb[side], nullptr, static_cast<uint32_t>(base + k), static_cast<uint32_t>(11 + base + k))) ++stg;
+            }
+            if (stg == 0) return false;
+            hook_mr_recv_tactics(mc, nullptr, tb[side]);
+            int rem_p = mr_count_pending_subs_tb(tb[side]);
+            if (rem_p == 0) return false;
+            if (exec_now) exec_pitch(side);
+            return (rem_p == prev_p + cnt);
+        }
+        void exec_pitch(int side) {
+            int p = mr_count_pending_subs_tb(tb[side]);
+            uint8_t c = mr_count_committed_subs_fx(fx, side);
+            for (int k = 0; k < p; ++k) {
+                mps[side][(c + k) * 0x50 + 0x22] = 1u;
+                if (tts[side][0xF78] > 0u) tts[side][0xF78] -= 1u;
+            }
+            mr_clear_pending_subs_tb(tb[side]);
+            tb[side][0x27] = tts[side][0xF78];
+            poll();
+        }
+    };
+
+    // Save all global state
+    MatchRulesConfig    saved_cfg   = g_mr_cfg;
+    MatchSubWindowState saved_st    = g_mr_live_match_subs;
+    uint64_t            saved_mkey  = g_mr_last_match_key;
+    const void*         saved_fx    = g_mr_last_fx_ptr;
+    const void*         saved_mi    = g_mr_live_mi_ptr.load(std::memory_order_acquire);
+    int32_t             saved_csl   = g_mr_live_cur_slice.load(std::memory_order_acquire);
+    int32_t             saved_rmin  = g_mr_live_real_minute.load(std::memory_order_acquire);
+    uint32_t            saved_fl    = g_mr_live_period_flags.load(std::memory_order_acquire);
+    int32_t             saved_mcst  = g_mr_live_mc_state.load(std::memory_order_acquire);
+    bool                saved_fr    = g_mr_live_is_friendly.load(std::memory_order_acquire);
+    uint8_t             saved_lc0   = g_mr_last_committed_subs[0], saved_lc1 = g_mr_last_committed_subs[1];
+    uint8_t             saved_hc0   = g_mr_ht_sub_ceiling[0],      saved_hc1 = g_mr_ht_sub_ceiling[1];
+    bool                saved_hp0   = g_mr_ht_confirmed_pending[0],saved_hp1 = g_mr_ht_confirmed_pending[1];
+    uint8_t             saved_ec0   = g_mr_et_brk_sub_ceiling[0],  saved_ec1 = g_mr_et_brk_sub_ceiling[1];
+    bool                saved_ep0   = g_mr_et_brk_confirmed[0],    saved_ep1 = g_mr_et_brk_confirmed[1];
+    const void*         saved_pmc   = g_mr_last_poll_mc;
+    int64_t             saved_pqpc  = g_mr_last_poll_qpc;
+    MrRecvTacticsFn     saved_recv  = g_orig_mr_recv_tactics;
+    MrCanMoreSubsFn     saved_can   = g_orig_mr_can_more_subs;
+    MrMakeSubFn         saved_sub   = g_orig_mr_make_sub;
+
+    auto* m = reinterpret_cast<LocalMockMatch*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(LocalMockMatch)));
+    if (!m) return 99;
+    m->big_mi = reinterpret_cast<uint8_t*>(VirtualAlloc(nullptr, 0xAC000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!m->big_mi) { HeapFree(GetProcessHeap(), 0, m); return 98; }
+
+    g_mr_cfg = { true, true, 5, 3, true, true, true, true, 15, true, 25, 4, 4, false };
+    g_orig_mr_can_more_subs = &LocalMockMatch::mock_can_more;
+    g_orig_mr_make_sub      = &LocalMockMatch::mock_make_sub;
+    g_orig_mr_recv_tactics  = &LocalMockMatch::mock_recv;
+
+    int passed = 0, rc = 0;
+
+    // #01 Early 1H (25' x1)
+    mr_reset_all_live_match_state(); m->init(101, 2024, 0, 5);
+    m->set_clock(25, 0x00220250u, 4); m->poll();
+    if (m->sub(0, 1) && g_mr_live_match_subs.subs_used[0] == 1 && g_mr_live_match_subs.windows_used[0] == 1) ++passed; else if (!rc) rc = 1;
+
+    // #02 Batches 60'x2, 75'x2, 85'x1, 88' blk
+    mr_reset_all_live_match_state(); m->init(102, 2024, 0, 5);
+    m->set_clock(60, 0x00220290u, 4); m->poll(); bool a2 = m->sub(0, 2);
+    m->set_clock(75, 0x00220290u, 4); m->poll(); bool b2 = m->sub(0, 2);
+    m->set_clock(85, 0x00220290u, 4); m->poll(); bool c2 = m->sub(0, 1);
+    m->set_clock(88, 0x00220290u, 4); m->poll(); bool d2 = !m->sub(0, 1);
+    if (a2 && b2 && c2 && d2 && g_mr_live_match_subs.subs_used[0] == 5 && g_mr_live_match_subs.windows_used[0] == 3) ++passed; else if (!rc) rc = 2;
+
+    // #03 All 5 in 1 window (65' x5 -> 75' blk)
+    mr_reset_all_live_match_state(); m->init(103, 2024, 0, 5);
+    m->set_clock(65, 0x00220290u, 4); m->poll(); bool a3 = m->sub(0, 5);
+    m->set_clock(75, 0x00220290u, 4); m->poll(); bool b3 = !m->sub(0, 1);
+    if (a3 && b3 && g_mr_live_match_subs.subs_used[0] == 5 && g_mr_live_match_subs.windows_used[0] == 1) ++passed; else if (!rc) rc = 3;
+
+    // #04 3 windows before 5 subs (55'/70'/82' -> 86' blk)
+    mr_reset_all_live_match_state(); m->init(104, 2024, 0, 5);
+    m->set_clock(55, 0x00220290u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(70, 0x00220290u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(82, 0x00220290u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(86, 0x00220290u, 4); m->poll(); bool b4 = !m->sub(0, 1);
+    if (b4 && g_mr_live_match_subs.subs_used[0] == 3 && g_mr_live_match_subs.windows_used[0] == 3) ++passed; else if (!rc) rc = 4;
+
+    // #05 Stoppage 45+2' & 90+3' paid
+    mr_reset_all_live_match_state(); m->init(105, 2024, 0, 5);
+    m->set_clock(47, 0x00220250u, 4); m->poll(); bool a5 = m->sub(0, 1);
+    bool l5 = !g_mr_live_match_subs.live_2h_46_tick_seen && !g_mr_live_match_subs.second_half_reached && g_mr_live_match_subs.windows_used[0] == 1;
+    m->set_clock(93, 0x00220290u, 4); m->poll(); bool b5 = m->sub(0, 1);
+    if (a5 && l5 && b5 && !g_mr_live_match_subs.et_reached && g_mr_live_match_subs.windows_used[0] == 2) ++passed; else if (!rc) rc = 5;
+
+    // #06 HT 1 sub free
+    mr_reset_all_live_match_state(); m->init(106, 2024, 0, 5);
+    m->set_clock(45, 0x00220291u, 3); m->poll();
+    if (m->sub(0, 1) && g_mr_live_match_subs.subs_used[0] == 1 && g_mr_live_match_subs.windows_used[0] == 0) ++passed; else if (!rc) rc = 6;
+
+    // #07 HT batch 3 subs + 2H 2 subs
+    mr_reset_all_live_match_state(); m->init(107, 2024, 0, 5);
+    m->set_clock(45, 0x00220291u, 3); m->poll(); bool a7 = m->sub(0, 3);
+    bool w7 = (g_mr_live_match_subs.windows_used[0] == 0);
+    m->set_clock(60, 0x00220290u, 4); m->poll(); bool b7 = m->sub(0, 1);
+    m->set_clock(75, 0x00220290u, 4); m->poll(); bool c7 = m->sub(0, 1);
+    if (a7 && w7 && b7 && c7 && g_mr_live_match_subs.subs_used[0] == 5 && g_mr_live_match_subs.windows_used[0] == 2) ++passed; else if (!rc) rc = 7;
+
+    // #08 3 wins in 1H + 2 HT subs across 2 edits -> 50' blk
+    mr_reset_all_live_match_state(); m->init(108, 2024, 0, 5);
+    m->set_clock(12, 0x00220250u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(25, 0x00220250u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(38, 0x00220250u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(45, 0x00220291u, 3); m->poll();
+    bool s4 = m->sub(0, 1, false);
+    bool s5 = m->sub(0, 1, false);
+    m->set_clock(45, 0x00220290u, 4); m->exec_pitch(0);
+    m->set_clock(50, 0x00220290u, 4); m->poll(); bool blk8 = !m->sub(0, 1);
+    if (s4 && s5 && blk8 && g_mr_live_match_subs.subs_used[0] == 5 && g_mr_live_match_subs.windows_used[0] == 3) ++passed; else if (!rc) rc = 8;
+
+    // #09 Mixed 30'+HT+65'x2+80'
+    mr_reset_all_live_match_state(); m->init(109, 2024, 0, 5);
+    m->set_clock(30, 0x00220250u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(45, 0x00220291u, 3); m->poll(); m->sub(0, 1);
+    m->set_clock(65, 0x00220290u, 4); m->poll(); m->sub(0, 2);
+    m->set_clock(80, 0x00220290u, 4); m->poll(); m->sub(0, 1);
+    if (g_mr_live_match_subs.subs_used[0] == 5 && g_mr_live_match_subs.windows_used[0] == 3) ++passed; else if (!rc) rc = 9;
+
+    // #10 BoldFatCat HT on Player Ratings + repeat Confirm
+    mr_reset_all_live_match_state(); m->init(110, 2024, 0, 5);
+    m->set_clock(47, 0x00220250u, 4); m->poll();
+    m->set_clock(47, 0x00220291u, 3); m->poll();
+    bool c10 = m->sub(0, 1, false);
+    hook_mr_recv_tactics(m->mc, nullptr, m->tb[0]); // repeated Confirm before kickoff
+    bool no_dbl = (g_mr_live_match_subs.subs_used[0] == 1);
+    m->set_clock(46, 0x00220290u, 4); m->exec_pitch(0);
+    if (c10 && no_dbl && g_mr_live_match_subs.subs_used[0] == 1 && g_mr_live_match_subs.windows_used[0] == 0) ++passed; else if (!rc) rc = 10;
+
+    // #11 Pre-ET 90'->91' break free + native +1 sub
+    mr_reset_all_live_match_state(); m->init(111, 2024, 3, 5, 6);
+    m->set_clock(60, 0x00220290u, 4); m->poll(); m->sub(0, 2);
+    m->set_clock(90, 0x00220261u, 3); m->poll();
+    bool a11 = m->sub(0, 1);
+    if (a11 && g_mr_live_match_subs.windows_used[0] == 1 && m->tts[0][0xF78] == 3 &&
+        g_mr_live_match_subs.max_subs_now(g_mr_cfg, true) == 6 && g_mr_live_match_subs.max_windows_now(g_mr_cfg, true) == 4) ++passed; else if (!rc) rc = 11;
+
+    // #12 ET-1: 5/5 in 90' -> 90+2' blk -> 102' ET 6th allowed -> 112' 7th blk
+    mr_reset_all_live_match_state(); m->init(112, 2024, 3, 5, 6);
+    m->set_clock(60, 0x00220290u, 4); m->poll(); m->sub(0, 2);
+    m->set_clock(75, 0x00220290u, 4); m->poll(); m->sub(0, 2);
+    m->set_clock(85, 0x00220290u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(92, 0x00220290u, 4); m->poll(); bool b12_92 = !m->sub(0, 1);
+    m->set_clock(90, 0x00220261u, 3); m->poll();
+    m->set_clock(102, 0x00220260u, 4); m->poll(); bool s6 = m->sub(0, 1);
+    m->set_clock(112, 0x002202A0u, 4); m->poll(); bool blk_s7 = !m->sub(0, 1);
+    if (b12_92 && s6 && blk_s7 && g_mr_live_match_subs.subs_used[0] == 6 && g_mr_live_match_subs.windows_used[0] == 4) ++passed; else if (!rc) rc = 12;
+
+    // #13 ET-2: 3/3 wins (3 subs) in 90' -> 86' blk -> pre-ET (2 free) + ET (6th)
+    mr_reset_all_live_match_state(); m->init(113, 2024, 1, 5, 6);
+    m->set_clock(55, 0x00220290u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(70, 0x00220290u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(82, 0x00220290u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(86, 0x00220290u, 4); m->poll(); bool b86 = !m->sub(0, 1);
+    m->set_clock(90, 0x00220261u, 3); m->poll(); bool p13 = m->sub(0, 2);
+    m->set_clock(100, 0x00220260u, 4); m->poll(); bool e13 = m->sub(0, 1);
+    if (b86 && p13 && e13 && g_mr_live_match_subs.subs_used[0] == 6 && g_mr_live_match_subs.windows_used[0] == 4) ++passed; else if (!rc) rc = 13;
+
+    // #14 105' ET Half-Time free + 114' ET2
+    mr_reset_all_live_match_state(); m->init(114, 2024, 3, 5, 6);
+    m->set_clock(60, 0x00220290u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(75, 0x00220290u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(85, 0x00220290u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(90, 0x00220261u, 3); m->poll();
+    m->set_clock(105, 0x002202A1u, 3); m->poll(); bool eht = m->sub(0, 2);
+    bool w_eht_ok = (g_mr_live_match_subs.windows_used[0] == 3);
+    m->set_clock(114, 0x002202A0u, 4); m->poll(); bool et2 = m->sub(0, 1);
+    if (eht && w_eht_ok && et2 && g_mr_live_match_subs.subs_used[0] == 6 && g_mr_live_match_subs.windows_used[0] == 4) ++passed; else if (!rc) rc = 14;
+
+    // #15 Late ET 117' ok, 120+1' blk (w=4/4)
+    mr_reset_all_live_match_state(); m->init(115, 2024, 3, 5, 6);
+    m->set_clock(60, 0x00220290u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(75, 0x00220290u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(85, 0x00220290u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(90, 0x00220261u, 3); m->poll();
+    m->set_clock(117, 0x002202A0u, 4); m->poll(); bool s117 = m->sub(0, 1);
+    m->set_clock(121, 0x002202A0u, 4); m->poll(); bool b121 = !m->sub(0, 1);
+    if (s117 && b121 && g_mr_live_match_subs.subs_used[0] == 4 && g_mr_live_match_subs.windows_used[0] == 4) ++passed; else if (!rc) rc = 15;
+
+    // #16 Friendly 10 subs in 6 windows (incl. live-reproduced Club Friendly with comp!=NULL, rep=10,
+    //     crossing com=6/rem=6 -> subs #7..#10 MUST NOT flip friendly=0!) + official Serie D rep=4 guard!
+    mr_reset_all_live_match_state(); m->init(116, 2024, 0, 12, 0);
+    *reinterpret_cast<int16_t*>(m->comp + 0x70) = 10; // Non-4 rep, non-null comp, 12 subs allowed!
+    bool fr_ok = true;
+    int fm[6] = { 30, 45, 55, 65, 75, 85 };
+    for (int i = 0; i < 6; ++i) {
+        m->set_clock(fm[i], (fm[i] < 45) ? 0x00220250u : 0x00220290u, 4); m->poll();
+        if (!m->sub(0, (i < 4) ? 2 : 1)) fr_ok = false;
+    }
+    bool fr_sub_ok = (fr_ok && g_mr_live_match_subs.subs_used[0] == 10 && g_mr_live_match_subs.windows_used[0] == 0);
+    // Official lower-tier league (e.g. Serie D) with COMP+0x70 rep == 4 & COMP+0x73 == 0 MUST enforce 5-in-3!
+    mr_reset_all_live_match_state(); m->init(118, 2024, 0, 5, 6);
+    *reinterpret_cast<int16_t*>(m->comp + 0x70) = 4; // rep=4 MUST NOT be mistaken for Friendly!
+    m->set_clock(55, 0x00220290u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(65, 0x00220290u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(75, 0x00220290u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(82, 0x00220290u, 4); m->poll();
+    bool rep4_official_ok = (!m->sub(0, 1) && g_mr_live_match_subs.windows_used[0] == 3 && !g_mr_live_is_friendly.load(std::memory_order_acquire));
+    if (fr_sub_ok && rep4_official_ok) ++passed; else if (!rc) rc = 16;
+
+    // #17 Save A (ET+5subs) -> Main Menu reset -> Save B (HT)
+    mr_reset_all_live_match_state(); m->init(117, 2024, 3, 5, 6);
+    m->set_clock(30, 0x00220250u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(45, 0x00220291u, 3); m->poll(); m->sub(0, 1);
+    m->set_clock(70, 0x00220290u, 4); m->poll(); m->sub(0, 2);
+    m->set_clock(85, 0x00220290u, 4); m->poll(); m->sub(0, 1);
+    m->set_clock(95, 0x00220260u, 4); m->poll();
+    mr_reset_all_live_match_state();
+    bool cln = (g_mr_live_match_subs.subs_used[0] == 0 && g_mr_live_match_subs.windows_used[0] == 0 &&
+                !g_mr_live_match_subs.et_reached && !g_mr_live_match_subs.live_et1_91_tick_seen &&
+                !g_mr_live_match_subs.live_et2_106_tick_seen && g_mr_et_brk_sub_ceiling[0] == 0);
+    m->init(205, 2024, 0, 5, 6);
+    m->set_clock(45, 0x00220291u, 3); m->poll();
+    if (cln && m->sub(0, 2) && g_mr_live_match_subs.subs_used[0] == 2 && g_mr_live_match_subs.windows_used[0] == 0 && !g_mr_live_match_subs.et_reached) ++passed; else if (!rc) rc = 17;
+
+    VirtualFree(m->big_mi, 0, MEM_RELEASE);
+    HeapFree(GetProcessHeap(), 0, m);
+
+    // Restore all global state
+    g_orig_mr_recv_tactics       = saved_recv;
+    g_orig_mr_can_more_subs      = saved_can;
+    g_orig_mr_make_sub           = saved_sub;
+    g_mr_cfg                     = saved_cfg;
+    g_mr_live_match_subs         = saved_st;
+    g_mr_last_match_key          = saved_mkey;
+    g_mr_last_fx_ptr             = saved_fx;
+    g_mr_live_mi_ptr.store(saved_mi, std::memory_order_release);
+    g_mr_live_cur_slice.store(saved_csl, std::memory_order_release);
+    g_mr_live_real_minute.store(saved_rmin, std::memory_order_release);
+    g_mr_live_period_flags.store(saved_fl, std::memory_order_release);
+    g_mr_live_mc_state.store(saved_mcst, std::memory_order_release);
+    g_mr_live_is_friendly.store(saved_fr, std::memory_order_release);
+    g_mr_last_committed_subs[0]  = saved_lc0; g_mr_last_committed_subs[1]  = saved_lc1;
+    g_mr_ht_sub_ceiling[0]       = saved_hc0; g_mr_ht_sub_ceiling[1]       = saved_hc1;
+    g_mr_ht_confirmed_pending[0] = saved_hp0; g_mr_ht_confirmed_pending[1] = saved_hp1;
+    g_mr_et_brk_sub_ceiling[0]   = saved_ec0; g_mr_et_brk_sub_ceiling[1]   = saved_ec1;
+    g_mr_et_brk_confirmed[0]     = saved_ep0; g_mr_et_brk_confirmed[1]     = saved_ep1;
+    g_mr_last_poll_mc            = saved_pmc;
+    g_mr_last_poll_qpc           = saved_pqpc;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(passed);
+        out_m[1] = 17.0;
+        out_m[2] = (passed == 17) ? 1.0 : 0.0;
+        out_m[3] = static_cast<double>(mr_eval_et_sub_rule_switch_pure(6, true, true, false) == 0 ? 1 : 0);
     }
     return rc;
 }

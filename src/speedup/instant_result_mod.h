@@ -663,8 +663,8 @@ static void __cdecl ir_prepare_native_step_inner(void* raw) {
             if (is_plausible_ptr(fcore) && *reinterpret_cast<const uintptr_t*>(fcore) == 0x010A1854u) {
                 const uint8_t* comp = *reinterpret_cast<const uint8_t* const*>(fcore + 0x08u);
                 if (is_plausible_ptr(comp)) {
-                    uint8_t ctype = comp[0x70u]; // 0=League, 1=Cup, 2=SuperCup, 3=Intl/EuroCup
-                    g_ir_rt.is_knockout_match.store(ctype != 0u, std::memory_order_relaxed);
+                    uint8_t ctype = comp[0x73u]; // Binary-verified COMP+0x73: 0=League, 1=Cup, 4=Friendly (NOT +0x70 rep!)
+                    g_ir_rt.is_knockout_match.store(ctype != 0u && ctype != 4u, std::memory_order_relaxed);
                 }
             }
         }
@@ -2386,6 +2386,14 @@ static void ir_draw_plan_modal_card(IrD2DTextCache& tc,
     br->SetColor(&can_bg); rt->FillRoundedRectangle(&can_rr, br);
     br->SetColor(&can_bd); rt->DrawRoundedRectangle(&can_rr, br, 1.2f, nullptr);
     draw_t(f_btn, L"CANCEL (ESC)", can_rc, d2d_rgba(0.96f, 0.92f, 0.93f, 0.95f));
+}
+
+static void ir_sync_trigger_rect_headless(uint32_t rt_w, uint32_t rt_h) {
+    if (!g_ir_cfg.enabled || ir_is_simulating() || rt_w < 320u || rt_h < 200u) return;
+    const float bw = 104.0f, bh = 26.0f;
+    g_ir_rt.btn_trigger_rect  = d2d_rc(static_cast<float>(rt_w) - bw - 14.0f, 10.0f,
+                                       static_cast<float>(rt_w) - 14.0f, 10.0f + bh);
+    g_ir_rt.btn_trigger_valid = true;
 }
 
 static void ir_draw_d2d_overlay(IDWriteFactory* dw,

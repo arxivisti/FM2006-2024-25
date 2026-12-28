@@ -113,7 +113,12 @@ struct Match3DPrevSlot {
 
 struct Match3DKinematicState {
     uint64_t        last_us;
+    uint64_t        last_shm_write_us;
     uint32_t        tick_id;
+    int32_t         prev_cur_slice;
+    int32_t         prev_replay_cur;
+    uint8_t         prev_raw_phase;
+    uint8_t         has_prev_frame;
     float           ball_x, ball_y, ball_z;
     float           ball_vx, ball_vy, ball_vz;
     uint64_t        ball_last_move_us;
@@ -125,11 +130,14 @@ struct Match3DKinematicState {
     uint64_t        goal_celebrate_until_us;
     uint32_t        goal_event_flag;
     Match3DPrevSlot slots[FM3D_MAX_PLAYERS];
+    Fm3dMatchFrame  last_published;
 };
 
 static Match3DKinematicState g_match3d_kin = {};
 static Fm3dMatchFrame        g_match3d_work_frame = {};
 static inline char pixel25d_plain_letter(wchar_t ch);
+static void        pixel25d_reset_match_state();
+static void        pixel25d_on_discontinuity();
 
 // =============================================================================
 // 1. Pure Mapping & Utility Helpers (Unit-Testable!)
@@ -680,6 +688,26 @@ static inline bool match3d_viewer_is_rendering() {
     return (vstat == FM3D_VSTAT_RENDERING || vfps > 0u);
 }
 
+// True whenever ANY external F10 viewer (Pixel 2.5D OR 3D) is enabled and requires live 60 Hz telemetry!
+// Critical fix for post-Goal-#1 / Goal-#2+ 4 Hz starvation in Pixel 2.5D (where g_px25_3d_covers == false).
+static inline bool match3d_telemetry_wanted() {
+    return g_match3d_cfg.enabled &&
+           !g_match3d_fault_disabled.load(std::memory_order_acquire) &&
+           g_match3d_user_pref.load(std::memory_order_acquire);
+}
+
+// True specifically while external Pixel 2.5D viewer is actively rendering over the pitch rectangle
+// (allows skipping redundant hidden Direct2D GPU presents and 108-139ms GDI bg rebuilds underneath it!).
+static inline bool pixel25d_is_actively_covering() {
+    if (!g_match3d_cfg.enabled || g_match3d_fault_disabled.load(std::memory_order_acquire)) return false;
+    if (g_px25_3d_covers.load(std::memory_order_acquire)) return false;
+    if (!g_match3d_enabled_f10.load(std::memory_order_acquire) || !pixel25d_wanted()) return false;
+    if (!g_match3d_shm_view) return false;
+    uint32_t vstat = fm3d_atomic_load_u32(&g_match3d_shm_view->viewer_status);
+    uint32_t vfps  = fm3d_atomic_load_u32(&g_match3d_shm_view->viewer_fps_x10);
+    return (vstat == FM3D_VSTAT_RENDERING && vfps > 0u);
+}
+
 static inline bool match3d_child_exited_or_errored() {
     if (g_match3d_shm_view &&
         fm3d_atomic_load_u32(&g_match3d_shm_view->viewer_status) == FM3D_VSTAT_ERROR) {
@@ -813,6 +841,9 @@ static void match3d_on_leave_match() {
         match3d_apply_live_state(false, "leave_match_suspend", false);
     }
     memset(&g_match3d_kin, 0, sizeof(g_match3d_kin));
+    g_match3d_kin.prev_cur_slice  = -1;
+    g_match3d_kin.prev_replay_cur = -1;
+    pixel25d_reset_match_state();
 }
 
 // =============================================================================
@@ -824,12 +855,16 @@ struct Match3DExtractArgs {
     Fm3dMatchFrame* dst;
     bool            ok;
     bool            widget_visible;
+    int32_t         cur_slice;
+    int32_t         replay_cur;
 };
 
 static void __cdecl match3d_extract_inner(void* varg) {
     auto* a = reinterpret_cast<Match3DExtractArgs*>(varg);
     a->ok = false;
     a->widget_visible = false;
+    a->cur_slice = -1;
+    a->replay_cur = -1;
     if (!hd2d_ptr_plausible(a->pwp) || !a->dst) return;
 
     const uint8_t* p = reinterpret_cast<const uint8_t*>(a->pwp);
@@ -896,12 +931,14 @@ static void __cdecl match3d_extract_inner(void* varg) {
     if (hd2d_ptr_plausible(a->mc)) {
         const uint8_t* mc = reinterpret_cast<const uint8_t*>(a->mc);
         int32_t replay_cur = *reinterpret_cast<const int32_t*>(mc + 0xDBC);
+        a->replay_cur = replay_cur;
         if (replay_cur != -1 && replay_cur != 1000000 && replay_cur >= 0 && replay_cur < 1000000) {
             f->match_phase = FM3D_PHASE_REPLAY;
         }
         const uint8_t* mi = *reinterpret_cast<const uint8_t* const*>(mc + 0x38);
         if (hd2d_ptr_plausible(mi)) {
             int32_t raw_clk = *reinterpret_cast<const int32_t*>(mi + 0xC8);
+            a->cur_slice = raw_clk;
             pixel25d_remember_strips(mi);
             const double shown = static_cast<double>(*reinterpret_cast<const int32_t*>(mi + 0xC4)) * *reinterpret_cast<const double*>(mi + 0xAB330) * 0.125;
             if (shown >= 0.0 && shown < 8400.0) {
@@ -1161,21 +1198,90 @@ static void __cdecl match3d_extract_inner(void* varg) {
     a->ok = (f->ball.valid != 0u && out_cnt > 0u);
 }
 
-// Compute frame-to-frame velocities, ball spin, owner slot, events & anim hints (zero allocations!)
-static void match3d_compute_kinematics_and_events(Fm3dMatchFrame* f) {
-    uint64_t now_us = f->timestamp_us;
-    float dt_s = 0.05f;
-    if (g_match3d_kin.last_us > 0u && now_us > g_match3d_kin.last_us) {
-        double raw_dt = static_cast<double>(now_us - g_match3d_kin.last_us) * 1e-6;
-        if (raw_dt >= 0.004 && raw_dt <= 0.50) {
-            dt_s = static_cast<float>(raw_dt);
+// Pure zero-allocation monotonic change detector for Fm3dMatchFrame:
+// Prevents duplicate-position repaints (from hook_pwp_render storms or sub-step ticks) from
+// bumping seq / tick_id / timestamp_us with identical coordinates, which otherwise zeroes the
+// viewer's prev->curr delta and makes players & camera visibly freeze-lurch ("jerking")!
+static inline bool match3d_frame_has_meaningful_change_pure(const Fm3dMatchFrame& prev,
+                                                            uint8_t prev_raw_phase,
+                                                            const Fm3dMatchFrame& curr) {
+    if (curr.match_phase != prev_raw_phase) return true;
+    if (curr.score_home != prev.score_home || curr.score_away != prev.score_away) return true;
+    if (curr.player_count != prev.player_count) return true;
+    if (curr.match_clock_sec != prev.match_clock_sec) return true;
+    if (curr.viewport.left != prev.viewport.left || curr.viewport.top != prev.viewport.top ||
+        curr.viewport.right != prev.viewport.right || curr.viewport.bottom != prev.viewport.bottom ||
+        curr.viewport.window_active != prev.viewport.window_active ||
+        curr.viewport.viewer_enabled != prev.viewport.viewer_enabled ||
+        curr.viewport.is_vertical != prev.viewport.is_vertical) {
+        return true;
+    }
+    if (curr.ball.valid != prev.ball.valid || curr.ball.flags != prev.ball.flags) return true;
+    if (curr.ball.valid) {
+        if (fabsf(curr.ball.x - prev.ball.x) > 1e-3f ||
+            fabsf(curr.ball.y - prev.ball.y) > 1e-3f ||
+            fabsf(curr.ball.z - prev.ball.z) > 1e-3f) {
+            return true;
         }
     }
+    for (uint8_t i = 0u; i < curr.player_count; ++i) {
+        const Fm3dPlayer& cp = curr.players[i];
+        const Fm3dPlayer& pp = prev.players[i];
+        if (cp.uid != pp.uid || cp.role_flags != pp.role_flags) return true;
+        if (fabsf(cp.x - pp.x) > 1e-3f ||
+            fabsf(cp.y - pp.y) > 1e-3f ||
+            fabsf(cp.z - pp.z) > 1e-3f) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Compute frame-to-frame velocities, ball spin, owner slot, events & anim hints (zero allocations!)
+// Handles Goal Replay entry/exit & highlight timecode jumps cleanly with ZERO velocity overshoot!
+static void match3d_compute_kinematics_and_events(Fm3dMatchFrame* f, int32_t cur_slice = -1, int32_t replay_cur = -1) {
+    uint64_t now_us = f->timestamp_us;
+    const uint8_t raw_phase = f->match_phase;
+    double raw_dt_s = 0.05;
+    bool wall_gap = false;
+    if (g_match3d_kin.last_us > 0ULL && now_us > g_match3d_kin.last_us) {
+        raw_dt_s = static_cast<double>(now_us - g_match3d_kin.last_us) * 1e-6;
+        if (raw_dt_s > 0.35) wall_gap = true;
+    }
+    float dt_s = (raw_dt_s >= 0.016 && raw_dt_s <= 0.35) ? static_cast<float>(raw_dt_s) : 0.05f;
     f->tick_id = ++g_match3d_kin.tick_id;
 
-    // Detect score increments -> GOAL phase + celebration window (4.5s)
+    // Detect replay entry/exit, replay rewind, highlight timecode jump, or ball teleport!
+    const bool replay_edge = (g_match3d_kin.has_prev_frame != 0u) &&
+                             ((g_match3d_kin.prev_raw_phase == FM3D_PHASE_REPLAY) != (raw_phase == FM3D_PHASE_REPLAY));
+    const bool replay_exit = (g_match3d_kin.has_prev_frame != 0u) &&
+                             (g_match3d_kin.prev_raw_phase == FM3D_PHASE_REPLAY) &&
+                             (raw_phase != FM3D_PHASE_REPLAY);
+    const bool slice_jump  = (g_match3d_kin.has_prev_frame != 0u) &&
+                             (cur_slice >= 0 && g_match3d_kin.prev_cur_slice >= 0) &&
+                             (cur_slice < g_match3d_kin.prev_cur_slice - 2 ||
+                              cur_slice > g_match3d_kin.prev_cur_slice + 16);
+    const bool rep_rewind  = (g_match3d_kin.has_prev_frame != 0u) &&
+                             (replay_cur >= 0 && g_match3d_kin.prev_replay_cur >= 0) &&
+                             (replay_cur < g_match3d_kin.prev_replay_cur - 2);
+    bool ball_teleport = false;
+    if (f->ball.valid && g_match3d_kin.ball_valid) {
+        float bdx = f->ball.x - g_match3d_kin.ball_x;
+        float bdy = f->ball.y - g_match3d_kin.ball_y;
+        float bdz = f->ball.z - g_match3d_kin.ball_z;
+        if ((bdx * bdx + bdy * bdy + bdz * bdz) > 12.0f * 12.0f) ball_teleport = true;
+    }
+    const bool is_discontinuity = (!g_match3d_kin.has_prev_frame || replay_edge || slice_jump || rep_rewind || wall_gap || ball_teleport);
+
+    if (replay_exit || slice_jump) {
+        // Never let a replay celebration or stale pre-replay event bleed across kickoff!
+        g_match3d_kin.goal_celebrate_until_us = 0ULL;
+        pixel25d_on_discontinuity();
+    }
+
+    // Detect LIVE score increments -> GOAL phase + celebration window (4.5s). NEVER arm during Replay!
     if ((f->context_flags & FM3D_CTX_SCORE_VALID) != 0u) {
-        if (g_match3d_kin.has_prev_score) {
+        if (g_match3d_kin.has_prev_score && raw_phase != FM3D_PHASE_REPLAY) {
             if (f->score_home > g_match3d_kin.prev_score_home) {
                 g_match3d_kin.goal_celebrate_until_us = now_us + 4500000ULL;
                 g_match3d_kin.goal_event_flag = FM3D_EV_GOAL_HOME;
@@ -1189,40 +1295,53 @@ static void match3d_compute_kinematics_and_events(Fm3dMatchFrame* f) {
         g_match3d_kin.has_prev_score  = 1u;
     }
 
-    // Ball velocity, spin, kick & goal-mouth detection (holds smooth velocity across duplicate 60 Hz GDI repaints!)
-    const bool is_paused_frame = (f->match_phase == FM3D_PHASE_PAUSED);
+    // Ball velocity, spin, kick & goal-mouth detection (zero overshoot on pauses/replays!)
+    const bool is_paused_frame = (raw_phase == FM3D_PHASE_PAUSED);
     float ball_speed = 0.0f;
-    if (f->ball.valid && g_match3d_kin.ball_valid) {
+    if (f->ball.valid && g_match3d_kin.ball_valid && !is_discontinuity) {
         float dx = f->ball.x - g_match3d_kin.ball_x;
         float dy = f->ball.y - g_match3d_kin.ball_y;
         float dz = f->ball.z - g_match3d_kin.ball_z;
         float dist2 = dx * dx + dy * dy + dz * dz;
         if (is_paused_frame) {
             f->ball.vx = 0.0f; f->ball.vy = 0.0f; f->ball.vz = 0.0f;
-        } else if (dist2 > 0.00015f && dist2 < 18.0f * 18.0f) { // real simulation step
+        } else if (dist2 > 0.00015f && dist2 < 12.0f * 12.0f) { // real simulation step
             double bdt = (now_us > g_match3d_kin.ball_last_move_us && g_match3d_kin.ball_last_move_us > 0ULL)
                 ? static_cast<double>(now_us - g_match3d_kin.ball_last_move_us) * 1e-6
                 : static_cast<double>(dt_s);
-            if (bdt < 0.012) bdt = 0.012;
-            if (bdt > 0.30)  bdt = 0.065;
-            f->ball.vx = dx / static_cast<float>(bdt);
-            f->ball.vy = dy / static_cast<float>(bdt);
-            f->ball.vz = dz / static_cast<float>(bdt);
-            g_match3d_kin.ball_last_move_us = now_us;
-            ball_speed = sqrtf(f->ball.vx * f->ball.vx + f->ball.vy * f->ball.vy);
-            f->ball.spin_x = -f->ball.vy * 4.5f;
-            f->ball.spin_y =  f->ball.vx * 4.5f;
-            f->ball.spin_z =  (f->ball.vx * f->ball.vy) * 0.04f;
-            float prev_spd = sqrtf(g_match3d_kin.ball_vx * g_match3d_kin.ball_vx +
-                                   g_match3d_kin.ball_vy * g_match3d_kin.ball_vy);
-            if (ball_speed > 11.5f && (ball_speed - prev_spd) > 4.0f) {
-                f->event_flags |= FM3D_EV_KICK;
+            if (bdt > 0.35) {
+                // Returning from pause/set-piece gap: never shrink bdt to 0.065 (avoids 5-10x velocity spikes!)
+                f->ball.vx = 0.0f; f->ball.vy = 0.0f; f->ball.vz = 0.0f;
+                g_match3d_kin.ball_last_move_us = now_us;
+            } else {
+                if (bdt < 0.025) bdt = 0.025;
+                float ivx = dx / static_cast<float>(bdt);
+                float ivy = dy / static_cast<float>(bdt);
+                float ivz = dz / static_cast<float>(bdt);
+                float spd2d = sqrtf(ivx * ivx + ivy * ivy);
+                if (spd2d > 38.0f) {
+                    float sc = 38.0f / spd2d;
+                    ivx *= sc; ivy *= sc;
+                    spd2d = 38.0f;
+                }
+                f->ball.vx = ivx;
+                f->ball.vy = ivy;
+                f->ball.vz = ivz;
+                g_match3d_kin.ball_last_move_us = now_us;
+                ball_speed = spd2d;
+                f->ball.spin_x = -f->ball.vy * 4.5f;
+                f->ball.spin_y =  f->ball.vx * 4.5f;
+                f->ball.spin_z =  (f->ball.vx * f->ball.vy) * 0.04f;
+                float prev_spd = sqrtf(g_match3d_kin.ball_vx * g_match3d_kin.ball_vx +
+                                       g_match3d_kin.ball_vy * g_match3d_kin.ball_vy);
+                if (ball_speed > 11.5f && (ball_speed - prev_spd) > 4.0f) {
+                    f->event_flags |= FM3D_EV_KICK;
+                }
             }
         } else if (dist2 <= 0.00015f) {
-            // Intermediate repaint at identical ball coords: hold smooth velocity up to 180ms
             uint64_t stale_us = (now_us > g_match3d_kin.ball_last_move_us)
                 ? (now_us - g_match3d_kin.ball_last_move_us) : 0ULL;
-            if (stale_us <= 180000ULL) {
+            if (stale_us <= 160000ULL) {
                 f->ball.vx = g_match3d_kin.ball_vx;
                 f->ball.vy = g_match3d_kin.ball_vy;
                 f->ball.vz = g_match3d_kin.ball_vz;
@@ -1234,9 +1353,10 @@ static void match3d_compute_kinematics_and_events(Fm3dMatchFrame* f) {
             g_match3d_kin.ball_last_move_us = now_us;
         }
     } else if (f->ball.valid) {
+        f->ball.vx = 0.0f; f->ball.vy = 0.0f; f->ball.vz = 0.0f;
         g_match3d_kin.ball_last_move_us = now_us;
     }
-    if (f->ball.valid) {
+    if (f->ball.valid && raw_phase != FM3D_PHASE_REPLAY) {
         float half_l = f->pitch_length_m * 0.5f;
         if (fabsf(f->ball.y) <= 4.0f && fabsf(f->ball.x) > half_l + 0.15f && fabsf(f->ball.x) < half_l + 3.2f && f->ball.z < 2.6f) {
             g_match3d_kin.goal_celebrate_until_us = now_us + 4000000ULL;
@@ -1246,7 +1366,7 @@ static void match3d_compute_kinematics_and_events(Fm3dMatchFrame* f) {
         }
     }
 
-    bool celebrating = (g_match3d_kin.goal_celebrate_until_us > now_us);
+    bool celebrating = (raw_phase != FM3D_PHASE_REPLAY && g_match3d_kin.goal_celebrate_until_us > now_us);
     if (celebrating) {
         f->event_flags |= g_match3d_kin.goal_event_flag;
         if (f->match_phase == FM3D_PHASE_LIVE) f->match_phase = FM3D_PHASE_GOAL;
@@ -1272,66 +1392,66 @@ static void match3d_compute_kinematics_and_events(Fm3dMatchFrame* f) {
         f->players[owner_slot].role_flags |= FM3D_ROLE_HAS_BALL;
     }
 
-    // Player velocities & animation hints (matched by stable UID across previous frame)
-    // CRITICAL v49 FIX: FM 2006 calls PWP::render at ~60 Hz while simulation positions step at ~10-18 Hz!
-    // Never zero velocity on duplicate repaints (dx==0, dy==0 within 220ms) — hold smooth EMA velocity
-    // so legs NEVER snap back to IDLE mid-stride!
+    // Player velocities & animation hints (matched by stable UID; strictly zeroed on replay/highlight jumps!)
     Match3DPrevSlot next_slots[FM3D_MAX_PLAYERS] = {};
-    const bool is_paused = (f->match_phase == FM3D_PHASE_PAUSED);
+    const bool is_paused = (raw_phase == FM3D_PHASE_PAUSED);
     for (uint8_t i = 0; i < f->player_count; ++i) {
         Fm3dPlayer& pl = f->players[i];
         float vx = 0.0f, vy = 0.0f;
         uint64_t last_mv_us = now_us;
 
-        for (uint32_t j = 0; j < FM3D_MAX_PLAYERS; ++j) {
-            const auto& ps = g_match3d_kin.slots[j];
-            if (ps.valid && ps.uid == pl.uid) {
-                float dx = pl.x - ps.x;
-                float dy = pl.y - ps.y;
-                float d2 = dx * dx + dy * dy;
-                if (is_paused) {
-                    vx = 0.0f;
-                    vy = 0.0f;
-                    last_mv_us = ps.last_move_us;
-                } else if (d2 > 0.00025f && d2 < 12.0f * 12.0f) {
-                    double move_dt = (now_us > ps.last_move_us)
-                        ? static_cast<double>(now_us - ps.last_move_us) * 1e-6
-                        : static_cast<double>(dt_s);
-                    if (move_dt < 0.012) move_dt = 0.012;
-                    if (move_dt > 0.30)  move_dt = 0.065;
-                    float inst_vx = dx / static_cast<float>(move_dt);
-                    float inst_vy = dy / static_cast<float>(move_dt);
-                    float ispd = sqrtf(inst_vx * inst_vx + inst_vy * inst_vy);
-                    if (ispd > 11.5f) {
-                        float sc = 11.5f / ispd;
-                        inst_vx *= sc; inst_vy *= sc;
-                    }
-                    float prev_spd = sqrtf(ps.ema_vx * ps.ema_vx + ps.ema_vy * ps.ema_vy);
-                    float k = (prev_spd < 0.2f) ? 0.78f : 0.45f;
-                    vx = ps.ema_vx + (inst_vx - ps.ema_vx) * k;
-                    vy = ps.ema_vy + (inst_vy - ps.ema_vy) * k;
-                    last_mv_us = now_us;
-                } else if (d2 >= 12.0f * 12.0f) {
-                    vx = 0.0f;
-                    vy = 0.0f;
-                    last_mv_us = now_us;
-                } else {
-                    // Intermediate repaint at identical position: HOLD velocity up to 220ms, then decay!
-                    uint64_t stale_us = (now_us > ps.last_move_us) ? (now_us - ps.last_move_us) : 0ULL;
-                    last_mv_us = ps.last_move_us;
-                    if (stale_us <= 220000ULL) {
-                        vx = ps.ema_vx;
-                        vy = ps.ema_vy;
-                    } else if (stale_us <= 450000ULL) {
-                        float decay = 1.0f - static_cast<float>(stale_us - 220000ULL) / 230000.0f;
-                        vx = ps.ema_vx * decay;
-                        vy = ps.ema_vy * decay;
-                    } else {
+        if (!is_discontinuity && !is_paused) {
+            for (uint32_t j = 0; j < FM3D_MAX_PLAYERS; ++j) {
+                const auto& ps = g_match3d_kin.slots[j];
+                if (ps.valid && ps.uid == pl.uid) {
+                    float dx = pl.x - ps.x;
+                    float dy = pl.y - ps.y;
+                    float d2 = dx * dx + dy * dy;
+                    if (d2 > 0.00025f && d2 < 8.0f * 8.0f) {
+                        double move_dt = (now_us > ps.last_move_us)
+                            ? static_cast<double>(now_us - ps.last_move_us) * 1e-6
+                            : static_cast<double>(dt_s);
+                        if (move_dt > 0.35) {
+                            // Never shrink post-pause move_dt to 0.065 (caused 5-10x sprint spike on resume!)
+                            vx = 0.0f;
+                            vy = 0.0f;
+                            last_mv_us = now_us;
+                        } else {
+                            if (move_dt < 0.025) move_dt = 0.025;
+                            float inst_vx = dx / static_cast<float>(move_dt);
+                            float inst_vy = dy / static_cast<float>(move_dt);
+                            float ispd = sqrtf(inst_vx * inst_vx + inst_vy * inst_vy);
+                            if (ispd > 11.2f) {
+                                float sc = 11.2f / ispd;
+                                inst_vx *= sc; inst_vy *= sc;
+                            }
+                            float prev_spd = sqrtf(ps.ema_vx * ps.ema_vx + ps.ema_vy * ps.ema_vy);
+                            float k = (prev_spd < 0.2f) ? 0.65f : 0.38f;
+                            vx = ps.ema_vx + (inst_vx - ps.ema_vx) * k;
+                            vy = ps.ema_vy + (inst_vy - ps.ema_vy) * k;
+                            last_mv_us = now_us;
+                        }
+                    } else if (d2 >= 8.0f * 8.0f) {
                         vx = 0.0f;
                         vy = 0.0f;
+                        last_mv_us = now_us;
+                    } else {
+                        uint64_t stale_us = (now_us > ps.last_move_us) ? (now_us - ps.last_move_us) : 0ULL;
+                        last_mv_us = ps.last_move_us;
+                        if (stale_us <= 180000ULL) {
+                            vx = ps.ema_vx;
+                            vy = ps.ema_vy;
+                        } else if (stale_us <= 380000ULL) {
+                            float decay = 1.0f - static_cast<float>(stale_us - 180000ULL) / 200000.0f;
+                            vx = ps.ema_vx * decay;
+                            vy = ps.ema_vy * decay;
+                        } else {
+                            vx = 0.0f;
+                            vy = 0.0f;
+                        }
                     }
+                    break;
                 }
-                break;
             }
         }
         pl.vx = vx;
@@ -1396,26 +1516,30 @@ static void match3d_compute_kinematics_and_events(Fm3dMatchFrame* f) {
 
     memcpy(g_match3d_kin.slots, next_slots, sizeof(next_slots));
     g_match3d_kin.prev_owner_slot = owner_slot;
-    g_match3d_kin.last_us    = now_us;
-    g_match3d_kin.ball_x     = f->ball.x;
-    g_match3d_kin.ball_y     = f->ball.y;
-    g_match3d_kin.ball_z     = f->ball.z;
-    g_match3d_kin.ball_vx    = f->ball.vx;
-    g_match3d_kin.ball_vy    = f->ball.vy;
-    g_match3d_kin.ball_vz    = f->ball.vz;
-    g_match3d_kin.ball_valid = f->ball.valid;
+    g_match3d_kin.last_us         = now_us;
+    g_match3d_kin.prev_cur_slice  = cur_slice;
+    g_match3d_kin.prev_replay_cur = replay_cur;
+    g_match3d_kin.prev_raw_phase  = raw_phase;
+    g_match3d_kin.ball_x          = f->ball.x;
+    g_match3d_kin.ball_y          = f->ball.y;
+    g_match3d_kin.ball_z          = f->ball.z;
+    g_match3d_kin.ball_vx         = f->ball.vx;
+    g_match3d_kin.ball_vy         = f->ball.vy;
+    g_match3d_kin.ball_vz         = f->ball.vz;
+    g_match3d_kin.ball_valid      = f->ball.valid;
 }
 
-// Called from hook_pwp_render on FM 2006 UI thread — STRICTLY LAZY when user_pref == OFF!
+// Called from hd2d_on_mc_master_step_post (60 Hz primary!) & hook_pwp_render on FM 2006 UI thread.
+// STRICTLY LAZY when user_pref == OFF, and strictly monotonic (0 duplicate-position SHM bursts!).
 static void match3d_on_pwp_render(const void* pwp, const void* mc) {
     if (!g_match3d_cfg.enabled || g_match3d_fault_disabled.load(std::memory_order_acquire)) return;
     g_match3d_in_match.store(true, std::memory_order_release);
     pixel25d_notice_closed_viewer();
 
-    // RULE 5 (LAZY READING): when user has NOT enabled 3D mode (F10/Ctrl+F9 OFF), NEVER read FM 2006 match structs!
+    // RULE 5 (LAZY READING): when user has NOT enabled 3D/Pixel2.5D mode (F10/Ctrl+F9 OFF), NEVER read FM 2006 match structs!
     if (!g_match3d_user_pref.load(std::memory_order_acquire)) return;
 
-    Match3DExtractArgs args{ pwp, mc, &g_match3d_work_frame, false, false };
+    Match3DExtractArgs args{ pwp, mc, &g_match3d_work_frame, false, false, -1, -1 };
     int ok = run_guarded_call(&match3d_extract_inner, &args);
     if (!ok) {
         uint32_t faults = g_match3d_extract_faults.fetch_add(1u, std::memory_order_relaxed) + 1u;
@@ -1434,11 +1558,24 @@ static void match3d_on_pwp_render(const void* pwp, const void* mc) {
             match3d_apply_live_state(true, "auto_resume", false);
         }
         if (!g_match3d_shm_view) return;
-        match3d_compute_kinematics_and_events(&g_match3d_work_frame);
-        pixel25d_listen(mc);
-        g_match3d_shm_view->game_heartbeat_us = g_match3d_work_frame.timestamp_us;
+        const uint64_t now_us = g_match3d_work_frame.timestamp_us;
+        const bool keepalive_due = (now_us > g_match3d_kin.last_shm_write_us) &&
+                                   ((now_us - g_match3d_kin.last_shm_write_us) >= 120000ULL);
+        const bool changed = !g_match3d_kin.has_prev_frame ||
+                             match3d_frame_has_meaningful_change_pure(
+                                 g_match3d_kin.last_published, g_match3d_kin.prev_raw_phase, g_match3d_work_frame);
+        g_match3d_shm_view->game_heartbeat_us = now_us;
         fm3d_atomic_store_u32(&g_match3d_shm_view->viewer_enabled, pixel25d_wanted() ? 1u : 0u);
+        if (!changed && !keepalive_due) {
+            // Identical positions repaint within 120ms: refresh heartbeat only — NEVER corrupt viewer interpolation!
+            return;
+        }
+        match3d_compute_kinematics_and_events(&g_match3d_work_frame, args.cur_slice, args.replay_cur);
+        pixel25d_listen(mc);
         fm3d_shm_write_frame(g_match3d_shm_view, g_match3d_work_frame);
+        g_match3d_kin.last_published    = g_match3d_work_frame;
+        g_match3d_kin.last_shm_write_us = now_us;
+        g_match3d_kin.has_prev_frame    = 1u;
         g_match3d_ticks_published.fetch_add(1u, std::memory_order_relaxed);
     } else if (!args.widget_visible) {
         // Only SUSPEND overlay while pitch widget is hidden — preserve user_pref so unpause resumes 3D!
