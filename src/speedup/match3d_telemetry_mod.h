@@ -837,6 +837,7 @@ static void match3d_on_pitch_hidden(const char* reason) {
 static void match3d_on_leave_match() {
     g_match3d_in_match.store(false, std::memory_order_release);
     g_match3d_pitch_vis.store(false, std::memory_order_release);
+    g_hdb_any_match_active.store(false, std::memory_order_release);
     if (g_match3d_enabled_f10.load(std::memory_order_acquire)) {
         match3d_apply_live_state(false, "leave_match_suspend", false);
     }
@@ -1535,6 +1536,7 @@ static void match3d_compute_kinematics_and_events(Fm3dMatchFrame* f, int32_t cur
 static void match3d_on_pwp_render(const void* pwp, const void* mc) {
     if (!g_match3d_cfg.enabled || g_match3d_fault_disabled.load(std::memory_order_acquire)) return;
     g_match3d_in_match.store(true, std::memory_order_release);
+    g_hdb_any_match_active.store(true, std::memory_order_release);
     pixel25d_notice_closed_viewer();
 
     // RULE 5 (LAZY READING): when user has NOT enabled 3D/Pixel2.5D mode (F10/Ctrl+F9 OFF), NEVER read FM 2006 match structs!
@@ -1845,6 +1847,7 @@ static void shutdown_match3d_telemetry() {
     g_match3d_user_pref.store(false, std::memory_order_release);
     g_match3d_pitch_vis.store(false, std::memory_order_release);
     g_match3d_enabled_f10.store(false, std::memory_order_release);
+    g_hdb_any_match_active.store(false, std::memory_order_release);
     if (g_match3d_shm_view) {
         fm3d_atomic_store_u32(&g_match3d_shm_view->viewer_enabled, 0u);
         fm3d_atomic_store_u32(&g_match3d_shm_view->shutdown_requested, 1u);

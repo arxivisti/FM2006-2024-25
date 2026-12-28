@@ -3025,6 +3025,54 @@ int main(int argc, char** argv) {
         printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v061_fixtures_fxyr_filter", rc);
         printf("         Fixtures 'fxyr' Filter: %.0f/7 boundary cases PASS | floor_year=%.0f\n", m[0], m[1]);
     }
+
+    // 202. v0.6.2 Fix #1: Freeze / Stutter Elimination Audit (Throttle OFF/Hardened, Async GfxDirIdx, 0 False Invals, HD2D 5-Goal)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v062_freeze_stutter_audit"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v062_freeze_stutter_audit", rc);
+        printf("         Freeze Audit: async_call=%.3fms | false_invals=%.0f/100 | real_invals=%.0f | HD2D_G2_p95=%.2fms max_p95=%.2fms | dGDI+dUSER=%.0f\n",
+               m[0], m[1], m[2], m[3], m[4], m[5]);
+    }
+
+    // 203. v0.6.2 Fix #2: WC-48 IPO #2 (AFC vs OFC) & Full 48-Team Audit (2026/2030/2034, Universal finish_pos)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v062_wc48_ipo2_and_full48_audit"));
+        double m[5] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v062_wc48_ipo2_and_full48_audit", rc);
+        printf("         WC-48 IPO#2 Audit: scenarios=%.0f/6 | teams=%.0f | dropped_ipo=%.0f | po_losers_leaked=%.0f | dups=%.0f\n",
+               m[0], m[1], m[2], m[3], m[4]);
+    }
+
+    // 204. v0.6.2 Fix #3: Locked World Cup Final Stadiums (2026=1354, 2030=1056, 2034=136608, 2038+=Primary Host Rank 0)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v062_wc48_locked_final_stadiums"));
+        double m[5] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v062_wc48_locked_final_stadiums", rc);
+        printf("         WC Final Stadiums: 2026=%.0f | 2030=%.0f | 2034=%.0f | jumps=%.0f/1000 | non_final_USA_ranks=%.0f\n",
+               m[0], m[1], m[2], m[3], m[4]);
+    }
+
+    // 205. v0.6.2 Fix #4: Club Board Multi-Chairman Normalization (1 Chairman per club, 0-byte-delta people_db.dat)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v062_chairman_db_normalization"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v062_chairman_db_normalization", rc);
+        printf("         Chairman Norm: primary=%.0f | extra_MD=%.0f | extra_Dir=%.0f | people_db=%.2fMB\n",
+               m[0], m[1], m[2], m[3]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

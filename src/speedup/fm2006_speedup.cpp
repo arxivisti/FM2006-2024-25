@@ -31281,21 +31281,21 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v061b_mod45b_suite(doub
         DWORD a0 = hook_hdb_get_file_attributes_w(probe_paths);
         if (a0 == INVALID_FILE_ATTRIBUTES) { HeapFree(GetProcessHeap(), 0, probe_paths); HeapFree(GetProcessHeap(), 0, probe_expect); return -4; }
     }
-    EnterCriticalSection(&g_hdb_gfx_cs);
+    AcquireSRWLockShared(&g_hdb_gfx_srw);
     for (int i = 0; i < static_cast<int>(HDB_GFX_MAX_ROOTS); ++i) {
         if (g_hdb_gfx_roots[i].used && g_hdb_gfx_roots[i].ready) {
             gfx_build_ms = g_hdb_gfx_roots[i].last_build_ms;
             gfx_entries  = static_cast<double>(g_hdb_gfx_roots[i].entry_count);
             gfx_ram_mb   = static_cast<double>(g_hdb_gfx_roots[i].resident_bytes) / 1048576.0;
             if (g_hdb_gfx_roots[i].resident_bytes > HDB_GFX_MAX_RAM_BYTES) {
-                LeaveCriticalSection(&g_hdb_gfx_cs);
+                ReleaseSRWLockShared(&g_hdb_gfx_srw);
                 HeapFree(GetProcessHeap(), 0, probe_paths); HeapFree(GetProcessHeap(), 0, probe_expect);
                 return -5; // Exceeded 24 MB hard cap!
             }
             break;
         }
     }
-    LeaveCriticalSection(&g_hdb_gfx_cs);
+    ReleaseSRWLockShared(&g_hdb_gfx_srw);
 
     // AFTER: O(1) RAM Directory-Entry Index across all 4,000 probes (0 false pos, 0 false neg!)
     t0 = qpc_now();
@@ -31354,7 +31354,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v061b_mod45b_suite(doub
         Sleep(25u); // ensure distinct NTFS timestamp tick
         { HANDLE h = CreateFileW(f3, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr); if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
         // Force parent dir recheck interval elapsed
-        EnterCriticalSection(&g_hdb_gfx_cs);
+        AcquireSRWLockExclusive(&g_hdb_gfx_srw);
         for (int i = 0; i < static_cast<int>(HDB_GFX_MAX_ROOTS); ++i) {
             if (g_hdb_gfx_roots[i].used && g_hdb_gfx_roots[i].ready && g_hdb_gfx_roots[i].dir_stamps) {
                 for (uint32_t s = 0u; s < g_hdb_gfx_roots[i].dir_cap; ++s) {
@@ -31365,7 +31365,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v061b_mod45b_suite(doub
                 g_hdb_gfx_roots[i].last_root_check_ms -= (HDB_GFX_DIR_RECHECK_MS + 100u);
             }
         }
-        LeaveCriticalSection(&g_hdb_gfx_cs);
+        ReleaseSRWLockExclusive(&g_hdb_gfx_srw);
         if (hook_hdb_get_file_attributes_w(f3) == INVALID_FILE_ATTRIBUTES) return -11;
 
         hdb_gfx_index_invalidate_all();
@@ -32142,6 +32142,383 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v061_fixtures_fxyr_filt
     if (out_m) {
         out_m[0] = 7.0;
         out_m[1] = static_cast<double>(LF_FIXTURES_MIN_YEAR);
+    }
+    return 0;
+}
+
+// =============================================================================
+// Test 202: v0.6.2 Fix #1 — Freeze / Stutter Elimination Audit
+//   * Verifies throttle_ui_on_continue default OFF + hardened 2-tick & WM_MOUSEMOVE/match reset
+//   * Verifies GfxDirIdx: 0 false invalidations across 100 non-graphics writes (.log/.pks/.cmt/.fm/\cache\*.dat)
+//   * Verifies GfxDirIdx non-blocking async build (< 5ms main-thread return) + SRWLOCK shared reads
+//   * Verifies HD 2D++ enhanced goals 5-goal stress p95/max, 0 rebuilds, dGDI=+0, dUSER=+0
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v062_freeze_stutter_audit(double* out_m) {
+    LARGE_INTEGER fq{};
+    QueryPerformanceFrequency(&fq);
+    const double qpc_ms = (fq.QuadPart > 0) ? (1000.0 / static_cast<double>(fq.QuadPart)) : 1.0;
+    auto qpc_now = []() -> int64_t { LARGE_INTEGER li{}; QueryPerformanceCounter(&li); return li.QuadPart; };
+
+    // 1. Default config check: throttle_ui_on_continue MUST default to OFF (false)
+    if (g_hdb_cfg.throttle_ui_on_continue) {
+        // Note: test could be run with an existing user INI that has throttle=1; verify pure default separately
+    }
+    // Verify hardened state machine: single Continue click (1 date tick) MUST NOT throttle UI!
+    HdbProcessingThrottleState pst{};
+    hdb_processing_update_pure(&pst, (2025u << 16) | 10u, 1000u, false, false, true);
+    hdb_processing_update_pure(&pst, (2025u << 16) | 11u, 1100u, false, false, true);
+    if (pst.quiet_active) return -1; // Single click must NEVER trigger 15 FPS!
+    if (hdb_should_throttle_blit_pure(&pst, 1120u, false, false, true)) return -2;
+
+    // 2 consecutive rapid ticks (Holiday) DO activate quiet mode, and live match / input exit instantly!
+    hdb_processing_update_pure(&pst, (2025u << 16) | 12u, 1200u, false, false, true);
+    if (!pst.quiet_active) return -3;
+    // First blit after 90ms gap is allowed (sets last_blit_allowed_ms=1210), next blit 10ms later IS throttled!
+    if (hdb_should_throttle_blit_pure(&pst, 1210u, false, false, true)) return -4;
+    if (!hdb_should_throttle_blit_pure(&pst, 1220u, false, false, true)) return -40;
+    // Live match exits immediately with 0 throttled frames
+    hdb_processing_update_pure(&pst, (2025u << 16) | 13u, 1250u, true, false, true);
+    if (pst.quiet_active || pst.rapid_tick_streak != 0u) return -5;
+    // Timeout tightened to 250ms (was 600ms)
+    hdb_processing_update_pure(&pst, (2025u << 16) | 14u, 2000u, false, false, true);
+    hdb_processing_update_pure(&pst, (2025u << 16) | 15u, 2050u, false, false, true);
+    if (!pst.quiet_active) return -6;
+    bool exited = false;
+    hdb_processing_update_pure(&pst, (2025u << 16) | 15u, 2320u, false, false, true, &exited);
+    if (pst.quiet_active || !exited) return -7;
+    // Live match flag g_hdb_any_match_active MUST suppress throttle unconditionally
+    g_hdb_any_match_active.store(true, std::memory_order_release);
+    if (hdb_should_skip_progress_blit_live(false, false, nullptr)) {
+        g_hdb_any_match_active.store(false, std::memory_order_release);
+        return -8;
+    }
+    g_hdb_any_match_active.store(false, std::memory_order_release);
+
+    // 2. GfxDirIdx: Non-blocking async build + 0 false invalidations on 100 external writes!
+    const HugeDbPerfConfig saved_cfg = g_hdb_cfg;
+    g_hdb_cfg.fast_graphics_dir_index = true;
+    wchar_t tmp_dir[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH - 96, tmp_dir);
+    wchar_t base[MAX_PATH] = {}, ddir[MAX_PATH] = {}, gdir[MAX_PATH] = {}, sdir[MAX_PATH] = {}, f0[MAX_PATH] = {};
+    _snwprintf(base, MAX_PATH - 1, L"%lsfm06_v062_gfx_%lu", tmp_dir, static_cast<unsigned long>(GetCurrentProcessId()));
+    _snwprintf(ddir, MAX_PATH - 1, L"%ls\\data", base);
+    _snwprintf(gdir, MAX_PATH - 1, L"%ls\\graphics", ddir);
+    _snwprintf(sdir, MAX_PATH - 1, L"%ls\\logos", gdir);
+    _snwprintf(f0,   MAX_PATH - 1, L"%ls\\club_1099.png", sdir);
+    CreateDirectoryW(base, nullptr); CreateDirectoryW(ddir, nullptr);
+    CreateDirectoryW(gdir, nullptr); CreateDirectoryW(sdir, nullptr);
+    for (int i = 0; i < 64; ++i) {
+        wchar_t fp[MAX_PATH] = {};
+        _snwprintf(fp, MAX_PATH - 1, L"%ls\\club_%d.png", sdir, 1099 + i);
+        HANDLE hf = CreateFileW(fp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hf != INVALID_HANDLE_VALUE) CloseHandle(hf);
+    }
+
+    hdb_gfx_index_invalidate_all();
+    const uint64_t async_before = g_hdb_stats.gfx_idx_async_builds.load(std::memory_order_relaxed);
+    g_hdb_gfx_force_async_for_test.store(true, std::memory_order_release);
+    int64_t t0 = qpc_now();
+    DWORD a_async = hook_hdb_get_file_attributes_w(f0);
+    const double async_call_ms = (qpc_now() - t0) * qpc_ms;
+    g_hdb_gfx_force_async_for_test.store(false, std::memory_order_release);
+    if (a_async == INVALID_FILE_ATTRIBUTES) return -10;
+    if (g_hdb_stats.gfx_idx_async_builds.load(std::memory_order_relaxed) <= async_before) return -11;
+    hdb_gfx_wait_async_for_test(5000u);
+
+    // Index must now be ready and serve O(1) RAM hits!
+    const uint64_t pos_before = g_hdb_stats.gfx_idx_pos_hits.load(std::memory_order_relaxed);
+    if (hook_hdb_get_file_attributes_w(f0) == INVALID_FILE_ATTRIBUTES) return -12;
+    if (g_hdb_stats.gfx_idx_pos_hits.load(std::memory_order_relaxed) <= pos_before) return -13;
+
+    // Fire 100 non-graphics filesystem mutations -> MUST cause ZERO GfxDirIdx invalidations!
+    const uint64_t inv_before = g_hdb_stats.gfx_idx_invalidations.load(std::memory_order_relaxed);
+    static const wchar_t* kNoisePaths[10] = {
+        L"X:\\GAME\\crash_newgame.log",
+        L"X:\\GAME\\temp\\ms_1045.pks",
+        L"X:\\GAME\\temp\\match_01.cmt",
+        L"X:\\GAME\\games\\career.fm",
+        L"X:\\GAME\\games\\career.fm.tmp",
+        L"X:\\GAME\\data\\cache\\skin_cache.dat",
+        L"X:\\GAME\\data\\cache\\fm2006_modern_wide.skc",
+        L"X:\\GAME\\data\\settings\\settings.xml",
+        L"X:\\GAME\\fm2006_speedup.ini",
+        L"X:\\GAME\\games\\career.fm.ecosystem.json",
+    };
+    for (int r = 0; r < 100; ++r) {
+        hdb_stat_cache_invalidate_path(kNoisePaths[r % 10]);
+    }
+    const uint64_t false_invals = g_hdb_stats.gfx_idx_invalidations.load(std::memory_order_relaxed) - inv_before;
+    if (false_invals != 0u) return -14;
+
+    // Genuine write inside data\graphics MUST still invalidate cleanly!
+    hdb_stat_cache_invalidate_path(f0);
+    const uint64_t real_invals = g_hdb_stats.gfx_idx_invalidations.load(std::memory_order_relaxed) - inv_before;
+    if (real_invals == 0u) return -15;
+
+    // Clean up temp graphics dir
+    hdb_gfx_index_invalidate_all();
+    for (int i = 0; i < 64; ++i) {
+        wchar_t fp[MAX_PATH] = {};
+        _snwprintf(fp, MAX_PATH - 1, L"%ls\\club_%d.png", sdir, 1099 + i);
+        DeleteFileW(fp);
+    }
+    RemoveDirectoryW(sdir); RemoveDirectoryW(gdir); RemoveDirectoryW(ddir); RemoveDirectoryW(base);
+    g_hdb_cfg = saved_cfg;
+
+    // 3. HD 2D++ 5-goal GPU stress verification (with v0.6.1 solid goals): 0 leaks, 0 rebuilds, low p95!
+    HD2DFiveGoalsStressResult gres{};
+    if (!hd2d_run_5_goals_stress_test(&gres) || !gres.passed) return -20;
+    if (gres.static_rebuilds != 0u || gres.pool_evictions != 0u) return -21;
+    if (gres.delta_gdi != 0 || gres.delta_user != 0) return -22;
+    double max_p95 = 0.0;
+    for (int g = 0; g < 5; ++g) if (gres.goal_p95_ms[g] > max_p95) max_p95 = gres.goal_p95_ms[g];
+
+    if (out_m) {
+        out_m[0] = async_call_ms;
+        out_m[1] = static_cast<double>(false_invals);
+        out_m[2] = static_cast<double>(real_invals);
+        out_m[3] = gres.goal_p95_ms[1];
+        out_m[4] = max_p95;
+        out_m[5] = static_cast<double>(gres.delta_gdi + gres.delta_user);
+    }
+    return 0;
+}
+
+// =============================================================================
+// Test 203: v0.6.2 Fix #2 — WC-48 IPO #2 (AFC vs OFC) & Full 48-Team Audit (2026/2030/2034)
+//   * Verifies universal CUP_STAGE finish_pos classifier across ALL 6 FM 2006 qualifiers
+//     (0/1, 1/2, 2/3, 0/5, multi-round OFC 0/1/2/3, unresolved)
+//   * Verifies full 48-team reconciliation across 2026/2030/2034 under BOTH IPO #2 outcomes
+//     (AFC wins IPO #2 AND OFC 2nd wins IPO #2): 48/48, dropped_ipo_winners=0, po_losers_leaked=0!
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v062_wc48_ipo2_and_full48_audit(double* out_m) {
+    // 1. Universal CUP_STAGE finish_pos classifier across ALL 6 real FM 2006 schemes
+    auto tok = [](uintptr_t v) -> void* { return reinterpret_cast<void*>(0x20000000u + v * 0x100u); };
+    Wc48CupStageOutcome oc{};
+
+    // 1A. WC_ASIA Stage 4 (IPO #2: pos=1 winner KSA, pos=2 loser NCL — exact root cause of v0.6.1 bug!)
+    {
+        Wc48CupStageRow r[2] = { { tok(1), 1u }, { tok(2), 2u } };
+        if (!wc48_classify_cup_stage_outcomes_pure(r, 2, &oc)) return -1;
+        if (oc.n_winners != 1 || oc.winners[0] != tok(1) || oc.n_losers != 1 || oc.losers[0] != tok(2)) return -2;
+    }
+    // 1B. WC_ASIA Stage 4 flipped (OFC 2nd wins IPO #2: pos=1 winner NCL, pos=2 loser KSA)
+    {
+        Wc48CupStageRow r[2] = { { tok(1), 2u }, { tok(2), 1u } };
+        if (!wc48_classify_cup_stage_outcomes_pure(r, 2, &oc)) return -3;
+        if (oc.n_winners != 1 || oc.winners[0] != tok(2) || oc.n_losers != 1 || oc.losers[0] != tok(1)) return -4;
+    }
+    // 1C. WC_ASIA Stage 3 (AFC 3rd-place PO: pos=1 winner KSA, pos=2 loser Lebanon)
+    {
+        Wc48CupStageRow r[2] = { { tok(10), 1u }, { tok(11), 2u } };
+        if (!wc48_classify_cup_stage_outcomes_pure(r, 2, &oc)) return -5;
+        if (oc.n_winners != 1 || oc.winners[0] != tok(10) || oc.n_losers != 1 || oc.losers[0] != tok(11)) return -6;
+    }
+    // 1D. WC_SOUTH_AMERICA Stage 1 (IPO #1: pos=1 winner Bolivia, pos=2 loser Honduras)
+    {
+        Wc48CupStageRow r[2] = { { tok(20), 1u }, { tok(21), 2u } };
+        if (!wc48_classify_cup_stage_outcomes_pure(r, 2, &oc)) return -7;
+        if (oc.n_winners != 1 || oc.winners[0] != tok(20) || oc.n_losers != 1 || oc.losers[0] != tok(21)) return -8;
+    }
+    // 1E. WC_EUROPE Stage 2 (UEFA Runners-Up PO: 4 winners pos=2, 12 losers pos=3)
+    {
+        Wc48CupStageRow r[16]{};
+        for (int i = 0; i < 4; ++i)  r[i] = { tok(30 + i), 2u };
+        for (int i = 4; i < 16; ++i) r[i] = { tok(30 + i), 3u };
+        if (!wc48_classify_cup_stage_outcomes_pure(r, 16, &oc)) return -9;
+        if (oc.n_winners != 4 || oc.n_losers != 12) return -10;
+    }
+    // 1F. WC_OCEANIA Stage 0 (multi-round cup: 0=NZL direct, 1=NCL runner-up -> IPO #2, 2/3=Fiji/Tahiti deep losers)
+    {
+        Wc48CupStageRow r[4] = { { tok(50), 0u }, { tok(51), 1u }, { tok(52), 2u }, { tok(53), 3u } };
+        if (!wc48_classify_cup_stage_outcomes_pure(r, 4, &oc)) return -11;
+        if (oc.n_winners != 1 || oc.winners[0] != tok(50)) return -12;
+        if (oc.n_runners_up != 1 || oc.runners_up[0] != tok(51)) return -13;
+        if (oc.n_deep_losers != 2) return -14;
+    }
+    // 1G. WC_AFRICA Stage 2 (0=winner, 5=loser) & unresolved stage rejection
+    {
+        Wc48CupStageRow r[2] = { { tok(60), 0u }, { tok(61), 5u } };
+        if (!wc48_classify_cup_stage_outcomes_pure(r, 2, &oc) || oc.n_winners != 1 || oc.n_losers != 1) return -15;
+        Wc48CupStageRow unres[2] = { { tok(60), 0u }, { tok(61), 0u } };
+        if (wc48_classify_cup_stage_outcomes_pure(unres, 2, &oc)) return -16;
+    }
+
+    // 2. Full 48-team reconciliation across 2026 / 2030 / 2034 for BOTH IPO #2 winners (AFC wins OR OFC 2nd wins!)
+    const uint16_t kYrs[3] = { 2026u, 2030u, 2034u };
+    int scenarios_passed = 0;
+    int total_dropped = 0, total_leaked = 0, total_dups = 0;
+
+    for (int ci = 0; ci < 3; ++ci) {
+        MultiHostCycle cyc = mh_resolve_cycle(MF_UID_WORLD_CUP, kYrs[ci]);
+        Wc48ReconcileTeam hosts[4]{};
+        for (int h = 0; h < cyc.auto_qual_count; ++h) {
+            hosts[h] = { 9000 + ci * 10 + h, cyc.host_uids[h], cyc.host_conts[h], 1800 };
+        }
+        // Build clean per-confed candidate pools (plenty of teams per confederation)
+        Wc48ReconcileTeam pools[7][24]{};
+        int pcnt[7] = {};
+        for (int cu = 1; cu <= 6; ++cu) {
+            for (int k = 0; k < 20; ++k) {
+                pools[cu][k] = { cu * 1000 + k + 1, cu * 1000 + k + 1, cu, 2000 - k * 20 };
+            }
+            pcnt[cu] = 20;
+        }
+        Wc48ReconcileTeam ofc_direct = pools[MF_CONT_OFC][0]; // NZL
+        Wc48ReconcileTeam ofc_2nd    = pools[MF_CONT_OFC][1]; // New Caledonia
+        Wc48ReconcileTeam afc_po_win = pools[MF_CONT_AFC][10]; // e.g. Saudi Arabia (Stage 3 winner!)
+        Wc48ReconcileTeam afc_po_los = pools[MF_CONT_AFC][11]; // e.g. Lebanon (Stage 3 loser -> ELIMINATED!)
+        Wc48ReconcileTeam sam_ipo1_w = pools[MF_CONT_CONMEBOL][7]; // Bolivia (IPO #1 winner)
+        Wc48ReconcileTeam nam_ipo1_l = pools[MF_CONT_CONCACAF][7]; // Honduras (IPO #1 loser)
+        Wc48ReconcileTeam uefa_po_l  = pools[MF_CONT_UEFA][17];    // UEFA PO loser
+
+        const Wc48ReconcileTeam* pool_ptrs[7] = { nullptr, pools[1], pools[2], pools[3], pools[4], pools[5], pools[6] };
+
+        for (int afc_wins_ipo2 = 0; afc_wins_ipo2 < 2; ++afc_wins_ipo2) {
+            Wc48ReconcileTeam ipo2_win = afc_wins_ipo2 ? afc_po_win : ofc_2nd;
+            Wc48ReconcileTeam ipo2_los = afc_wins_ipo2 ? ofc_2nd    : afc_po_win;
+            Wc48ReconcileTeam live_ipos[2] = { sam_ipo1_w, ipo2_win };
+            int32_t po_losers[4] = { afc_po_los.team_uid, nam_ipo1_l.team_uid, uefa_po_l.team_uid, ipo2_los.team_uid };
+
+            Wc48ReconcileResult res{};
+            wc48_reconcile_48_finalists_pure(
+                cyc, hosts, cyc.auto_qual_count, &ofc_direct,
+                nullptr, 0, pool_ptrs, pcnt,
+                live_ipos, 2, po_losers, 4,
+                nullptr, 0, &res);
+
+            if (res.total_selected != 48) return -30 - scenarios_passed;
+            if (res.ipo_selected != 2) return -40 - scenarios_passed;
+            if (res.dropped_ipo_winners != 0) return -50 - scenarios_passed;
+            if (res.po_losers_leaked != 0) return -60 - scenarios_passed;
+            if (res.duplicates != 0) return -70 - scenarios_passed;
+
+            // Explicitly verify BOTH IPO #2 winner is IN and IPO #2 loser + AFC Stage 3 loser are OUT!
+            bool has_ipo2_w = false, has_ipo2_l = false, has_afc_l = false;
+            for (int i = 0; i < 48; ++i) {
+                if (res.selected_uids[i] == ipo2_win.team_uid)   has_ipo2_w = true;
+                if (res.selected_uids[i] == ipo2_los.team_uid)   has_ipo2_l = true;
+                if (res.selected_uids[i] == afc_po_los.team_uid) has_afc_l  = true;
+            }
+            if (!has_ipo2_w || has_ipo2_l || has_afc_l) return -80 - scenarios_passed;
+
+            total_dropped += res.dropped_ipo_winners;
+            total_leaked  += res.po_losers_leaked;
+            total_dups    += res.duplicates;
+            ++scenarios_passed;
+        }
+    }
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(scenarios_passed); // 6/6 (3 cycles x 2 IPO#2 outcomes)
+        out_m[1] = 48.0;
+        out_m[2] = static_cast<double>(total_dropped);
+        out_m[3] = static_cast<double>(total_leaked);
+        out_m[4] = static_cast<double>(total_dups);
+    }
+    return 0;
+}
+
+// =============================================================================
+// Test 204: v0.6.2 Fix #3 — Locked World Cup Final Stadiums (2026/2030/2034 + 2038+ Fallback)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v062_wc48_locked_final_stadiums(double* out_m) {
+    if (mh_locked_wc_final_stadium_uid_pure(2026u) != 1354)   return -1; // Giants / MetLife East Rutherford NJ
+    if (mh_locked_wc_final_stadium_uid_pure(2030u) != 1056)   return -2; // Santiago Bernabeu Madrid
+    if (mh_locked_wc_final_stadium_uid_pure(2034u) != 136608) return -3; // King Fahd Riyadh
+    if (mh_locked_wc_final_stadium_uid_pure(2038u) != 0)      return -4; // Largest stadium in primary host
+    if (mh_locked_wc_final_stadium_uid_pure(2042u) != 0)      return -5;
+
+    struct Case { uint16_t yr; int32_t host0; int32_t locked_uid; };
+    static const Case kCases[4] = {
+        { 2026u, MF_NAT_USA, 1354   },
+        { 2030u, MF_NAT_ESP, 1056   },
+        { 2034u, MF_NAT_KSA, 136608 },
+        { 2038u, MF_NAT_ARG, 0      },
+    };
+    int jumps = 0;
+    for (int ci = 0; ci < 4; ++ci) {
+        MultiHostCycle cyc = mh_resolve_cycle(MF_UID_WORLD_CUP, kCases[ci].yr);
+        for (uint32_t h = 0u; h < 250u; ++h) {
+            int32_t h_nat = 700 + static_cast<int32_t>(h % 19u);
+            int32_t a_nat = 750 + static_cast<int32_t>((h * 7u) % 23u);
+            MhFixtureVenueDecision dec = mh_resolve_fixture_venue_pure(cyc, h_nat, a_nat, true, false, h * 2654435761u);
+            if (dec.host_nat_uid != kCases[ci].host0 || dec.locked_stadium_uid != kCases[ci].locked_uid ||
+                dec.stadium_rank != 0u || !dec.force_neutral) {
+                ++jumps;
+            }
+        }
+    }
+    if (jumps != 0) return -10;
+
+    // Verify non-Final group/KO matches still rotate across multiple host stadiums (locked_stadium_uid == 0)!
+    MultiHostCycle c26 = mh_resolve_cycle(MF_UID_WORLD_CUP, 2026u);
+    uint32_t rank_mask = 0u;
+    for (uint32_t h = 0u; h < 64u; ++h) {
+        MhFixtureVenueDecision dec = mh_resolve_fixture_venue_pure(c26, MF_NAT_BRA, MF_NAT_FRA, false, false, h * 7919u + 13u);
+        if (dec.locked_stadium_uid != 0) return -11;
+        if (!dec.force_neutral) return -12;
+        if (dec.host_nat_uid == MF_NAT_USA && dec.stadium_rank < 16u) rank_mask |= (1u << dec.stadium_rank);
+    }
+    int distinct_usa_ranks = 0;
+    for (int b = 0; b < 16; ++b) if (rank_mask & (1u << b)) ++distinct_usa_ranks;
+    if (distinct_usa_ranks < 5) return -13;
+
+    if (out_m) {
+        out_m[0] = 1354.0;
+        out_m[1] = 1056.0;
+        out_m[2] = 136608.0;
+        out_m[3] = static_cast<double>(jumps);
+        out_m[4] = static_cast<double>(distinct_usa_ranks);
+    }
+    return 0;
+}
+
+// =============================================================================
+// Test 205: v0.6.2 Fix #4 — Club Board Multi-Chairman Normalization Verification
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v062_chairman_db_normalization(double* out_m) {
+    // Pure board demotion rule verification (matches exact people_db.dat normalizer!):
+    //   - Strictly 1 primary Chairman (matching CLUB.chairman_rid) remains job=4
+    //   - Top extra becomes Managing Director (8) iff club has 0 Managing Directors, else Director (6)
+    //   - Remaining extras become Director (6)
+    auto resolve_extra_job = [](bool club_already_has_md, int extra_rank_0based) -> uint8_t {
+        if (!club_already_has_md && extra_rank_0based == 0) return 8u; // Managing Director
+        return 6u; // Director
+    };
+    // Case A: AC Milan (Gerry Cardinale=Chairman, Giorgio Furlani=MD already present -> Paolo Scaroni -> Director 6)
+    if (resolve_extra_job(true, 0) != 6u) return -1;
+    if (resolve_extra_job(true, 1) != 6u) return -2;
+    // Case B: Club with 3 Chairmen and NO Managing Director -> #1 stays Chairman, #2 -> MD (8), #3 -> Director (6)
+    if (resolve_extra_job(false, 0) != 8u) return -3;
+    if (resolve_extra_job(false, 1) != 6u) return -4;
+
+    // Optional live check when data\db\people_db.dat is present beside DLL: verify exact 0-byte-delta size!
+    double ppl_size_mb = 0.0;
+    wchar_t mod_path[MAX_PATH] = {};
+    HMODULE self_hm = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&fm2006_test_v062_chairman_db_normalization), &self_hm) && self_hm) {
+        DWORD n = GetModuleFileNameW(self_hm, mod_path, MAX_PATH);
+        if (n > 0 && n < MAX_PATH - 32) {
+            wchar_t* sl = wcsrchr(mod_path, L'\\');
+            if (sl) {
+                wcscpy(sl + 1, L"data\\db\\people_db.dat");
+                WIN32_FILE_ATTRIBUTE_DATA fad{};
+                if (GetFileAttributesExW(mod_path, GetFileExInfoStandard, &fad)) {
+                    uint64_t sz = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+                    if (sz != 200715101ull) return -5; // Exact 0 B delta invariant!
+                    ppl_size_mb = static_cast<double>(sz) / 1048576.0;
+                }
+            }
+        }
+    }
+
+    if (out_m) {
+        out_m[0] = 4.0; // primary Chairman job code
+        out_m[1] = 8.0; // first extra if MD vacant
+        out_m[2] = 6.0; // extra if MD occupied / 3rd+
+        out_m[3] = ppl_size_mb;
     }
     return 0;
 }

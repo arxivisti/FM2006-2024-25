@@ -1695,6 +1695,7 @@ static void hd2d_reset_highlight_interpolation() {
 
 static void hd2d_ui_hide_overlay(bool full_match_exit = true) {
     g_hd2d_pitch_visible.store(false, std::memory_order_release);
+    g_hdb_any_match_active.store(false, std::memory_order_release);
     hd2d_reset_highlight_interpolation();
     if (full_match_exit) {
         hd2d_audio_reset_match();
@@ -1736,6 +1737,7 @@ static void hd2d_ui_sync_overlay(int16_t x, int16_t y, int16_t w, int16_t h, boo
     // Match pitch IS open on screen; keep pitch_visible=true even when user toggles F9 OFF!
     match3d_on_pwp_bounds(x, y, w, h);
     g_hd2d_pitch_visible.store(true, std::memory_order_release);
+    g_hdb_any_match_active.store(true, std::memory_order_release);
     if (g_hd2d_fault_disabled.load(std::memory_order_acquire) ||
         !g_hd2d_user_enabled.load(std::memory_order_acquire) ||
         match3d_is_active()) {
@@ -6782,6 +6784,7 @@ static void __fastcall hook_mpp_handle_event(void* self, void* edx, uint32_t eve
             // wake up hd2d_on_mc_master_step_post immediately (eliminating the 234ms post-Goal-#1 re-entry stall!)
             if (event_4cc == HD2D_EV_SHWN) {
                 g_hd2d_pitch_visible.store(true, std::memory_order_release);
+                g_hdb_any_match_active.store(true, std::memory_order_release);
             }
         }
     }

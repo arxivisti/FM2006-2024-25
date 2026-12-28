@@ -388,12 +388,14 @@ static int WINAPI hook_iat_StretchDIBits(
     const void* lpBits, const BITMAPINFO* lpbmi, UINT iUsage, DWORD rop) {
     if (!g_orig_iat_StretchDIBits) return 0;
 
-    // v0.6.1 Safe Continue/Holiday Progress-Bar Blit Throttle (~15 FPS during rapid day processing;
-    // NEVER affects live matches, HD 2D++, Pixel 2.5D, Main Menu, or final stopped screen!)
+    // v0.6.2: Opt-in Continue/Holiday Progress-Bar Blit Throttle (default OFF=0;
+    // NEVER affects live matches, HD 2D++, Pixel 2.5D, Main Menu, or final stopped screen,
+    // and NEVER triggers recursive InvalidateRect inside StretchDIBits!)
     if (g_hdb_cfg.throttle_ui_on_continue &&
-        hdb_should_skip_progress_blit_live(hd2d_is_match_analytics_input_active(),
+        hdb_should_skip_progress_blit_live(hd2d_is_match_analytics_input_active() ||
+                                           g_hdb_any_match_active.load(std::memory_order_acquire),
                                            hdb_is_intro_menu_active(),
-                                           g_disp_hwnd.load(std::memory_order_acquire))) {
+                                           nullptr)) {
         return SrcHeight;
     }
 
@@ -710,8 +712,15 @@ static LRESULT CALLBACK display_hidpi_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
             // (Top Header, Left Sidebar, Bottom Footer / Continue). Close Hub AND pass click straight
             // through to FM 2006 (including HiDPI scaling!) so navigation works seamlessly in 1 click!
             // The native Back arrows only leave the added screen, the game stays where it was.
-            if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) {
+            if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MOUSEWHEEL) {
                 hdb_notify_user_input(hwnd);
+            } else if (msg == WM_MOUSEMOVE) {
+                static DWORD s_last_move_notify = 0u;
+                DWORD now_mv = GetTickCount();
+                if ((now_mv - s_last_move_notify) >= 32u) {
+                    s_last_move_notify = now_mv;
+                    hdb_notify_user_input(hwnd);
+                }
             }
             if (msg == WM_LBUTTONDOWN && dof_nav_back_click(static_cast<int16_t>(LOWORD(lp)), static_cast<int16_t>(HIWORD(lp)))) return 0;
             if (dof_is_hub_open() && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN)) {

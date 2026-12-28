@@ -624,11 +624,28 @@ static inline int32_t mh_pick_stadium_host_uid(const MultiHostCycle& c,
     return c.host_uids[fixture_hash % c.total_hosts];
 }
 
+// v0.6.2: Verified server_db.dat World Cup Final stadium UIDs (100% deterministic per cycle!):
+//   - 2026 (USA):          uid=1354   -> Giants Stadium / MetLife site (East Rutherford, NJ, cap 66,500)
+//   - 2030 (Spain):        uid=1056   -> Santiago Bernabeu (Madrid, cap 81,044)
+//   - 2034 (Saudi Arabia): uid=136608 -> King Fahd International Stadium (Riyadh, cap 68,752)
+//   - 2038+:               0 -> largest-capacity stadium (rank 0) in primary host nation!
+static constexpr int32_t MF_STAD_WC2026_FINAL = 1354;
+static constexpr int32_t MF_STAD_WC2030_FINAL = 1056;
+static constexpr int32_t MF_STAD_WC2034_FINAL = 136608;
+
+static inline int32_t mh_locked_wc_final_stadium_uid_pure(uint16_t year) {
+    if (year <= 2026u) return MF_STAD_WC2026_FINAL;
+    if (year <= 2030u) return MF_STAD_WC2030_FINAL;
+    if (year <= 2034u) return MF_STAD_WC2034_FINAL;
+    return 0;
+}
+
 struct MhFixtureVenueDecision {
     int32_t  host_nat_uid;
     uint8_t  forced_venue_type; // Always in [6..15] so 0x00B4E730 bypasses home-stadium branch!
     uint32_t stadium_rank;      // 0 for Final, 0/1 for 3rd Place, 0..N-1 deterministic spread for others
     bool     force_neutral;     // Always true (fx[0x14]=1) across ALL WC-48 & Euro-24 stages!
+    int32_t  locked_stadium_uid;// Non-zero for WC 2026/2030/2034 Final -> unconditionally enforced!
 };
 
 static inline uint32_t mh_host_stadium_pool_size_pure(int32_t host_nat_uid) {
@@ -651,14 +668,18 @@ static inline MhFixtureVenueDecision mh_resolve_fixture_venue_pure(const MultiHo
                                                                    bool is_3rd_place,
                                                                    uint32_t fixture_hash) {
     MhFixtureVenueDecision d{};
-    d.host_nat_uid      = mh_pick_stadium_host_uid(c, home_nat_uid, away_nat_uid, is_final, fixture_hash, is_3rd_place);
-    d.force_neutral     = true;
-    uint32_t pool_sz    = mh_host_stadium_pool_size_pure(d.host_nat_uid);
+    d.host_nat_uid       = mh_pick_stadium_host_uid(c, home_nat_uid, away_nat_uid, is_final, fixture_hash, is_3rd_place);
+    d.force_neutral      = true;
+    d.locked_stadium_uid = 0;
+    uint32_t pool_sz     = mh_host_stadium_pool_size_pure(d.host_nat_uid);
     // Independent secondary hash mix so (fixture_hash % host_weight) NEVER correlates with (rank_hash % pool_sz)!
-    uint32_t rank_hash  = ((fixture_hash >> 7) ^ (fixture_hash * 2246822519u) ^ 0x9E3779B1u);
+    uint32_t rank_hash   = ((fixture_hash >> 7) ^ (fixture_hash * 2246822519u) ^ 0x9E3779B1u);
     if (is_final) {
-        d.forced_venue_type = 6u;
-        d.stadium_rank      = 0u; // Biggest stadium in primary host nation (Final)
+        d.forced_venue_type  = 6u;
+        d.stadium_rank       = 0u; // Biggest stadium in primary host nation (or locked Final arena!)
+        if (c.comp_uid == MF_UID_WORLD_CUP) {
+            d.locked_stadium_uid = mh_locked_wc_final_stadium_uid_pure(c.year);
+        }
     } else if (is_3rd_place) {
         d.forced_venue_type = 7u;
         d.stadium_rank      = (c.total_hosts >= 2u) ? 0u : 1u;
@@ -954,6 +975,17 @@ static inline int32_t mf_get_stadium_nation_uid(const void* stadium) {
     return *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(nat) + 0x14u);
 }
 
+static inline void* mf_find_stadium_by_uid(int32_t stad_uid) {
+    if (stad_uid <= 0) return nullptr;
+    DbTable* st_db = *reinterpret_cast<DbTable**>(VA_MF_STADIUM_DB_TABLE);
+    if (!is_plausible_ptr(st_db)) return nullptr;
+    void* st = hook_find_by_uid(st_db, nullptr, stad_uid);
+    if (!is_plausible_ptr(st)) return nullptr;
+    if (*reinterpret_cast<const uintptr_t*>(st) != VA_MF_STADIUM_VT) return nullptr;
+    if (safe_get_uid(st) != stad_uid) return nullptr;
+    return st;
+}
+
 // Fallback direct STADIUM DB scanner when native 0x00B4DB60 returns NULL or a non-host venue:
 // picks the rank-th largest-capacity stadium belonging to target_nat_uid (zero foreign stadiums possible!).
 static void* mf_find_host_stadium_in_db(int32_t target_nat_uid, uint32_t rank) {
@@ -1082,6 +1114,8 @@ struct MhAssignPreCtx {
     uint32_t orig_vtype;
     uint32_t new_vtype;
     bool     is_target;
+    bool     is_final;
+    int32_t  locked_stadium_uid;
     int32_t  picked_nat_uid;
     uint32_t picked_rank;
     MultiHostCycle cyc;
@@ -1089,8 +1123,10 @@ struct MhAssignPreCtx {
 
 static void __cdecl mh_assign_pre_inner(void* raw) {
     auto* c = reinterpret_cast<MhAssignPreCtx*>(raw);
-    c->new_vtype = c->orig_vtype;
-    c->is_target = false;
+    c->new_vtype          = c->orig_vtype;
+    c->is_target          = false;
+    c->is_final           = false;
+    c->locked_stadium_uid = 0;
     if (!is_plausible_ptr(c->fixture)) return;
     uint8_t* fx = reinterpret_cast<uint8_t*>(c->fixture);
     void* comp = *reinterpret_cast<void* const*>(fx + 0x08);
@@ -1121,18 +1157,22 @@ static void __cdecl mh_assign_pre_inner(void* raw) {
                      static_cast<uint32_t>(c->orig_vtype * 131u);
     MhFixtureVenueDecision dec = mh_resolve_fixture_venue_pure(cyc, h_nat, a_nat, is_final, is_3rd, fhash);
 
-    c->is_target      = true;
-    c->new_vtype      = dec.forced_venue_type;
-    c->picked_nat_uid = dec.host_nat_uid;
-    c->picked_rank    = dec.stadium_rank;
-    c->cyc            = cyc;
-    fx[0x14]          = 1u;
+    c->is_target          = true;
+    c->is_final           = is_final;
+    c->locked_stadium_uid = dec.locked_stadium_uid;
+    c->new_vtype          = dec.forced_venue_type;
+    c->picked_nat_uid     = dec.host_nat_uid;
+    c->picked_rank        = dec.stadium_rank;
+    c->cyc                = cyc;
+    fx[0x14]              = 1u;
     ++g_mh_assign_forced_cnt;
 }
 
 struct MhAssignPostCtx {
     void*          sched;
     void*          fixture;
+    bool           is_final;
+    int32_t        locked_stadium_uid;
     int32_t        picked_nat_uid;
     uint32_t       picked_rank;
     MultiHostCycle cyc;
@@ -1144,6 +1184,25 @@ static void __cdecl mh_assign_post_inner(void* raw) {
     uint8_t* fx = reinterpret_cast<uint8_t*>(c->fixture);
     // Unconditionally preserve neutral=1 across ALL WC-48 & Euro-24 finals fixtures
     fx[0x14] = 1u;
+    // v0.6.2: Unconditionally lock the World Cup Final (and Euro Final primary arena) so the
+    // Final NEVER jumps randomly between cities or co-host countries!
+    if (c->is_final) {
+        void* fin_st = (c->locked_stadium_uid > 0) ? mf_find_stadium_by_uid(c->locked_stadium_uid) : nullptr;
+        if (!fin_st && c->cyc.total_hosts > 0u) {
+            fin_st = mf_find_host_stadium_in_db(c->cyc.host_uids[0], 0u);
+        }
+        if (fin_st) {
+            *reinterpret_cast<void**>(fx + 0x10) = fin_st;
+            fx[0x14] = 1u;
+            if (g_mf_cfg.log_events) {
+                log_newgame_diag("WC_FINAL_STADIUM_LOCKED: comp=%d yr=%u stadium_uid=%d (wanted_uid=%d host=%d)",
+                                 c->cyc.comp_uid, static_cast<unsigned>(c->cyc.year),
+                                 safe_get_uid(fin_st), c->locked_stadium_uid,
+                                 (c->cyc.total_hosts > 0u) ? c->cyc.host_uids[0] : 0);
+            }
+            return;
+        }
+    }
     void* cur_st = *reinterpret_cast<void* const*>(fx + 0x10);
     int32_t cur_snat = mf_get_stadium_nation_uid(cur_st);
     // Verify BOTH that stadium belongs to picked host nation AND wasn't collapsed onto rank 0
@@ -1179,7 +1238,7 @@ static void __cdecl mh_assign_post_inner(void* raw) {
 static void __fastcall hook_mh_assign_stadium(void* sched, void* /*edx*/,
                                               void* fixture, uint32_t venue_type) {
     uint32_t eff_vtype = venue_type;
-    MhAssignPreCtx pre{ fixture, venue_type, venue_type, false, 0, 0u, {} };
+    MhAssignPreCtx pre{ fixture, venue_type, venue_type, false, false, 0, 0, 0u, {} };
     if (mf_multihost_active() && is_plausible_ptr(fixture)) {
         if (run_guarded_call(&mh_assign_pre_inner, &pre) && pre.is_target) {
             eff_vtype = pre.new_vtype;
@@ -1189,7 +1248,7 @@ static void __fastcall hook_mh_assign_stadium(void* sched, void* /*edx*/,
         g_orig_mh_assign_stadium(sched, fixture, eff_vtype);
     }
     if (pre.is_target) {
-        MhAssignPostCtx post{ sched, fixture, pre.picked_nat_uid, pre.picked_rank, pre.cyc };
+        MhAssignPostCtx post{ sched, fixture, pre.is_final, pre.locked_stadium_uid, pre.picked_nat_uid, pre.picked_rank, pre.cyc };
         run_guarded_call(&mh_assign_post_inner, &post);
     }
 }

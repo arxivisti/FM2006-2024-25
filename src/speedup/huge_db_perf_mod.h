@@ -63,11 +63,14 @@ struct HugeDbPerfConfig {
     bool fast_match_isqrt_sse2;   // [Speedup] fast_match_isqrt_sse2=1
 };
 
-static HugeDbPerfConfig g_hdb_cfg = { true, true, true, true, true, true, true, true, true, true, true };
+static HugeDbPerfConfig g_hdb_cfg = { true, true, true, true, true, true, false, true, true, true, true };
 static bool             g_hdb_cfg_loaded = false;
 
 // Monotonic cache epoch incremented on New Game, Load Game, RGM::load, DATABASE::clear
 static std::atomic<uint32_t> g_huge_db_cache_gen{ 1u };
+// Set true whenever a live match (HD 2D++, native 2D pitch, or Pixel 2.5D) is active
+static std::atomic<bool>     g_hdb_any_match_active{ false };
+static std::atomic<bool>     g_hdb_gfx_force_async_for_test{ false };
 
 struct HugeDbPerfStats {
     std::atomic<uint64_t> write_coalesced_calls{ 0 };
@@ -89,6 +92,7 @@ struct HugeDbPerfStats {
     std::atomic<uint64_t> gfx_idx_pos_hits{ 0 };
     std::atomic<uint64_t> gfx_idx_neg_hits{ 0 };
     std::atomic<uint64_t> gfx_idx_builds{ 0 };
+    std::atomic<uint64_t> gfx_idx_async_builds{ 0 };
     std::atomic<uint64_t> gfx_idx_invalidations{ 0 };
     std::atomic<uint64_t> gfx_idx_mtime_invalidations{ 0 };
     std::atomic<uint64_t> rbuf_read_calls{ 0 };
@@ -120,7 +124,7 @@ static inline void hdb_ensure_cs() {
 static void hdb_load_ini_config() {
     if (g_hdb_cfg_loaded) return;
     g_hdb_cfg_loaded = true;
-    g_hdb_cfg = { true, true, true, true, true, true, true, true, true, true, true };
+    g_hdb_cfg = { true, true, true, true, true, true, false, true, true, true, true };
 
     char env_buf[16];
     if (GetEnvironmentVariableA("FM2006_NO_HUGE_DB_PERF", env_buf, sizeof(env_buf)) > 0 && env_buf[0] == '1') {
@@ -144,7 +148,8 @@ static void hdb_load_ini_config() {
                 g_hdb_cfg.fast_bteam_cache        = GetPrivateProfileIntA("Speedup", "fast_bteam_cache",        1, ini_path) != 0;
                 g_hdb_cfg.fast_uid_mru16          = GetPrivateProfileIntA("Speedup", "fast_uid_mru16",          1, ini_path) != 0;
                 g_hdb_cfg.fast_stat_cache         = GetPrivateProfileIntA("Speedup", "fast_stat_cache",         1, ini_path) != 0;
-                g_hdb_cfg.throttle_ui_on_continue = GetPrivateProfileIntA("Speedup", "throttle_ui_on_continue", 1, ini_path) != 0;
+                // v0.6.2: default OFF (0) to eliminate post-Continue 15 FPS GDI blit stutter; opt-in via INI=1!
+                g_hdb_cfg.throttle_ui_on_continue = GetPrivateProfileIntA("Speedup", "throttle_ui_on_continue", 0, ini_path) != 0;
                 g_hdb_cfg.fast_graphics_dir_index = GetPrivateProfileIntA("Speedup", "fast_graphics_dir_index", 1, ini_path) != 0;
                 g_hdb_cfg.fast_read_buf_256k      = GetPrivateProfileIntA("Speedup", "fast_read_buf_256k",      1, ini_path) != 0;
                 g_hdb_cfg.fast_pks_mdt_ramcache   = GetPrivateProfileIntA("Speedup", "fast_pks_mdt_ramcache",   1, ini_path) != 0;
@@ -653,6 +658,7 @@ struct HdbStatEntry {
 
 static HdbStatEntry*         g_hdb_stat_table  = nullptr;
 static std::atomic<uint32_t> g_hdb_stat_gen{ 1u };
+static SRWLOCK               g_hdb_stat_srw    = SRWLOCK_INIT;
 
 using HdbGetFileAttrW_t  = DWORD (WINAPI*)(LPCWSTR);
 using HdbCreateDirW_t    = BOOL  (WINAPI*)(LPCWSTR, LPSECURITY_ATTRIBUTES);
@@ -719,12 +725,11 @@ static inline void hdb_stat_cache_invalidate_path(const wchar_t* path) {
     }
     uint32_t h = hdb_hash_wpath_ci(path, len);
     uint32_t idx = h & HDB_STAT_CACHE_MASK;
-    hdb_ensure_cs();
-    EnterCriticalSection(&g_hdb_cs);
+    AcquireSRWLockExclusive(&g_hdb_stat_srw);
     if (g_hdb_stat_table && g_hdb_stat_table[idx].hash == h) {
         g_hdb_stat_table[idx].gen = 0u;
     }
-    LeaveCriticalSection(&g_hdb_cs);
+    ReleaseSRWLockExclusive(&g_hdb_stat_srw);
     g_hdb_stats.stat_cache_invalidations.fetch_add(1u, std::memory_order_relaxed);
 }
 
@@ -735,14 +740,13 @@ static inline void hdb_stat_cache_invalidate_all() {
 
 static bool hdb_stat_cache_ensure_table() {
     if (g_hdb_stat_table) return true;
-    hdb_ensure_cs();
-    EnterCriticalSection(&g_hdb_cs);
+    AcquireSRWLockExclusive(&g_hdb_stat_srw);
     if (!g_hdb_stat_table) {
         g_hdb_stat_table = reinterpret_cast<HdbStatEntry*>(
             VirtualAlloc(nullptr, HDB_STAT_CACHE_SLOTS * sizeof(HdbStatEntry),
                          MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
     }
-    LeaveCriticalSection(&g_hdb_cs);
+    ReleaseSRWLockExclusive(&g_hdb_stat_srw);
     return g_hdb_stat_table != nullptr;
 }
 
@@ -774,25 +778,26 @@ static DWORD WINAPI hook_hdb_get_file_attributes_w(LPCWSTR lpFileName) {
     const uint32_t gen = g_hdb_stat_gen.load(std::memory_order_acquire);
     const DWORD    now = GetTickCount();
 
-    hdb_ensure_cs();
-    EnterCriticalSection(&g_hdb_cs);
-    HdbStatEntry& e = g_hdb_stat_table[idx];
-    if (e.gen == gen && e.hash == h && e.path_len == static_cast<uint16_t>(len) &&
-        (now - e.ts_ms) < HDB_STAT_TTL_MS && _wcsicmp(e.path, lpFileName) == 0) {
-        DWORD attrs = e.attrs;
-        DWORD err   = e.last_err;
-        LeaveCriticalSection(&g_hdb_cs);
-        g_hdb_stats.stat_cache_hits.fetch_add(1u, std::memory_order_relaxed);
-        if (attrs == INVALID_FILE_ATTRIBUTES) SetLastError(err);
-        return attrs;
+    AcquireSRWLockShared(&g_hdb_stat_srw);
+    if (g_hdb_stat_table) {
+        const HdbStatEntry& e = g_hdb_stat_table[idx];
+        if (e.gen == gen && e.hash == h && e.path_len == static_cast<uint16_t>(len) &&
+            (now - e.ts_ms) < HDB_STAT_TTL_MS && _wcsicmp(e.path, lpFileName) == 0) {
+            DWORD attrs = e.attrs;
+            DWORD err   = e.last_err;
+            ReleaseSRWLockShared(&g_hdb_stat_srw);
+            g_hdb_stats.stat_cache_hits.fetch_add(1u, std::memory_order_relaxed);
+            if (attrs == INVALID_FILE_ATTRIBUTES) SetLastError(err);
+            return attrs;
+        }
     }
-    LeaveCriticalSection(&g_hdb_cs);
+    ReleaseSRWLockShared(&g_hdb_stat_srw);
 
     DWORD attrs = orig_fn(lpFileName);
     DWORD err   = (attrs == INVALID_FILE_ATTRIBUTES) ? GetLastError() : NO_ERROR;
     g_hdb_stats.stat_cache_misses.fetch_add(1u, std::memory_order_relaxed);
 
-    EnterCriticalSection(&g_hdb_cs);
+    AcquireSRWLockExclusive(&g_hdb_stat_srw);
     if (g_hdb_stat_table) {
         HdbStatEntry& w = g_hdb_stat_table[idx];
         w.hash     = h;
@@ -803,7 +808,7 @@ static DWORD WINAPI hook_hdb_get_file_attributes_w(LPCWSTR lpFileName) {
         w.path_len = static_cast<uint16_t>(len);
         memcpy(w.path, lpFileName, (len + 1u) * sizeof(wchar_t));
     }
-    LeaveCriticalSection(&g_hdb_cs);
+    ReleaseSRWLockExclusive(&g_hdb_stat_srw);
     if (attrs == INVALID_FILE_ATTRIBUTES) SetLastError(err);
     return attrs;
 }
@@ -821,35 +826,37 @@ static BOOL WINAPI hook_hdb_remove_dir_w(LPCWSTR lpPath) {
 }
 
 static void hdb_stat_cache_shutdown() {
-    hdb_ensure_cs();
-    EnterCriticalSection(&g_hdb_cs);
+    AcquireSRWLockExclusive(&g_hdb_stat_srw);
     if (g_hdb_stat_table) {
         VirtualFree(g_hdb_stat_table, 0, MEM_RELEASE);
         g_hdb_stat_table = nullptr;
     }
-    LeaveCriticalSection(&g_hdb_cs);
+    ReleaseSRWLockExclusive(&g_hdb_stat_srw);
 }
 
 // =============================================================================
-// 5. Safe Processing-Mode UI & Background-Tick Throttling (Continue / Holiday)
+// 5. Safe Processing-Mode UI & Background-Tick Throttling (Opt-In Holiday Mode)
 // =============================================================================
-// Pure deterministic state machine (100% unit-testable, zero impact on live matches):
-//   - Enters Quiet Window ONLY when game date advances while outside live match
-//     and outside Main Menu, and no user input occurred in the last 250 ms.
-//   - Exits IMMEDIATELY on user key/click, live match start, or 600 ms date idle
-//     (emitting force_final_repaint=true so the stopped screen is 100% fresh!).
+// v0.6.2 Hardened State Machine (DEFAULT OFF in INI & C++ to guarantee 0 UI stutter!):
+//   - Even when explicitly enabled (throttle_ui_on_continue=1):
+//     * Requires >= 2 consecutive rapid date advances (within 350 ms) so a normal
+//       single Continue click NEVER triggers 15 FPS UI throttling!
+//     * Exits IMMEDIATELY on ANY user input (clicks, keys, mouse move, wheel),
+//       ANY live match / replay / Pixel 2.5D state, Main Menu, or 250 ms idle.
 struct HdbProcessingThrottleState {
     uint32_t last_game_date;
     DWORD    last_date_change_ms;
     DWORD    last_user_input_ms;
     DWORD    last_blit_allowed_ms;
     bool     quiet_active;
+    uint32_t rapid_tick_streak;
 };
 
-static HdbProcessingThrottleState g_hdb_proc_ui = { 0u, 0u, 0u, 0u, false };
-static constexpr DWORD HDB_PROC_QUIET_TIMEOUT_MS = 600u;
+static HdbProcessingThrottleState g_hdb_proc_ui = { 0u, 0u, 0u, 0u, false, 0u };
+static constexpr DWORD HDB_PROC_QUIET_TIMEOUT_MS = 250u;
+static constexpr DWORD HDB_PROC_RAPID_WINDOW_MS  = 350u;
 static constexpr DWORD HDB_PROC_INPUT_GRACE_MS   = 250u;
-static constexpr DWORD HDB_PROC_BLIT_INTERVAL_MS = 66u;  // ~15 FPS progress bar while advancing days
+static constexpr DWORD HDB_PROC_BLIT_INTERVAL_MS = 66u;  // ~15 FPS progress bar during multi-day holiday
 static constexpr DWORD HDB_PROC_POLL_INTERVAL_MS = 600u; // Slow non-critical UI polling during processing
 
 static inline bool hdb_processing_update_pure(HdbProcessingThrottleState* st,
@@ -866,21 +873,31 @@ static inline bool hdb_processing_update_pure(HdbProcessingThrottleState* st,
             st->quiet_active = false;
             if (out_just_exited) *out_just_exited = true;
         }
+        st->rapid_tick_streak = 0u;
         if (cur_game_date != 0u) st->last_game_date = cur_game_date;
         return false;
     }
     if (cur_game_date != 0u && st->last_game_date != 0u && cur_game_date != st->last_game_date) {
+        if (st->last_date_change_ms != 0u && (now_ms - st->last_date_change_ms) <= HDB_PROC_RAPID_WINDOW_MS) {
+            st->rapid_tick_streak++;
+        } else {
+            st->rapid_tick_streak = 1u;
+        }
         st->last_game_date      = cur_game_date;
         st->last_date_change_ms = now_ms;
     } else if (st->last_game_date == 0u && cur_game_date != 0u) {
         st->last_game_date = cur_game_date;
     }
 
-    const bool date_recently_ticked = (st->last_date_change_ms != 0u &&
+    const bool within_rapid_win     = (st->last_date_change_ms != 0u &&
+                                       (now_ms - st->last_date_change_ms) <= HDB_PROC_RAPID_WINDOW_MS);
+    const bool date_recently_ticked = (st->rapid_tick_streak >= 2u &&
+                                       st->last_date_change_ms != 0u &&
                                        (now_ms - st->last_date_change_ms) <= HDB_PROC_QUIET_TIMEOUT_MS);
     const bool input_quiet          = (st->last_user_input_ms == 0u ||
                                        (now_ms - st->last_user_input_ms) >= HDB_PROC_INPUT_GRACE_MS);
     const bool want_quiet           = date_recently_ticked && input_quiet;
+    if (!within_rapid_win) st->rapid_tick_streak = 0u;
     if (st->quiet_active && !want_quiet) {
         if (out_just_exited) *out_just_exited = true;
     }
@@ -907,6 +924,7 @@ static inline bool hdb_should_throttle_blit_pure(HdbProcessingThrottleState* st,
 static inline void hdb_notify_user_input(HWND hwnd) {
     DWORD now = GetTickCount();
     g_hdb_proc_ui.last_user_input_ms = now;
+    g_hdb_proc_ui.rapid_tick_streak  = 0u;
     if (g_hdb_proc_ui.quiet_active) {
         g_hdb_proc_ui.quiet_active = false;
         if (hwnd && IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE);
@@ -915,13 +933,14 @@ static inline void hdb_notify_user_input(HWND hwnd) {
 
 static inline bool hdb_is_processing_quiet_live(bool in_live_match, bool in_main_menu, HWND repaint_hwnd = nullptr) {
     if (!g_hdb_cfg.throttle_ui_on_continue) return false;
+    const bool eff_match = in_live_match || g_hdb_any_match_active.load(std::memory_order_acquire);
     uint32_t gdate = 0u;
     if (g_in_fm2006_host) {
         gdate = *reinterpret_cast<const uint32_t*>(0x014EAB38u);
     }
     bool just_exited = false;
     bool q = hdb_processing_update_pure(&g_hdb_proc_ui, gdate, GetTickCount(),
-                                        in_live_match, in_main_menu,
+                                        eff_match, in_main_menu,
                                         g_hdb_cfg.throttle_ui_on_continue, &just_exited);
     if (just_exited && repaint_hwnd && IsWindow(repaint_hwnd)) {
         InvalidateRect(repaint_hwnd, nullptr, FALSE);
@@ -929,10 +948,12 @@ static inline bool hdb_is_processing_quiet_live(bool in_live_match, bool in_main
     return q;
 }
 
-static inline bool hdb_should_skip_progress_blit_live(bool in_live_match, bool in_main_menu, HWND repaint_hwnd = nullptr) {
+static inline bool hdb_should_skip_progress_blit_live(bool in_live_match, bool in_main_menu, HWND /*repaint_hwnd*/ = nullptr) {
     if (!g_hdb_cfg.throttle_ui_on_continue) return false;
-    if (!hdb_is_processing_quiet_live(in_live_match, in_main_menu, repaint_hwnd)) return false;
-    if (hdb_should_throttle_blit_pure(&g_hdb_proc_ui, GetTickCount(), in_live_match, in_main_menu, true)) {
+    const bool eff_match = in_live_match || g_hdb_any_match_active.load(std::memory_order_acquire);
+    // Pass repaint_hwnd=nullptr: NEVER trigger recursive InvalidateRect from inside StretchDIBits!
+    if (!hdb_is_processing_quiet_live(eff_match, in_main_menu, nullptr)) return false;
+    if (hdb_should_throttle_blit_pure(&g_hdb_proc_ui, GetTickCount(), eff_match, in_main_menu, true)) {
         g_hdb_stats.ui_blits_throttled.fetch_add(1u, std::memory_order_relaxed);
         return true;
     }
@@ -1774,7 +1795,7 @@ static void hdb_pks_mdt_shutdown() {
 static constexpr uint32_t HDB_GFX_MAX_ROOTS      = 4u;
 static constexpr uint32_t HDB_GFX_MAX_ENTRIES    = 1250000u; // 1.25M files -> <= 18 MB table (< 24 MB cap)
 static constexpr uint32_t HDB_GFX_MAX_RAM_BYTES  = 24u * 1024u * 1024u;
-static constexpr uint32_t HDB_GFX_DIR_RECHECK_MS = 2000u;    // External NTFS mtime freshness check interval
+static constexpr uint32_t HDB_GFX_DIR_RECHECK_MS = 30000u;   // v0.6.2: 30s external NTFS freshness check (0 match overhead!)
 
 #pragma pack(push, 4)
 struct HdbGfxSlot12 {
@@ -1811,17 +1832,11 @@ struct HdbGfxRootIndex {
 };
 
 static HdbGfxRootIndex  g_hdb_gfx_roots[HDB_GFX_MAX_ROOTS] = {};
-static CRITICAL_SECTION g_hdb_gfx_cs;
-static volatile LONG    g_hdb_gfx_cs_init = 0;
+static SRWLOCK          g_hdb_gfx_srw = SRWLOCK_INIT;
+static volatile LONG    g_hdb_gfx_bg_workers = 0;
 
 static inline void hdb_gfx_ensure_cs() {
-    if (g_hdb_gfx_cs_init == 2) return;
-    if (InterlockedCompareExchange(&g_hdb_gfx_cs_init, 1, 0) == 0) {
-        InitializeCriticalSection(&g_hdb_gfx_cs);
-        InterlockedExchange(&g_hdb_gfx_cs_init, 2);
-    } else {
-        while (g_hdb_gfx_cs_init != 2) Sleep(0);
-    }
+    // SRWLOCK_INIT requires no dynamic initialization (kept for call-site compatibility)
 }
 
 static inline uint64_t hdb_gfx_ft64(const FILETIME& ft) {
@@ -2124,21 +2139,21 @@ static void hdb_gfx_free_root_locked(HdbGfxRootIndex* r) {
     r->resident_bytes   = 0u;
 }
 
-static bool hdb_gfx_build_root_index(int root_idx) {
+static bool hdb_gfx_build_root_index(int root_idx, bool already_claimed = false) {
     if (root_idx < 0 || root_idx >= static_cast<int>(HDB_GFX_MAX_ROOTS)) return false;
     wchar_t root_copy[320] = {};
     size_t  root_len = 0u;
-    hdb_gfx_ensure_cs();
-    EnterCriticalSection(&g_hdb_gfx_cs);
+    AcquireSRWLockExclusive(&g_hdb_gfx_srw);
     HdbGfxRootIndex& rr = g_hdb_gfx_roots[root_idx];
-    if (!rr.used || rr.building) {
-        LeaveCriticalSection(&g_hdb_gfx_cs);
+    if (!rr.used || (!already_claimed && rr.building)) {
+        if (already_claimed) rr.building = false;
+        ReleaseSRWLockExclusive(&g_hdb_gfx_srw);
         return false;
     }
     rr.building = true;
     wcsncpy(root_copy, rr.root_norm, 319);
     root_len = rr.root_len;
-    LeaveCriticalSection(&g_hdb_gfx_cs);
+    ReleaseSRWLockExclusive(&g_hdb_gfx_srw);
 
     LARGE_INTEGER fq{}, t0{}, t1{};
     QueryPerformanceFrequency(&fq);
@@ -2148,9 +2163,9 @@ static bool hdb_gfx_build_root_index(int root_idx) {
     DWORD    root_attrs = 0u;
     if (!hdb_gfx_query_mtime64(root_copy, &root_mtime, &root_attrs) ||
         (root_attrs & FILE_ATTRIBUTE_DIRECTORY) == 0u) {
-        EnterCriticalSection(&g_hdb_gfx_cs);
+        AcquireSRWLockExclusive(&g_hdb_gfx_srw);
         g_hdb_gfx_roots[root_idx].building = false;
-        LeaveCriticalSection(&g_hdb_gfx_cs);
+        ReleaseSRWLockExclusive(&g_hdb_gfx_srw);
         return false;
     }
 
@@ -2162,9 +2177,9 @@ static bool hdb_gfx_build_root_index(int root_idx) {
 
     auto* ctx = reinterpret_cast<HdbGfxScanCtx*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(HdbGfxScanCtx)));
     if (!ctx) {
-        EnterCriticalSection(&g_hdb_gfx_cs);
+        AcquireSRWLockExclusive(&g_hdb_gfx_srw);
         g_hdb_gfx_roots[root_idx].building = false;
-        LeaveCriticalSection(&g_hdb_gfx_cs);
+        ReleaseSRWLockExclusive(&g_hdb_gfx_srw);
         return false;
     }
     ctx->root_w      = root_copy;
@@ -2276,7 +2291,7 @@ static bool hdb_gfx_build_root_index(int root_idx) {
     QueryPerformanceCounter(&t1);
     const double build_ms = (fq.QuadPart > 0) ? (1000.0 * static_cast<double>(t1.QuadPart - t0.QuadPart) / static_cast<double>(fq.QuadPart)) : 0.0;
 
-    EnterCriticalSection(&g_hdb_gfx_cs);
+    AcquireSRWLockExclusive(&g_hdb_gfx_srw);
     HdbGfxRootIndex& r = g_hdb_gfx_roots[root_idx];
     hdb_gfx_free_root_locked(&r);
     if (ok) {
@@ -2300,8 +2315,48 @@ static bool hdb_gfx_build_root_index(int root_idx) {
         r.ready            = false;
     }
     r.building = false;
-    LeaveCriticalSection(&g_hdb_gfx_cs);
+    ReleaseSRWLockExclusive(&g_hdb_gfx_srw);
     return ok;
+}
+
+static DWORD WINAPI hdb_gfx_async_builder_proc(LPVOID raw_idx) {
+    int idx = static_cast<int>(reinterpret_cast<intptr_t>(raw_idx));
+    hdb_gfx_build_root_index(idx, true);
+    InterlockedDecrement(&g_hdb_gfx_bg_workers);
+    return 0;
+}
+
+static bool hdb_gfx_schedule_async_build(int root_idx) {
+    if (root_idx < 0 || root_idx >= static_cast<int>(HDB_GFX_MAX_ROOTS)) return false;
+    AcquireSRWLockExclusive(&g_hdb_gfx_srw);
+    HdbGfxRootIndex& rr = g_hdb_gfx_roots[root_idx];
+    if (!rr.used || rr.building || rr.ready || rr.bypass_too_large) {
+        ReleaseSRWLockExclusive(&g_hdb_gfx_srw);
+        return false;
+    }
+    rr.building = true;
+    ReleaseSRWLockExclusive(&g_hdb_gfx_srw);
+    InterlockedIncrement(&g_hdb_gfx_bg_workers);
+    HANDLE th = CreateThread(nullptr, 0, &hdb_gfx_async_builder_proc,
+                             reinterpret_cast<LPVOID>(static_cast<intptr_t>(root_idx)), 0, nullptr);
+    if (th) {
+        SetThreadPriority(th, THREAD_PRIORITY_BELOW_NORMAL);
+        CloseHandle(th);
+        g_hdb_stats.gfx_idx_async_builds.fetch_add(1u, std::memory_order_relaxed);
+        return true;
+    }
+    AcquireSRWLockExclusive(&g_hdb_gfx_srw);
+    g_hdb_gfx_roots[root_idx].building = false;
+    ReleaseSRWLockExclusive(&g_hdb_gfx_srw);
+    InterlockedDecrement(&g_hdb_gfx_bg_workers);
+    return false;
+}
+
+static void hdb_gfx_wait_async_for_test(DWORD timeout_ms = 5000u) {
+    const DWORD t0 = GetTickCount();
+    while (InterlockedCompareExchange(&g_hdb_gfx_bg_workers, 0, 0) > 0 && (GetTickCount() - t0) < timeout_ms) {
+        Sleep(2);
+    }
 }
 
 // Parse "<root>\data\graphics[\<rel>]" (case-insensitive) into normalized root & relative path
@@ -2358,10 +2413,31 @@ static bool hdb_gfx_index_lookup(const wchar_t* full_path, DWORD* out_attrs, DWO
         return false;
     }
 
-    hdb_gfx_ensure_cs();
+    // Precompute hashes OUTSIDE any lock so SRWLOCK shared critical section is ~20 ns!
+    uint64_t qh1 = 0u; uint32_t qh2 = 0u;
+    if (rel_len > 0u) hdb_gfx_hash_rel_wpath(rel_w, rel_len, &qh1, &qh2);
+    size_t parent_len = 0u;
+    for (size_t k = rel_len; k > 0u; --k) {
+        if (rel_w[k - 1u] == L'\\') { parent_len = k - 1u; break; }
+    }
+    uint64_t ph1 = 1ull; uint32_t ph2 = 4u;
+    if (parent_len > 0u) hdb_gfx_hash_rel_wpath(rel_w, parent_len, &ph1, &ph2);
+
+    const DWORD now_ms = GetTickCount();
+    const bool in_match = g_in_fm2006_host && g_hdb_any_match_active.load(std::memory_order_acquire);
+
+    // SINGLE shared SRWLOCK fast-path for ready roots (zero exclusive lock contention!)
     int idx = -1;
+    bool need_register = false;
     bool need_build = false;
-    EnterCriticalSection(&g_hdb_gfx_cs);
+    bool need_mtime_check = false;
+    bool check_root_only = false;
+    uint64_t expected_mtime = 0u;
+    bool found = false;
+    bool is_dir = false;
+    bool fast_hit_ready = false;
+
+    AcquireSRWLockShared(&g_hdb_gfx_srw);
     for (int i = 0; i < static_cast<int>(HDB_GFX_MAX_ROOTS); ++i) {
         if (g_hdb_gfx_roots[i].used && g_hdb_gfx_roots[i].root_len == root_len &&
             wcscmp(g_hdb_gfx_roots[i].root_norm, root_w) == 0) {
@@ -2370,71 +2446,102 @@ static bool hdb_gfx_index_lookup(const wchar_t* full_path, DWORD* out_attrs, DWO
         }
     }
     if (idx < 0) {
-        for (int i = 0; i < static_cast<int>(HDB_GFX_MAX_ROOTS); ++i) {
-            if (!g_hdb_gfx_roots[i].used) {
-                idx = i;
-                g_hdb_gfx_roots[i].used     = true;
-                g_hdb_gfx_roots[i].root_len = root_len;
-                memcpy(g_hdb_gfx_roots[i].root_norm, root_w, (root_len + 1u) * sizeof(wchar_t));
-                break;
+        need_register = true;
+    } else {
+        HdbGfxRootIndex& r = g_hdb_gfx_roots[idx];
+        if (r.bypass_too_large || r.building) {
+            ReleaseSRWLockShared(&g_hdb_gfx_srw);
+            return false;
+        }
+        if (!r.ready || !r.table || !r.dir_stamps) {
+            need_build = true;
+        } else {
+            if (!in_match) {
+                if (rel_len == 0u) {
+                    if ((now_ms - r.last_root_check_ms) >= HDB_GFX_DIR_RECHECK_MS) {
+                        need_mtime_check = true;
+                        check_root_only  = true;
+                        expected_mtime   = r.root_mtime64;
+                        r.last_root_check_ms = now_ms;
+                    }
+                } else {
+                    HdbGfxDirStamp* ds = hdb_gfx_stamp_find(r.dir_stamps, r.dir_cap - 1u, ph1, ph2);
+                    if (ds) {
+                        if ((now_ms - ds->last_check_ms) >= HDB_GFX_DIR_RECHECK_MS) {
+                            need_mtime_check  = true;
+                            expected_mtime    = ds->mtime64;
+                            ds->last_check_ms = now_ms;
+                        }
+                    } else if ((now_ms - r.last_root_check_ms) >= HDB_GFX_DIR_RECHECK_MS) {
+                        need_mtime_check     = true;
+                        check_root_only      = true;
+                        expected_mtime       = r.root_mtime64;
+                        r.last_root_check_ms = now_ms;
+                    }
+                }
+            }
+            if (!need_mtime_check) {
+                fast_hit_ready = true;
+                if (rel_len == 0u) {
+                    found = true; is_dir = true;
+                } else {
+                    found = hdb_gfx_table_probe(r.table, r.table_cap, qh1, qh2, &is_dir);
+                }
             }
         }
     }
-    if (idx < 0 || g_hdb_gfx_roots[idx].bypass_too_large || g_hdb_gfx_roots[idx].building) {
-        LeaveCriticalSection(&g_hdb_gfx_cs);
-        return false;
+    ReleaseSRWLockShared(&g_hdb_gfx_srw);
+
+    if (fast_hit_ready) {
+        if (found) {
+            if (out_attrs) *out_attrs = is_dir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_ARCHIVE;
+            if (out_err)   *out_err   = NO_ERROR;
+            g_hdb_stats.gfx_idx_pos_hits.fetch_add(1u, std::memory_order_relaxed);
+        } else {
+            if (out_attrs) *out_attrs = INVALID_FILE_ATTRIBUTES;
+            if (out_err)   *out_err   = ERROR_FILE_NOT_FOUND;
+            g_hdb_stats.gfx_idx_neg_hits.fetch_add(1u, std::memory_order_relaxed);
+        }
+        return true;
     }
-    need_build = !g_hdb_gfx_roots[idx].ready;
-    LeaveCriticalSection(&g_hdb_gfx_cs);
+
+    if (need_register) {
+        AcquireSRWLockExclusive(&g_hdb_gfx_srw);
+        for (int i = 0; i < static_cast<int>(HDB_GFX_MAX_ROOTS); ++i) {
+            if (g_hdb_gfx_roots[i].used && g_hdb_gfx_roots[i].root_len == root_len &&
+                wcscmp(g_hdb_gfx_roots[i].root_norm, root_w) == 0) {
+                idx = i; break;
+            }
+        }
+        if (idx < 0) {
+            for (int i = 0; i < static_cast<int>(HDB_GFX_MAX_ROOTS); ++i) {
+                if (!g_hdb_gfx_roots[i].used) {
+                    idx = i;
+                    g_hdb_gfx_roots[i].used     = true;
+                    g_hdb_gfx_roots[i].root_len = root_len;
+                    memcpy(g_hdb_gfx_roots[i].root_norm, root_w, (root_len + 1u) * sizeof(wchar_t));
+                    break;
+                }
+            }
+        }
+        if (idx >= 0 && !g_hdb_gfx_roots[idx].ready && !g_hdb_gfx_roots[idx].building && !g_hdb_gfx_roots[idx].bypass_too_large) {
+            need_build = true;
+        }
+        ReleaseSRWLockExclusive(&g_hdb_gfx_srw);
+    }
+
+    if (idx < 0) return false;
 
     if (need_build) {
+        // v0.6.2 CRITICAL ANTI-FREEZE FIX:
+        // In live FM 2006 (or async test mode), NEVER block the UI/match thread for 230-450ms!
+        // Kick off low-priority background build and fall through cleanly to OS/stat_cache with 0 ms stall!
+        if (g_in_fm2006_host || g_hdb_gfx_force_async_for_test.load(std::memory_order_acquire)) {
+            hdb_gfx_schedule_async_build(idx);
+            return false;
+        }
         if (!hdb_gfx_build_root_index(idx)) return false;
     }
-
-    // Check parent directory ftLastWriteTime if recheck interval elapsed (detects external FS edits!)
-    size_t parent_len = 0u;
-    for (size_t k = rel_len; k > 0u; --k) {
-        if (rel_w[k - 1u] == L'\\') { parent_len = k - 1u; break; }
-    }
-    uint64_t ph1 = 1ull; uint32_t ph2 = 4u;
-    if (parent_len > 0u) {
-        hdb_gfx_hash_rel_wpath(rel_w, parent_len, &ph1, &ph2);
-    }
-
-    const DWORD now_ms = GetTickCount();
-    bool need_mtime_check = false;
-    uint64_t expected_mtime = 0u;
-    bool check_root_only = false;
-
-    EnterCriticalSection(&g_hdb_gfx_cs);
-    HdbGfxRootIndex& r = g_hdb_gfx_roots[idx];
-    if (!r.ready || !r.table || !r.dir_stamps) {
-        LeaveCriticalSection(&g_hdb_gfx_cs);
-        return false;
-    }
-    if (rel_len == 0u) {
-        if ((now_ms - r.last_root_check_ms) >= HDB_GFX_DIR_RECHECK_MS) {
-            need_mtime_check = true;
-            check_root_only  = true;
-            expected_mtime   = r.root_mtime64;
-            r.last_root_check_ms = now_ms;
-        }
-    } else {
-        HdbGfxDirStamp* ds = hdb_gfx_stamp_find(r.dir_stamps, r.dir_cap - 1u, ph1, ph2);
-        if (ds) {
-            if ((now_ms - ds->last_check_ms) >= HDB_GFX_DIR_RECHECK_MS) {
-                need_mtime_check  = true;
-                expected_mtime    = ds->mtime64;
-                ds->last_check_ms = now_ms;
-            }
-        } else if ((now_ms - r.last_root_check_ms) >= HDB_GFX_DIR_RECHECK_MS) {
-            need_mtime_check     = true;
-            check_root_only      = true;
-            expected_mtime       = r.root_mtime64;
-            r.last_root_check_ms = now_ms;
-        }
-    }
-    LeaveCriticalSection(&g_hdb_gfx_cs);
 
     if (need_mtime_check) {
         wchar_t chk_path[640];
@@ -2447,13 +2554,15 @@ static bool hdb_gfx_index_lookup(const wchar_t* full_path, DWORD* out_attrs, DWO
             chk_path[root_len + 1u + parent_len] = L'\0';
         }
         uint64_t live_mtime = 0u;
-        if (!hdb_gfx_query_mtime64(chk_path, &live_mtime) || live_mtime != expected_mtime) {
-            EnterCriticalSection(&g_hdb_gfx_cs);
+        // Only invalidate if OS query SUCCEEDED and mtime genuinely changed (never nuke on transient OS/AV miss!)
+        if (hdb_gfx_query_mtime64(chk_path, &live_mtime) && live_mtime != 0u && live_mtime != expected_mtime) {
+            AcquireSRWLockExclusive(&g_hdb_gfx_srw);
             hdb_gfx_free_root_locked(&g_hdb_gfx_roots[idx]);
-            LeaveCriticalSection(&g_hdb_gfx_cs);
+            ReleaseSRWLockExclusive(&g_hdb_gfx_srw);
             g_hdb_stats.gfx_idx_mtime_invalidations.fetch_add(1u, std::memory_order_relaxed);
             g_hdb_stats.gfx_idx_invalidations.fetch_add(1u, std::memory_order_relaxed);
-            return false; // Fall through to live OS GetFileAttributesW & rebuild on next query!
+            if (g_in_fm2006_host) hdb_gfx_schedule_async_build(idx);
+            return false;
         }
     }
 
@@ -2464,18 +2573,14 @@ static bool hdb_gfx_index_lookup(const wchar_t* full_path, DWORD* out_attrs, DWO
         return true;
     }
 
-    uint64_t qh1 = 0u; uint32_t qh2 = 0u;
-    hdb_gfx_hash_rel_wpath(rel_w, rel_len, &qh1, &qh2);
-
-    EnterCriticalSection(&g_hdb_gfx_cs);
+    AcquireSRWLockShared(&g_hdb_gfx_srw);
     HdbGfxRootIndex& rl = g_hdb_gfx_roots[idx];
     if (!rl.ready || !rl.table) {
-        LeaveCriticalSection(&g_hdb_gfx_cs);
+        ReleaseSRWLockShared(&g_hdb_gfx_srw);
         return false;
     }
-    bool is_dir = false;
-    bool found  = hdb_gfx_table_probe(rl.table, rl.table_cap, qh1, qh2, &is_dir);
-    LeaveCriticalSection(&g_hdb_gfx_cs);
+    found = hdb_gfx_table_probe(rl.table, rl.table_cap, qh1, qh2, &is_dir);
+    ReleaseSRWLockShared(&g_hdb_gfx_srw);
 
     if (found) {
         if (out_attrs) *out_attrs = is_dir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_ARCHIVE;
@@ -2490,54 +2595,46 @@ static bool hdb_gfx_index_lookup(const wchar_t* full_path, DWORD* out_attrs, DWO
 }
 
 static void hdb_gfx_index_on_fs_mutation(const wchar_t* path) {
-    if (!path || !path[0] || g_hdb_gfx_cs_init != 2) return;
+    if (!path || !path[0]) return;
+    // Fast pre-check without lock: ignore ANY path that does not even mention "graphics"
+    // (eliminates false invalidations from logs, .pks, .cmt, .fm, .tmp, \cache\*.dat, etc.!)
     wchar_t norm[512];
     hdb_norm_wpath_lower(path, norm, 512);
+    if (wcsstr(norm, L"\\data\\graphics") == nullptr) return;
     size_t len = wcslen(norm);
-    // Skin cache write/delete (\cache\*.dat or *.skc) signals Reload Skin -> invalidate all graphics roots!
-    const bool is_skin_reload = (wcsstr(norm, L"\\cache\\") != nullptr &&
-                                 ((len >= 4u && wcscmp(norm + len - 4u, L".dat") == 0) ||
-                                  (len >= 4u && wcscmp(norm + len - 4u, L".skc") == 0)));
-    EnterCriticalSection(&g_hdb_gfx_cs);
+
+    AcquireSRWLockExclusive(&g_hdb_gfx_srw);
     for (int i = 0; i < static_cast<int>(HDB_GFX_MAX_ROOTS); ++i) {
         HdbGfxRootIndex& r = g_hdb_gfx_roots[i];
         if (!r.used || (!r.ready && !r.bypass_too_large)) continue;
-        bool match = is_skin_reload;
-        if (!match && len >= r.root_len && wcsncmp(norm, r.root_norm, r.root_len) == 0 &&
+        if (len >= r.root_len && wcsncmp(norm, r.root_norm, r.root_len) == 0 &&
             (len == r.root_len || norm[r.root_len] == L'\\')) {
-            match = true;
-        }
-        if (match) {
             hdb_gfx_free_root_locked(&r);
             g_hdb_stats.gfx_idx_invalidations.fetch_add(1u, std::memory_order_relaxed);
         }
     }
-    LeaveCriticalSection(&g_hdb_gfx_cs);
+    ReleaseSRWLockExclusive(&g_hdb_gfx_srw);
 }
 
 static void hdb_gfx_index_invalidate_all() {
-    if (g_hdb_gfx_cs_init != 2) return;
-    EnterCriticalSection(&g_hdb_gfx_cs);
+    AcquireSRWLockExclusive(&g_hdb_gfx_srw);
     for (int i = 0; i < static_cast<int>(HDB_GFX_MAX_ROOTS); ++i) {
         if (g_hdb_gfx_roots[i].used && (g_hdb_gfx_roots[i].ready || g_hdb_gfx_roots[i].bypass_too_large)) {
             hdb_gfx_free_root_locked(&g_hdb_gfx_roots[i]);
             g_hdb_stats.gfx_idx_invalidations.fetch_add(1u, std::memory_order_relaxed);
         }
     }
-    LeaveCriticalSection(&g_hdb_gfx_cs);
+    ReleaseSRWLockExclusive(&g_hdb_gfx_srw);
 }
 
 static void hdb_gfx_index_shutdown() {
-    if (g_hdb_gfx_cs_init == 2) {
-        EnterCriticalSection(&g_hdb_gfx_cs);
-        for (int i = 0; i < static_cast<int>(HDB_GFX_MAX_ROOTS); ++i) {
-            hdb_gfx_free_root_locked(&g_hdb_gfx_roots[i]);
-            g_hdb_gfx_roots[i].used = false;
-        }
-        LeaveCriticalSection(&g_hdb_gfx_cs);
-        DeleteCriticalSection(&g_hdb_gfx_cs);
-        g_hdb_gfx_cs_init = 0;
+    for (int w = 0; w < 200 && g_hdb_gfx_bg_workers > 0; ++w) Sleep(5);
+    AcquireSRWLockExclusive(&g_hdb_gfx_srw);
+    for (int i = 0; i < static_cast<int>(HDB_GFX_MAX_ROOTS); ++i) {
+        hdb_gfx_free_root_locked(&g_hdb_gfx_roots[i]);
+        g_hdb_gfx_roots[i].used = false;
     }
+    ReleaseSRWLockExclusive(&g_hdb_gfx_srw);
 }
 
 // =============================================================================
