@@ -1,55 +1,54 @@
-# Installation — FM 2006 (2024/25) `v0.5.7` & `v0.4.1.8`
+# Installation - FM 2006 (2024/25) `v0.6.0` (Full) & `v0.4.2` (Base)
 
-Back to [README.md](README.md) · Русский: [INSTALL_RU.md](INSTALL_RU.md) · Third-Party Notices: [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)
+Back to [README.md](README.md) | Русский: [INSTALL_RU.md](INSTALL_RU.md) | Third-Party Notices: [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)
 
-## 1. Back up your game folder & saves
+## 1. Requirements & Backup
 
-1. Close Football Manager 2006 completely.
-2. Back up your FM 2006 `6.0.2f72973` game folder (where `fm.exe` is located).
-3. Back up your saves folder (`Documents\Sports Interactive\Football Manager 2006\games`).
+1. Make sure you have a legitimate **Football Manager 2006 `6.0.2f72973`** installation (`fm.exe` = `15,904,768` bytes).
+2. Close Football Manager 2006 completely.
+3. Back up your FM 2006 game folder and your saves folder (`Documents\Sports Interactive\Football Manager 2006\games`).
 
-## 2. Choose your version
+## 2. Choose Your Release Track
 
-| Version | Best for | Full build | Update patch |
+| Track | Best For | Part 1 Archive (includes CC0 patcher) | Shared DB Parts |
 |---|---|---|---|
-| **[`v0.5.7`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.5.7)** (Full Ecosystem) | New UI and optional Club & Career modes | [`FM2006_2024-25_v0.5.7_Ecosystem_ModernWide_Pixel25D.zip`](https://github.com/arxivisti/FM2006-2024-25/releases/download/v0.5.7/FM2006_2024-25_v0.5.7_Ecosystem_ModernWide_Pixel25D.zip) | [`FM2006_v0.5.7_Update_Patch.zip`](https://github.com/arxivisti/FM2006-2024-25/releases/download/v0.5.7/FM2006_v0.5.7_Update_Patch.zip) |
-| **[`v0.4.1.8`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.4.1.8)** (Base) | Classic Manager experience | [`FM2006_2024-25_v0.4.1.8_HD2D_Base.zip`](https://github.com/arxivisti/FM2006-2024-25/releases/download/v0.4.1.8/FM2006_2024-25_v0.4.1.8_HD2D_Base.zip) | [`FM2006_v0.4.1.8_Update_Patch.zip`](https://github.com/arxivisti/FM2006-2024-25/releases/download/v0.4.1.8/FM2006_v0.4.1.8_Update_Patch.zip) |
+| **[`v0.6.0`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.6.0)** *(Latest - Full)* | Pixel 2.5D v2 (`F10`), HD 2D++ (`F9`), 2024/25 World DB, Modern Wide UI, opt-in Career Ecosystem | `FM2006_v0.6.0_Part1_Engine_ServerClientDB_Ecosystem_Pixel25D.zip` | Part 2 (`lang_db.dat`) + Part 3 (`people_db.dat`) |
+| **[`v0.4.2`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.4.2)** *(Stable - Base)* | Classic Manager experience with 2024/25 World DB, HD 2D++ (`F9`), modern tournaments & engine fixes | `FM2006_v0.4.2_Part1_Engine_ServerClientDB_Base.zip` | Part 2 (`lang_db.dat`) + Part 3 (`people_db.dat`) |
 
-> `v0.5.8` and `v0.4.1.9` are pre-releases with a known crash. To play, use the stable `v0.5.7` or `v0.4.1.8`.
+## 3. Clean 3-Step Installation (No Copyrighted `.exe` Distributed)
 
-### Fresh install (full build)
+1. **Extract all 3 archives** into your FM 2006 (`6.0.2f72973`) directory (next to `fm.exe`), overwriting when prompted:
+   - Part 1 for your chosen track (`v0.6.0` Full or `v0.4.2` Base)
+   - `FM2006_v0.4.2_v0.6.0_Part2_LangDB_2425.zip`
+   - `FM2006_v0.4.2_v0.6.0_Part3_PeopleDB_2425.zip`
+   - *(If you already downloaded Part 1/2/3 before the patcher was added, just grab the tiny 48.3 KiB `FM2006_Create_2024_EXE_Patcher.zip` and extract it next to `fm.exe`.)*
+2. **Generate `fm2006_2024.exe` once:** Double-click **`create_fm2006_2024_exe.exe`** in your game folder.
+   - It verifies your own `fm.exe` (`6.0.2f72973`) and writes **`fm2006_2024.exe`** (`LARGE_ADDRESS_AWARE` + 2024/25 hooks + `fm2006_speedup.dll` loader) next to it.
+   - Your original `fm.exe` is **never modified or overwritten**.
+   - Full open-source CC0 1.0 C++ source is in [`src/patcher/`](src/patcher/).
+3. **Launch the mod via `fm2006_2024.exe`** and start a **New Game**.
+   - Launching vanilla `fm.exe` starts unmodded FM 2006 and does **not** load `fm2006_speedup.dll`.
+   - If you previously installed an older version of the mod, clear the skin cache once (`Documents\Sports Interactive\Football Manager 2006\cache\*\fm2006_modern_wide.dat`).
 
-1. Extract the full build directly into your FM 2006 `6.0.2f72973` folder (next to `fm.exe`), replacing existing files.
-2. If another version of the mod was installed before, delete the skin cache once: `Documents\Sports Interactive\Football Manager 2006\cache\*\fm2006_modern_wide.dat`.
-3. Launch **`fm2006_2024.exe`** and start a **New Game**. In `v0.5.7`, the Career Mode and Ecosystem modules are chosen in the Main Menu **before** starting a New Game; they are off by default.
+## 4. SHA-256 Checksums
 
-### Updating with a patch
+| File | Size | SHA-256 |
+|---|---|---|
+| `FM2006_v0.6.0_Part1_Engine_ServerClientDB_Ecosystem_Pixel25D.zip` | `24.98 MiB` | `0BE028BBE57B34D78550521BD5DB4F41BB0473A87F04021B521F20A0FAEBBFE3` |
+| `FM2006_v0.4.2_Part1_Engine_ServerClientDB_Base.zip` | `22.42 MiB` | `4758F0081955612A736423FE2DAC76EFAEF5B6E98906189C1EA38F0BF8E39A94` |
+| `FM2006_Create_2024_EXE_Patcher.zip` *(standalone patcher)* | `48.3 KiB` | `3FDAAA1F36D16FB1E4665B73731764DE49661BC530B3F3AC16BAAA134D6937A5` |
+| `FM2006_v0.4.2_v0.6.0_Part2_LangDB_2425.zip` *(shared)* | `31.07 MiB` | `FDE91BABC4F882765BA52840195F2650CC9B961A9D328E00DFF95D3AA6A245C3` |
+| `FM2006_v0.4.2_v0.6.0_Part3_PeopleDB_2425.zip` *(shared)* | `47.45 MiB` | `0D9130BF5F7B2876A0E6832C01373EEF7B0CA956669B303F25E9ABA0859551B5` |
+| `create_fm2006_2024_exe.exe` | `87,552 B` | `E072FCCF7FA7CF3092017894591CD50974173E37125176B8C0336D4555758E46` |
+| Generated `fm2006_2024.exe` *(from reference `fm.exe`)* | `15,904,768 B` | `B0D1597EC0D77726EBDFC3F6621C8FA16578955490F73EF65682BC2C5D67E5A9` |
 
-- **To `v0.5.7`:** from `v0.5.6` or `v0.5.5`.
-- **To `v0.4.1.8`:** from `v0.4.1.7` or `v0.4.1.6`.
-- From any other version, use the full build.
+To verify a file in PowerShell: `Get-FileHash <filename>`.
 
-1. Extract the patch into your game folder, replacing existing files.
-2. When updating from `v0.5.5` or `v0.4.1.6`, delete the skin cache once (path above) so the Chairman row appears.
-3. Launch **`fm2006_2024.exe`**. Engine fixes also work in existing saves; database changes apply only in a New Game.
+## 5. Default Opt-In Settings (`fm2006_speedup.ini`)
 
-## 3. SHA-256 Checksums
-
-| Archive | Size | SHA-256 |
-|---|---:|---|
-| `FM2006_2024-25_v0.5.7_Ecosystem_ModernWide_Pixel25D.zip` | `141.66 MB` | `7594CE5F6948A540037CCEA0FED2BA3AA34E0596D37BAD3CCFC169C09264829B` |
-| `FM2006_v0.5.7_Update_Patch.zip` | `16.27 MB` | `55B3250FC83EC6178E6EB728A32BC4EBF882E6188DC5461024A1FE08A844121C` |
-| `FM2006_2024-25_v0.4.1.8_HD2D_Base.zip` | `141.56 MB` | `68E7B89CBADFD8D997F97889AE7E2A0A02D88B984F0FDE5962646EA21E715CE3` |
-| `FM2006_v0.4.1.8_Update_Patch.zip` | `16.17 MB` | `2785B09B5098EF24EB107E696036296D8D39E58465815158B606259FB7A6086F` |
-
-To check an archive in PowerShell: `Get-FileHash archive_name.zip`.
-
-## 4. Key Configuration (`fm2006_speedup.ini`)
-
-- **`[HD2D]` (HD 2D++ Broadcast Renderer, `F9`):** `hd2d_enabled=1`, `hd2d_fps=60` (`60`/`120`/`144`/`0` VSync), `surroundings_mode=2`, `hd2d_real_stadiums=1` (30 iconic + 50 regional variations).
-- **`[InactiveLeagueSim]` (Living World):** `InactiveLeagueSim=1`, `InactiveLeagueScope=1` (`1`=UEFA, `2`=World), `InactiveCupSim=1`, `InactiveLeagueCupSim=1`, `InactiveSuperCupSim=1`, `InactiveLivingWorld=1`. Kill-switch: `InactiveLeagueSim=0` or env `FM2006_NO_INACTIVE_SIM=1`.
-- **`[ModernFormats]`:** `SuspendRussianClubsUEFA=1` (`1` = 2024/25 UEFA suspension, 54 active associations; `0` = include Russia by coefficient). All 6 UEFA geopolitical draw exclusions (`UKR↔RUS`, `UKR↔BLR`, `ARM↔AZE`, `ESP↔GIB`, `SRB↔KOS`, `BIH↔KOS`) are always enforced.
-- **`[CompAudit]`:** `keep_nt_staff=1` keeps active national team staff clickable across all ~230 nations.
-- **`[Match3D]` (Pixel 2.5D, `F10`):** `pixel25d=1` (`0` = off).
-- **`[BalanceHooks]`:** `ukr_rus_filter=1` prevents RUS–UKR friendlies.
-- **`[CareerMode]` (Ecosystem, `v0.5.7`):** `Mode=manager` (`manager` / `dof` / `owner`). The `[ClubCampus]`, `[PersonalLife]`, `[MerchStudio]`, `[TrainMedical]` and `[ScoutingCenter]` modules default to `Enabled=0`.
+- **`[CareerMode]`:** `Mode=manager` (choose `Manager` / `Director of Football` / `Club Owner` in the Main Menu before starting a New Game in `v0.6.0`).
+- **Optional Ecosystem modules (`[ClubCampus]`, `[PersonalLife]`, `[MerchStudio]`, `[TrainMedical]`, `[ScoutingCenter]`):** all `Enabled=0` by default.
+- **`[HD2D]` (`F9`):** `hd2d_enabled=1`, `hd2d_fps=60`.
+- **`[Match3D]` (`F10`, `v0.6.0`):** `pixel25d=1` (`0` in `v0.4.2` Base).
+- **`[LegacyFixes]`:** `unlock_chairman_click=1`.
+- **`[BalanceHooks]`:** `ukr_rus_filter=1`.

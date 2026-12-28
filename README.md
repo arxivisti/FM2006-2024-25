@@ -1,8 +1,8 @@
 # FM 2006 (2024/25) - Modern Conversion Mod (`v0.6.0` Full Ecosystem + Pixel 2.5D v2 | `v0.4.2` Base)
 
-> English | Русский: [README_RU.md](README_RU.md) | Install: [INSTALL_EN.md](INSTALL_EN.md) | Changelog: [CHANGELOG_EN.md](CHANGELOG_EN.md) | Open Source (CC0 1.0): [`src/speedup/`](src/speedup/) & [`src/pixel25d_viewer/`](src/pixel25d_viewer/)
+> English | Русский: [README_RU.md](README_RU.md) | Install: [INSTALL_EN.md](INSTALL_EN.md) | Changelog: [CHANGELOG_EN.md](CHANGELOG_EN.md) | Open Source (CC0 1.0): [`src/speedup/`](src/speedup/), [`src/pixel25d_viewer/`](src/pixel25d_viewer/) & [`src/patcher/`](src/patcher/)
 
-A total-conversion mod that brings **Football Manager 2006** into the **2024/25** era and beyond: an expanded, audited modern world database (**+48 new playable divisions**, **204/204 playable nations** including England D1-D6 and 23 Brazilian states, **193,762** FM24 player heights/weights, **245,182** FM24 places of birth, **455** verified B-team/U23 links with native parent-club logo fallback, **authentic Season 1 2024/25 UEFA qualifiers** across UCL/UEL/UECL, modernized **France** and **Spain** formats, **15,023-club** FM24 Youth/Training sync, **375** cross-border Reserve Stadiums cleaned, and playable **5-tier Italy** pyramid), a Large-Address-Aware executable (`fm2006_2024.exe`), an open-source **CC0 1.0** C++ engine extension (`fm2006_speedup.dll`), the overhauled **Pixel 2.5D v2 Broadcast Match Viewer (`F10`)** with player likeness and 8-frame animations alongside smooth **60 FPS HD 2D++ (`F9`)**, **World Cup 2026 / 2030 / 2034 (48 teams)** qualification and playoff fixes, **odd-year UEFA Euro U-21**, calibrated **xG v2**, **5-in-3 / Extra Time / Friendly** substitution rules, **Native Modern Wide v3.2 UI**, and the **100% opt-in Club & Career Ecosystem**.
+A total-conversion mod that brings **Football Manager 2006** into the **2024/25** era and beyond: an expanded, audited modern world database (**+48 new playable divisions**, **204/204 playable nations** including England D1-D6 and 23 Brazilian states, **193,762** FM24 player heights/weights, **245,182** FM24 places of birth, **455** verified B-team/U23 links with native parent-club logo fallback, **authentic Season 1 2024/25 UEFA qualifiers** across UCL/UEL/UECL, modernized **France** and **Spain** formats, **15,023-club** FM24 Youth/Training sync, **375** cross-border Reserve Stadiums cleaned, and playable **5-tier Italy** pyramid), a clean-room **CC0 1.0** local executable patcher (`create_fm2006_2024_exe.exe` that creates Large-Address-Aware `fm2006_2024.exe` from your own `fm.exe` without distributing any third-party `.exe`), an open-source **CC0 1.0** C++ engine extension (`fm2006_speedup.dll`), the overhauled **Pixel 2.5D v2 Broadcast Match Viewer (`F10`)** with player likeness and 8-frame animations alongside smooth **60 FPS HD 2D++ (`F9`)**, **World Cup 2026 / 2030 / 2034 (48 teams)** qualification and playoff fixes, **odd-year UEFA Euro U-21**, calibrated **xG v2**, **5-in-3 / Extra Time / Friendly** substitution rules, **Native Modern Wide v3.2 UI**, and the **100% opt-in Club & Career Ecosystem**.
 
 ---
 
@@ -26,16 +26,6 @@ Both releases share the audited **2024/25 world database** (Part 2 `lang_db.dat`
 - **8-Frame Cycles & 8 New Animation Groups:** Smooth 8-frame run/sprint cycles plus pass/shot/volley swings, sliding tackles with grass/water/snow/dust particles, 2-player aerial headers, GK dives/catches/punches/throws, fatigue idle, set pieces, and live-only goal celebrations that never bleed into replays.
 - **Match-Loop Performance:** 0 heap allocations and 0 disk reads in the live match loop (`0.5-0.8 ms` per 1080p frame).
 
-
-<p align="center">
-  <img src="https://github.com/user-attachments/assets/2fc4fb9b-b1b9-4c3c-aaab-9e7b11fa0ed7" alt="Pixel 2.5D v2 - Mbappe Live Match" width="49%">
-  <img src="https://github.com/user-attachments/assets/7335e411-e72d-4366-b489-87b01eb9e3ff" alt="Pixel 2.5D v2 - De Bruyne Live Match" width="49%">
-</p>
-<p align="center">
-  <img src="https://github.com/user-attachments/assets/dc3684d8-5f45-4abc-95a3-7f52e0a64f31" alt="Pixel 2.5D v2 - 16 Body Types" width="49%">
-  <img src="https://github.com/user-attachments/assets/9d8e892a-5bae-4b9e-a00c-6a48f720ce07" alt="Pixel 2.5D v2 - Star Player Likeness" width="49%">
-</p>
-
 ### 2024/25 World Database, Tournaments, xG v2 & Engine Fixes (`v0.4.2` Base + `v0.6.0` Full)
 - **+48 New Playable Divisions:** +22 D2 and +26 D3 leagues across 115 nations with D2+ and **204/204** playable nations (including England D1-D6 and the lowest-tier New Game crash fix across Brazil's 23 state championships and Portugal).
 - **FM24 Database Enrichment:** 193,762 player heights and weights updated from FM24, 245,182 places of birth filled/updated, and city mapping fixes.
@@ -55,21 +45,26 @@ Both releases share the audited **2024/25 world database** (Part 2 `lang_db.dat`
 
 ---
 
-## Release Checksums (`v0.6.0` Full / `v0.4.2` Base)
+## Installation & Release Checksums (`v0.6.0` Full / `v0.4.2` Base)
 
-**Modular 3-Part Install:** Download Part 1 for your chosen track (`v0.6.0` Full or `v0.4.2` Base) plus shared Part 2 (`lang_db.dat`) and shared Part 3 (`people_db.dat`), and extract all 3 into your FM 2006 (`6.0.2f72973`) directory, overwriting when prompted.
+**Modular 3-Part Install + Clean-Room CC0 Patcher (no copyrighted `.exe` distributed):**
+1. Download **Part 1** for your chosen track (`v0.6.0` Full or `v0.4.2` Base), plus shared **Part 2** (`lang_db.dat`) and shared **Part 3** (`people_db.dat`), and extract all 3 into your FM 2006 (`6.0.2f72973`) directory (next to `fm.exe`), overwriting when prompted.
+2. Double-click **`create_fm2006_2024_exe.exe`** once (included inside Part 1, or downloadable separately as the 48.3 KiB `FM2006_Create_2024_EXE_Patcher.zip` if you already downloaded Part 1/2/3). It verifies your own `fm.exe` (`6.0.2f72973`) and creates **`fm2006_2024.exe`** locally without modifying `fm.exe`.
+3. Always launch the mod via **`fm2006_2024.exe`** (`fm.exe` remains vanilla and does not load `fm2006_speedup.dll`). Full source code for the patcher is in [`src/patcher/`](src/patcher/).
 
 | File / Package | Size | SHA-256 |
 |---|---|---|
-| `FM2006_v0.6.0_Part1_Engine_ServerClientDB_Ecosystem_Pixel25D.zip` | `24.94 MiB` | `4E898BA9A318F2C2AEDB31361678CB7BDEE6680E3316FC3200E699C68350C6D1` |
-| `FM2006_v0.4.2_Part1_Engine_ServerClientDB_Base.zip` | `22.37 MiB` | `29F2B111070E512758D569C2B45DD15F74CF962FEDB434D5563F75AEEAEE7F73` |
+| `FM2006_v0.6.0_Part1_Engine_ServerClientDB_Ecosystem_Pixel25D.zip` *(includes patcher)* | `24.98 MiB` | `0BE028BBE57B34D78550521BD5DB4F41BB0473A87F04021B521F20A0FAEBBFE3` |
+| `FM2006_v0.4.2_Part1_Engine_ServerClientDB_Base.zip` *(includes patcher)* | `22.42 MiB` | `4758F0081955612A736423FE2DAC76EFAEF5B6E98906189C1EA38F0BF8E39A94` |
+| `FM2006_Create_2024_EXE_Patcher.zip` *(standalone patcher for both tracks)* | `48.3 KiB` | `3FDAAA1F36D16FB1E4665B73731764DE49661BC530B3F3AC16BAAA134D6937A5` |
 | `FM2006_v0.4.2_v0.6.0_Part2_LangDB_2425.zip` *(shared)* | `31.07 MiB` | `FDE91BABC4F882765BA52840195F2650CC9B961A9D328E00DFF95D3AA6A245C3` |
 | `FM2006_v0.4.2_v0.6.0_Part3_PeopleDB_2425.zip` *(shared)* | `47.45 MiB` | `0D9130BF5F7B2876A0E6832C01373EEF7B0CA956669B303F25E9ABA0859551B5` |
+| `create_fm2006_2024_exe.exe` *(inside Part 1 & Patcher ZIP)* | `87,552 B` | `E072FCCF7FA7CF3092017894591CD50974173E37125176B8C0336D4555758E46` |
 | `fm2006_speedup.dll` *(inside Part 1)* | `3,521,024 B` | `B1AB99DA3B234642DAEBAFE449238144C1FA86D0ACC1640F8CC96CCEAF082267` |
 | `pixel25d/fm2006_pixel25d_viewer.exe` *(inside `v0.6.0` Part 1)* | `969,216 B` | `9F06598D3ABD639BC9CEBBB0FC1D44E878896E392C4FA8166BF31BCFBB18C0E7` |
 | `pixel25d/assets/pixel25d_player_traits.bin` *(inside `v0.6.0` Part 1)* | `1,907,136 B` | `F99AEB7903F734BD07A5F8BE5770C60489E9B0976F0DA2069FFE7497D456B00A` |
 
-**Target game version:** Football Manager 2006 **`6.0.2f72973`** (32-bit Windows build, `fm.exe` = 15,904,768 bytes, SHA-256 `3c20470ae0c730d03eb548bc9a80b56e06ab653bbca89c95f1bd38481fae5b90`).
+**Target game version:** Football Manager 2006 **`6.0.2f72973`** (32-bit Windows build, `fm.exe` = 15,904,768 bytes, SHA-256 `3C20470AE0C730D03EB548BC9A80B56E06AB653BBCA89C95F1BD38481FAE5B90` -> generated `fm2006_2024.exe` SHA-256 `B0D1597EC0D77726EBDFC3F6621C8FA16578955490F73EF65682BC2C5D67E5A9`).
 
 ---
 
@@ -158,4 +153,4 @@ Both releases share the audited **2024/25 world database** (Part 2 `lang_db.dat`
 **Optional Graphics Pack (~17.9 GB):** [FEX.NET folder](https://fex.net/uk/s/dde1cs5) | [GRAPHICS_INSTALL_EN.md](GRAPHICS_INSTALL_EN.md) | [INSTALL_EN.md](INSTALL_EN.md) | [CHANGELOG_EN.md](CHANGELOG_EN.md).
 
 ## License & Public Domain Dedication
-All original engine hooks, C++ modules in [`src/speedup/`](src/speedup/) and [`src/pixel25d_viewer/`](src/pixel25d_viewer/), Python tooling, skin XML customizations, and event catalogs created for this project are dedicated to the **Public Domain under CC0 1.0 Universal** (where applicable). Third-party vendored components (`zlib-ng`, `mimalloc`) keep their permissive upstream licenses (`THIRD_PARTY_NOTICES.txt`). Football Manager 2006 is copyright Sports Interactive / SEGA; you must own a legitimate copy of FM 2006 (`6.0.2f72973`).
+All original engine hooks, C++ modules in [`src/speedup/`](src/speedup/), [`src/pixel25d_viewer/`](src/pixel25d_viewer/), and [`src/patcher/`](src/patcher/), Python tooling, skin XML customizations, and event catalogs created for this project are dedicated to the **Public Domain under CC0 1.0 Universal** (where applicable). Third-party vendored components (`zlib-ng`, `mimalloc`) keep their permissive upstream licenses (`THIRD_PARTY_NOTICES.txt`). Football Manager 2006 is copyright Sports Interactive / SEGA; you must own a legitimate copy of FM 2006 (`6.0.2f72973`).
