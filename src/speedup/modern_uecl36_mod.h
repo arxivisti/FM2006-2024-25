@@ -219,29 +219,29 @@ static inline UeclCoeffAward uecl_compute_match_coeff(uint8_t stage_idx,
 // =============================================================================
 // 2. Live UECL-36 4-Round Stage 0 Qualifying Builder & Stage 1/2 Transitions
 // =============================================================================
-// Exact 2024/25+ 4-round UEFA Conference League Qualifying Structure (150 slots -> 24 PO winners!):
-//   * Q1 (0x95, Thu Jul 11/18, dow=5): 48 teams (24 MP ties, 48 new)  [slots   0..47: #28..#54, max 2/nat, 0 Top-15, 0 LIE!] -> 24w
-//   * Q2 (0x96, Thu Jul 25/Aug1, dow=5): 96 teams (6 CP + 42 MP, 72 new)
-//       - slots  48..59 (12): CP placeholders -> swapped live w/ 12 UCL Q1 losers!
-//       - slots  60..65 ( 6): MP placeholders -> swapped live w/  6 UEL Q1 losers!
-//       - slots  66..119 (54): 1 LIE Cup Winner + 53 direct MP Q2 (#6..#40, 0 Top-5!) -> 48w (6 CPw + 42 MPw)
-//   * Q3 (0x97, Thu Aug  8/15, dow=5): 60 teams (4 CP + 26 MP, 12 new)
-//       - slots 120..121 ( 2): CP bye placeholders -> swapped live w/ 2 highest-coeff UCL Q1 losers!
-//       - slots 122..130 ( 9): MP placeholders     -> swapped live w/ 9 UEL Q2 losers!
-//       - slot  131      ( 1): 1 direct MP Q3 (#6..#15)                               -> 30w (4 CPw + 26 MPw)
-//   * PO (0x15, Thu Aug 22/29, dow=5): 48 teams (5 CP + 19 MP, 18 new)
-//       - slots 132..136 ( 5): EXACT 5 Top-5 x1 (ENG/ITA/ESP/GER/FRA strictly enter ONLY in PO!)
-//       - slots 137..142 ( 6): CP placeholders     -> swapped live w/ 6 UEL Q3 CP losers!
-//       - slots 143..149 ( 7): MP placeholders     -> swapped live w/ 7 UEL Q3 MP losers! -> 24w (5 CPw + 19 MPw) -> Stage 1!
-//   * Sum of new_teams = 48 + 72 + 12 + 18 = 150 (ALL Thursdays, 0 Sundays, 0 NULLs, 0 Top-5 in Q1/Q2/Q3!)
-//   * Stage 1 League Phase (36, 6x6 pots): 24 PO winners + STRICTLY ONLY 12 UEL PO losers = 36!
+// Exact 2024/25+ 4-round UEFA Conference League Qualifying Structure (0 shortfalls -> 24 PO winners!):
+//   * suspend_rus=true  (54 active -> 112 direct + 42 drops = 154 slots):
+//       - Q1 (0x95): 54 direct -> 27w
+//       - Q2 (0x96): 98 teams = 27 Q1w + 18 ph [12 UCL Q1l + 6 UEL Q1l] + 53 direct (1 LIE + 52 MP) -> 49w
+//       - Q3 (0x97): 60 teams = 49 Q2w + 11 ph [2 UCL Q1l byes + 9 UEL Q2l] + 0 direct -> 30w
+//       - PO (0x15): 48 teams = 30 Q3w +  5 Top-5 direct + 13 ph [6 UEL Q3 CPl + 7 UEL Q3 MPl] -> 24w!
+//   * suspend_rus=false (55 active -> 114 direct + 42 drops = 156 slots):
+//       - Q1 (0x95): 58 direct -> 29w
+//       - Q2 (0x96): 98 teams = 29 Q1w + 18 ph + 51 direct -> 49w
+//       - Q3 (0x97): 60 teams = 49 Q2w + 11 ph +  0 direct -> 30w
+//       - PO (0x15): 48 teams = 30 Q3w +  5 Top-5 direct + 13 ph -> 24w!
+//   * ZERO ghost badges: the 42 temporary placeholders are picked from the bottom of the non-qualifying
+//     pool and NEVER receive TEAM+0xAC=UECL until replaced by live UCL/UEL drop-downs in hook_uecl36_slot115!
 struct UefaUeclAllocPlan {
     int n_q1;
     int n_q2;
     int n_q3;
     int n_po;
-    int q1_idx[52];
-    int q2_idx[76];
+    int q2_ph_count;   // Always 18 (slots q2_idx[0..17] are temporary drop-down placeholders!)
+    int q3_ph_count;   // Always 11 (slots q3_idx[0..10] are temporary drop-down placeholders!)
+    int po_real_count; // Always  5 (slots po_idx[0..4] are real Top-5 direct; po_idx[5..17] are 13 placeholders!)
+    int q1_idx[64];
+    int q2_idx[80];
     int q3_idx[16];
     int po_idx[24];
 };
@@ -251,6 +251,21 @@ static inline UefaUeclAllocPlan uefa36_plan_uecl_alloc_pure(const UefaPoolClub* 
                                                             bool suspend_rus = g_mf_cfg.suspend_russian_clubs_uefa) {
     UefaUeclAllocPlan plan{};
     if (!pool || n_pool <= 0) return plan;
+
+    const UefaQualRoundSpec sp_q1 = uefa_get_qual_round_spec_pure(2, 0, suspend_rus);
+    const UefaQualRoundSpec sp_q2 = uefa_get_qual_round_spec_pure(2, 1, suspend_rus);
+    const UefaQualRoundSpec sp_q3 = uefa_get_qual_round_spec_pure(2, 2, suspend_rus);
+    const UefaQualRoundSpec sp_po = uefa_get_qual_round_spec_pure(2, 3, suspend_rus);
+    const int want_q1     = static_cast<int>(sp_q1.new_teams);       // 54 (rus=0) or 58 (rus=1)
+    const int want_q2_ph  = 18;                                      // 12 UCL Q1l + 6 UEL Q1l
+    const int want_q2_dir = static_cast<int>(sp_q2.new_teams) - 18;  // 53 (rus=0) or 51 (rus=1)
+    const int want_q3_ph  = 11;                                      // 2 UCL Q1l byes + 9 UEL Q2l
+    const int want_q3_dir = static_cast<int>(sp_q3.new_teams) - 11;  // 0
+    const int want_po_dir = 5;                                       // Top-5 x1
+    const int want_po_ph  = static_cast<int>(sp_po.new_teams) - 5;   // 13 (6 UEL Q3 CPl + 7 UEL Q3 MPl)
+    plan.q2_ph_count   = want_q2_ph;
+    plan.q3_ph_count   = want_q3_ph;
+    plan.po_real_count = want_po_dir;
 
     bool used[2048] = {};
     int cap_n = (n_pool < 2048) ? n_pool : 2048;
@@ -271,21 +286,35 @@ static inline UefaUeclAllocPlan uefa36_plan_uecl_alloc_pure(const UefaPoolClub* 
     auto dom_score = [&](int idx) -> double {
         const auto& c = pool[idx];
         double sc = 0.0;
-        if (c.is_cup_winner) sc += 250000.0;
+        if (c.is_cup_winner)   sc += 250000.0;
+        if (c.has_db_uecl_tag) sc += 200000.0; // Season 1 DB UECL priority (Chelsea, Betis, Hajduk Split, etc.)
         if (c.last_pos > 0 && c.last_pos <= 24) sc += 100000.0 + (25.0 - static_cast<double>(c.last_pos)) * 3000.0;
         sc += static_cast<double>(c.team_rep) * 0.8 + static_cast<double>(c.uefa_coeff) * 18.0;
         return sc;
     };
 
+    // Detect whether caller compacted league ranks around LIE (e.g. 1..53 with non-LIE at #40)
+    // vs left a hole at #40 for LIE (1..39, 41..54) so #34..#50 league nations ALWAYS get exact 3!
+    bool has_non_lie_r40 = false;
+    for (int i = 0; i < cap_n; ++i) {
+        if (pool[i].nat_uid != MF_NAT_LIE && pool[i].nat_rank_1based == 40) {
+            has_non_lie_r40 = true;
+            break;
+        }
+    }
+
     int nat_cnt[64] = {};
     int q1_nat_cnt[64] = {};
     auto bump = [&](int idx, bool is_q1) {
+        if (pool[idx].nat_uid == MF_NAT_LIE) {
+            ++lie_used;
+            return; // LIE has its own dedicated 1-club statute; NEVER consume league rank #40's counter!
+        }
         int rk = pool[idx].nat_rank_1based;
         if (rk >= 1 && rk < 64) {
             ++nat_cnt[rk];
             if (is_q1) ++q1_nat_cnt[rk];
         }
-        if (pool[idx].nat_uid == MF_NAT_LIE) ++lie_used;
     };
 
     auto pick_best_for_rank = [&](int rank_1based, bool allow_lie, int max_per_nat_override = 99) -> int {
@@ -301,6 +330,19 @@ static inline UefaUeclAllocPlan uefa36_plan_uecl_alloc_pure(const UefaPoolClub* 
         }
         return best;
     };
+    auto pick_placeholder_low_for_rank = [&](int rank_1based, int max_per_nat_override) -> int {
+        int worst = -1;
+        double worst_sc = 1e18;
+        for (int i = 0; i < cap_n; ++i) {
+            if (!is_valid_uecl(i)) continue;
+            if (pool[i].nat_uid == MF_NAT_LIE) continue;
+            if (pool[i].nat_rank_1based != rank_1based) continue;
+            if (rank_1based >= 1 && rank_1based < 64 && nat_cnt[rank_1based] >= max_per_nat_override) continue;
+            double sc = dom_score(i);
+            if (sc < worst_sc) { worst_sc = sc; worst = i; }
+        }
+        return worst;
+    };
     auto pick_lie_best = [&]() -> int {
         if (lie_used >= 1) return -1;
         int best = -1;
@@ -313,26 +355,27 @@ static inline UefaUeclAllocPlan uefa36_plan_uecl_alloc_pure(const UefaPoolClub* 
         return best;
     };
 
-    auto add_po = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_po < 18) { used[idx] = true; bump(idx, false); plan.po_idx[plan.n_po++] = idx; } };
-    auto add_q3 = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_q3 < 12) { used[idx] = true; bump(idx, false); plan.q3_idx[plan.n_q3++] = idx; } };
-    auto add_q2 = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_q2 < 72) { used[idx] = true; bump(idx, false); plan.q2_idx[plan.n_q2++] = idx; } };
-    auto add_q1 = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_q1 < 48) { used[idx] = true; bump(idx, true);  plan.q1_idx[plan.n_q1++] = idx; } };
+    auto add_po = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_po < static_cast<int>(sp_po.new_teams)) { used[idx] = true; bump(idx, false); plan.po_idx[plan.n_po++] = idx; } };
+    auto add_q3 = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_q3 < static_cast<int>(sp_q3.new_teams)) { used[idx] = true; bump(idx, false); plan.q3_idx[plan.n_q3++] = idx; } };
+    auto add_q2 = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_q2 < static_cast<int>(sp_q2.new_teams)) { used[idx] = true; bump(idx, false); plan.q2_idx[plan.n_q2++] = idx; } };
+    auto add_q1 = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_q1 < want_q1)                            { used[idx] = true; bump(idx, true);  plan.q1_idx[plan.n_q1++] = idx; } };
 
-    // v0.6.3 Fix: Fill ALL 108 direct UECL entrants strictly per UEFA 2024/25+ Access List BEFORE
-    // filling the 42 temporary UCL/UEL drop-down placeholders (Q2[0..17]=18, Q3[0..10]=11, PO[5..17]=13),
-    // so placeholders NEVER steal direct slots and #6..#12 strictly get 1 UECL while #13..#33 get 2!
-    int po_dir[8] = {}, n_po_dir = 0;
-    int q1_dir[52] = {}, n_q1_dir = 0;
-    int q2_dir[60] = {}, n_q2_dir = 0;
+    // v0.8.0 ZERO-SHORTFALL & ZERO-GHOST ALLOCATOR:
+    //   Fill ALL 112 (rus=0) / 114 (rus=1) REAL direct UECL entrants strictly per 55-nation Access List BEFORE
+    //   picking the 42 temporary drop-down placeholders from the BOTTOM of the remaining pool!
+    int po_dir[8] = {},  n_po_dir = 0;
+    int q1_dir[64] = {}, n_q1_dir = 0;
+    int q2_dir[64] = {}, n_q2_dir = 0;
     int q3_dir[4] = {},  n_q3_dir = 0;
     int q2_ph[20] = {},  n_q2_ph = 0;
     int q3_ph[14] = {},  n_q3_ph = 0;
     int po_ph[16] = {},  n_po_ph = 0;
 
-    auto uecl_target_for_rank = [](int r) -> int {
-        if (r <= 12) return 1;
-        if (r <= 33) return 2;
-        if (r <= 50) return 3;
+    auto uecl_target_for_rank = [&](int r) -> int {
+        int er = (!has_non_lie_r40 && r > 40) ? (r - 1) : r;
+        if (er <= 12) return 1;
+        if (er <= 33) return 2;
+        if (er <= 50) return 3;
         return 2;
     };
     auto take_direct = [&](int idx, int* dst, int& dst_n, int dst_cap, bool is_q1) -> bool {
@@ -344,85 +387,76 @@ static inline UefaUeclAllocPlan uefa36_plan_uecl_alloc_pure(const UefaPoolClub* 
     };
 
     // 1. Direct PO [0..4] (5): EXACT 5 Top-5 x1 (ENG/ITA/ESP/GER/FRA strictly enter ONLY in PO!)
-    for (int r = 1; r <= 5 && n_po_dir < 5; ++r) {
-        take_direct(pick_best_for_rank(r, false, 1), po_dir, n_po_dir, 5, false);
+    for (int r = 1; r <= 5 && n_po_dir < want_po_dir; ++r) {
+        take_direct(pick_best_for_rank(r, false, 1), po_dir, n_po_dir, want_po_dir, false);
     }
 
-    // 2. Direct Q1 [0..47] (48): #55 DOWN to #25 (Pass 0: 1/nat, Pass 1: 2/nat for #55..#25)
-    //    Guarantees #51..#55 get exact 2 Q1 clubs, #34..#50 get 1..2 in Q1, #25..#33 get 1 in Q1; 0 Top-15, 0 LIE!
-    for (int pass = 0; pass < 2 && n_q1_dir < 48; ++pass) {
+    // 2. Direct Q1 [0..want_q1-1] (54 or 58): #55 DOWN to #25 (Pass 0: 1/nat, Pass 1: 2/nat)
+    //    Guarantees #51..#54 get exact 2 Q1, #34..#50 get 2 Q1, #25..#33 get 1..2 Q1; strictly <= 2/nat in Q1, 0 Top-15, 0 LIE!
+    for (int pass = 0; pass < 2 && n_q1_dir < want_q1; ++pass) {
         int cap_q1 = pass + 1;
-        for (int r = 55; r >= 25 && n_q1_dir < 48; --r) {
+        for (int r = 55; r >= 25 && n_q1_dir < want_q1; --r) {
             if (q1_nat_cnt[r] >= cap_q1) continue;
             if (nat_cnt[r] >= uecl_target_for_rank(r)) continue;
-            take_direct(pick_best_for_rank(r, false, uecl_target_for_rank(r)), q1_dir, n_q1_dir, 48, true);
+            take_direct(pick_best_for_rank(r, false, uecl_target_for_rank(r)), q1_dir, n_q1_dir, want_q1, true);
         }
     }
-    for (int r = 24; r >= 16 && n_q1_dir < 48; --r) {
+    for (int r = 24; r >= 16 && n_q1_dir < want_q1; --r) {
         if (q1_nat_cnt[r] >= 2 || nat_cnt[r] >= uecl_target_for_rank(r)) continue;
-        take_direct(pick_best_for_rank(r, false, uecl_target_for_rank(r)), q1_dir, n_q1_dir, 48, true);
+        take_direct(pick_best_for_rank(r, false, uecl_target_for_rank(r)), q1_dir, n_q1_dir, want_q1, true);
     }
 
-    // 3. Direct Q2 [18..71] (54 = 1 LIE + 53 MP): strictly matches Access List (#6..#12=1, #13..#33=2, #34..#50=up to 3)!
-    take_direct(pick_lie_best(), q2_dir, n_q2_dir, 54, false);
-    for (int r = 6; r <= 12 && n_q2_dir < 54; ++r) {
-        take_direct(pick_best_for_rank(r, false, 1), q2_dir, n_q2_dir, 54, false);
+    // 3. Direct Q2 [18..18+want_q2_dir-1] (53 or 51 = 1 LIE + 52/50 MP):
+    //    1 LIE + #6..#12 (7x1) + #13..#24 (12x2) + remaining 2nd of #25..#33 (4 or 2) + 3rd of #34..#50 (17) = EXACT 53 or 51!
+    take_direct(pick_lie_best(), q2_dir, n_q2_dir, want_q2_dir, false);
+    for (int r = 6; r <= 12 && n_q2_dir < want_q2_dir; ++r) {
+        take_direct(pick_best_for_rank(r, false, 1), q2_dir, n_q2_dir, want_q2_dir, false);
     }
-    // Pass A & B for #13..#24 (2 each) and #25..#33 (bring every nation up to 2!)
-    for (int pass = 0; pass < 2 && n_q2_dir < 54; ++pass) {
-        for (int r = 13; r <= 33 && n_q2_dir < 54; ++r) {
+    for (int pass = 0; pass < 2 && n_q2_dir < want_q2_dir; ++pass) {
+        for (int r = 13; r <= 33 && n_q2_dir < want_q2_dir; ++r) {
             if (nat_cnt[r] >= 2) continue;
-            take_direct(pick_best_for_rank(r, false, 2), q2_dir, n_q2_dir, 54, false);
+            take_direct(pick_best_for_rank(r, false, 2), q2_dir, n_q2_dir, want_q2_dir, false);
         }
     }
-    // Bring #34..#50 up to 2, then up to 3 (and #51..#55 up to 2 if any short)
-    for (int want = 2; want <= 3 && n_q2_dir < 54; ++want) {
-        for (int r = 34; r <= 55 && n_q2_dir < 54; ++r) {
+    for (int want = 2; want <= 3 && n_q2_dir < want_q2_dir; ++want) {
+        for (int r = 34; r <= 55 && n_q2_dir < want_q2_dir; ++r) {
             int tgt = uecl_target_for_rank(r);
             int lim = (want < tgt) ? want : tgt;
             if (nat_cnt[r] >= lim) continue;
-            take_direct(pick_best_for_rank(r, false, lim), q2_dir, n_q2_dir, 54, false);
+            take_direct(pick_best_for_rank(r, false, lim), q2_dir, n_q2_dir, want_q2_dir, false);
         }
     }
 
-    // 4. Direct Q3 [11] (1 slot): fill remaining Access List slot (#13..#50, then #34..#55 / #13..#33 before #6..#12)
-    for (int r = 13; r <= 50 && n_q3_dir < 1; ++r) {
+    // 4. Direct Q3 (0 slots in exact 112/114 mode; kept generic for future flexibility)
+    for (int r = 13; r <= 50 && n_q3_dir < want_q3_dir; ++r) {
         if (nat_cnt[r] >= uecl_target_for_rank(r)) continue;
-        take_direct(pick_best_for_rank(r, false, uecl_target_for_rank(r)), q3_dir, n_q3_dir, 1, false);
-    }
-    for (int r = 34; r <= 55 && n_q3_dir < 1; ++r) {
-        take_direct(pick_best_for_rank(r, false, 4), q3_dir, n_q3_dir, 1, false);
-    }
-    for (int r = 13; r <= 33 && n_q3_dir < 1; ++r) {
-        take_direct(pick_best_for_rank(r, false, 4), q3_dir, n_q3_dir, 1, false);
-    }
-    for (int r = 6; r <= 12 && n_q3_dir < 1; ++r) {
-        take_direct(pick_best_for_rank(r, false, 4), q3_dir, n_q3_dir, 1, false);
+        take_direct(pick_best_for_rank(r, false, uecl_target_for_rank(r)), q3_dir, n_q3_dir, want_q3_dir, false);
     }
 
     // 5. Temporary drop-down placeholders (overwritten live by UCL/UEL losers in hook_uecl36_slot115!):
-    //    Q2[0..17] (18), Q3[0..10] (11), PO[5..17] (13) — NEVER Top-5, NEVER LIE!
-    for (int pass = 0; pass < 3 && n_q2_ph < 18; ++pass) {
-        int lim = 3 + pass * 2;
-        for (int r = 12; r <= 35 && n_q2_ph < 18; ++r) {
-            take_direct(pick_best_for_rank(r, false, lim), q2_ph, n_q2_ph, 18, false);
-        }
-    }
-    for (int pass = 0; pass < 3 && n_q3_ph < 11; ++pass) {
+    //    Q2[0..17] (18), Q3[0..10] (11), PO[5..17] (13) — picked from BOTTOM of non-qualifying pool,
+    //    NEVER Top-5, NEVER LIE, and NEVER tagged with TEAM+0xAC=UECL in uecl36_launch_stage0_qual!
+    for (int pass = 0; pass < 4 && n_q2_ph < want_q2_ph; ++pass) {
         int lim = 4 + pass * 2;
-        for (int r = 10; r <= 30 && n_q3_ph < 11; ++r) {
-            take_direct(pick_best_for_rank(r, false, lim), q3_ph, n_q3_ph, 11, false);
+        for (int r = 12; r <= 50 && n_q2_ph < want_q2_ph; ++r) {
+            take_direct(pick_placeholder_low_for_rank(r, lim), q2_ph, n_q2_ph, want_q2_ph, false);
         }
     }
-    for (int pass = 0; pass < 3 && n_po_ph < 13; ++pass) {
+    for (int pass = 0; pass < 4 && n_q3_ph < want_q3_ph; ++pass) {
         int lim = 5 + pass * 2;
-        for (int r = 6; r <= 28 && n_po_ph < 13; ++r) {
-            take_direct(pick_best_for_rank(r, false, lim), po_ph, n_po_ph, 13, false);
+        for (int r = 10; r <= 50 && n_q3_ph < want_q3_ph; ++r) {
+            take_direct(pick_placeholder_low_for_rank(r, lim), q3_ph, n_q3_ph, want_q3_ph, false);
+        }
+    }
+    for (int pass = 0; pass < 4 && n_po_ph < want_po_ph; ++pass) {
+        int lim = 6 + pass * 2;
+        for (int r = 6; r <= 50 && n_po_ph < want_po_ph; ++r) {
+            take_direct(pick_placeholder_low_for_rank(r, lim), po_ph, n_po_ph, want_po_ph, false);
         }
     }
 
     // Copy into exact protected output slices:
-    //   Q1[0..47], Q2[0..17 ph | 18..71 direct], Q3[0..10 ph | 11 direct], PO[0..4 Top-5 | 5..17 ph]!
+    //   Q1[0..want_q1-1], Q2[0..17 ph | 18..end direct], Q3[0..10 ph | 11..end direct], PO[0..4 Top-5 | 5..17 ph]!
     for (int i = 0; i < n_q1_dir; ++i) plan.q1_idx[plan.n_q1++] = q1_dir[i];
     for (int i = 0; i < n_q2_ph;  ++i) plan.q2_idx[plan.n_q2++] = q2_ph[i];
     for (int i = 0; i < n_q2_dir; ++i) plan.q2_idx[plan.n_q2++] = q2_dir[i];
@@ -431,7 +465,7 @@ static inline UefaUeclAllocPlan uefa36_plan_uecl_alloc_pure(const UefaPoolClub* 
     for (int i = 0; i < n_po_dir; ++i) plan.po_idx[plan.n_po++] = po_dir[i];
     for (int i = 0; i < n_po_ph;  ++i) plan.po_idx[plan.n_po++] = po_ph[i];
 
-    // 6. Tier-guarded fallback for smaller test DBs (respects floors: NEVER puts Top-5 in Q1/Q2/Q3 or >1 in PO, LIE <= 1!)
+    // 6. Tier-guarded fallback for smaller synthetic test DBs (NEVER puts Top-5 in Q1/Q2/Q3 or >1 in PO, LIE <= 1!)
     auto pick_fb = [&](int min_rank, int max_per_nat) -> int {
         int best = -1;
         double best_sc = -1e18;
@@ -446,15 +480,18 @@ static inline UefaUeclAllocPlan uefa36_plan_uecl_alloc_pure(const UefaPoolClub* 
         }
         return best;
     };
+    const int tot_q2 = static_cast<int>(sp_q2.new_teams);
+    const int tot_q3 = static_cast<int>(sp_q3.new_teams);
+    const int tot_po = static_cast<int>(sp_po.new_teams);
     for (int pass = 0; pass < 4; ++pass) {
-        int lim = (pass == 0) ? 3 : ((pass == 1) ? 5 : ((pass == 2) ? 8 : 14));
-        while (plan.n_po < 18) { int idx = pick_fb(6, lim); if (idx < 0) break; add_po(idx); }
-        while (plan.n_q3 < 12) { int idx = pick_fb(6, lim); if (idx < 0) break; add_q3(idx); }
-        while (plan.n_q2 < 72) { int idx = pick_fb(6, lim); if (idx < 0) break; add_q2(idx); }
-        while (plan.n_q1 < 48) { int idx = pick_fb((pass == 0) ? 26 : ((pass == 1) ? 16 : 6), (pass < 2) ? 2 : lim); if (idx < 0) break; add_q1(idx); }
+        int lim = (pass == 0) ? 3 : ((pass == 1) ? 5 : ((pass == 2) ? 8 : 16));
+        while (plan.n_po < tot_po)  { int idx = pick_fb(6, lim); if (idx < 0) break; add_po(idx); }
+        while (plan.n_q3 < tot_q3)  { int idx = pick_fb(6, lim); if (idx < 0) break; add_q3(idx); }
+        while (plan.n_q2 < tot_q2)  { int idx = pick_fb(6, lim); if (idx < 0) break; add_q2(idx); }
+        while (plan.n_q1 < want_q1) { int idx = pick_fb((pass == 0) ? 26 : ((pass == 1) ? 16 : 6), (pass < 2) ? 2 : lim); if (idx < 0) break; add_q1(idx); }
     }
 
-    // Sort ONLY Q1 (0..47) by coeff; preserve exact protected placeholder vs direct sub-slices in Q2, Q3, PO!
+    // Sort ONLY Q1 by coeff; preserve exact protected placeholder vs direct sub-slices in Q2, Q3, PO!
     for (int a = 0; a < plan.n_q1 - 1; ++a) {
         for (int b = a + 1; b < plan.n_q1; ++b) {
             float ca = pool[plan.q1_idx[a]].uefa_coeff + static_cast<float>(pool[plan.q1_idx[a]].team_rep) * 0.002f;
@@ -486,8 +523,11 @@ static inline void* uecl36_build_stage0_qual_settings(void* comp) {
     if (!css_mem) return nullptr;
     uint8_t* css = reinterpret_cast<uint8_t*>(reinterpret_cast<CssCtorFn>(VA_CSS_CTOR)(css_mem));
     if (!css) return nullptr;
+    const bool sus_rus = g_mf_cfg.suspend_russian_clubs_uefa;
+    uint16_t total_slots = 0u;
+    for (int r = 0; r < 4; ++r) total_slots = static_cast<uint16_t>(total_slots + uefa_get_qual_round_spec_pure(2, r, sus_rus).new_teams);
     *reinterpret_cast<uint32_t*>(css + 0x04) = 0u;
-    *reinterpret_cast<uint16_t*>(css + 0x08) = 150u; // exact 48 + 72 + 12 + 18 = 150 slots -> 24 PO winners!
+    *reinterpret_cast<uint16_t*>(css + 0x08) = total_slots; // 154 (112 dir + 42 drops, rus=0) or 156 (114 dir + 42 drops, rus=1) -> 24 POw!
 
     uint8_t cb[0x98] = {};
     reinterpret_cast<CsBuilderCtor>(VA_CS_CTOR)(cb, 2000u, comp, css);
@@ -501,7 +541,7 @@ static inline void* uecl36_build_stage0_qual_settings(void* comp) {
 
     euro_prizes_load_ini_config();
     for (int r = 0; r < 4; ++r) {
-        const UefaQualRoundSpec qr = uefa_get_qual_round_spec_pure(2, r);
+        const UefaQualRoundSpec qr = uefa_get_qual_round_spec_pure(2, r, sus_rus);
         reinterpret_cast<CsSetRoundFn>(VA_CS_SET_ROUND)(cb, qr.rid);
         if (r == 0) {
             reinterpret_cast<CsDrawYmdFn>(VA_CS_SET_DRAW_YMD)(cb, 1200u, 24u, 5u /*Jun*/, 2000u, 4u /*Wed*/);
@@ -530,7 +570,7 @@ static inline void* uecl36_build_stage0_qual_settings(void* comp) {
 
     reinterpret_cast<CssFlagsFn>(VA_CSS_SET_FLAGS)(css, 0u, 0u);
     for (int r = 0; r < 4; ++r) {
-        reinterpret_cast<CssOutcomeFn>(VA_CSS_ADD_OUTCOME)(css, uefa_get_qual_round_spec_pure(2, r).rid, 1u, -1, -1);
+        reinterpret_cast<CssOutcomeFn>(VA_CSS_ADD_OUTCOME)(css, uefa_get_qual_round_spec_pure(2, r, sus_rus).rid, 1u, -1, -1);
     }
     // IMPORTANT: NO call promoting PO winners into UEL (0x13DB94)!
     // Instead, 24 PO winners advance to UECL Stage 1 (36-team Swiss League Phase) + 12 UEL PO losers!
@@ -585,9 +625,10 @@ static inline void uecl36_collect_uel_qual_drop_downs(void* uecl_comp, FmTeamVec
     }
 }
 
-// Build ALL 150 valid non-NULL UEFA D1 First-Team clubs for 4-round UECL Stage 0 Qualifying up front!
-// Strictly disjoint from UCL & UEL, covers ALL active UEFA nations + Liechtenstein's 1 cup winner in Q2!
-static inline bool uecl36_launch_stage0_qual(void* comp) {
+// Build ALL 154 (rus=0) / 156 (rus=1) valid non-NULL UEFA D1 First-Team clubs for 4-round UECL Stage 0 Qualifying!
+// Strictly disjoint from UCL & UEL, 100% 55-nation Access List parity (0 shortfalls, 0 ghost placeholder badges)!
+// When create_stage == false (Season 2+ pre-stage tag sync inside hook_eur_alloc_itc), updates ONLY TEAM+0xAC tags!
+static inline bool uecl36_launch_stage0_qual(void* comp, bool create_stage = true) {
     if (!is_plausible_ptr(comp)) return false;
     uint16_t yr = mf_comp_year(comp);
     if (yr < 2000u) yr = *reinterpret_cast<const uint16_t*>(0x014EAB3Au);
@@ -602,7 +643,7 @@ static inline bool uecl36_launch_stage0_qual(void* comp) {
         return uefa36_default_nat_rank_2024(nuid);
     };
 
-    // Lock all UCL + UEL Direct & Qualifying clubs (from g_uefa_qual_reg + live cont_comp tags!)
+    // Lock all REAL UCL + REAL UEL Direct & Qualifying clubs (+ UEL's 20 bottom-table placeholders to avoid CUP_STAGE ptr clash)
     int32_t locked[320] = {};
     int n_locked = 0;
     auto push_lk = [&](int32_t cuid) {
@@ -614,6 +655,7 @@ static inline bool uecl36_launch_stage0_qual(void* comp) {
     for (int i = 0; i < g_uefa_qual_reg.n_ucl_q;   ++i) push_lk(g_uefa_qual_reg.ucl_q_uids[i]);
     for (int i = 0; i < g_uefa_qual_reg.n_uel_dir; ++i) push_lk(g_uefa_qual_reg.uel_dir_uids[i]);
     for (int i = 0; i < g_uefa_qual_reg.n_uel_q;   ++i) push_lk(g_uefa_qual_reg.uel_q_uids[i]);
+    for (int i = 0; i < g_uefa_qual_reg.n_uel_ph;  ++i) push_lk(g_uefa_qual_reg.uel_ph_uids[i]);
     if (yr == 2024u && g_mf_cfg.suspend_russian_clubs_uefa) {
         uefa_collect_s1_2024_ucl_uids_pure(locked, n_locked, 320);
         uefa_collect_s1_2024_uel_uids_pure(locked, n_locked, 320);
@@ -649,23 +691,26 @@ static inline bool uecl36_launch_stage0_qual(void* comp) {
         pc.club_uid        = cuid;
         pc.nat_uid         = pc.elig.nat_uid;
         pc.nat_rank_1based = get_nat_rank(pc.nat_uid);
-        int8_t lpos        = static_cast<int8_t>(tb[0x60]);
-        pc.last_pos        = (lpos >= 1 && lpos <= 24) ? static_cast<int>(lpos) : 0;
+        pc.last_pos        = uefa_read_d1_last_pos_live(tb);
         pc.is_cup_winner   = is_ils_cup_w;
         pc.uefa_coeff      = uefa36_get_club_coeff(tm);
         pc.team_rep        = pc.elig.team_rep;
+        pc.has_db_uecl_tag = (yr == 2024u && cur_c == comp); // Preserve authentic S1 DB UECL entrants (Hajduk, Chelsea, Betis...)
         s_cpool[n_pool++]  = pc;
     }
 
-    UefaUeclAllocPlan plan = uefa36_plan_uecl_alloc_pure(s_cpool, n_pool, locked, n_locked);
-    if (plan.n_q1 + plan.n_q2 + plan.n_q3 + plan.n_po != 150) return false;
+    const bool sus_rus = g_mf_cfg.suspend_russian_clubs_uefa;
+    int exp_total = 0;
+    for (int r = 0; r < 4; ++r) exp_total += static_cast<int>(uefa_get_qual_round_spec_pure(2, r, sus_rus).new_teams);
+    UefaUeclAllocPlan plan = uefa36_plan_uecl_alloc_pure(s_cpool, n_pool, locked, n_locked, sus_rus);
+    if (plan.n_q1 + plan.n_q2 + plan.n_q3 + plan.n_po != exp_total) return false;
 
     using SetContFn = void (__thiscall*)(void*, void*);
     using SetRndFn  = void (__thiscall*)(void*, uint8_t);
     auto set_cont = reinterpret_cast<SetContFn>(VA_TEAM_SET_CONT_COMP);
     auto set_rnd  = reinterpret_cast<SetRndFn>(VA_TEAM_SET_CONT_ROUND);
 
-    // Clear stale UECL tags across ALL teams in DB before tagging our clean 150-club Stage 0!
+    // Clear stale UECL tags across ALL teams in DB before tagging ONLY our clean real direct UECL clubs!
     for (int idx = 0; idx < total_teams; ++idx) {
         void* tm = get_tm(reinterpret_cast<void*>(0x014EAA20u), idx);
         if (!is_plausible_ptr(tm)) continue;
@@ -679,18 +724,30 @@ static inline bool uecl36_launch_stage0_qual(void* comp) {
     FmTeamVec q_teams;
     fm_team_vec_init(&q_teams);
     g_uefa_qual_reg.n_uecl_q = 0;
-    auto push_q = [&](int idx, uint8_t rnd_tag) {
+    int n_real_uecl = 0, n_ph_uecl = 0;
+    auto push_q = [&](int idx, uint8_t rnd_tag, bool is_placeholder) {
         void* tm = s_cpool[idx].team_ptr;
-        set_cont(tm, comp);
-        set_rnd(tm, rnd_tag);
         fm_team_vec_push(&q_teams, tm);
-        if (g_uefa_qual_reg.n_uecl_q < 160) g_uefa_qual_reg.uecl_q_uids[g_uefa_qual_reg.n_uecl_q++] = s_cpool[idx].club_uid;
+        if (!is_placeholder) {
+            // ONLY real direct UECL entrants get TEAM+0xAC=UECL (0 ghost UECL badges on 42 drop-down placeholders!)
+            set_cont(tm, comp);
+            set_rnd(tm, rnd_tag);
+            if (g_uefa_qual_reg.n_uecl_q < 160) g_uefa_qual_reg.uecl_q_uids[g_uefa_qual_reg.n_uecl_q++] = s_cpool[idx].club_uid;
+            ++n_real_uecl;
+        } else {
+            ++n_ph_uecl;
+        }
     };
-    // Exact CUP_STAGE entry order: [48 Q1, 72 Q2, 12 Q3, 18 PO] = 150!
-    for (int i = 0; i < plan.n_q1; ++i) push_q(plan.q1_idx[i], 3u);
-    for (int i = 0; i < plan.n_q2; ++i) push_q(plan.q2_idx[i], 2u);
-    for (int i = 0; i < plan.n_q3; ++i) push_q(plan.q3_idx[i], 1u);
-    for (int i = 0; i < plan.n_po; ++i) push_q(plan.po_idx[i], 0u);
+    // Exact CUP_STAGE entry order: [Q1(all real), Q2(18 ph + real), Q3(11 ph + real), PO(5 Top-5 real + 13 ph)]!
+    for (int i = 0; i < plan.n_q1; ++i) push_q(plan.q1_idx[i], 3u, false);
+    for (int i = 0; i < plan.n_q2; ++i) push_q(plan.q2_idx[i], 2u, (i < plan.q2_ph_count));
+    for (int i = 0; i < plan.n_q3; ++i) push_q(plan.q3_idx[i], 1u, (i < plan.q3_ph_count));
+    for (int i = 0; i < plan.n_po; ++i) push_q(plan.po_idx[i], 0u, (i >= plan.po_real_count));
+
+    if (!create_stage) {
+        fm_team_vec_destroy(&q_teams);
+        return true;
+    }
 
     using GameNewFn = void*   (__cdecl*)(uint32_t);
     using CupCtorFn = void*   (__thiscall*)(void*, uint8_t, void*, void*, uint8_t);
@@ -702,9 +759,9 @@ static inline bool uecl36_launch_stage0_qual(void* comp) {
         reinterpret_cast<AttachFn>(VA_COMP_ATTACH_STAGE)(comp, cs, 1u);
         ok = true;
         if (g_mf_cfg.log_events) {
-            log_newgame_diag("UECL36_ALLOC_MODERN: yr=%u qual=150 (Q1=%d Q2=%d Q3=%d PO=%d -> 24 POw [5CP+19MP], dow=Thu, sus_rus=%d, 0 NULLs)",
-                             static_cast<unsigned>(yr), plan.n_q1, plan.n_q2, plan.n_q3, plan.n_po,
-                             g_mf_cfg.suspend_russian_clubs_uefa ? 1 : 0);
+            log_newgame_diag("UECL36_ALLOC_MODERN: yr=%u real_direct=%d ph_untagged=%d total=%d (Q1=%d Q2=%d Q3=%d PO=%d -> 24 POw, dow=Thu, sus_rus=%d, 0 ghosts, 0 NULLs)",
+                             static_cast<unsigned>(yr), n_real_uecl, n_ph_uecl, exp_total,
+                             plan.n_q1, plan.n_q2, plan.n_q3, plan.n_po, sus_rus ? 1 : 0);
         }
     }
     fm_team_vec_destroy(&q_teams);
@@ -893,9 +950,19 @@ static void __cdecl uecl36_slot115_seed_inner(void* raw) {
         void* uel_comp = is_plausible_ptr(comp_mgr)
             ? reinterpret_cast<void* (__thiscall*)(void*, int32_t)>(0x00582440u)(comp_mgr, MF_UID_UEL)
             : nullptr;
+        // Dynamic drop-down slot layout: supports BOTH new exact-capacity Stage 0 (nt==154 rus=0, nt==156 rus=1)
+        // AND legacy pre-v0.8.0 saves (nt==150) seamlessly!
+        int q2_cp_slot = -1, q2_mp_slot = -1, q3_cp_slot = -1, q3_mp_slot = -1, po_cp_slot = -1, po_mp_slot = -1;
         if (nt == 150) {
+            q2_cp_slot = 48; q2_mp_slot = 60; q3_cp_slot = 120; q3_mp_slot = 122; po_cp_slot = 137; po_mp_slot = 143;
+        } else if (nt == 154) {
+            q2_cp_slot = 54; q2_mp_slot = 66; q3_cp_slot = 125; q3_mp_slot = 127; po_cp_slot = 141; po_mp_slot = 147;
+        } else if (nt == 156) {
+            q2_cp_slot = 58; q2_mp_slot = 70; q3_cp_slot = 127; q3_mp_slot = 129; po_cp_slot = 143; po_mp_slot = 149;
+        }
+        if (q2_cp_slot >= 0) {
             if (r_idx == 1) {
-                // Before UECL Q2: 12 lowest-coeff UCL Q1l -> slots 48..59 (CP!) + 6 UEL Q1l -> slots 60..65 (MP!)
+                // Before UECL Q2: 12 lowest-coeff UCL Q1l -> q2_cp_slot..+11 (CP!) + 6 UEL Q1l -> q2_mp_slot..+5 (MP!)
                 int inj_ucl = 0, inj_uel = 0;
                 if (is_plausible_ptr(ucl_comp)) {
                     void* ucl_q1_l[20] = {};
@@ -909,20 +976,20 @@ static void __cdecl uecl36_slot115_seed_inner(void* raw) {
                     int start = (n1 >= 14) ? 2 : 0;
                     int cnt12 = (n1 - start > 12) ? 12 : (n1 - start);
                     if (cnt12 > 0) {
-                        inj_ucl = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, 48, 12, ucl_q1_l + start, cnt12, true, 2);
+                        inj_ucl = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, q2_cp_slot, 12, ucl_q1_l + start, cnt12, true, 2);
                     }
                 }
                 if (is_plausible_ptr(uel_comp)) {
                     void* uel_q1_l[12] = {};
                     int n2 = uefa36_extract_round_losers(uel_comp, 0 /*UEL Q1*/, 0, uel_q1_l, 6);
-                    inj_uel = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, 60, 6, uel_q1_l, n2, false, 2);
+                    inj_uel = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, q2_mp_slot, 6, uel_q1_l, n2, false, 2);
                 }
                 if (g_mf_cfg.log_events) {
-                    log_newgame_diag("UECL36_DROPDOWN_Q2: yr=%u injected ucl_q1_cp=%d/12 uel_q1_mp=%d/6",
-                                     static_cast<unsigned>(mf_comp_year(c->comp)), inj_ucl, inj_uel);
+                    log_newgame_diag("UECL36_DROPDOWN_Q2: yr=%u nt=%d injected ucl_q1_cp=%d/12 uel_q1_mp=%d/6",
+                                     static_cast<unsigned>(mf_comp_year(c->comp)), static_cast<int>(nt), inj_ucl, inj_uel);
                 }
             } else if (r_idx == 2) {
-                // Before UECL Q3: 2 highest-coeff UCL Q1l byes -> slots 120..121 (CP!) + 9 UEL Q2l -> slots 122..130 (MP!)
+                // Before UECL Q3: 2 highest-coeff UCL Q1l byes -> q3_cp_slot..+1 (CP!) + 9 UEL Q2l -> q3_mp_slot..+8 (MP!)
                 int inj_bye = 0, inj_uel2 = 0;
                 if (is_plausible_ptr(ucl_comp)) {
                     void* ucl_q1_l[20] = {};
@@ -934,33 +1001,32 @@ static void __cdecl uecl36_slot115_seed_inner(void* raw) {
                             }
                     int nbye = (n1 >= 2) ? 2 : n1;
                     if (nbye > 0) {
-                        inj_bye = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, 120, 2, ucl_q1_l, nbye, true, 2);
+                        inj_bye = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, q3_cp_slot, 2, ucl_q1_l, nbye, true, 2);
                     }
                 }
                 if (is_plausible_ptr(uel_comp)) {
                     void* uel_q2_l[12] = {};
                     int n2 = uefa36_extract_round_losers(uel_comp, 1 /*UEL Q2*/, 0, uel_q2_l, 9);
-                    inj_uel2 = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, 122, 9, uel_q2_l, n2, false, 2);
+                    inj_uel2 = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, q3_mp_slot, 9, uel_q2_l, n2, false, 2);
                 }
                 if (g_mf_cfg.log_events) {
-                    log_newgame_diag("UECL36_DROPDOWN_Q3: yr=%u injected ucl_q1_cp_byes=%d/2 uel_q2_mp=%d/9",
-                                     static_cast<unsigned>(mf_comp_year(c->comp)), inj_bye, inj_uel2);
+                    log_newgame_diag("UECL36_DROPDOWN_Q3: yr=%u nt=%d injected ucl_q1_cp_byes=%d/2 uel_q2_mp=%d/9",
+                                     static_cast<unsigned>(mf_comp_year(c->comp)), static_cast<int>(nt), inj_bye, inj_uel2);
                 }
             } else if (r_idx == 3) {
-                // Before UECL PO: 6 UEL Q3 CP losers -> slots 137..142 (CP!) + 7 UEL Q3 MP losers -> slots 143..149 (MP!)
-                // (Slots 132..136 remain the 5 protected Top-5 x1 PO entrants!)
+                // Before UECL PO: 6 UEL Q3 CP losers -> po_cp_slot..+5 (CP!) + 7 UEL Q3 MP losers -> po_mp_slot..+6 (MP!)
                 int inj_cp = 0, inj_mp = 0;
                 if (is_plausible_ptr(uel_comp)) {
                     void* uel_q3_cp[12] = {};
                     int ncp = uefa36_extract_round_losers(uel_comp, 2 /*UEL Q3*/, 1 /*CP*/, uel_q3_cp, 6);
-                    inj_cp = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, 137, 6, uel_q3_cp, ncp, true, 2);
+                    inj_cp = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, po_cp_slot, 6, uel_q3_cp, ncp, true, 2);
                     void* uel_q3_mp[12] = {};
                     int nmp = uefa36_extract_round_losers(uel_comp, 2 /*UEL Q3*/, 2 /*MP*/, uel_q3_mp, 7);
-                    inj_mp = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, 143, 7, uel_q3_mp, nmp, false, 2);
+                    inj_mp = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, po_mp_slot, 7, uel_q3_mp, nmp, false, 2);
                 }
                 if (g_mf_cfg.log_events) {
-                    log_newgame_diag("UECL36_DROPDOWN_PO: yr=%u injected uel_q3_cp=%d/6 uel_q3_mp=%d/7 (Top-5 protected in slots 132..136)",
-                                     static_cast<unsigned>(mf_comp_year(c->comp)), inj_cp, inj_mp);
+                    log_newgame_diag("UECL36_DROPDOWN_PO: yr=%u nt=%d injected uel_q3_cp=%d/6 uel_q3_mp=%d/7 (Top-5 protected)",
+                                     static_cast<unsigned>(mf_comp_year(c->comp)), static_cast<int>(nt), inj_cp, inj_mp);
                 }
             }
         }
@@ -1063,13 +1129,25 @@ static uint8_t __fastcall hook_eur_seeding_load(void* es, void* /*edx*/, void* s
     return ok;
 }
 
-// --- G. EUR_SEEDING::alloc_itc_59A0 (0x00B659A0) post-hook: exact non-double-counted UECL denominator ---
+// --- G. EUR_SEEDING::alloc_itc_59A0 (0x00B659A0) post-hook: clean 3-tier tag sync + non-double-counted UECL denominator ---
 static void __cdecl uecl36_post_alloc_itc(void* raw) {
     auto* c = reinterpret_cast<EurSlotsCtx*>(raw);
     if (!is_plausible_ptr(c->es)) return;
     uint8_t* es = reinterpret_cast<uint8_t*>(c->es);
     void* uecl_comp = *reinterpret_cast<void* const*>(es + 0x70);
     if (!is_plausible_ptr(uecl_comp)) return;
+
+    // v0.8.0 Season 2+ Zero-Ghost & Zero-Ordering-Race Sync:
+    // Immediately replace vanilla alloc_uel/alloc_itc tags with exact modern 45 real UEL + 112/114 real UECL
+    // clubs (0 placeholder tags!) BEFORE any setup_stages fires and BEFORE counting the UECL coeff denominator!
+    void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
+    void* uel_comp = is_plausible_ptr(comp_mgr)
+        ? reinterpret_cast<void* (__thiscall*)(void*, int32_t)>(0x00582440u)(comp_mgr, MF_UID_UEL)
+        : nullptr;
+    if (is_plausible_ptr(uel_comp)) {
+        uefa36_launch_uel_stage0_qual(uel_comp, false /*tags + registry only*/);
+    }
+    uecl36_launch_stage0_qual(uecl_comp, false /*tags + registry only*/);
 
     void* team_mgr = *reinterpret_cast<void* const*>(0x014EAA84u);
     void* arr = is_plausible_ptr(team_mgr) ? *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(team_mgr) + 4) : nullptr;
@@ -1096,7 +1174,7 @@ static void __cdecl uecl36_post_alloc_itc(void* raw) {
         }
     }
     if (g_mf_cfg.log_events && bumped > 0) {
-        log_newgame_diag("UECL36_COEFF_DENOM: incremented UEFA denominator for %d direct UECL clubs (0 double-counts)", bumped);
+        log_newgame_diag("UECL36_COEFF_DENOM: incremented UEFA denominator for %d direct UECL clubs (0 double-counts, 0 ghost tags)", bumped);
     }
 }
 

@@ -3157,6 +3157,30 @@ int main(int argc, char** argv) {
         printf("         NL 2026 Fix: 3team_mds=%.0f | nl26_yr=%.0f | wc26_draw_yr=%.0f | c2_new_in_A=%.0f\n",
                m[0], m[1], m[2], m[3]);
     }
+
+    // 214. Priority #0 WC IPO NULL Stage 0 Crash Guards (0x00C42120 / 0x00C41DE0) + Hajduk Split & 55-Nation Zero-Ghost UECL/UEL
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v080_wc_sam_ipo_null_guard_and_uecl_zero_ghosts"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v080_wc_sam_ipo_null_guard_and_uecl_zero_ghosts", rc);
+        printf("         WC-IPO+ZeroGhost: ipo_guards=%.0f | hajduk_uecl=%.0f/2 | ghosts=%.0f | shortfalls=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 215. 5-Season UEFA 3-Tier Dynamic Parity Harness (2024/25, rus=0 & rus=1, 55/55 Nations, 0 Ghosts/Drift/Dupes)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v080_uefa_5season_zero_ghost_parity"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v080_uefa_5season_zero_ghost_parity", rc);
+        printf("         UEFA 5-Season Parity: season_modes=%.0f/20 | quota_drift=%.0f | ghost_ph=%.0f | dupes=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

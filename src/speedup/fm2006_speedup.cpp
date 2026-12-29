@@ -17890,9 +17890,9 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v79_v020_beta3_fixes(do
     if (!chk_uel_arr(uel_p.q3_idx, uel_p.n_q3, 6))  return 19;
     if (!chk_uel_arr(uel_p.po_idx, uel_p.n_po, 6))  return 20;
 
-    // UECL 4-round planner (150 Qual: 48 Q1 + 72 Q2 [incl. 1 LIE] + 12 Q3 + 18 PO [incl. Top-5 x1] -> 24 PO winners!)
+    // UECL 4-round planner (156 Qual w/ suspend_rus=false: 58 Q1 + 69 Q2 [18ph+51dir incl. 1 LIE] + 11 Q3 [11ph] + 18 PO [5 Top-5 + 13ph] -> 24 POw!)
     UefaUeclAllocPlan uecl_p = uefa36_plan_uecl_alloc_pure(eu_pool, np, lock_ucl_uel, n_lu2, false);
-    if (uecl_p.n_q1 != 48 || uecl_p.n_q2 != 72 || uecl_p.n_q3 != 12 || uecl_p.n_po != 18) return 21;
+    if (uecl_p.n_q1 != 58 || uecl_p.n_q2 != 69 || uecl_p.n_q3 != 11 || uecl_p.n_po != 18) return 21;
     int lie_in_uecl = 0, top5_in_po = 0;
     auto chk_uecl_arr = [&](const int* arr, int cnt, int min_rk, bool is_q2, bool is_po) -> bool {
         for (int i = 0; i < cnt; ++i) {
@@ -18375,16 +18375,16 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v82_uefa_2024_25_qual_a
     // 1. Verify exact 4/4/4 qualifying ladders & exact FM2006 weekdays (UCL=3 Tue, UEL=5 Thu, UECL=5 Thu -> 0 Mon/Sun/Sep!)
     int ucl_new = 0, uel_new = 0, uecl_new = 0;
     for (int r = 0; r < 4; ++r) {
-        const auto s0 = uefa_get_qual_round_spec_pure(0, r);
-        const auto s1 = uefa_get_qual_round_spec_pure(1, r);
-        const auto s2 = uefa_get_qual_round_spec_pure(2, r);
+        const auto s0 = uefa_get_qual_round_spec_pure(0, r, true);
+        const auto s1 = uefa_get_qual_round_spec_pure(1, r, true);
+        const auto s2 = uefa_get_qual_round_spec_pure(2, r, true);
         if (s0.dow != 3u || s1.dow != 5u || s2.dow != 5u) return 1; // Tue / Thu / Thu strictly!
         if (s0.mon0 > 7u || s1.mon0 > 7u || s2.mon0 > 7u) return 2; // ALL 12 qual rounds finish in Jul/Aug (0 Sep!)
         ucl_new  += s0.new_teams;
         uel_new  += s1.new_teams;
         uecl_new += s2.new_teams;
     }
-    if (ucl_new != 52 || uel_new != 52 || uecl_new != 150) return 3;
+    if (ucl_new != 52 || uel_new != 52 || uecl_new != 154) return 3;
     // Verify Champions Path tie counts are strictly consistent across Q1..PO
     if (uefa_get_qual_round_spec_pure(0, 3).n_matches != 7u || uefa_get_qual_round_spec_pure(0, 3).cp_matches != 5u) return 4;
     if (uefa_get_qual_round_spec_pure(1, 3).n_matches != 12u) return 5;
@@ -18470,7 +18470,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v82_uefa_2024_25_qual_a
     reg_lk2(uel54.q3_idx, uel54.n_q3); reg_lk2(uel54.po_idx, uel54.n_po);
 
     UefaUeclAllocPlan uecl54 = uefa36_plan_uecl_alloc_pure(pool54, np, lk2, n_lk2, true);
-    if (uecl54.n_q1 != 48 || uecl54.n_q2 != 72 || uecl54.n_q3 != 12 || uecl54.n_po != 18) return 24;
+    if (uecl54.n_q1 != 54 || uecl54.n_q2 != 71 || uecl54.n_q3 != 11 || uecl54.n_po != 18) return 24;
     // Check UECL Q1 max clubs per nation <= 2 (NO 4-Albania / 3-Malta floods!) & 0 RUS anywhere!
     int q1_nc[64] = {}, max_q1_per_nat = 0;
     for (int i = 0; i < uecl54.n_q1; ++i) {
@@ -23357,7 +23357,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0414_uefa_q3_dropdown_
     for (int i = 0; i < ucl_p.n_po;     ++i) locked[nl++] = pool[ucl_p.po_idx[i]].club_uid;
 
     UefaUeclAllocPlan uecl_p = uefa36_plan_uecl_alloc_pure(pool, np, locked, nl, true);
-    if (uecl_p.n_q1 != 48) return 9;
+    if (uecl_p.n_q1 != 54) return 9;
     int uecl_bot4_clubs = 0;
     for (int b = 0; b < 4; ++b) {
         int c = 0;
@@ -32649,24 +32649,26 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v063_uefa_coeff_table_a
         for (int i = 0; i < uel.n_po;     ++i) push_l2(uel.po_idx[i]);
 
         UefaUeclAllocPlan uecl = uefa36_plan_uecl_alloc_pure(s_pool, np, lk2, n2, suspend_rus);
-        if (uecl.n_q1 != 48 || uecl.n_q2 != 72 || uecl.n_q3 != 12 || uecl.n_po != 18) return -203;
+        const int exp_q1 = suspend_rus ? 54 : 58;
+        const int exp_q2 = suspend_rus ? 71 : 69;
+        if (uecl.n_q1 != exp_q1 || uecl.n_q2 != exp_q2 || uecl.n_q3 != 11 || uecl.n_po != 18) return -203;
 
-        // Verify real direct UECL entrants (108 slots: PO[0..4], Q1[0..47], Q2[18..71], Q3[11])!
+        // Verify ALL 112 (rus=0) / 114 (rus=1) real direct UECL entrants (0 shortfalls across ALL 55 nations!)
         int real_uecl_by_rk[64] = {};
         int real_lie_uecl = 0;
         auto tally_uecl = [&](int idx) {
             if (s_pool[idx].nat_uid == MF_NAT_LIE) { ++real_lie_uecl; return; }
             ++real_uecl_by_rk[s_pool[idx].nat_rank_1based];
         };
-        for (int i = 0;  i < 5;  ++i) tally_uecl(uecl.po_idx[i]);
-        for (int i = 0;  i < 48; ++i) tally_uecl(uecl.q1_idx[i]);
-        for (int i = 18; i < 72; ++i) tally_uecl(uecl.q2_idx[i]);
-        tally_uecl(uecl.q3_idx[11]);
+        for (int i = 0;                i < uecl.po_real_count; ++i) tally_uecl(uecl.po_idx[i]);
+        for (int i = 0;                i < uecl.n_q1;          ++i) tally_uecl(uecl.q1_idx[i]);
+        for (int i = uecl.q2_ph_count; i < uecl.n_q2;          ++i) tally_uecl(uecl.q2_idx[i]);
+        for (int i = uecl.q3_ph_count; i < uecl.n_q3;          ++i) tally_uecl(uecl.q3_idx[i]);
 
         if (real_lie_uecl != 1) return -270;
         for (int r = 1;  r <= 12; ++r) if (real_uecl_by_rk[r] != 1) return -280 - r;
         for (int r = 13; r <= 33; ++r) if (real_uecl_by_rk[r] != 2) return -280 - r;
-        for (int r = 34; r <= 50; ++r) if (real_uecl_by_rk[r] < 2 || real_uecl_by_rk[r] > 3) return -280 - r;
+        for (int r = 34; r <= 50; ++r) if (real_uecl_by_rk[r] != 3) return -280 - r; // ZERO SHORTFALLS!
         for (int r = 51; r <= (suspend_rus ? 53 : 54); ++r) if (real_uecl_by_rk[r] != 2) return -280 - r;
 
         // Verify 0 cross-tier duplicates across ALL 296 slots (81 UCL + 65 UEL + 150 UECL)!
@@ -33408,6 +33410,307 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v064_nl_2026_cycle_tran
         out_m[1] = static_cast<double>(nl26.setup_year); // 2026
         out_m[2] = static_cast<double>(wc26.setup_year); // 2026 (NOT 2025!)
         out_m[3] = static_cast<double>(prorel_moved_c2); // >= 4 newly promoted nations in Cycle 2 League A!
+    }
+    return 0;
+}
+
+// =============================================================================
+// 214. Priority #0 WC IPO NULL Stage 0 Crash Guards (0x00C42120 / 0x00C41DE0 /
+//      0x00C429E0) + HNK Hajduk Split (433) & 55-Nation Zero-Ghost UECL/UEL Audit
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v080_wc_sam_ipo_null_guard_and_uecl_zero_ghosts(double* out_m) {
+    // 1. Priority #0 Crash Guard verification (exact VAs + pure readiness + live NULL invocation -> VEH=0!)
+    if (VA_WC48_SAM_IPO_VS_NAM != 0x00C42120u || VA_WC48_OFC_IPO_VS_SAM != 0x00C41DE0u ||
+        VA_WC48_ASIA_INTERCONF != 0x00C429E0u) return -1;
+    if (wc48_ipo_stage_ready_pure(false, true,  false, true,  true))  return -2;
+    if (wc48_ipo_stage_ready_pure(true,  false, false, true,  true))  return -3; // Stage 0 NULL -> MUST abort!
+    if (wc48_ipo_stage_ready_pure(true,  true,  true,  true,  true))  return -4; // Stage 1 already exists -> abort!
+    if (wc48_ipo_stage_ready_pure(true,  true,  false, false, true))  return -5;
+    if (wc48_ipo_stage_ready_pure(true,  true,  false, true,  false)) return -6;
+    if (!wc48_ipo_stage_ready_pure(true, true,  false, true,  true))  return -7;
+
+    uint32_t pre_sam = g_wc48_sam_ipo_null_skips.load(std::memory_order_relaxed);
+    uint32_t pre_ofc = g_wc48_ofc_ipo_null_skips.load(std::memory_order_relaxed);
+    hook_wc48_sam_ipo_vs_nam(nullptr, nullptr);
+    hook_wc48_ofc_ipo_vs_sam(nullptr, nullptr);
+    uint32_t post_sam = g_wc48_sam_ipo_null_skips.load(std::memory_order_relaxed);
+    uint32_t post_ofc = g_wc48_ofc_ipo_null_skips.load(std::memory_order_relaxed);
+    if (post_sam <= pre_sam || post_ofc <= pre_ofc) return -8;
+
+    // 2. Full 55-Nation Real-Shaped Season 1 Pool including Croatia's exact 2024/25 clubs:
+    //    Dinamo Zagreb (432, lpos=1), Rijeka (441, lpos=2), HNK Hajduk Split (433, lpos=3, UECL), Osijek (440, lpos=4, UECL)
+    static UefaPoolClub pool[720];
+    int total_ghosts = 0;
+    int hajduk_uecl_ok = 0;
+    int total_shortfalls = 0;
+
+    for (int mode = 0; mode < 2; ++mode) {
+        const bool sus_rus = (mode == 0);
+        int np = 0;
+        int eff_rk = 0;
+        for (int i = 0; i < 55; ++i) {
+            int32_t nu = kUefaAll55NatUids[i];
+            int rk = (nu == MF_NAT_LIE) ? 40 : ((nu == MF_NAT_RUS && sus_rus) ? 99 : ++eff_rk);
+            int cnt = (nu == MF_NAT_LIE) ? 1 : 12;
+            for (int k = 1; k <= cnt && np < 720; ++k) {
+                UefaPoolClub pc{};
+                pc.team_ptr        = reinterpret_cast<void*>(static_cast<uintptr_t>(0x62000000u + static_cast<uint32_t>(np) * 0x40u));
+                pc.nat_uid         = nu;
+                pc.nat_rank_1based = rk;
+                pc.last_pos        = k;
+                pc.has_nat_eps     = (nu == MF_NAT_ITA || nu == MF_NAT_GER);
+                pc.team_rep        = static_cast<int16_t>(9200 - std::min(rk, 55) * 85 - k * 110);
+                if (pc.team_rep < 1200) pc.team_rep = 1200;
+                pc.uefa_coeff      = static_cast<float>(pc.team_rep) * 0.01f;
+                pc.elig            = { false, 0, false, false, MF_CONT_UEFA, nu,
+                                       static_cast<uint8_t>((nu == MF_NAT_LIE) ? 1u : 0u), pc.team_rep };
+                if (nu == 761 /* CRO */ && k <= 4) {
+                    static const int32_t kCroUids[4] = { 432, 441, 433, 440 }; // Dinamo, Rijeka, Hajduk, Osijek
+                    pc.club_uid = kCroUids[k - 1];
+                    pc.has_db_uecl_tag = (k == 3 || k == 4); // Hajduk (433) & Osijek (440) DB-tagged UECL!
+                } else {
+                    pc.club_uid = 300000 + i * 20 + k;
+                    pc.has_db_uecl_tag = (rk >= 13 && rk <= 33 && (k == 3 || k == 4));
+                }
+                pool[np++] = pc;
+            }
+        }
+
+        // Run UCL -> UEL (locking ONLY real UEL + keeping 20 placeholders untagged!) -> UECL
+        UefaUclAllocPlan ucl = uefa36_plan_ucl_alloc_pure(pool, np, nullptr, 0, 0, sus_rus, 2025u);
+        if (ucl.n_direct + ucl.n_q1 + ucl.n_q2 + ucl.n_q3 + ucl.n_po != 81) return -20 - mode;
+
+        int32_t lk_ucl[128] = {}; int n_lu = 0;
+        auto add_lu = [&](int idx) { lk_ucl[n_lu++] = pool[idx].club_uid; };
+        for (int i = 0; i < ucl.n_direct; ++i) add_lu(ucl.direct_idx[i]);
+        for (int i = 0; i < ucl.n_q1;     ++i) add_lu(ucl.q1_idx[i]);
+        for (int i = 0; i < ucl.n_q2;     ++i) add_lu(ucl.q2_idx[i]);
+        for (int i = 0; i < ucl.n_q3;     ++i) add_lu(ucl.q3_idx[i]);
+        for (int i = 0; i < ucl.n_po;     ++i) add_lu(ucl.po_idx[i]);
+
+        UefaUelAllocPlan uel = uefa36_plan_uel_alloc_pure(pool, np, lk_ucl, n_lu, sus_rus, 2025u);
+        if (uel.n_direct != 13 || uel.n_q1 != 12 || uel.n_q2 != 12 || uel.n_q3 != 17 || uel.n_po != 11) return -30 - mode;
+        if (uel.n_q3_real != 3 || uel.n_po_real != 5) return -35 - mode;
+
+        // Verify ZERO UEL placeholders stole Hajduk Split (433) or ANY DB-tagged UECL / top-4 club!
+        for (int i = uel.n_q3_real; i < uel.n_q3; ++i) {
+            const auto& c = pool[uel.q3_idx[i]];
+            if (c.club_uid == 433 || c.has_db_uecl_tag || c.last_pos <= 4) ++total_ghosts;
+        }
+        for (int i = uel.n_po_real; i < uel.n_po; ++i) {
+            const auto& c = pool[uel.po_idx[i]];
+            if (c.club_uid == 433 || c.has_db_uecl_tag || c.last_pos <= 4) ++total_ghosts;
+        }
+
+        // Mirror live uecl36_launch_stage0_qual lock set (UCL + 45 real UEL + 20 bottom-table UEL ph)
+        int32_t lk_all[256] = {}; int n_la = 0;
+        for (int i = 0; i < n_lu; ++i) lk_all[n_la++] = lk_ucl[i];
+        auto add_la = [&](int idx) { lk_all[n_la++] = pool[idx].club_uid; };
+        for (int i = 0; i < uel.n_direct; ++i) add_la(uel.direct_idx[i]);
+        for (int i = 0; i < uel.n_q1;     ++i) add_la(uel.q1_idx[i]);
+        for (int i = 0; i < uel.n_q2;     ++i) add_la(uel.q2_idx[i]);
+        for (int i = 0; i < uel.n_q3;     ++i) add_la(uel.q3_idx[i]);
+        for (int i = 0; i < uel.n_po;     ++i) add_la(uel.po_idx[i]);
+
+        UefaUeclAllocPlan uecl = uefa36_plan_uecl_alloc_pure(pool, np, lk_all, n_la, sus_rus);
+        const int exp_uecl_dir = sus_rus ? 112 : 114;
+
+        // Verify HNK Hajduk Split (433) & Osijek (440) ARE in REAL direct UECL (NOT placeholders!)
+        bool found_hajduk = false, found_osijek = false, found_rijeka_uel = false, found_dinamo_ucl = false;
+        for (int i = 0; i < ucl.n_q2; ++i) if (pool[ucl.q2_idx[i]].club_uid == 432) found_dinamo_ucl = true;
+        for (int i = 0; i < ucl.n_po; ++i) if (pool[ucl.po_idx[i]].club_uid == 432) found_dinamo_ucl = true;
+        for (int i = 0; i < uel.n_q2; ++i) if (pool[uel.q2_idx[i]].club_uid == 441) found_rijeka_uel = true;
+        for (int i = 0; i < uel.n_q1; ++i) if (pool[uel.q1_idx[i]].club_uid == 441) found_rijeka_uel = true;
+
+        int real_uecl_cnt = 0;
+        int real_uecl_by_rk[64] = {};
+        int lie_cnt = 0;
+        auto check_real_uecl = [&](int idx) {
+            ++real_uecl_cnt;
+            const auto& c = pool[idx];
+            if (c.club_uid == 433) found_hajduk = true;
+            if (c.club_uid == 440) found_osijek = true;
+            if (c.nat_uid == MF_NAT_LIE) ++lie_cnt;
+            else if (c.nat_rank_1based >= 1 && c.nat_rank_1based < 64) ++real_uecl_by_rk[c.nat_rank_1based];
+        };
+        for (int i = 0;                i < uecl.n_q1;          ++i) check_real_uecl(uecl.q1_idx[i]);
+        for (int i = uecl.q2_ph_count; i < uecl.n_q2;          ++i) check_real_uecl(uecl.q2_idx[i]);
+        for (int i = uecl.q3_ph_count; i < uecl.n_q3;          ++i) check_real_uecl(uecl.q3_idx[i]);
+        for (int i = 0;                i < uecl.po_real_count; ++i) check_real_uecl(uecl.po_idx[i]);
+
+        // Verify ZERO UECL placeholders hold Hajduk/Osijek or top-4 clubs!
+        for (int i = 0; i < uecl.q2_ph_count; ++i) if (pool[uecl.q2_idx[i]].last_pos <= 5) ++total_ghosts;
+        for (int i = 0; i < uecl.q3_ph_count; ++i) if (pool[uecl.q3_idx[i]].last_pos <= 5) ++total_ghosts;
+        for (int i = uecl.po_real_count; i < uecl.n_po; ++i) if (pool[uecl.po_idx[i]].last_pos <= 5) ++total_ghosts;
+
+        if (!found_dinamo_ucl || !found_rijeka_uel || !found_hajduk || !found_osijek) return -40 - mode;
+        ++hajduk_uecl_ok;
+        if (real_uecl_cnt != exp_uecl_dir || lie_cnt != 1) return -50 - mode;
+
+        // Verify 100% 55-nation Access List match (0 shortfalls!)
+        int max_r = sus_rus ? 53 : 54;
+        for (int r = 1; r <= max_r; ++r) {
+            int want = (r <= 12) ? 1 : ((r <= 33) ? 2 : ((r <= 50) ? 3 : 2));
+            if (real_uecl_by_rk[r] != want) ++total_shortfalls;
+        }
+    }
+
+    if (total_ghosts != 0)     return -60;
+    if (total_shortfalls != 0) return -61;
+    if (hajduk_uecl_ok != 2)   return -62;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>((post_sam - pre_sam) + (post_ofc - pre_ofc)); // >= 2 guards fired cleanly
+        out_m[1] = static_cast<double>(hajduk_uecl_ok);   // 2/2 (rus=0 & rus=1)
+        out_m[2] = static_cast<double>(total_ghosts);     // 0
+        out_m[3] = static_cast<double>(total_shortfalls); // 0
+    }
+    return 0;
+}
+
+// =============================================================================
+// 215. 5-Season UEFA 3-Tier Dynamic Parity Harness (2024/25..2028/29 + 2026/27..2030/31,
+//      rus=0 & rus=1, 55/55 Nations incl. Unloaded Leagues: 0 Ghosts, 0 Dupes, 0 Drift!)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v080_uefa_5season_zero_ghost_parity(double* out_m) {
+    static UefaPoolClub sp[720];
+    int seasons_checked = 0;
+    int total_dups = 0;
+    int total_quota_drift = 0;
+    int total_ghost_ph = 0;
+
+    for (int era_i = 0; era_i < 2; ++era_i) {
+        const uint16_t base_yr = (era_i == 0) ? 2024u : 2026u;
+        for (int rus_m = 0; rus_m < 2; ++rus_m) {
+            const bool sus_rus = (rus_m == 0);
+            for (int s = 0; s < 5; ++s) {
+                const uint16_t yr = static_cast<uint16_t>(base_yr + s);
+                int np = 0, eff = 0;
+                for (int i = 0; i < 55; ++i) {
+                    int32_t nu = kUefaAll55NatUids[i];
+                    int rk = (nu == MF_NAT_LIE) ? 40 : ((nu == MF_NAT_RUS && sus_rus) ? 99 : ++eff);
+                    int cnt = (nu == MF_NAT_LIE) ? 1 : 12;
+                    for (int k = 1; k <= cnt && np < 720; ++k) {
+                        // Rotate league finishes across seasons 1..5 to simulate Living World + unloaded leagues!
+                        int pos_rot = ((k - 1 + s) % cnt) + 1;
+                        UefaPoolClub pc{};
+                        pc.team_ptr        = reinterpret_cast<void*>(static_cast<uintptr_t>(0x63000000u + static_cast<uint32_t>(np) * 0x40u));
+                        pc.club_uid        = 400000 + i * 20 + k;
+                        pc.nat_uid         = nu;
+                        pc.nat_rank_1based = rk;
+                        pc.last_pos        = pos_rot;
+                        pc.is_cup_winner   = (pos_rot == 6); // 6th-place club wins domestic cup -> enters UEL!
+                        pc.has_nat_eps     = (era_i == 0) ? (nu == MF_NAT_ITA || nu == MF_NAT_GER)
+                                                          : (nu == MF_NAT_ENG || nu == MF_NAT_ESP);
+                        pc.team_rep        = static_cast<int16_t>(9100 - std::min(rk, 55) * 85 - pos_rot * 100);
+                        if (pc.team_rep < 1200) pc.team_rep = 1200;
+                        pc.uefa_coeff      = static_cast<float>(pc.team_rep) * 0.01f;
+                        pc.elig            = { false, 0, false, false, MF_CONT_UEFA, nu,
+                                               static_cast<uint8_t>((nu == MF_NAT_LIE) ? 1u : 0u), pc.team_rep };
+                        sp[np++] = pc;
+                    }
+                }
+
+                UefaUclAllocPlan ucl = uefa36_plan_ucl_alloc_pure(sp, np, nullptr, 0, 0, sus_rus, static_cast<uint16_t>(yr + 1u));
+                int32_t lk1[128] = {}; int n1 = 0;
+                int ucl_by_rk[64] = {};
+                auto reg_ucl = [&](int idx) {
+                    lk1[n1++] = sp[idx].club_uid;
+                    if (sp[idx].nat_rank_1based >= 1 && sp[idx].nat_rank_1based < 64) ++ucl_by_rk[sp[idx].nat_rank_1based];
+                };
+                for (int i = 0; i < ucl.n_direct; ++i) reg_ucl(ucl.direct_idx[i]);
+                for (int i = 0; i < ucl.n_q1;     ++i) reg_ucl(ucl.q1_idx[i]);
+                for (int i = 0; i < ucl.n_q2;     ++i) reg_ucl(ucl.q2_idx[i]);
+                for (int i = 0; i < ucl.n_q3;     ++i) reg_ucl(ucl.q3_idx[i]);
+                for (int i = 0; i < ucl.n_po;     ++i) reg_ucl(ucl.po_idx[i]);
+                if (n1 != 81) return -10;
+
+                UefaUelAllocPlan uel = uefa36_plan_uel_alloc_pure(sp, np, lk1, n1, sus_rus, static_cast<uint16_t>(yr + 1u));
+                if (uel.n_direct != 13 || uel.n_q1 != 12 || uel.n_q2 != 12 || uel.n_q3 != 17 || uel.n_po != 11) return -20;
+                int uel_by_rk[64] = {};
+                auto reg_uel_real = [&](int idx) {
+                    if (sp[idx].nat_rank_1based >= 1 && sp[idx].nat_rank_1based < 64) ++uel_by_rk[sp[idx].nat_rank_1based];
+                };
+                for (int i = 0; i < uel.n_direct;  ++i) reg_uel_real(uel.direct_idx[i]);
+                for (int i = 0; i < uel.n_q1;      ++i) reg_uel_real(uel.q1_idx[i]);
+                for (int i = 0; i < uel.n_q2;      ++i) reg_uel_real(uel.q2_idx[i]);
+                for (int i = 0; i < uel.n_q3_real; ++i) reg_uel_real(uel.q3_idx[i]);
+                for (int i = 0; i < uel.n_po_real; ++i) reg_uel_real(uel.po_idx[i]);
+                for (int i = uel.n_q3_real; i < uel.n_q3; ++i) if (sp[uel.q3_idx[i]].last_pos <= 4) ++total_ghost_ph;
+                for (int i = uel.n_po_real; i < uel.n_po; ++i) if (sp[uel.po_idx[i]].last_pos <= 4) ++total_ghost_ph;
+
+                int32_t lk2[256] = {}; int n2 = 0;
+                for (int i = 0; i < n1; ++i) lk2[n2++] = lk1[i];
+                auto add_l2 = [&](int idx) { lk2[n2++] = sp[idx].club_uid; };
+                for (int i = 0; i < uel.n_direct; ++i) add_l2(uel.direct_idx[i]);
+                for (int i = 0; i < uel.n_q1;     ++i) add_l2(uel.q1_idx[i]);
+                for (int i = 0; i < uel.n_q2;     ++i) add_l2(uel.q2_idx[i]);
+                for (int i = 0; i < uel.n_q3;     ++i) add_l2(uel.q3_idx[i]);
+                for (int i = 0; i < uel.n_po;     ++i) add_l2(uel.po_idx[i]);
+
+                UefaUeclAllocPlan uecl = uefa36_plan_uecl_alloc_pure(sp, np, lk2, n2, sus_rus);
+                int uecl_by_rk[64] = {}, lie_u = 0;
+                auto reg_uecl_real = [&](int idx) {
+                    if (sp[idx].nat_uid == MF_NAT_LIE) ++lie_u;
+                    else if (sp[idx].nat_rank_1based >= 1 && sp[idx].nat_rank_1based < 64) ++uecl_by_rk[sp[idx].nat_rank_1based];
+                };
+                for (int i = 0;                i < uecl.n_q1;          ++i) reg_uecl_real(uecl.q1_idx[i]);
+                for (int i = uecl.q2_ph_count; i < uecl.n_q2;          ++i) reg_uecl_real(uecl.q2_idx[i]);
+                for (int i = uecl.q3_ph_count; i < uecl.n_q3;          ++i) reg_uecl_real(uecl.q3_idx[i]);
+                for (int i = 0;                i < uecl.po_real_count; ++i) reg_uecl_real(uecl.po_idx[i]);
+
+                // Verify ALL 3 tiers match exact 55-nation Access List quotas!
+                int max_r = sus_rus ? 53 : 54;
+                if (lie_u != 1) ++total_quota_drift;
+                for (int r = 1; r <= max_r; ++r) {
+                    int want_uel  = (r <= 12) ? 2 : ((r <= 33) ? 1 : 0);
+                    int want_uecl = (r <= 12) ? 1 : ((r <= 33) ? 2 : ((r <= 50) ? 3 : 2));
+                    if (uel_by_rk[r] != want_uel)   ++total_quota_drift;
+                    if (uecl_by_rk[r] != want_uecl) ++total_quota_drift;
+                    if (sus_rus) {
+                        int want_ucl = (r <= 5) ? 4 : ((r == 6) ? 3 : ((r <= 15) ? 2 : 1));
+                        // Add EPS for ITA/GER (2024) or ENG/ESP (2026)
+                        if (era_i == 0 && (r == 2 || r == 4)) want_ucl += 1;
+                        if (era_i == 1 && (r == 1 || r == 3)) want_ucl += 1;
+                        if (ucl_by_rk[r] != want_ucl) ++total_quota_drift;
+                    } else {
+                        if (ucl_by_rk[r] < 1) ++total_quota_drift; // All 54/54 league nations represented!
+                    }
+                }
+
+                // Verify 0 cross-tier duplicates across ALL real entrants (81 UCL + 45 UEL + 112/114 UECL)
+                int32_t seen[320] = {}; int ns = 0;
+                auto chk = [&](int idx) {
+                    int32_t u = sp[idx].club_uid;
+                    for (int j = 0; j < ns; ++j) if (seen[j] == u) { ++total_dups; return; }
+                    seen[ns++] = u;
+                };
+                for (int i = 0; i < ucl.n_direct; ++i) chk(ucl.direct_idx[i]);
+                for (int i = 0; i < ucl.n_q1;     ++i) chk(ucl.q1_idx[i]);
+                for (int i = 0; i < ucl.n_q2;     ++i) chk(ucl.q2_idx[i]);
+                for (int i = 0; i < ucl.n_q3;     ++i) chk(ucl.q3_idx[i]);
+                for (int i = 0; i < ucl.n_po;     ++i) chk(ucl.po_idx[i]);
+                for (int i = 0; i < uel.n_direct;  ++i) chk(uel.direct_idx[i]);
+                for (int i = 0; i < uel.n_q1;      ++i) chk(uel.q1_idx[i]);
+                for (int i = 0; i < uel.n_q2;      ++i) chk(uel.q2_idx[i]);
+                for (int i = 0; i < uel.n_q3_real; ++i) chk(uel.q3_idx[i]);
+                for (int i = 0; i < uel.n_po_real; ++i) chk(uel.po_idx[i]);
+                for (int i = 0;                i < uecl.n_q1;          ++i) chk(uecl.q1_idx[i]);
+                for (int i = uecl.q2_ph_count; i < uecl.n_q2;          ++i) chk(uecl.q2_idx[i]);
+                for (int i = uecl.q3_ph_count; i < uecl.n_q3;          ++i) chk(uecl.q3_idx[i]);
+                for (int i = 0;                i < uecl.po_real_count; ++i) chk(uecl.po_idx[i]);
+
+                ++seasons_checked;
+            }
+        }
+    }
+
+    if (seasons_checked != 20 || total_dups != 0 || total_quota_drift != 0 || total_ghost_ph != 0) return -30;
+    if (out_m) {
+        out_m[0] = static_cast<double>(seasons_checked);   // 20 season-modes (2 eras x 2 rus x 5 seasons)
+        out_m[1] = static_cast<double>(total_quota_drift); // 0
+        out_m[2] = static_cast<double>(total_ghost_ph);    // 0
+        out_m[3] = static_cast<double>(total_dups);        // 0
     }
     return 0;
 }

@@ -33,6 +33,9 @@ static constexpr uintptr_t VA_WC48_OFC_SLOT71        = 0x00C44D20u; // WC_OCEANI
 static constexpr uintptr_t VA_WC48_ASIA_SLOT71       = 0x00C43640u; // WC_ASIA::slot71 (7B: 6A FF 68 20 B6 DF 00)
 static constexpr uintptr_t VA_WC48_ASIA_STG2_NGRP    = 0x00C43A8Au; // 4B: C6 46 08 02 (mov byte ptr [esi+8], 2)
 static constexpr uintptr_t VA_WC48_ASIA_INTERCONF    = 0x00C429E0u; // WC_ASIA::start_interconf_po (7B: 6A FF 68 C3 B4 DF 00)
+static constexpr uintptr_t VA_WC48_SAM_IPO_VS_NAM    = 0x00C42120u; // WC_SOUTH_AMERICA::setup_ipo_vs_concacaf (7B: 6A FF 68 5B B3 DF 00)
+static constexpr uintptr_t VA_WC48_OFC_IPO_VS_SAM    = 0x00C41DE0u; // WC_OCEANIA::setup_ipo_vs_sam (7B: 6A FF 68 C3 B4 DF 00)
+static constexpr uintptr_t VA_WC48_COMP_GET_CUP      = 0x00AC73D0u; // void* __thiscall(comp, u8 stg, u8 prev) ret 0x8
 static constexpr uintptr_t VA_WC48_CAF_SLOT71        = 0x00C45B50u; // WC_AFRICA::slot71 (8B: 6A FF 64 A1 00 00 00 00)
 static constexpr uintptr_t VA_WC48_EUR_S2_CNT_A      = 0x00C44B63u; // 2B: B0 06 (mov al, 6)
 static constexpr uintptr_t VA_WC48_EUR_S2_CNT_B      = 0x00C44B6Cu; // 4B: 8D 44 00 06 (lea eax, [eax+eax+6])
@@ -2853,15 +2856,96 @@ static void* __fastcall hook_wc48_concacaf_slot71(void* comp, void* /*edx*/, uin
 
 // =============================================================================
 // 3h. v0.5.12 Live Confederation Qualifier Hooks (OFC, AFC, UEFA, CONMEBOL/CONCACAF, CAF)
+//     + v0.8.0 Priority #0 WC IPO NULL Stage 0 Crash Guards (0x00C42120 / 0x00C41DE0 / 0x00C429E0)
 // =============================================================================
 using Wc48AsiaInterconfFn = void  (__thiscall*)(void* comp);
 using Wc48ConcGetPoFn     = void* (__thiscall*)(void* comp);
+using Wc48IpoVoidFn       = void  (__thiscall*)(void* comp);
 
 static Wc48Slot71Fn        g_orig_wc48_ofc_slot71    = nullptr;
 static Wc48Slot71Fn        g_orig_wc48_asia_slot71   = nullptr;
 static Wc48AsiaInterconfFn g_orig_wc48_asia_interconf= nullptr;
+static Wc48IpoVoidFn       g_orig_wc48_sam_ipo       = nullptr;
+static Wc48IpoVoidFn       g_orig_wc48_ofc_ipo       = nullptr;
 static Wc48Slot71Fn        g_orig_wc48_caf_slot71    = nullptr;
 static Wc48ConcGetPoFn     g_orig_wc48_cc_get_po     = nullptr;
+
+static std::atomic<uint32_t> g_wc48_sam_ipo_null_skips{ 0u };
+static std::atomic<uint32_t> g_wc48_ofc_ipo_null_skips{ 0u };
+static std::atomic<uint32_t> g_wc48_asi_ipo_null_skips{ 0u };
+
+// Pure unit-testable pre-check for WC intercontinental playoff Stage 0 readiness
+static inline bool wc48_ipo_stage_ready_pure(bool self_valid, bool stage_exists,
+                                             bool stage1_already_exists,
+                                             bool peer_comp_valid, bool peer_stage_exists) {
+    if (!self_valid || stage1_already_exists || !stage_exists) return false;
+    if (!peer_comp_valid || !peer_stage_exists) return false;
+    return true;
+}
+
+// Guard WC_SOUTH_AMERICA::setup_ipo_vs_concacaf (0x00C42120):
+// Stock fm.exe calls COMP::get_league_stage(self, 0, -1, 0) at 0x00C4216A and immediately dereferences
+// [eax] at 0x00C4216F with NO NULL check! During 2026/27 pre-start fast-forward (when CONCACAF Stage 2
+// finishes before CONMEBOL Stage 0 exists), this crashes with 0xC0000005 reading 0x00000000!
+struct Wc48IpoGuardCtx { void* comp; bool safe_to_run; };
+static void __cdecl wc48_sam_ipo_precheck_inner(void* raw) {
+    auto* c = reinterpret_cast<Wc48IpoGuardCtx*>(raw);
+    c->safe_to_run = false;
+    if (!is_plausible_ptr(c->comp)) return;
+    using GetCupFn    = void* (__thiscall*)(void*, uint8_t, uint8_t);
+    using GetLeagueFn = void* (__thiscall*)(void*, uint8_t, int32_t, uint8_t);
+    void* st1 = reinterpret_cast<GetCupFn>(VA_WC48_COMP_GET_CUP)(c->comp, 1u, 0u);
+    if (is_plausible_ptr(st1)) return; // Stage 1 IPO already created -> safe early exit
+    void* st0 = reinterpret_cast<GetLeagueFn>(VA_WC48_COMP_GET_LEAGUE)(c->comp, 0u, -1, 0u);
+    if (!is_plausible_ptr(st0)) return; // Stage 0 not yet created -> PREVENT NULL DEREF @ 0x00C4216F!
+    c->safe_to_run = true;
+}
+
+static void __fastcall hook_wc48_sam_ipo_vs_nam(void* comp, void* /*edx*/) {
+    Wc48IpoGuardCtx ctx{ comp, false };
+    if (!run_guarded_call(&wc48_sam_ipo_precheck_inner, &ctx) || !ctx.safe_to_run) {
+        uint32_t n = g_wc48_sam_ipo_null_skips.fetch_add(1u, std::memory_order_relaxed) + 1u;
+        if (n <= 5u) {
+            log_newgame_diag("WC48_SAM_IPO_GUARD: skipped 0x00C42120 cleanly (CONMEBOL Stage 0 NULL / Stage 1 exists; count=%u, prevented 0x00C4216F crash)",
+                             static_cast<unsigned>(n));
+        }
+        return;
+    }
+    if (g_orig_wc48_sam_ipo) g_orig_wc48_sam_ipo(comp);
+}
+
+// Guard WC_OCEANIA::setup_ipo_vs_sam (0x00C41DE0):
+// Prevents unchecked NULL dereference at 0x00C41E8E (OFC Stage 0 cup_stage) and 0x00C41EB0/0x00C41F0D (CONMEBOL NULL / Stage 0)!
+static void __cdecl wc48_ofc_ipo_precheck_inner(void* raw) {
+    auto* c = reinterpret_cast<Wc48IpoGuardCtx*>(raw);
+    c->safe_to_run = false;
+    if (!is_plausible_ptr(c->comp)) return;
+    using GetCupFn    = void* (__thiscall*)(void*, uint8_t, uint8_t);
+    using GetLeagueFn = void* (__thiscall*)(void*, uint8_t, int32_t, uint8_t);
+    using FindCompFn  = void* (__thiscall*)(void*, int32_t);
+    void* ofc_st0 = reinterpret_cast<GetCupFn>(VA_WC48_COMP_GET_CUP)(c->comp, 0u, 0u);
+    if (!is_plausible_ptr(ofc_st0)) return;
+    void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
+    if (!is_plausible_ptr(comp_mgr)) return;
+    void* sam = reinterpret_cast<FindCompFn>(0x00582440u)(comp_mgr, MF_UID_WC_QUAL_SAM);
+    if (!is_plausible_ptr(sam)) return;
+    void* sam_st0 = reinterpret_cast<GetLeagueFn>(VA_WC48_COMP_GET_LEAGUE)(sam, 0u, -1, 0u);
+    if (!is_plausible_ptr(sam_st0)) return;
+    c->safe_to_run = true;
+}
+
+static void __fastcall hook_wc48_ofc_ipo_vs_sam(void* comp, void* /*edx*/) {
+    Wc48IpoGuardCtx ctx{ comp, false };
+    if (!run_guarded_call(&wc48_ofc_ipo_precheck_inner, &ctx) || !ctx.safe_to_run) {
+        uint32_t n = g_wc48_ofc_ipo_null_skips.fetch_add(1u, std::memory_order_relaxed) + 1u;
+        if (n <= 5u) {
+            log_newgame_diag("WC48_OFC_IPO_GUARD: skipped 0x00C41DE0 cleanly (OFC/CONMEBOL Stage 0 NULL; count=%u)",
+                             static_cast<unsigned>(n));
+        }
+        return;
+    }
+    if (g_orig_wc48_ofc_ipo) g_orig_wc48_ofc_ipo(comp);
+}
 
 // Helper: resolve WC cycle year from any WC_* qualifier comp
 static inline uint16_t wc48_resolve_parent_wc_year(void* qcomp) {
@@ -2902,14 +2986,26 @@ static void* __fastcall hook_wc48_ofc_slot71(void* comp, void* /*edx*/, uint8_t 
     return res;
 }
 
-// Guard WC_ASIA::start_interconf_po (0x00C429E0): ensure OFC Stage 0's outcome targets OFC 2nd (loser), NEVER OFC 1st!
-struct Wc48OfcGuardCtx { void* asi; };
-static void __cdecl wc48_ensure_ofc_stg0_ipo_is_loser_inner(void* /*raw*/) {
+// Guard WC_ASIA::start_interconf_po (0x00C429E0):
+//   1) Ensure OFC Stage 0's outcome targets OFC 2nd (loser), NEVER OFC 1st!
+//   2) Prevent unchecked NULL deref at 0x00C42B30 -> 0x00B3E6E0(NULL) when year > 2006 and OFC Stage 0 is NULL!
+struct Wc48OfcGuardCtx { void* asi; bool safe_to_run; };
+static void __cdecl wc48_ensure_ofc_stg0_ipo_is_loser_inner(void* raw) {
+    auto* c = reinterpret_cast<Wc48OfcGuardCtx*>(raw);
+    c->safe_to_run = true;
+    if (!is_plausible_ptr(c->asi)) { c->safe_to_run = false; return; }
+    uint16_t yr = *reinterpret_cast<const uint16_t*>(reinterpret_cast<const uint8_t*>(c->asi) + 0x9C);
     void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
-    if (!is_plausible_ptr(comp_mgr)) return;
+    if (!is_plausible_ptr(comp_mgr)) { if (yr > 2006u) c->safe_to_run = false; return; }
     using FindCompFn = void* (__thiscall*)(void*, int32_t);
+    using GetCupFn   = void* (__thiscall*)(void*, uint8_t, uint8_t);
     void* ofc = reinterpret_cast<FindCompFn>(0x00582440u)(comp_mgr, MF_UID_WC_QUAL_OFC);
-    if (!is_plausible_ptr(ofc)) return;
+    if (!is_plausible_ptr(ofc)) { if (yr > 2006u) c->safe_to_run = false; return; }
+    void* s0_cup = reinterpret_cast<GetCupFn>(VA_WC48_COMP_GET_CUP)(ofc, 0u, 0u);
+    if (yr > 2006u && !is_plausible_ptr(s0_cup)) {
+        c->safe_to_run = false;
+        return;
+    }
     void* s0 = mf_comp_get_stage_safe(ofc, 0u);
     if (!is_plausible_ptr(s0) || *reinterpret_cast<const uintptr_t*>(s0) != VA_WC48_CUP_STAGE_VT) return;
     // CUP_STAGE + 0x24 -> CUP_STAGE_SETTINGS* (patch legacy saves before 0x00B3E6E0 queries cond 0x15!)
@@ -2925,9 +3021,16 @@ static void __cdecl wc48_ensure_ofc_stg0_ipo_is_loser_inner(void* /*raw*/) {
 }
 
 static void __fastcall hook_wc48_asia_interconf(void* comp, void* /*edx*/) {
-    if (mf_wc48_active() && is_plausible_ptr(comp)) {
-        Wc48OfcGuardCtx ctx{ comp };
-        run_guarded_call(&wc48_ensure_ofc_stg0_ipo_is_loser_inner, &ctx);
+    if (is_plausible_ptr(comp)) {
+        Wc48OfcGuardCtx ctx{ comp, true };
+        if (!run_guarded_call(&wc48_ensure_ofc_stg0_ipo_is_loser_inner, &ctx) || !ctx.safe_to_run) {
+            uint32_t n = g_wc48_asi_ipo_null_skips.fetch_add(1u, std::memory_order_relaxed) + 1u;
+            if (n <= 5u) {
+                log_newgame_diag("WC48_ASIA_IPO_GUARD: skipped 0x00C429E0 cleanly (OFC Stage 0 NULL; count=%u)",
+                                 static_cast<unsigned>(n));
+            }
+            return;
+        }
     }
     if (g_orig_wc48_asia_interconf) g_orig_wc48_asia_interconf(comp);
 }
@@ -3165,8 +3268,21 @@ static void* __fastcall hook_wc48_caf_slot71(void* comp, void* /*edx*/, uint8_t 
 // =============================================================================
 static void install_modern_wc48_hooks() {
     mf_load_ini_config();
+
+    // Always install stock SI FM 2006 WC IPO NULL-stage crash guards (0x00C42120 / 0x00C41DE0)
+    // regardless of wc48 setting — prevents 0xC0000005 @ 0x00C4216F during multi-era New Game setup!
+    static const uint8_t exp_sam_ipo[7] = { 0x6A, 0xFF, 0x68, 0x5B, 0xB3, 0xDF, 0x00 };
+    static const uint8_t exp_ofc_ipo[7] = { 0x6A, 0xFF, 0x68, 0xC3, 0xB4, 0xDF, 0x00 };
+    g_orig_wc48_sam_ipo = reinterpret_cast<Wc48IpoVoidFn>(
+        install_hook(VA_WC48_SAM_IPO_VS_NAM, exp_sam_ipo, sizeof(exp_sam_ipo),
+                     reinterpret_cast<void*>(&hook_wc48_sam_ipo_vs_nam), true));
+    g_orig_wc48_ofc_ipo = reinterpret_cast<Wc48IpoVoidFn>(
+        install_hook(VA_WC48_OFC_IPO_VS_SAM, exp_ofc_ipo, sizeof(exp_ofc_ipo),
+                     reinterpret_cast<void*>(&hook_wc48_ofc_ipo_vs_sam), true));
+
     if (!mf_wc48_active()) {
-        log_newgame_diag("ModernFormats Phase 2 (WC-48): disabled via [ModernFormats] wc48=0 / FM2006_NO_WC48=1");
+        log_newgame_diag("ModernFormats Phase 2 (WC-48): disabled via [ModernFormats] wc48=0 / FM2006_NO_WC48=1 (ipo_guards sam=%d ofc=%d)",
+                         g_orig_wc48_sam_ipo ? 1 : 0, g_orig_wc48_ofc_ipo ? 1 : 0);
         return;
     }
 
@@ -3245,12 +3361,13 @@ static void install_modern_wc48_hooks() {
         vt72_ok = true;
     }
 
-    log_newgame_diag("ModernFormats Phase 2 (WC-48 v0.5.12): installed (pick=%d stg1=%d s71=%d s72_vt=%d s108=%d sa=%d cc=%d/%d/%d ofc=%d asi=%d/%d caf=%d)",
+    log_newgame_diag("ModernFormats Phase 2 (WC-48 v0.7.1): installed (pick=%d stg1=%d s71=%d s72_vt=%d s108=%d sa=%d cc=%d/%d/%d ofc=%d asi=%d/%d caf=%d ipo_guard=%d/%d)",
                      g_orig_wc48_pick ? 1 : 0, g_orig_wc48_stg1_ph ? 1 : 0,
                      g_orig_wc48_slot71 ? 1 : 0, vt72_ok ? 1 : 0,
                      g_orig_wc48_slot108 ? 1 : 0, g_orig_wc48_sa_s71 ? 1 : 0,
                      g_orig_wc48_cc_stage0 ? 1 : 0, g_orig_wc48_cc_slot71 ? 1 : 0,
                      g_orig_wc48_cc_get_po ? 1 : 0, g_orig_wc48_ofc_slot71 ? 1 : 0,
                      g_orig_wc48_asia_slot71 ? 1 : 0, g_orig_wc48_asia_interconf ? 1 : 0,
-                     g_orig_wc48_caf_slot71 ? 1 : 0);
+                     g_orig_wc48_caf_slot71 ? 1 : 0, g_orig_wc48_sam_ipo ? 1 : 0,
+                     g_orig_wc48_ofc_ipo ? 1 : 0);
 }
