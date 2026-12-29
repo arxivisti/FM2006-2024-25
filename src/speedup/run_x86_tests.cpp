@@ -3217,6 +3217,18 @@ int main(int argc, char** argv) {
         printf("         UCL-T1+WC30 Fix: t1_guard=%.0f | coeff_sum=%.0f | wcq_floor=%.0f/6 | early_blocked=%.0f/20\n",
                m[0], m[1], m[2], m[3]);
     }
+
+    // 219. v0.7.2 / era-0.1.1: 2024/25 UECL 5-Nation Authentic Entrants, Gornik Coeff Lazy-Create & Weak-NT Grey Cap
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v072_uecl5_gornik_coeff_and_weak_nt_grey_cap"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v072_uecl5_gornik_coeff_and_weak_nt_grey_cap", rc);
+        printf("         UECL5+Gornik+GreyCap: uecl5_in=%.0f/11 | capped_attrs=%.0f | max_disp=%.0f | natural_kept=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }
