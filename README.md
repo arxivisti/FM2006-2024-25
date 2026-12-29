@@ -30,6 +30,10 @@ Both releases share the updated **2024/25 world database** (`Part 2 lang_db.dat`
 - Crisp zoom levels (`1x-6x` at `1366x768`, `2x-8x` at 1080p/1440p) with fixed scoreboard readability.
 - Performance: 0 heap allocations and 0 disk reads across 9,941 frames, averaging `0.32 ms` (day) to `0.58 ms` (night rain full pitch) at 1080p.
 
+  **Pixel 2.5D v2.1 Animations Preview:**
+
+https://github.com/user-attachments/assets/33593dbd-c2e0-40c3-a4fa-3df6e7554493
+
 ### Engine Stability and Database Fixes (`v0.7.0` Full & `v0.4.5` Base)
 - Fixed a 20-year-old vanilla FM 2006 Match Engine crash during set-piece taker selection when all candidates are filtered out (protected unconditionally across all modes).
 - Fixed UEFA Coefficients Access List display (`UCL | UEL | UECL` slots across all UEFA associations, including Liechtenstein `0|0|1` and Russia `0|0|0` when excluded), with automatic rollover preservation and save-load refresh.
