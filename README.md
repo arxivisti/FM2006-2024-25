@@ -1,69 +1,64 @@
-# FM 2006 (2024/25) - Modern Remaster (`v0.7.0` Full + Pixel 2.5D v2.1 | `v0.4.5` Base)
+# FM 2006 (2024/25) - Modern Remaster (`v0.7.1` Full + Pixel 2.5D v2.1 | `v0.4.6` Base | `era-0.1` Beta)
 
 > English | Русский: [README_RU.md](README_RU.md) | Install: [INSTALL_EN.md](INSTALL_EN.md) | Changelog: [CHANGELOG_EN.md](CHANGELOG_EN.md) | Open Source (CC0 1.0): [`src/speedup/`](src/speedup/), [`src/pixel25d_viewer/`](src/pixel25d_viewer/) & [`src/patcher/`](src/patcher/)
 
-A total-conversion mod that brings **Football Manager 2006** into the **2024/25** era and beyond: an expanded, audited modern world database (**+48 new playable divisions**, **204/204 playable nations** including England D1-D6 and 23 Brazilian states, **193,762** FM24 player heights/weights, **245,182** FM24 places of birth, **455** verified B-team/U23 links with native parent-club logo fallback, **445 multi-Chairman club boards normalized**, **~211 national team stadiums audited and updated** including Belgium at King Baudouin Stadium, **authentic Season 1 2024/25 UEFA qualifiers** and **synchronized 55-nation 3-tier UEFA Coefficient Table & Access List**, modernized **France** and **Spain** formats, **15,023-club** FM24 Youth/Training sync, **375** cross-border Reserve Stadiums cleaned, and playable **5-tier Italy** pyramid), a clean-room **CC0 1.0** local executable patcher (`create_fm2006_2024_exe.exe` that builds Large-Address-Aware `fm2006_2024.exe` from your own `fm.exe` without distributing any third-party `.exe`), an open-source **CC0 1.0** C++ engine extension (`fm2006_speedup.dll`, **213/213** automated tests passing) with **vanilla Match Engine set-piece crash protection**, **freeze-free Huge-DB & Save/Load Acceleration**, **Pixel 2.5D Viewer v2.1 (`F10`)**, smooth **60 FPS HD 2D++ (`F9`)**, **World Cup 2026 / 2030 / 2034 (48 teams)**, **June odd-year UEFA Euro U-21**, optional **UEFA Nations League (Opt-In Beta)**, calibrated **xG v2**, **5-in-3 / Extra Time / Friendly** substitution rules, **Native Modern Wide v3.2 UI**, and the **100% opt-in Club & Career Ecosystem**.
+A total-conversion mod that brings **Football Manager 2006** into the **2024/25** era and beyond: an expanded, audited modern world database (**+48 new playable divisions**, **204/204 playable nations** including England D1-D6 and 23 Brazilian states, **193,762** FM24 player heights/weights, **245,182** FM24 places of birth, **455** verified B-team/U23 links with native parent-club logo fallback, **445 multi-Chairman club boards normalized**, **~211 national team stadiums audited and updated** including Belgium at King Baudouin Stadium, **authentic Season 1 2024/25 UEFA qualifiers** and **synchronized 55-nation 3-tier UEFA Coefficient Table & Access List**, modernized **France** and **Spain** formats, **15,023-club** FM24 Youth/Training sync, **375** cross-border Reserve Stadiums cleaned, and playable **5-tier Italy** pyramid), a clean-room **CC0 1.0** local executable patcher (`create_fm2006_2024_exe.exe` that builds Large-Address-Aware `fm2006_2024.exe` from your own `fm.exe` without distributing any third-party `.exe`), an open-source **CC0 1.0** C++ engine extension (`fm2006_speedup.dll`, **215** automated tests verified) with **zero-ghost 55-nation UEL/UECL allocation**, **vanilla Match Engine set-piece crash protection**, **World Cup play-off pre-start crash guards**, **freeze-free Huge-DB & Save/Load Acceleration**, **Pixel 2.5D Viewer v2.1 (`F10`)**, smooth **60 FPS HD 2D++ (`F9`)**, **World Cup 2026 / 2030 / 2034 (48 teams)**, **June odd-year UEFA Euro U-21**, optional **UEFA Nations League (Opt-In Beta)**, calibrated **xG v2**, **5-in-3 / Extra Time / Friendly** substitution rules, **Native Modern Wide v3.2 UI**, and the **100% opt-in Club & Career Ecosystem**.
 
 ---
 
-## Choose Your Separate Release Track: `v0.7.0` (Full) vs `v0.4.5` (Base)
+## Choose Your Separate Release Track: `v0.7.1` (Full) vs `v0.4.6` (Base)
 
-Both releases share the updated **2024/25 world database** (`Part 2 lang_db.dat` and `Part 3 people_db.dat` are unchanged from `v0.6.2` / `v0.6.3` / `v0.4.4`, so upgrading only requires **Part 1**), `fm2006_speedup.dll` (**213/213** automated tests passing, including the vanilla Match Engine set-piece crash fix, full 55-nation UEFA Coefficients Access List fix, and Huge-DB speedups), full `fm2006_modern_wide` v3.2 skin + safe `data/settings/settings.xml`, clean-room `create_fm2006_2024_exe.exe`, and **100% opt-in vanilla-safe defaults** (`Mode=manager`, all 5 optional Ecosystem modules `Enabled=0`, `[NationsLeague] Enabled=0`, `throttle_ui_on_continue=0`, `include_russia_in_europe=0`, `unlock_chairman_click=1` in `fm2006_speedup.ini`):
+Both stable releases share the **2024/25 world database** (`Part 2 lang_db.dat` and `Part 3 people_db.dat` are unchanged from `v0.6.2` / `v0.6.3` / `v0.7.0` / `v0.4.5`, so upgrading only requires **Part 1**), `fm2006_speedup.dll` (including the 55-nation UEL/UECL zero-ghost placeholder fix, exact 112/114 UECL Access List counts, World Cup intercontinental play-off crash guards, Match Engine set-piece crash fix, and Huge-DB speedups), full `fm2006_modern_wide` v3.2 skin + safe `data/settings/settings.xml`, clean-room `create_fm2006_2024_exe.exe`, and **100% opt-in vanilla-safe defaults** (`Mode=manager`, all 5 optional Ecosystem modules `Enabled=0`, `[NationsLeague] Enabled=0`, `throttle_ui_on_continue=0`, `include_russia_in_europe=0`, `unlock_chairman_click=1` in `fm2006_speedup.ini`):
 
 | Release Track | Status | What's Inside | Best For |
 |---|---|---|---|
-| **[`v0.7.0`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.7.0)** *(Full Edition: Pixel 2.5D v2.1 + Opt-In UEFA Nations League + ME Crash Fix + UEFA Access List + National Stadiums)* | **Latest - Full** | **Everything in `v0.4.5` (Base) plus Pixel 2.5D Viewer v2.1 (`F10`), optional UEFA Nations League (Beta), and the complete opt-in Career Ecosystem:** net ripple & woodwork shake physics, 3 ball-height GK save animations, zero-alloc 512-slot weather/pitch particles, officials/crowd/micro-animations, anti-clumping & clean Y-sorting, real club banners with EST. years, crisp zoom levels (`0.32 ms` day to `0.58 ms` night rain at 1080p, 0 heap allocs / 0 disk reads across 9,941 frames), opt-in 4-tier UEFA Nations League (`[NationsLeague] Enabled=0` by default), plus opt-in DoF 2.0, Club Owner 2.0, Club Campus CAD, Personal Life 2.0, Merch & Sponsors 2.0, Training Studio, Medical Center, Scouting Center 2.0, and Save Armor | Players who want the complete modern remaster with Pixel 2.5D v2.1 (`F10`), HD 2D++ (`F9`), optional UEFA Nations League, optional Career Ecosystem, and every stability/database fix |
-| **[`v0.4.5`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.4.5)** *(Stable - Base Edition: ME Set-Piece Crash Fix + UEFA Access List + National Stadiums + Huge-DB Speedup + HD 2D++ `F9`)* | **Stable - Base** | **Clean classic base edition (no Pixel 2.5D viewer, no optional ecosystem payloads):** vanilla Match Engine set-piece taker crash fix, full 55-nation UEFA Coefficients Access List fix, ~211 national team stadiums audited and updated (including Belgium at King Baudouin Stadium), freeze-free Huge-DB speedups, World Cup 48 & Euro U-21, calibrated xG v2, and 5-in-3 / Extra Time substitution rules | Players who want a clean classic Manager experience with smooth Huge-DB performance, the 2024/25 world database, HD 2D++ (`F9`), modern tournaments, and every stability fix |
+| **[`v0.7.1`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.7.1)** *(Full Edition: Zero-Ghost UEFA 55 + WC Play-Off Guards + Pixel 2.5D v2.1 + Opt-In UEFA Nations League)* | **Latest - Full** | **Everything in `v0.4.6` (Base) plus Pixel 2.5D Viewer v2.1 (`F10`), optional UEFA Nations League (Beta), and the complete opt-in Career Ecosystem:** zero-ghost 55-nation UEL/UECL allocation, exact 112/114 UECL slots + Liechtenstein fix, WC intercontinental play-off crash guards, Pixel 2.5D v2.1 net physics / GK saves / weather particles / club banners, opt-in 4-tier UEFA Nations League (`[NationsLeague] Enabled=0` by default), plus opt-in DoF 2.0, Club Owner 2.0, Club Campus CAD, Personal Life 2.0, Merch & Sponsors 2.0, Training Studio, Medical Center, Scouting Center 2.0, and Save Armor | Players who want the recommended complete modern remaster with Pixel 2.5D v2.1 (`F10`), HD 2D++ (`F9`), optional UEFA Nations League, optional Career Ecosystem, and every stability/database fix |
+| **[`v0.4.6`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.4.6)** *(Stable - Base Edition: Zero-Ghost UEFA 55 + WC Play-Off Guards + ME Crash Fix + Huge-DB Speedup + HD 2D++ `F9`)* | **Stable - Base** | **Clean classic base edition (no Pixel 2.5D viewer, no optional ecosystem payloads):** zero-ghost 55-nation UEL/UECL allocation (eliminates all 62 ghost clubs), exact 112/114 UECL slots + Liechtenstein fix, WC intercontinental play-off crash guards, Match Engine set-piece crash fix, ~211 updated national team stadiums, freeze-free Huge-DB speedups, World Cup 48 & Euro U-21, calibrated xG v2, and 5-in-3 / Extra Time substitution rules | Players who want a clean classic Manager experience with smooth Huge-DB performance, the 2024/25 world database, HD 2D++ (`F9`), modern tournaments, and every stability fix |
+| **[`era-0.1`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/era-0.1)** *(Experimental Pre-release: Multi-Era Season Profile Selector + 2026/27 CC0 Migration Tools)* | **Pre-release - Beta** | **Experimental multi-era engine DLL + 100% CC0 Python tools ONLY (no raw `.dat` or `.exe` files):** Main Menu Season Profile selector (`2024/25` default + isolated `2026/27` beta), save-scoped profile lock, per-season graphics delta overlay, Tier-1 European filter, WC 2030 cycle floor, and CC0 migration/validation scripts (`build_db_2026_27.py`, `validate_db_2627.py`, `gen_era_facepack_config.py`) | Testers who want to try the experimental `2026/27` profile architecture while keeping `v0.7.1` / `v0.4.6` as the daily driver |
 | **[`Beta 0.1.33`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.33)** *(Legacy Classic Formats)* | **Classic Formats** | Traditional 2006 UCL/UEL group stages, 32-team WC, 16-team Euro with the 2024/25 DB and speedups | Players who prefer traditional 2006 tournament structures |
 
 ---
 
-## What's New in `v0.7.0` (Full) & `v0.4.5` (Base)
+## What's New in `v0.7.1` (Full) & `v0.4.6` (Base)
 
-### Pixel 2.5D Viewer v2.1 (`F10`, `v0.7.0` Full)
-- Net ripple physics on goals (4 damped oscillations) and goal frame shake on woodwork hits while keeping the post base anchored on the goal line.
-- 3 distinct goalkeeper save animations based on ball height (low, mid, high), plus cross catches and punches.
-- Weather and pitch particle system (512-slot fixed pool with zero dynamic allocations) covering rain, snow, and pitch effects.
-- Officials, crowd detail, and player micro-animations.
-- Anti-clumping sprite separation and clean Y-sorting so players no longer stack into a single blob on corners and set pieces.
-- Real club banners displaying founding years (`EST.`) and club names or nicknames where uniquely identified.
-- Crisp zoom levels (`1x-6x` at `1366x768`, `2x-8x` at 1080p/1440p) with fixed scoreboard readability.
-- Performance: 0 heap allocations and 0 disk reads across 9,941 frames, averaging `0.32 ms` (day) to `0.58 ms` (night rain full pitch) at 1080p.
+### Critical UEFA European Cups & World Cup Stability Fixes (`v0.7.1` Full & `v0.4.6` Base)
+- **Eliminated 62 Ghost UEL/UECL Clubs per Season:** Fixed the placeholder tagging bug in UEFA Europa League and Conference League qualifying where clubs across UEFA ranks 13 to 26 (including HNK Hajduk Split, FC Copenhagen, AEK Athens, Brann, Brondby, Polissia, Omonoia, and Levski Sofia) were mistakenly tagged as UEL/UECL drop-down placeholders and left with zero European matches.
+- **Exact 55/55 UEFA Access List Conference League Counts:** Restored exact direct UECL slot counts across all 55 UEFA associations (`112` when Russia is suspended, `114` when Russia is included) and resolved the Liechtenstein (`0/0/1`) slot collision.
+- **Tier-1 Previous-Division Guard:** Filtered lower-tier champions' previous-season finish positions so newly promoted 2nd/3rd-tier clubs never displace top-flight qualifiers in subsequent seasons.
+- **Unconditional World Cup Play-Off Pre-Start Crash Guards:** Added safety guards against a stock FM 2006 World Cup intercontinental play-off crash during New Game setup across all modes.
 
-  **Pixel 2.5D v2.1 Animations Preview:**
+### Included from `v0.7.0` / `v0.4.5`
+- **Pixel 2.5D Viewer v2.1 (`F10`, `v0.7.1` Full):** Net ripple & woodwork shake physics, 3 ball-height GK save animations, 512-slot zero-alloc weather/pitch particles, officials/crowd/micro-animations, anti-clumping & clean Y-sorting, real club banners with founding years (`EST.`), crisp zoom levels (`0.32 ms` day to `0.58 ms` night rain at 1080p, 0 heap allocs across 9,941 frames).
+
+**Pixel 2.5D v2.1 Animations Preview:**
 
 https://github.com/user-attachments/assets/33593dbd-c2e0-40c3-a4fa-3df6e7554493
 
-### Engine Stability and Database Fixes (`v0.7.0` Full & `v0.4.5` Base)
-- Fixed a 20-year-old vanilla FM 2006 Match Engine crash during set-piece taker selection when all candidates are filtered out (protected unconditionally across all modes).
-- Fixed UEFA Coefficients Access List display (`UCL | UEL | UECL` slots across all UEFA associations, including Liechtenstein `0|0|1` and Russia `0|0|0` when excluded), with automatic rollover preservation and save-load refresh.
-- Completed a ~211 national team stadiums audit and update (including Belgium at King Baudouin Stadium).
-
-### New Optional Feature: UEFA Nations League (Opt-In Beta, `v0.7.0` Full)
-- Disabled by default (`[NationsLeague] Enabled=0` in `fm2006_speedup.ini`) so existing saves stay 100% untouched.
-- Set `Enabled=1` before starting a new 2024/25 career to enable full 4-tier Leagues A/B/C/D (supports both 54 and 55 UEFA nations), native colored qualification/relegation group legends, March quarter-finals and promotion/relegation play-offs, June Finals, multi-cycle promotion and relegation, compressed odd-year UEFA qualifiers with zero date collisions (Euro U-21 intact), clean history view, and balanced FIFA World Ranking weights.
+- **Engine & DB Fixes:** Vanilla Match Engine set-piece taker crash protection, synchronized 55-nation UEFA Coefficients Access List, and ~211 audited national team stadiums.
+- **Optional UEFA Nations League (Opt-In Beta, `v0.7.1` Full):** Disabled by default (`[NationsLeague] Enabled=0`). Set `Enabled=1` before starting a new career for 4-tier Leagues A/B/C/D, March quarter-finals/play-offs, June Finals, and multi-cycle promotion/relegation with zero Euro U-21 collisions.
 
 ---
 
-## Installation & Release Checksums (`v0.7.0` Full / `v0.4.5` Base)
+## Installation & Release Checksums (`v0.7.1` Full / `v0.4.6` Base)
 
 **Modular 3-Part Install + Clean-Room CC0 Patcher (no copyrighted `.exe` distributed):**
-1. Download **Part 1** for your chosen track (`v0.7.0` Full or `v0.4.5` Base), shared **Part 2** (`lang_db.dat`), and shared **Part 3** (`people_db.dat`), and extract all 3 into your FM 2006 (`6.0.2f72973`) directory (next to `fm.exe`), overwriting when prompted.
-   - *Upgrading from `v0.6.2`, `v0.6.3`, or `v0.4.4`? Both Part 2 (`lang_db.dat`) and Part 3 (`people_db.dat`) are byte-for-byte UNCHANGED, so you **only need Part 1**.*
+1. Download **Part 1** for your chosen track (`v0.7.1` Full or `v0.4.6` Base), shared **Part 2** (`lang_db.dat`), and shared **Part 3** (`people_db.dat`), and extract all 3 into your FM 2006 (`6.0.2f72973`) directory (next to `fm.exe`), overwriting when prompted.
+   - *Upgrading from `v0.6.2`, `v0.6.3`, `v0.7.0`, `v0.4.4`, or `v0.4.5`? Both Part 2 (`lang_db.dat`) and Part 3 (`people_db.dat`) are byte-for-byte UNCHANGED, so you **only need Part 1**.*
 2. Double-click **`create_fm2006_2024_exe.exe`** once (included inside Part 1, or downloadable separately as the 48.3 KiB `FM2006_Create_2024_EXE_Patcher.zip`). It verifies your own `fm.exe` (`6.0.2f72973`) and creates **`fm2006_2024.exe`** locally without modifying `fm.exe`.
 3. Always launch the mod via **`fm2006_2024.exe`** (`fm.exe` remains vanilla and does not load `fm2006_speedup.dll`). Full source code for the patcher is in [`src/patcher/`](src/patcher/).
 
 | File / Package | Size | SHA-256 |
 |---|---|---|
-| `FM2006_v0.7.0_Part1_Engine_ServerClientDB_Ecosystem_Pixel25D.zip` *(full skin + Pixel 2.5D v2.1 + patcher)* | `27.99 MiB` | `BB606B3F0CB6C8AE9F0EA69CB7BAE4B8624AE76DCCE1D29167EC3D5205A82FC3` |
-| `FM2006_v0.4.5_Part1_Engine_ServerClientDB_Base.zip` *(full skin + patcher, Base)* | `25.37 MiB` | `9BB6650FEAF755C617AEFCE74151113984FDC128D6FC1058DE22CDFC3364988F` |
+| `FM2006_v0.7.1_Part1_Engine_ServerClientDB_Ecosystem_Pixel25D.zip` *(full skin + Pixel 2.5D v2.1 + patcher)* | `28.00 MiB` | `445B01F696167A5D026F8CD69B7D37D08BD584795F43E1F2198CCA655DFF3DCD` |
+| `FM2006_v0.4.6_Part1_Engine_ServerClientDB_Base.zip` *(full skin + patcher, Base)* | `25.38 MiB` | `9928A96FD03B77C890E127797E9A0F4F776966FD037F466B7703E8F493E339FC` |
 | `FM2006_Create_2024_EXE_Patcher.zip` *(standalone patcher for both tracks)* | `48.3 KiB` | `3FDAAA1F36D16FB1E4665B73731764DE49661BC530B3F3AC16BAAA134D6937A5` |
-| `FM2006_v0.4.5_v0.7.0_Part2_LangDB_2425.zip` *(shared, unchanged)* | `31.07 MiB` | `FDE91BABC4F882765BA52840195F2650CC9B961A9D328E00DFF95D3AA6A245C3` |
-| `FM2006_v0.4.5_v0.7.0_Part3_PeopleDB_2425.zip` *(shared, unchanged)* | `48.09 MiB` | `336AAED99D7EE54CDF8641A456E8C9139F0F66D6C3181ED375E31E2939B67F27` |
+| `FM2006_v0.4.6_v0.7.1_Part2_LangDB_2425.zip` *(shared, unchanged)* | `31.07 MiB` | `FDE91BABC4F882765BA52840195F2650CC9B961A9D328E00DFF95D3AA6A245C3` |
+| `FM2006_v0.4.6_v0.7.1_Part3_PeopleDB_2425.zip` *(shared, unchanged)* | `48.09 MiB` | `336AAED99D7EE54CDF8641A456E8C9139F0F66D6C3181ED375E31E2939B67F27` |
+| `FM2006_era-0.1_MultiEra_Engine_and_CC0_Tools_BETA.zip` *(experimental Pre-release, CC0 only, no `.dat`/`.exe`)* | `1.87 MiB` | `5F387F9C516B0C1997575E33BDB36F0019401F56EED9DBAEFFDA69A12E1A5A21` |
 | `create_fm2006_2024_exe.exe` *(inside Part 1 & Patcher ZIP)* | `87,552 B` | `E072FCCF7FA7CF3092017894591CD50974173E37125176B8C0336D4555758E46` |
-| `fm2006_speedup.dll` *(inside Part 1, 213/213 tests PASS)* | `3,709,952 B` | `75106A8D5773E38E08043E0CD9D89FBE883D0FA04BE55EF7E0B162D87B8213F7` |
-| `pixel25d/fm2006_pixel25d_viewer.exe` *(v2.1 inside `v0.7.0` Part 1, 32/32 tests PASS)* | `1,086,976 B` | `D3A6E157060872C98F7946193E1509D4F6CF0C45B1C671F644E5BF6874BE0912` |
-| `pixel25d/assets/pixel25d_player_traits.bin` *(inside `v0.7.0` Part 1)* | `1,907,136 B` | `F99AEB7903F734BD07A5F8BE5770C60489E9B0976F0DA2069FFE7497D456B00A` |
+| `fm2006_speedup.dll` *(inside `v0.7.1` & `v0.4.6` Part 1)* | `3,731,456 B` | `B6B4FE31263D7BD49D2CAB036EDF46F2B77E429463267EE945E9012072B2975D` |
+| `pixel25d/fm2006_pixel25d_viewer.exe` *(v2.1 inside `v0.7.1` Part 1, 32/32 tests PASS)* | `1,086,976 B` | `D3A6E157060872C98F7946193E1509D4F6CF0C45B1C671F644E5BF6874BE0912` |
+| `pixel25d/assets/pixel25d_player_traits.bin` *(inside `v0.7.1` Part 1)* | `1,907,136 B` | `F99AEB7903F734BD07A5F8BE5770C60489E9B0976F0DA2069FFE7497D456B00A` |
 | `data/db/server_db.dat` *(inside Part 1)* | `45,550,718 B` | `B38457D94AA58683ABBD5D4D8AEA81724EA8CDB42DFFE03D8E3E53C35089A26B` |
 | `data/db/people_db.dat` *(inside Part 3, unchanged)* | `200,715,101 B` | `40880F24C0A8B21BE6E55E9E7BF7373F8C89B20C9EB5BF720A810AA17ADCFD58` |
 
