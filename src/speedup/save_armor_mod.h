@@ -556,14 +556,17 @@ static uint8_t __fastcall hook_sa_zlib_chunk_write(void* packer, void* /*edx*/,
     return rc;
 }
 
-// Helper: propagate <old>.fm.ecosystem.json -> <new>.fm.ecosystem.json during rolling V2/V3 autosave renames!
+// Helper: propagate <old>.fm.ecosystem.json & <old>.fm.nl.json during rolling V2/V3 autosave renames!
 static inline void save_armor_propagate_sidecar_on_move_w(LPCWSTR lpExisting, LPCWSTR lpNew) {
     if (!lpExisting || !lpNew || !save_armor_is_fm_path(lpExisting) || !save_armor_is_fm_path(lpNew)) return;
-    wchar_t old_sc[MAX_PATH] = {}, new_sc[MAX_PATH] = {};
-    _snwprintf(old_sc, MAX_PATH - 1, L"%ls.ecosystem.json", lpExisting);
-    _snwprintf(new_sc, MAX_PATH - 1, L"%ls.ecosystem.json", lpNew);
-    if (GetFileAttributesW(old_sc) != INVALID_FILE_ATTRIBUTES) {
-        CopyFileW(old_sc, new_sc, FALSE);
+    static const wchar_t* kExts[2] = { L"%ls.ecosystem.json", L"%ls.nl.json" };
+    for (int i = 0; i < 2; ++i) {
+        wchar_t old_sc[MAX_PATH] = {}, new_sc[MAX_PATH] = {};
+        _snwprintf(old_sc, MAX_PATH - 1, kExts[i], lpExisting);
+        _snwprintf(new_sc, MAX_PATH - 1, kExts[i], lpNew);
+        if (GetFileAttributesW(old_sc) != INVALID_FILE_ATTRIBUTES) {
+            CopyFileW(old_sc, new_sc, FALSE);
+        }
     }
 }
 

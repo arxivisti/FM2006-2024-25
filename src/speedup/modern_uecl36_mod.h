@@ -1583,20 +1583,24 @@ static void mf_v02_apply_runtime_ui_strings() {
 // --- Block 1C Persistence Hooks: intercept lang_db apply (0x00A93FF0) & Save/DB load (0x00A93F40) ---
 using StageNameLangApplyFn = uint8_t (__thiscall*)(void* sn_lang, void* db);
 using StageNameLoadFn      = uint8_t (__thiscall*)(void* sn_obj, void* stream, void* a2, void* a3, void* a4, void* a5, void* a6);
+using ExtraStageNameCbFn   = bool (*)(void* st_obj, int32_t uid, bool is_ru);
 
-static StageNameLangApplyFn g_orig_sn_lang_apply = nullptr;
-static StageNameLoadFn      g_orig_sn_load       = nullptr;
+static StageNameLangApplyFn g_orig_sn_lang_apply          = nullptr;
+static StageNameLoadFn      g_orig_sn_load                = nullptr;
+static ExtraStageNameCbFn   g_mf_v02_extra_stage_name_cb  = nullptr;
 
 struct SnPostCtx { void* sn_obj; int32_t uid; bool is_lang_rec; };
 static void __cdecl mf_v02_sn_post_inner(void* raw) {
     auto* c = reinterpret_cast<SnPostCtx*>(raw);
-    if (!mf_ucl_uel_36_active() && !mf_uecl_36_active()) return;
+    if (!mf_ucl_uel_36_active() && !mf_uecl_36_active() && !g_mf_v02_extra_stage_name_cb) return;
     int32_t uid = c->uid;
     void* st_obj = c->sn_obj;
+    bool is_std = false;
     if (c->is_lang_rec) {
         if (!is_plausible_ptr(st_obj)) return;
         uid = *reinterpret_cast<const int32_t*>(st_obj);
-        if (mf_v02_find_stage_override_idx(uid) < 0) return;
+        is_std = (mf_v02_find_stage_override_idx(uid) >= 0);
+        if (!is_std && !g_mf_v02_extra_stage_name_cb) return;
         void* stage_db = *reinterpret_cast<void* const*>(VA_STAGE_NAME_DB_TABLE);
         if (!is_plausible_ptr(stage_db)) return;
         using StageFindFn = void* (__thiscall*)(void* db, int32_t u);
@@ -1604,10 +1608,15 @@ static void __cdecl mf_v02_sn_post_inner(void* raw) {
     } else {
         if (!is_plausible_ptr(st_obj)) return;
         uid = safe_get_uid(st_obj);
-        if (mf_v02_find_stage_override_idx(uid) < 0) return;
+        is_std = (mf_v02_find_stage_override_idx(uid) >= 0);
+        if (!is_std && !g_mf_v02_extra_stage_name_cb) return;
     }
     bool is_ru = mf_v02_detect_is_russian_live();
-    mf_v02_patch_single_stage_name(st_obj, uid, is_ru);
+    if (is_std) {
+        mf_v02_patch_single_stage_name(st_obj, uid, is_ru);
+    } else if (g_mf_v02_extra_stage_name_cb) {
+        g_mf_v02_extra_stage_name_cb(st_obj, uid, is_ru);
+    }
 }
 
 static uint8_t __fastcall hook_sn_lang_apply(void* sn_lang, void* /*edx*/, void* db) {

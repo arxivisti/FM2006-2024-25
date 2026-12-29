@@ -4782,6 +4782,7 @@ static void dof_apply_save_lock_config_internal(const Dof2SaveLockConfig& cfg, c
 }
 
 static void dof_on_return_to_main_menu() {
+    nl_on_return_to_main_menu();
     bool was_in_save = g_dof2_lock.in_loaded_save.exchange(false, std::memory_order_acq_rel);
     g_dof2_lock.locked.store(false, std::memory_order_release);
     g_dof2_lock.active_fm_path[0] = L'\0';
@@ -4805,6 +4806,7 @@ static void dof_on_start_new_game_menu() {
 
 static void dof_on_fm_save_loaded_w(const wchar_t* fm_path) {
     if (!fm_path || !fm_path[0]) return;
+    nl_on_fm_save_loaded_w(fm_path);
     // Clear live match substitution / VAR clock state on save switch (Save A -> Save B)!
     mr_reset_all_live_match_state();
     var_reset_match_state();
@@ -4830,6 +4832,7 @@ static void dof_on_fm_save_loaded_w(const wchar_t* fm_path) {
 static void dof_on_fm_save_committed_w(const wchar_t* fm_path) {
     if (!fm_path || !fm_path[0]) return;
     if (dof_av_should_isolate_sidecar()) return;
+    nl_on_fm_save_committed_w(fm_path);
     wcsncpy(g_dof2_lock.active_fm_path, fm_path, MAX_PATH - 1);
     g_dof2_lock.active_fm_path[MAX_PATH - 1] = L'\0';
 

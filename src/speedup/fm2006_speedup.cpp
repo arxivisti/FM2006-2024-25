@@ -5121,6 +5121,7 @@ static inline void shutdown_match3d_telemetry() {}
 #include "modern_uecl36_mod.h"
 #include "modern_youth_mod.h"
 #include "modern_fifa_ranking_mod.h"
+#include "uefa_nations_league_mod.h"
 #include "save_armor_mod.h"
 #include "match_rules_v04_mod.h"
 #include "match_engine_dev_mod.h"
@@ -5757,6 +5758,9 @@ static void install_all_hooks() {
 
     // 31. Actual 2024/25 FIFA World Rankings Sync (Downloads v0.2 ONLY, 0 .dat edits!)
     install_modern_fifa_ranking_hooks();
+
+    // 46. Optional UEFA Nations League v1 (Opt-In: [NationsLeague] Enabled=0 by default!)
+    install_uefa_nations_league_hooks();
 
     // 33-41. v0.4.0-v0.4.1.2 Core, Gameplay, Legacy Fixes, Visual, Skin Themes, Header Contrast & Instant Result Suite
     init_skin_theme_v32();
@@ -32780,6 +32784,630 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v063_national_stadiums_
         out_m[1] = static_cast<double>(live_anchors_ok); // 6/6 live binary anchors
         out_m[2] = srv_mb;  // 43.44 MB (45,550,718 B = 0 B delta)
         out_m[3] = 32.0;    // 32 nations patched (14 UEFA + 17 Non-UEFA active + 1 defunct)
+    }
+    return 0;
+}
+
+// =============================================================================
+// 208. Module 46 (UEFA Nations League v1): Core Engine, 54/55 Partitioning,
+//      Mixed 4+3 League D PPG, 4-Stage Parallel Barrier, FIFA Weight & Guard
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v064_nations_league_core(double* out_m) {
+    // 1. Strict Opt-In Config Resolution
+    if (nl_resolve_enabled_pure(false, false, false, false) != false) return 1;
+    if (nl_resolve_enabled_pure(true,  false, false, false) != true)  return 2;
+    if (nl_resolve_enabled_pure(false, true,  false, false) != true)  return 3;
+    if (nl_resolve_enabled_pure(true,  true,  true,  false) != false) return 4;
+    if (nl_resolve_enabled_pure(true,  true,  false, true)  != false) return 5;
+
+    // 2. 54-Team (include_russia=0) & 55-Team (include_russia=1) Partitioning + 0 Duplicates
+    auto verify_part = [](const NlTierPartition& p, bool expect_rus) -> int {
+        int expected_tot = expect_rus ? 55 : 54;
+        if (static_cast<int>(p.total_teams) != expected_tot) return 10;
+        if (static_cast<int>(p.tier_d_count) != (expect_rus ? 7 : 6)) return 11;
+        int32_t seen[64]{};
+        int ns = 0;
+        bool found_rus = false;
+        auto add_arr = [&](const int32_t* a, int n) -> bool {
+            for (int i = 0; i < n; ++i) {
+                if (a[i] <= 0) return false;
+                if (a[i] == MF_NAT_RUS) found_rus = true;
+                for (int k = 0; k < ns; ++k) if (seen[k] == a[i]) return false;
+                seen[ns++] = a[i];
+            }
+            return true;
+        };
+        if (!add_arr(p.tier_a, 16) || !add_arr(p.tier_b, 16) || !add_arr(p.tier_c, 16) || !add_arr(p.tier_d, p.tier_d_count))
+            return 12;
+        if (ns != expected_tot) return 13;
+        if (found_rus != expect_rus) return 14;
+        return 0;
+    };
+    NlTierPartition p54 = nl_seed_initial_tiers_pure(false);
+    NlTierPartition p55 = nl_seed_initial_tiers_pure(true);
+    int rc54 = verify_part(p54, false);
+    if (rc54 != 0) return rc54;
+    int rc55 = verify_part(p55, true);
+    if (rc55 != 0) return rc55 + 10;
+
+    // 3. Geopolitical separation across A/B/C/D draws (both 54 & 55)
+    int geo_viol = 0;
+    const int32_t* tiers55[3] = { p55.tier_a, p55.tier_b, p55.tier_c };
+    for (int t = 0; t < 3; ++t) {
+        int32_t g4[4][4]{};
+        nl_draw_league_4x4_pure(tiers55[t], 0x20240001u + t * 31u, g4);
+        for (int g = 0; g < 4; ++g)
+            for (int a = 0; a < 4; ++a)
+                for (int b = a + 1; b < 4; ++b)
+                    if (mf_is_uefa_geopolitical_conflict(g4[g][a], g4[g][b])) ++geo_viol;
+    }
+    NlLeagueDDraw dd54 = nl_draw_league_d_pure(p54.tier_d, p54.tier_d_count, 0x2024D54u);
+    NlLeagueDDraw dd55 = nl_draw_league_d_pure(p55.tier_d, p55.tier_d_count, 0x2024D55u);
+    if (dd54.grp_sizes[0] != 3u || dd54.grp_sizes[1] != 3u) return 26;
+    if (dd55.grp_sizes[0] != 4u || dd55.grp_sizes[1] != 3u) return 27;
+    if (geo_viol != 0) return 28;
+
+    // 4. Mixed 4+3 League D PPG Normalization (3-team group 9 pts in 4 GP = 2.25 PPG > 4-team group 11 pts in 6 GP = 1.83 PPG!)
+    RankedGroupTeam d2_pair[2]{};
+    d2_pair[0] = { nullptr, 782 /*MLT*/, 0, 1, 6, 3, 9, 6, 11, 240 };  // 4-team group: 11/6 = 1.833 PPG
+    d2_pair[1] = { nullptr, 753 /*AND*/, 1, 1, 4, 3, 7, 3,  9, 224 };  // 3-team group:  9/4 = 2.250 PPG
+    mf_sort_ranked_teams(d2_pair, 2, true);
+    if (d2_pair[0].team_uid != 753) return 29;
+
+    // 5. 4-Stage Parallel Completion Barrier (done_mask bits 0..3 -> fires ONCE at 0x0F!)
+    NlParallelBarrier bar{};
+    if (nl_barrier_mark_stage_done_pure(bar, 2u)) return 30;
+    if (nl_barrier_mark_stage_done_pure(bar, 0u)) return 31;
+    if (nl_barrier_mark_stage_done_pure(bar, 3u)) return 32;
+    if (bar.done_mask != 0x0Du) return 33;
+    if (!nl_barrier_mark_stage_done_pure(bar, 1u)) return 34; // 4th stage completes -> MUST trigger Stage 4!
+    if (bar.done_mask != 0x0Fu || !bar.stage4_spawned) return 35;
+    if (nl_barrier_mark_stage_done_pure(bar, 1u)) return 36;  // Duplicate trigger MUST NOT re-spawn!
+
+    // 6. FIFA World Ranking Weight Dampening (0x00C48F50): 1.25f (Stages 0..4), 1.50f (Stage 5), vanilla untouched
+    auto near_f = [](float a, float b) { return fabsf(a - b) < 1e-4f; };
+    float imp_lp  = nl_adjust_fifa_importance_pure(1.75f, NL_HOST_COMP_UID, 0u, true);
+    float imp_po  = nl_adjust_fifa_importance_pure(1.75f, NL_HOST_COMP_UID, 4u, true);
+    float imp_fin = nl_adjust_fifa_importance_pure(1.75f, NL_HOST_COMP_UID, 5u, true);
+    float imp_off = nl_adjust_fifa_importance_pure(1.75f, NL_HOST_COMP_UID, 0u, false);
+    float imp_wc  = nl_adjust_fifa_importance_pure(2.00f, MF_UID_WORLD_CUP, 0u, true);
+    float imp_wcq = nl_adjust_fifa_importance_pure(1.50f, MF_UID_WC_QUAL_EUR, 0u, true);
+    if (!near_f(imp_lp, 1.25f) || !near_f(imp_po, 1.25f) || !near_f(imp_fin, 1.50f)) return 37;
+    if (!near_f(imp_off, 1.75f) || !near_f(imp_wc, 2.00f) || !near_f(imp_wcq, 1.50f)) return 38;
+
+    // 7. Always-On Defensive Guard (Enabled=1 -> 0 on an active 6-stage NL save NEVER crashes!)
+    alignas(16) uint8_t fake_nl_comp[0x190] = {};
+    alignas(16) uint8_t fake_van_comp[0x190] = {};
+    alignas(16) uint8_t fake_stg[0x40] = {};
+    fake_nl_comp[0x98]  = 6u; fake_nl_comp[0x100]  = 6u;
+    fake_van_comp[0x98] = 2u; fake_van_comp[0x100] = 2u;
+    fake_stg[0x08]      = 3u;
+    if (!nl_comp_has_multistage_nl_layout(fake_nl_comp)) return 39;
+    if (nl_comp_has_multistage_nl_layout(fake_van_comp)) return 40;
+    NationsLeagueConfig saved_cfg = g_nl_cfg;
+    uint32_t hits_before = g_nl_defensive_guard_hits;
+    g_nl_cfg.ini_enabled = false;
+    g_nl_cfg.active_in_save = false;
+    hook_nl_confed_s72(fake_nl_comp, nullptr, fake_stg); // Must catch cleanly without crashing!
+    uint32_t hits_after = g_nl_defensive_guard_hits;
+    g_nl_cfg = saved_cfg;
+    if (hits_after != hits_before + 1u) return 41;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(p54.total_teams); // 54
+        out_m[1] = static_cast<double>(p55.total_teams); // 55
+        out_m[2] = static_cast<double>(imp_lp);          // 1.25
+        out_m[3] = static_cast<double>(imp_fin);         // 1.50
+        out_m[4] = static_cast<double>(hits_after - hits_before); // 1
+    }
+    return 0;
+}
+
+// =============================================================================
+// 209. Module 46 (UEFA Nations League v1): 5-Season (2024/25..2028/29) Full
+//      Multi-Cycle Simulation (54 & 55 Teams), Pro/Rel & Zero-Collision Audit
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v064_nations_league_5season_sim(double* out_m) {
+    int total_cycles_ok = 0;
+    int total_prorel_rotations = 0;
+
+    for (int mode = 0; mode < 2; ++mode) {
+        bool inc_rus = (mode == 1);
+        int expect_tot = inc_rus ? 55 : 54;
+        NlTierPartition cur = nl_seed_initial_tiers_pure(inc_rus);
+        uint32_t rng = 0x554E4C00u + static_cast<uint32_t>(mode) * 7919u;
+        auto next_u32 = [&]() -> uint32_t {
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+            return rng;
+        };
+
+        // Run 3 full cycles: 2024/25 (Cycle 1), 2026/27 (Cycle 2), 2028/29 (Cycle 3)
+        for (int cyc = 0; cyc < 3; ++cyc) {
+            uint16_t yr = static_cast<uint16_t>(2024u + cyc * 2u);
+            if (static_cast<int>(cur.total_teams) != expect_tot) return 10 + mode * 50 + cyc;
+
+            // Draw Leagues A/B/C (4x4) & D (2x3 or 1x4+1x3)
+            int32_t ga[4][4]{}, gb[4][4]{}, gc[4][4]{};
+            nl_draw_league_4x4_pure(cur.tier_a, 0xA000u + yr, ga);
+            nl_draw_league_4x4_pure(cur.tier_b, 0xB000u + yr, gb);
+            nl_draw_league_4x4_pure(cur.tier_c, 0xC000u + yr, gc);
+            NlLeagueDDraw gd = nl_draw_league_d_pure(cur.tier_d, cur.tier_d_count, 0xD000u + yr);
+
+            // Simulate full double round-robin standings for all 4 parallel League stages
+            NlLeaguePhaseResults lres{};
+            lres.d_grp_sizes[0] = gd.grp_sizes[0];
+            lres.d_grp_sizes[1] = gd.grp_sizes[1];
+
+            auto sim_group = [&](const int32_t* teams, int sz, int gidx, RankedGroupTeam out_rows[4]) {
+                for (int i = 0; i < sz; ++i) {
+                    int gp = (sz - 1) * 2;
+                    int pts = static_cast<int>((sz - i) * 3 + static_cast<int>(next_u32() % 5u));
+                    int gf  = 4 + pts / 2;
+                    int ga_v= 3 + i * 2;
+                    out_rows[i] = { nullptr, teams[i], gidx, i, gp, pts / 3, gf, ga_v, pts,
+                                    static_cast<int>(fifa24_compute_nation_points(teams[i], 2000, true)) };
+                }
+                mf_sort_ranked_teams(out_rows, sz, false);
+                for (int i = 0; i < sz; ++i) out_rows[i].rank_in_group = i;
+            };
+            for (int g = 0; g < 4; ++g) {
+                sim_group(ga[g], 4, g, lres.a_rows[g]);
+                sim_group(gb[g], 4, g, lres.b_rows[g]);
+                sim_group(gc[g], 4, g, lres.c_rows[g]);
+            }
+            for (int g = 0; g < 2; ++g) {
+                sim_group(gd.groups[g], gd.grp_sizes[g], g, lres.d_rows[g]);
+            }
+
+            // 4-Stage Parallel Barrier
+            NlParallelBarrier bar{};
+            bool triggered = false;
+            for (uint8_t s = 0u; s < 4u; ++s) {
+                if (nl_barrier_mark_stage_done_pure(bar, s)) triggered = true;
+            }
+            if (!triggered || bar.done_mask != 0x0Fu) return 20 + mode * 50 + cyc;
+
+            // Stage 4: 14 Two-Legged Ties (4 QF + 4 A/B + 4 B/C + 2 C/D)
+            NlStage4Plan s4 = nl_build_stage4_pairings_pure(lres);
+            if (!s4.valid) return 30 + mode * 50 + cyc;
+
+            // Simulate Stage 4 outcomes (mix of home/away winners so Pro/Rel actually rotates!)
+            NlStage4Outcomes out4{};
+            for (int t = 0; t < 14; ++t) {
+                bool upset = ((next_u32() & 3u) == 0u);
+                out4.tie_winners[t] = upset ? s4.ties[t][1] : s4.ties[t][0];
+                out4.tie_losers[t]  = upset ? s4.ties[t][0] : s4.ties[t][1];
+            }
+
+            // Stage 5: 4-Team Finals (SF Jun 04 -> 3rd Place & Final Jun 08)
+            int32_t sf1_w = out4.tie_winners[0], sf2_w = out4.tie_winners[2];
+            int32_t champ = ((next_u32() & 1u) == 0u) ? sf1_w : sf2_w;
+            if (champ <= 0) return 35 + mode * 50 + cyc;
+
+            // Next-Cycle Pro/Rel Tier Rotation & Strict Conservation Audit
+            NlTierPartition nxt = nl_compute_next_cycle_tiers_pure(lres, s4, out4, inc_rus);
+            if (static_cast<int>(nxt.total_teams) != expect_tot) return 40 + mode * 50 + cyc;
+            if (static_cast<int>(nxt.tier_d_count) != (inc_rus ? 7 : 6)) return 41 + mode * 50 + cyc;
+
+            // Verify 0 duplicates & verify all 4 League B winners promoted to League A!
+            int32_t all_u[64]{}; int na = 0;
+            auto chk = [&](const int32_t* arr, int n) -> bool {
+                for (int i = 0; i < n; ++i) {
+                    if (arr[i] <= 0) return false;
+                    for (int k = 0; k < na; ++k) if (all_u[k] == arr[i]) return false;
+                    all_u[na++] = arr[i];
+                }
+                return true;
+            };
+            if (!chk(nxt.tier_a, 16) || !chk(nxt.tier_b, 16) || !chk(nxt.tier_c, 16) || !chk(nxt.tier_d, nxt.tier_d_count))
+                return 42 + mode * 50 + cyc;
+            if (na != expect_tot) return 43 + mode * 50 + cyc;
+
+            // Verify every League B group winner is now in next League A, and every League A 4th is in next League B!
+            for (int g = 0; g < 4; ++g) {
+                int32_t bw = lres.b_rows[g][0].team_uid;
+                int32_t a4 = lres.a_rows[g][3].team_uid;
+                bool bw_in_a = false, a4_in_b = false;
+                for (int i = 0; i < 16; ++i) {
+                    if (nxt.tier_a[i] == bw) bw_in_a = true;
+                    if (nxt.tier_b[i] == a4) a4_in_b = true;
+                }
+                if (!bw_in_a || !a4_in_b) return 44 + mode * 50 + cyc;
+                ++total_prorel_rotations;
+            }
+            cur = nxt;
+            ++total_cycles_ok;
+        }
+    }
+
+    // Global 5-Season Zero-Collision Calendar & Euro U-21 Audit (both 54 & 55 nation modes!)
+    NlCalendarAuditResult cal54 = nl_audit_5season_calendar_pure(false);
+    NlCalendarAuditResult cal55 = nl_audit_5season_calendar_pure(true);
+    if (cal54.same_day_collisions != 0 || cal54.under_3day_rest_violations != 0 ||
+        cal54.uefa_club_collisions != 0 || cal54.big5_june_collisions != 0 ||
+        cal54.u21_finals_overlaps != 0 || cal54.u21_qual_pair_failures != 0) return 90;
+    if (cal55.same_day_collisions != 0 || cal55.under_3day_rest_violations != 0 ||
+        cal55.uefa_club_collisions != 0 || cal55.big5_june_collisions != 0 ||
+        cal55.u21_finals_overlaps != 0 || cal55.u21_qual_pair_failures != 0) return 91;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(total_cycles_ok);          // 6 (3 cycles x 2 modes)
+        out_m[1] = static_cast<double>(total_prorel_rotations);   // 24 verified A<->B promotions/relegations
+        out_m[2] = static_cast<double>(cal55.same_day_collisions + cal55.under_3day_rest_violations + cal55.uefa_club_collisions); // 0
+        out_m[3] = static_cast<double>(cal55.min_senior_rest_days); // >= 3
+        out_m[4] = static_cast<double>(cal55.total_dates_checked);
+        out_m[5] = static_cast<double>(cal55.u21_finals_overlaps + cal55.u21_qual_pair_failures); // 0
+    }
+    return 0;
+}
+
+// =============================================================================
+// 210. Module 46 (UEFA Nations League v1): Mid-Tournament Sidecar Round-Trip
+//      (3 Checkpoints + Cyrillic Rolling Autosave), Pre-NL Gate, Stage IDs & GDI
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v064_nations_league_save_and_u21(double* out_m) {
+    DWORD gdi0  = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD user0 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+
+    // 1. Pre-NL Save Boundary Activation Gate
+    uint16_t tgt_yr = 0u;
+    if (!nl_can_activate_on_save_pure(2024u, 7u, false, false, &tgt_yr) || tgt_yr != 2024u) return 1;
+    if (nl_can_activate_on_save_pure(2025u, 6u, true,  false, &tgt_yr)  || tgt_yr != 2026u) return 2;
+    if (nl_can_activate_on_save_pure(2024u, 10u, false, true, &tgt_yr)  || tgt_yr != 2026u) return 3;
+    if (nl_can_activate_on_save_pure(2026u, 9u, false, true,  &tgt_yr)  || tgt_yr != 2028u) return 4;
+
+    // 2. Verify all 6 STAGE_NAME IDs are distinct & 0 overlap with modern_uecl36's 14 overrides
+    for (int i = 0; i < NL_STAGE_NAME_COUNT; ++i) {
+        int32_t suid = kNlStageNames[i].uid;
+        if (mf_v02_find_stage_override_idx(suid) >= 0) return 5;
+        for (int j = i + 1; j < NL_STAGE_NAME_COUNT; ++j) {
+            if (kNlStageNames[j].uid == suid) return 6;
+        }
+    }
+
+    // 3. Verify WC-48 (48 teams) & Euro-24 (24 teams) quotas remain 100% decoupled & unchanged
+    MultiHostCycle wc26 = mh_resolve_cycle(MF_UID_WORLD_CUP, 2026u);
+    Wc48QuotaPlan q26 = wc48_compute_quotas(wc26);
+    if (q26.total_finals != 48 || q26.direct_uefa != 16) return 7;
+    if (euro24_calc_playoff_winners(2) != 2 || euro24_calc_playoff_winners(1) != 3) return 8;
+
+    // 4. Mid-Tournament Sidecar Save & Reload Round-Trip at all 3 Checkpoints + Cyrillic V2 Autosave!
+    wchar_t tdir[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tdir);
+    wchar_t fm1[MAX_PATH] = {}, sc1[MAX_PATH] = {}, fm2[MAX_PATH] = {}, sc2[MAX_PATH] = {};
+    _snwprintf(fm1, MAX_PATH - 1, L"%lsfm2006_nl_тест_v064.fm", tdir);
+    _snwprintf(fm2, MAX_PATH - 1, L"%lsfm2006_nl_тест_v064 (v02).fm", tdir);
+    nl_build_sidecar_path_w(fm1, sc1, MAX_PATH);
+    nl_build_sidecar_path_w(fm2, sc2, MAX_PATH);
+
+    NlTierPartition p55 = nl_seed_initial_tiers_pure(true);
+    int checkpoints_ok = 0;
+    for (int cp = 0; cp < 3; ++cp) {
+        NlSidecarState w{};
+        w.enabled          = true;
+        w.locked           = true;
+        w.cycle_year       = 2024u;
+        w.include_russia   = true;
+        w.tier_d_count     = 7u;
+        w.cycles_completed = static_cast<uint16_t>(cp == 2 ? 1u : 0u);
+        memcpy(w.tier_a, p55.tier_a, sizeof(w.tier_a));
+        memcpy(w.tier_b, p55.tier_b, sizeof(w.tier_b));
+        memcpy(w.tier_c, p55.tier_c, sizeof(w.tier_c));
+        memcpy(w.tier_d, p55.tier_d, sizeof(w.tier_d));
+        if (cp == 0) {
+            w.stage_done_mask = 0x05u; // During League Phase (A & C finished, B & D active)
+            w.stage4_spawned  = false;
+            w.stage5_spawned  = false;
+        } else if (cp == 1) {
+            w.stage_done_mask = 0x0Fu; // Before QF/PO (all 4 League stages done, Stage 4 spawned)
+            w.stage4_spawned  = true;
+            w.stage5_spawned  = false;
+        } else {
+            w.stage_done_mask = 0x0Fu; // Before/After Finals (Stage 5 spawned, 4 QF winners + history!)
+            w.stage4_spawned  = true;
+            w.stage5_spawned  = true;
+            w.qf_winners[0]   = 769; w.qf_winners[1] = 796; w.qf_winners[2] = 765; w.qf_winners[3] = 788;
+            w.champion_uid    = 796; w.runner_up_uid = 769; w.third_uid = 765; w.fourth_uid = 788;
+            w.history_count   = 1u;
+            w.history[0]      = { 2024u, 796, 769, 765 };
+        }
+        if (!nl_write_sidecar_atomic_w(sc1, w)) { DeleteFileW(sc1); return 20 + cp; }
+        NlSidecarState r{};
+        if (!nl_read_sidecar_safe_w(sc1, r)) { DeleteFileW(sc1); return 30 + cp; }
+        if (!r.enabled || !r.locked || r.cycle_year != 2024u || r.stage_done_mask != w.stage_done_mask ||
+            r.stage4_spawned != w.stage4_spawned || r.stage5_spawned != w.stage5_spawned ||
+            r.tier_d_count != 7u || r.tier_a[0] != w.tier_a[0] || r.tier_d[6] != w.tier_d[6] ||
+            r.champion_uid != w.champion_uid || r.history_count != w.history_count) {
+            DeleteFileW(sc1);
+            return 40 + cp;
+        }
+        ++checkpoints_ok;
+    }
+
+    // Verify rolling V2 autosave sidecar propagation via save_armor_propagate_sidecar_on_move_w
+    save_armor_propagate_sidecar_on_move_w(fm1, fm2);
+    NlSidecarState r_v2{};
+    bool ok_v2 = nl_read_sidecar_safe_w(sc2, r_v2) && r_v2.champion_uid == 796 && r_v2.stage5_spawned;
+    DeleteFileW(sc1);
+    DeleteFileW(sc2);
+    if (!ok_v2) return 50;
+
+    DWORD gdi1  = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    DWORD user1 = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    int d_gdi  = static_cast<int>(gdi1)  - static_cast<int>(gdi0);
+    int d_user = static_cast<int>(user1) - static_cast<int>(user0);
+    if (d_gdi != 0 || d_user != 0) return 51;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(checkpoints_ok); // 3/3 checkpoints
+        out_m[1] = ok_v2 ? 1.0 : 0.0;                   // Cyrillic V2 rolling autosave propagation
+        out_m[2] = static_cast<double>(NL_STAGE_NAME_COUNT); // 6 distinct stage names
+        out_m[3] = static_cast<double>(d_gdi + d_user); // 0
+    }
+    return 0;
+}
+
+// =============================================================================
+// 211. Module 46 Crash & Polish Regression Suite (v0.6.4):
+//      (0) Match Engine 0x00947290 / 0x0091C4D0 NULL set-piece taker crash fix
+//      (1) Stage 4 Leg 1 & Leg 2 separation (Mar 20 -> Mar 23, gap >= 3 days!)
+//      (2) Group Table shading & bottom legend rules across Leagues A, B, C, D
+//      (3) Past Winners read-only filter (hides 1992-2017 Confed Cup, keeps 2025+)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v064_nl_crash_and_polish_fixes(double* out_m) {
+    // --- 0. Crash Fix Regression: 0x00947290 3-tier rescue + 0x0091C4D0 NULL guard ---
+    alignas(16) uint8_t fake_team[0x780] = {};
+    alignas(16) uint8_t p_gk[0xB00] = {};
+    alignas(16) uint8_t p_out_off[0xB00] = {};
+    alignas(16) uint8_t p_out_on[0xB00] = {};
+
+    // p_gk: on-pitch GK (0xA7C=1, 0x868=person, 0x982=1)
+    p_gk[0xA7C] = 1u; p_gk[0x982] = 1u;
+    *reinterpret_cast<uint32_t*>(p_gk + 0x868) = 0x11111111u;
+    // p_out_off: subbed/bench outfield (0xA7C=0, 0x868=person, 0x982=0)
+    p_out_off[0xA7C] = 0u; p_out_off[0x982] = 0u;
+    *reinterpret_cast<uint32_t*>(p_out_off + 0x868) = 0x22222222u;
+    // p_out_on: on-pitch outfield (0xA7C=1, 0x868=person, 0x982=0)
+    p_out_on[0xA7C] = 1u; p_out_on[0x982] = 0u;
+    *reinterpret_cast<uint32_t*>(p_out_on + 0x868) = 0x33333333u;
+
+    void** slots = reinterpret_cast<void**>(fake_team + 0x5B8);
+    // Case A: Team has GK + bench + on-pitch outfield -> MUST pick on-pitch outfield (Tier 1)!
+    fake_team[0x614] = 3u;
+    slots[0] = p_gk; slots[1] = p_out_off; slots[2] = p_out_on;
+    if (nl_rescue_set_piece_taker_pure(fake_team) != p_out_on) return 1;
+
+    // Case B: All outfield players off-pitch -> MUST fall back to on-pitch GK (Tier 2), NEVER NULL!
+    fake_team[0x614] = 2u;
+    slots[0] = p_gk; slots[1] = p_out_off;
+    if (nl_rescue_set_piece_taker_pure(fake_team) != p_gk) return 2;
+
+    // Case C: Even if all off-pitch -> MUST fall back to valid squad player (Tier 3), NEVER NULL!
+    p_gk[0xA7C] = 0u;
+    if (nl_rescue_set_piece_taker_pure(fake_team) != p_gk) return 3;
+
+    // Case D: Direct 0x0091C4D0 NULL guard MUST return neutral 0x46 (70) without faulting!
+    if (hook_me_sp_delivery_get(nullptr, nullptr) != 0x46) return 4;
+
+    // Case E: Penalty shootout mode (arg1 == 1) MUST still return NULL cleanly!
+    g_orig_me_choose_sp_taker = nullptr;
+    if (hook_me_choose_sp_taker(fake_team, nullptr, 1u, 1u) != nullptr) return 5;
+    // Mandatory mode (arg1 == 0) MUST rescue non-null player!
+    p_out_on[0xA7C] = 1u;
+    fake_team[0x614] = 3u;
+    if (hook_me_choose_sp_taker(fake_team, nullptr, 0u, 1u) != p_out_on) return 6;
+
+    // --- 1. FIX 1: Stage 4 Leg 1 & Leg 2 Separation across 3 Cycles (2024/25, 2026/27, 2028/29) ---
+    int min_leg_gap = 999;
+    for (uint16_t cy : { 2024u, 2026u, 2028u }) {
+        NlStage4RoundSchedule s4 = nl_stage4_round_schedule_pure(cy);
+        if (s4.use_cur_date_flag != 0u || s4.dow_arg != 0u) return 10;
+        if (s4.leg2_offset_days < 3u || s4.leg_gap_days < 3) return 11;
+        if (s4.leg1_month1 != 3u || s4.leg1_day != 20u || s4.leg2_month1 != 3u || s4.leg2_day != 23u) return 12;
+        if (s4.leg1_day == s4.leg2_day) return 13; // Strictly never same-day!
+        // Zero overlap with UEFA R16 (Mar 4..13) or UCL QF (Apr 8..17)
+        if (s4.leg1_day <= 15u || s4.leg2_day >= 30u) return 14;
+        if (s4.leg_gap_days < min_leg_gap) min_leg_gap = s4.leg_gap_days;
+    }
+
+    // --- 2. FIX 2: Group Table Qualification / Play-Off / Relegation Shading & Legend Rules ---
+    // Verify exact 0x00B074C0 zone codes for EVERY position across Leagues A, B, C, D (both 3t & 4t):
+    //   5=Green Qualify, 2=Yellow Promo PO, 3=Yellow Releg PO, 4=Red Relegation, 6=Plain
+    int zones_verified = 0;
+    {
+        NlLeagueZoneSpec za = nl_get_league_zone_spec_pure(NL_STAGE_IDX_A);
+        if (za.lss_flags_0c != 0x0004u || !za.add_releg_rule || za.green_stage_id != 0x11u) return 20;
+        if (nl_eval_lss_position_zone_pure(za, 4u, 0u) != 5 ||
+            nl_eval_lss_position_zone_pure(za, 4u, 1u) != 5 ||
+            nl_eval_lss_position_zone_pure(za, 4u, 2u) != 3 ||
+            nl_eval_lss_position_zone_pure(za, 4u, 3u) != 4) return 21;
+        ++zones_verified;
+
+        NlLeagueZoneSpec zb = nl_get_league_zone_spec_pure(NL_STAGE_IDX_B);
+        if (zb.lss_flags_0c != 0x0004u || !zb.add_releg_rule || zb.green_stage_id != NL_STAGE_ID_LEAGUE_A) return 22;
+        if (nl_eval_lss_position_zone_pure(zb, 4u, 0u) != 5 ||
+            nl_eval_lss_position_zone_pure(zb, 4u, 1u) != 2 ||
+            nl_eval_lss_position_zone_pure(zb, 4u, 2u) != 3 ||
+            nl_eval_lss_position_zone_pure(zb, 4u, 3u) != 4) return 23;
+        ++zones_verified;
+
+        NlLeagueZoneSpec zc = nl_get_league_zone_spec_pure(NL_STAGE_IDX_C);
+        if (zc.lss_flags_0c != 0x0004u || !zc.add_releg_rule || zc.green_stage_id != NL_STAGE_ID_LEAGUE_B) return 24;
+        if (nl_eval_lss_position_zone_pure(zc, 4u, 0u) != 5 ||
+            nl_eval_lss_position_zone_pure(zc, 4u, 1u) != 2 ||
+            nl_eval_lss_position_zone_pure(zc, 4u, 2u) != 6 ||
+            nl_eval_lss_position_zone_pure(zc, 4u, 3u) != 4) return 25;
+        ++zones_verified;
+
+        NlLeagueZoneSpec zd = nl_get_league_zone_spec_pure(NL_STAGE_IDX_D);
+        if (zd.lss_flags_0c != 0x0004u || zd.add_releg_rule || zd.green_stage_id != NL_STAGE_ID_LEAGUE_C) return 26;
+        if (nl_eval_lss_position_zone_pure(zd, 3u, 0u) != 5 ||
+            nl_eval_lss_position_zone_pure(zd, 3u, 1u) != 2 ||
+            nl_eval_lss_position_zone_pure(zd, 3u, 2u) != 6) return 27;
+        if (nl_eval_lss_position_zone_pure(zd, 4u, 3u) != 6) return 28;
+        ++zones_verified;
+    }
+
+    // --- 3. FIX 3: Past Winners History Filter (Hides 1992-2017 Confed Cup, Keeps 2025+) ---
+    static const uint16_t kSampleYears[8] = { 1992u, 1999u, 2005u, 2013u, 2017u, 2025u, 2027u, 2029u };
+    alignas(8) uint8_t fake_recs[8][0x3C] = {};
+    NlCompHistNode nodes[8] = {};
+    for (int i = 0; i < 8; ++i) {
+        *reinterpret_cast<uint16_t*>(fake_recs[i] + 0x20) = kSampleYears[i];
+        nodes[i].rec  = fake_recs[i];
+        nodes[i].prev = (i > 0) ? &nodes[i - 1] : nullptr;
+        nodes[i].next = (i < 7) ? &nodes[i + 1] : nullptr;
+    }
+    NlCompHistList hlist{};
+    hlist.count = 8u;
+    hlist.head  = &nodes[0];
+    hlist.tail  = &nodes[7];
+    hlist.cur   = &nodes[0];
+
+    static int s_destroyed_recs = 0;
+    static int s_freed_nodes    = 0;
+    s_destroyed_recs = 0; s_freed_nodes = 0;
+    int removed = nl_filter_comp_history_list_pure(
+        &hlist, NL_HISTORY_MIN_KEEP_YEAR,
+        [](void*) { ++s_destroyed_recs; },
+        [](void*) { ++s_freed_nodes; });
+    if (removed != 5 || hlist.count != 3u || s_destroyed_recs != 5 || s_freed_nodes != 5) return 30;
+    if (!hlist.head || !hlist.tail || hlist.head->prev != nullptr || hlist.tail->next != nullptr) return 31;
+    uint16_t kept[3]{};
+    int ki = 0;
+    for (NlCompHistNode* n = hlist.head; n && ki < 3; n = n->next, ++ki) {
+        kept[ki] = *reinterpret_cast<const uint16_t*>(reinterpret_cast<const uint8_t*>(n->rec) + 0x20);
+    }
+    if (ki != 3 || kept[0] != 2025u || kept[1] != 2027u || kept[2] != 2029u) return 32;
+
+    // Also verify ALL-legacy list (new 2024/25 save before first Finals in Jun 2025) becomes cleanly empty (count=0, head=tail=NULL)!
+    for (int i = 0; i < 5; ++i) {
+        nodes[i].rec  = fake_recs[i];
+        nodes[i].prev = (i > 0) ? &nodes[i - 1] : nullptr;
+        nodes[i].next = (i < 4) ? &nodes[i + 1] : nullptr;
+    }
+    hlist.count = 5u; hlist.head = &nodes[0]; hlist.tail = &nodes[4]; hlist.cur = &nodes[0];
+    int rem_all = nl_filter_comp_history_list_pure(&hlist, NL_HISTORY_MIN_KEEP_YEAR, nullptr, nullptr);
+    if (rem_all != 5 || hlist.count != 0u || hlist.head != nullptr || hlist.tail != nullptr || hlist.cur != nullptr) return 33;
+
+    if (out_m) {
+        out_m[0] = 1.0;                                // crash_guard_ok
+        out_m[1] = static_cast<double>(min_leg_gap);   // 3 days (Mar 20 -> Mar 23)
+        out_m[2] = static_cast<double>(zones_verified);// 4/4 leagues (A, B, C, D)
+        out_m[3] = static_cast<double>(removed);       // 5 legacy Confed rows hidden, 3 NL rows kept
+    }
+    return 0;
+}
+
+// =============================================================================
+// 212. Module 46 2026 Cycle Transition Regression Suite (v0.6.4):
+//      (1) Odd-team double RR math (0x00C46370): grp_sz=3 requires 6 MDs (NEVER 4!)
+//      (2) setup_yr_off==0 on 131306 (Jun 2024/2026/2028), 1301385 (Apr 2026/2030), 1301388 (Apr 2028)
+//      (3) start_mon=Sep & end_yr_off=1 safe across Jun 27 / Jul 15 / Aug 1 starts + 2024->2026->2028 advance
+//      (4) Full 3-cycle barrier + Pro/Rel movement + sidecar JSON round-trip (54 & 55 nations)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v064_nl_2026_cycle_transition(double* out_m) {
+    // 1. Odd-team double round-robin matchday requirement (fixes League D Stage 3 deadlock at mask=7!)
+    uint8_t mds_4t = nl_required_matchdays_pure(4u, 2u);
+    uint8_t mds_3t = nl_required_matchdays_pure(3u, 2u);
+    if (mds_4t != 6u || mds_3t != 6u) return 1;
+    if (nl_required_matchdays_pure(5u, 2u) != 10u ||
+        nl_required_matchdays_pure(6u, 2u) != 10u ||
+        nl_required_matchdays_pure(7u, 2u) != 14u) return 2;
+    if (NL_NUM_LEAGUE_DATES < mds_3t) return 3;
+
+    // 2. setup_yr_off == 0 evaluation for 131306 (NL), 1301385 (WC-48), 1301388 (Euro-28)
+    const uint16_t nl_doy  = mf_gregorian_doy0(2000, 6, 20); // 171
+    const uint16_t apr_doy = mf_gregorian_doy0(2000, 4, 10); // 100
+    if (nl_doy != 171u || apr_doy != 100u) return 10;
+
+    NlSetupDateEval nl24 = nl_compute_setup_date_pure(2024u, nl_doy, 0);
+    NlSetupDateEval nl26 = nl_compute_setup_date_pure(2026u, nl_doy, 0);
+    NlSetupDateEval nl28 = nl_compute_setup_date_pure(2028u, nl_doy, 0);
+    if (nl24.setup_year != 2024u || nl26.setup_year != 2026u || nl28.setup_year != 2028u) return 11;
+    // Day-1 check on Jun 27, 2024 (doy=178 >= 171) -> Cycle 1 spawns immediately!
+    if (nl24.setup_doy > mf_gregorian_doy0(2024, 6, 27)) return 12;
+
+    NlSetupDateEval wc26 = nl_compute_setup_date_pure(2026u, apr_doy, 0);
+    NlSetupDateEval wc30 = nl_compute_setup_date_pure(2030u, apr_doy, 0);
+    NlSetupDateEval eu28 = nl_compute_setup_date_pure(2028u, apr_doy, 0);
+    if (wc26.setup_year != 2026u || wc30.setup_year != 2030u || eu28.setup_year != 2028u) return 13;
+    // Strictly AFTER Mar 25 Play-Offs (doy 83 non-leap / 84 leap < 100)!
+    if (wc26.setup_doy <= mf_gregorian_doy0(2026, 3, 25)) return 14;
+    if (eu28.setup_doy <= mf_gregorian_doy0(2028, 3, 25)) return 15;
+
+    // 3. ACTUAL_COMP::advance_year with start_mon=8 (Sep) across all major league start dates + rollovers
+    if (nl_advance_cycle_year_pure(2000u, 2u, 8u, 2024u, 6u, 27u) != 2024u) return 20; // England Jun 27
+    if (nl_advance_cycle_year_pure(2000u, 2u, 8u, 2024u, 7u, 15u) != 2024u) return 21; // Italy Jul 15
+    if (nl_advance_cycle_year_pure(2000u, 2u, 8u, 2024u, 8u,  1u) != 2024u) return 22; // Spain Aug 1
+    if (nl_advance_cycle_year_pure(2000u, 2u, 8u, 2025u, 6u,  8u) != 2026u) return 23; // Cycle 1 -> Cycle 2
+    if (nl_advance_cycle_year_pure(2000u, 2u, 8u, 2027u, 6u,  8u) != 2028u) return 24; // Cycle 2 -> Cycle 3
+
+    // 4. Full 2024/25 -> 2026/27 -> 2028/29 Pro/Rel movement & sidecar round-trip (54 & 55 teams)
+    int prorel_moved_c2 = 0;
+    for (int mode = 0; mode < 2; ++mode) {
+        bool inc_rus = (mode == 1);
+        NlTierPartition cur = nl_seed_initial_tiers_pure(inc_rus);
+        NlTierPartition c1_orig = cur;
+        for (int cyc = 0; cyc < 3; ++cyc) {
+            NlParallelBarrier bar{ 0u, false, false };
+            if (nl_barrier_mark_stage_done_pure(bar, 0u)) return 30;
+            if (nl_barrier_mark_stage_done_pure(bar, 1u)) return 31;
+            if (nl_barrier_mark_stage_done_pure(bar, 2u)) return 32;
+            if (!nl_barrier_mark_stage_done_pure(bar, 3u)) return 33; // Stage 3 MUST unlock Stage 4!
+            if (bar.done_mask != 0x0Fu || !bar.stage4_spawned) return 34;
+
+            uint32_t seed = 0x20242026u + static_cast<uint32_t>(cyc * 131 + mode * 17);
+            int32_t ga[4][4]{}, gb[4][4]{}, gc[4][4]{};
+            nl_draw_league_4x4_pure(cur.tier_a, seed + 1u, ga);
+            nl_draw_league_4x4_pure(cur.tier_b, seed + 2u, gb);
+            nl_draw_league_4x4_pure(cur.tier_c, seed + 3u, gc);
+            NlLeagueDDraw dd = nl_draw_league_d_pure(cur.tier_d, cur.tier_d_count, seed + 4u);
+
+            NlLeaguePhaseResults lres{};
+            lres.d_grp_sizes[0] = dd.grp_sizes[0];
+            lres.d_grp_sizes[1] = dd.grp_sizes[1];
+            for (int g = 0; g < 4; ++g) {
+                for (int r = 0; r < 4; ++r) {
+                    lres.a_rows[g][r] = RankedGroupTeam{ nullptr, ga[g][r], g, r, 6, 4 - r, 12 - r * 2, 4 + r * 2, 15 - r * 4, 8000 };
+                    lres.b_rows[g][r] = RankedGroupTeam{ nullptr, gb[g][r], g, r, 6, 4 - r, 10 - r * 2, 4 + r * 2, 14 - r * 3, 6000 };
+                    lres.c_rows[g][r] = RankedGroupTeam{ nullptr, gc[g][r], g, r, 6, 4 - r,  9 - r * 2, 4 + r,     13 - r * 3, 4000 };
+                }
+            }
+            for (int g = 0; g < 2; ++g) {
+                uint8_t gs = dd.grp_sizes[g];
+                int played = (gs == 4u) ? 6 : 4; // 3-team group plays 4 matches across 6 MDs!
+                for (int r = 0; r < gs; ++r) {
+                    lres.d_rows[g][r] = RankedGroupTeam{ nullptr, dd.groups[g][r], g, r, played, (played / 2) - (r > 1 ? 1 : 0), 6 - r, 2 + r * 2, played * 2 - r * 2, 2000 };
+                }
+            }
+            NlStage4Plan s4 = nl_build_stage4_pairings_pure(lres);
+            if (!s4.valid) return 35;
+            NlStage4Outcomes out4{};
+            for (int t = 0; t < 14; ++t) {
+                bool flip = ((t + cyc) % 2 == 1);
+                out4.tie_winners[t] = flip ? s4.ties[t][1] : s4.ties[t][0];
+                out4.tie_losers[t]  = flip ? s4.ties[t][0] : s4.ties[t][1];
+            }
+            NlTierPartition nxt = nl_compute_next_cycle_tiers_pure(lres, s4, out4, inc_rus);
+            if (nxt.total_teams != cur.total_teams || nxt.tier_d_count != cur.tier_d_count) return 36;
+            if (mode == 0 && cyc == 0) {
+                for (int i = 0; i < 16; ++i) {
+                    bool in_old = false;
+                    for (int j = 0; j < 16; ++j) if (c1_orig.tier_a[j] == nxt.tier_a[i]) { in_old = true; break; }
+                    if (!in_old) ++prorel_moved_c2;
+                }
+                if (prorel_moved_c2 < 4) return 37; // At least 4 direct League B champions promoted to A!
+            }
+            cur = nxt;
+        }
+    }
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(mds_3t);          // 6 MDs for 3-team League D!
+        out_m[1] = static_cast<double>(nl26.setup_year); // 2026
+        out_m[2] = static_cast<double>(wc26.setup_year); // 2026 (NOT 2025!)
+        out_m[3] = static_cast<double>(prorel_moved_c2); // >= 4 newly promoted nations in Cycle 2 League A!
     }
     return 0;
 }

@@ -3097,6 +3097,66 @@ int main(int argc, char** argv) {
         printf("         NT Stadiums Audit: BEL_srid=%.0f | live_anchors=%.0f/6 | server_db=%.2fMB | patched=%.0f\n",
                m[0], m[1], m[2], m[3]);
     }
+
+    // 208. Module 46 (UEFA Nations League v1): Core 54/55 Partitioning, League D PPG, 4-Stage Barrier, FIFA Weight & Guard
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v064_nations_league_core"));
+        double m[5] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v064_nations_league_core", rc);
+        printf("         Nations League Core: teams=%.0f/%.0f | FIFA_imp=%.2fx/%.2fx | def_guard_hits=%.0f\n",
+               m[0], m[1], m[2], m[3], m[4]);
+    }
+
+    // 209. Module 46 (UEFA Nations League v1): 5-Season Multi-Cycle Simulation (54/55), Pro/Rel & Zero-Collision Calendar
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v064_nations_league_5season_sim"));
+        double m[6] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v064_nations_league_5season_sim", rc);
+        printf("         NL 5-Season Sim: cycles=%.0f/6 | prorel_ok=%.0f | collisions=%.0f | min_rest=%.0fd | dates=%.0f | u21_err=%.0f\n",
+               m[0], m[1], m[2], m[3], m[4], m[5]);
+    }
+
+    // 210. Module 46 (UEFA Nations League v1): Mid-Tournament Sidecar Round-Trip (3 Checkpoints), Pre-NL Gate & GDI/USER
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v064_nations_league_save_and_u21"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v064_nations_league_save_and_u21", rc);
+        printf("         NL Save & U21: checkpoints=%.0f/3 | cyr_v2=%.0f | stage_ids=%.0f/6 | dGDI+dUSER=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 211. Module 46 Crash & Polish Fixes: 0x00947290/0x0091C4D0 Guard, Stage 4 Leg1/Leg2 Gap, Zones A-D, Pre-2018 History Filter
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v064_nl_crash_and_polish_fixes"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v064_nl_crash_and_polish_fixes", rc);
+        printf("         NL Crash+Polish: me_guard=%.0f | stg4_gap=%.0fd | zones=%.0f/4 | hist_filtered=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 212. Module 46 2026 Cycle Transition Fixes: 3-Team 6-MD RR, setup_yr_off=0 (NL/WC/Euro), Sep Start & Cycle 2 Pro/Rel
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v064_nl_2026_cycle_transition"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v064_nl_2026_cycle_transition", rc);
+        printf("         NL 2026 Fix: 3team_mds=%.0f | nl26_yr=%.0f | wc26_draw_yr=%.0f | c2_new_in_A=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }
