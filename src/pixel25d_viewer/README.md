@@ -34,9 +34,16 @@ A player who is not in the table (a newgen, a later signing) is dealt one of 64 
 | File | What it does |
 |---|---|
 | `src/telemetry.h`, `src/shm_client.h`, `src/extra.h` | reading the game, smoothing, cuts |
-| `src/anim.h`, `src/sprite_poses.h`, `src/sprite_forge.h` | movements, 167 poses, drawing them for 16 figures |
+| `src/anim.h`, `src/sprite_poses.h`, `src/sprite_forge.h` | 41 movements, 215 poses, drawing them for 16 figures |
 | `src/appearance.h`, `src/heads.h`, `src/palette.h` | looks, haircuts and beards, tones and kits |
-| `src/drama.h` | restarts, cards, flags, a keeper's hands, joy after a goal |
-| `src/scene.h`, `src/stadium.h`, `src/goal.h`, `src/crowd.h` | the picture as a whole |
+| `src/drama.h` | restarts, cards, flags, a keeper's hands, the woodwork, near misses, falls, joy after a goal |
+| `src/scene.h`, `src/stadium.h`, `src/goal.h`, `src/crowd.h` | the picture as a whole, the order of drawing, room for everybody in a full box |
+| `src/fx.h` | one pool of 512 particles: grass, water, snow, dust |
+| `src/camera.h` | the camera, and the zoom with the wheel, `+`, `-` and `0` |
+| `src/clubs.h`, `src/cloth.h` | founding years and nicknames out of the player's own database, the lettering of the banners |
 | `src/selftest.h` | `--self-test`, six checks on finished pictures |
-| `tests/test_main.cpp` | unit tests; `frames` proves that nothing is allocated or read from disk while a match runs |
+| `tests/test_main.cpp`, `tests/test_juice.h` | unit tests; `frames` proves that nothing is allocated or read from disk while a match runs |
+
+## Clubs on the banners
+
+The telemetry has nothing but a club's short name. When the viewer starts it reads `server_db.dat` and the English part of `lang_db.dat` from `..\data\db` beside its own folder, or from `--db FOLDER`, and keeps a table of years and nicknames in memory. No club data is part of the sources: the tests write a small database with invented clubs. Set `PX25_DB` to the folder with your own files and the group `clubs` looks at eleven real ones as well.
