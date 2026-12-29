@@ -446,7 +446,7 @@ private:
         std::set<int> seen, frames_seen;
         int  odd = 0, marks = 0, wave = 0, card[2] = {}, flags = 0, ripple = 0, pictures_ = 0, thrown = 0, pointed = 0;
         uint32_t water = 0, snow = 0, grass = 0;
-        int  offsides = 0, slides = 0, planes = 0, punches = 0, duels = 0, late = 0;
+        int  offsides = 0, slides = 0, planes = 0, punches = 0, duels = 0, late = 0, knocks = 0, sighs = 0, falls = 0, bits = 0, aside = 0, cameras = 0, trail = 0;
         const size_t limit = Gpu::kMaxSprites;
         auto watch = [&](const World& w) {
             for (int i = 0; i < w.count; ++i) {
@@ -462,11 +462,15 @@ private:
             for (int i = 0; i < w.count; ++i) up += scene_->actor(i).out().anim == A_HEADER && scene_->actor(i).out().lift > 1.5f;
             duels += up >= 2;
             marks = std::max(marks, scene_->fx.marks(scene_->seconds()));
+            bits  = std::max(bits, scene_->fx.alive(scene_->seconds()));
+            trail += scene_->trail() > 0.3f;
+            for (int i = 0; i < w.count; ++i) aside += scene_->aside(i).len() > 1.0f;
             ripple += scene_->net(0).moving() || scene_->net(1).moving();
             wave += scene_->mood() > 0.8f;
         };
         auto draw = [&] {
             shot(); ++pictures_;
+            cameras += scene_->flashes() > 0;
             odd += scene_->sprites() >= limit;
             for (const Inst& q : scene_->instances()) if (!(q.flags & IF_SOLID)) odd += q.w == 0 || q.h == 0 || q.u + q.w > scene_->atlas.sheet.w || q.v + q.h > scene_->atlas.sheet.h || q.pal >= kPaletteRows;
         };
@@ -484,6 +488,7 @@ private:
                 water += scene_->fx.bursts_of(Soil::Water) > 0; snow += scene_->fx.bursts_of(Soil::Snow) > 0; grass += scene_->fx.bursts_of(Soil::Grass) > 0;
             }
             offsides += scene_->drama.offsides; slides += scene_->drama.slides; planes += scene_->drama.planes; punches += scene_->drama.punches;
+            knocks += scene_->drama.knocks; sighs += scene_->drama.sighs; falls += scene_->drama.falls;
         }
         { DemoRunner run; run.restart(*scene_, 1); while (run.t < DemoMatch::kLoop - 0.1) { run.step(*scene_, 1.0 / 30.0, 960, 540); if (run.world.live) watch(run.world); } slides += scene_->drama.slides; }
         gpu_.offscreen(kW, kH);
@@ -492,12 +497,16 @@ private:
         ok &= find(card[0] > 20 && card[1] > 20, "referee: yellow card held up for %.1f s, red card for %.1f s, pointing for %.1f s", card[0] / 30.0, card[1] / 30.0, pointed / 30.0);
         ok &= find(flags > 20 && offsides == 3, "linesman: flag up %d times for offside", offsides);
         std::string missing;
-        for (int a : { A_GK_DIVE_L, A_GK_DIVE_R, A_GK_READY, A_HEADER, A_SLIDE, A_THROW, A_KICK, A_VOLLEY, A_DOWN, A_SIGNAL, A_POINT }) if (!seen.count(a)) missing += std::string(" ") + anim_name(a);
-        ok &= find(missing.empty() && thrown > 20, "keeper dives to both sides, tackles, headers, two-handed throw-ins, corner with a run-up%s%s", missing.empty() ? "" : "; never seen:", missing.c_str());
-        ok &= find(has({ A_GK_PUNCH, A_GK_CATCH, A_GK_CARRY, A_GK_PUNT }) && punches >= 3, "keeper: comes out and punches %d times, catches, runs with the ball in his arms, kicks it out of his hands", punches);
+        for (int a : { A_GK_READY, A_HEADER, A_SLIDE, A_THROW, A_KICK, A_VOLLEY, A_DOWN, A_SIGNAL, A_POINT }) if (!seen.count(a)) missing += std::string(" ") + anim_name(a);
+        ok &= find(missing.empty() && thrown > 20, "tackles, headers, two-handed throw-ins, corner with a run-up%s%s", missing.empty() ? "" : "; never seen:", missing.c_str());
+        auto either = [&](int l, int r) { return seen.count(l) || seen.count(r); };
+        ok &= find(either(A_GK_LOW_L, A_GK_LOW_R) && either(A_GK_DIVE_L, A_GK_DIVE_R) && either(A_GK_HIGH_L, A_GK_HIGH_R), "keeper: along the grass, a dive, and into the top corner with a roll after it: the height of the ball decides");
+        ok &= find(has({ A_GK_PUNCH, A_GK_CLAIM, A_GK_CATCH, A_GK_CARRY, A_GK_PUNT, A_GK_THROW }) && punches == 3, "keeper: punches one cross away and holds the other with both hands (%d times each), runs with the ball in his arms, kicks it out of his hands, rolls it out", punches);
+        ok &= find(knocks == 3 && sighs >= 3 && has({ A_HEADHOLD }) && falls == 6 && has({ A_FALL }), "against the post %d times: the frame jolts, a spark, hands to the head; %d men brought down, and up again", knocks, falls);
+        ok &= find((seen.count(A_BRAKE) || seen.count(A_LEAN_L) || seen.count(A_LEAN_R)) && trail > 20 && cameras > 0 && aside > 100, "heels in at a sudden stop, a trail behind %d pictures of hard shots, cameras behind the goals, neighbours a few pixels aside", trail);
         ok &= find(duels > 10 && has({ A_PASS, A_KICK }), "two men jump for the same ball; a short pass and a hard shot have a swing of their own");
         ok &= find(has({ A_SPRINT, A_IDLE, A_TIRED }), "sprint, breathing at rest, hands on the hips when out of breath%s", seen.count(A_BENT) ? " and on the knees" : "");
-        ok &= find(water > 0 && snow > 0 && grass > 0 && marks > 10, "turf: splashes in the rain, powder in the snow, blades on a dry day; up to %d marks on the ground", marks);
+        ok &= find(water > 0 && snow > 0 && grass > 0 && marks > 10, "turf: splashes in the rain, powder in the snow, blades on a dry day; up to %d of %d particles in the air and %d marks on the ground", bits, TurfFx::kSlots, marks);
         ok &= find(ripple > 30 && wave > 60, "the net rippled, the stands rose in a wave after every goal");
         ok &= find(odd == 0, "%zu animations, %zu of %d poses, %d pictures: %d crashes or broken sprites", seen.size(), frames_seen.size(), poses(), pictures_, odd + selftest::g_faults.load());
         return ok;

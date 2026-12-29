@@ -50,10 +50,12 @@ public:
     int      cards_shown = 0, offsides = 0, throws = 0, corners = 0, penalties = 0, slides = 0, parties = 0; // since the start: the tests look here
     int      told = 0, saves = 0, told_restarts = 0; // how much of it came from the game
     int      punches = 0, planes = 0, fists = 0;
+    struct Knock { float t = 99.0f, y = 0.0f, z = 0.0f, power = 0.0f; int goal = 0; bool bar = false; } knock; // the ball against post or bar, and how long ago
+    int      knocks = 0, sighs = 0, falls = 0;
     float    save_in = -1.0f;       // seconds until the keeper acts, as the game says; negative when there is nothing
     bool     save_high = false, rooted = false, woodwork = false; // over the bar with it; he does not even move; post or bar was hit just now
 
-    static constexpr float kCardTime = 2.7f, kFlagTime = 2.6f, kThrowSign = 1.4f, kKneesTime = 2.5f;
+    static constexpr float kCardTime = 2.7f, kFlagTime = 2.6f, kThrowSign = 1.4f, kKneesTime = 2.5f, kSighTime = 1.55f, kFallTime = 1.16f;
 
     bool card_up() const { return card.t < kCardTime && card.t > 0.24f; }
     bool card_red() const { return card.red && (!card.second || card.t > 1.35f); } // a second booking: first the yellow one, then the red one
@@ -70,6 +72,9 @@ public:
         see_ball(dt, w, c.told);
         see_hands(dt, w, c.told);
         see_cards(dt, w);
+        see_woodwork(dt, w);
+        see_misses(dt, w, c);
+        see_falls(dt, w);
         see_offside(dt, w, c);
         officials(dt, w, c);
         takers(dt, w);
@@ -87,7 +92,7 @@ private:
     // ---- the game's own words ------------------------------------------------------------
     void listen(float dt, const World& w, const DramaCues& c) {
         word_age_ += dt; rooted_ -= dt; rooted = rooted_ > 0.0f; woodwork = false; save_in = -1.0f; taken_in_ = 99.0f; kicked_off_ = false;
-        punch_t_ += dt;
+        punch_t_ += dt; fouled_ += dt;
         for (int i = 0; i < c.event_count; ++i) {
             const GameEvent& e = c.events[i];
             const float in = static_cast<float>(e.at - w.time);
@@ -108,6 +113,7 @@ private:
             if (e.id == 405) rooted_ = 0.8f;
             if (e.id == 52) kicked_off_ = true;
             if (e.id >= 136 && e.id <= 139) woodwork = true;
+            if (e.id >= 168 && e.id <= 180) fouled_ = 0.0f;
             if (e.id < 52 || e.id > 58) continue;
             static constexpr Restart::Kind kKind[7] = { Restart::KickOff, Restart::Corner, Restart::Throw, Restart::GoalKick, Restart::FreeKick, Restart::FreeKick, Restart::Penalty };
             word_ = kKind[e.id - 52]; word_side_ = e.side <= 1 ? e.side : -1; word_age_ = 0.0f;
@@ -194,7 +200,8 @@ private:
         if (!game_tells && t.time > 0.0 && t.time != fist_touch_ && t.time - w.time < 0.15) { // fists or gloves? a high ball that goes back where it came from was punched
             fist_touch_ = t.time;
             const Man* m = w.find(t.uid);
-            if (m && m->footballer() && m->keeper() && t.height > 1.75f && t.before > 6.0f && t.speed > 8.0f && std::cos(t.dir) * (m->x > 0.0f ? -1.0f : 1.0f) > 0.35f && punch_t_ > 1.2f) { punch_t_ = 0.0f; ++punches; }
+            const bool held = w.next_catch.time > 0.0 && w.next_catch.uid == t.uid && std::fabs(w.next_catch.time - t.time) < 0.25; // it stays with him
+            if (!held && m && m->footballer() && m->keeper() && t.height > 1.75f && t.before > 6.0f && t.speed > 8.0f && std::cos(t.dir) * (m->x > 0.0f ? -1.0f : 1.0f) > 0.35f && punch_t_ > 1.2f) { punch_t_ = 0.0f; ++punches; }
         }
         if (t.time > 0.0 && t.time != hand_touch_ && t.time - w.time < 0.03) {
             hand_touch_ = t.time;
@@ -217,6 +224,130 @@ private:
     void take(const World& w, const Man& m, bool surely) {
         const bool box = w.length * 0.5f - std::fabs(m.x) < 17.5f && std::fabs(m.y) < 21.0f;
         if (box && (surely || (hand_side_ < 2 && hand_side_ != m.side))) { hands_ = m.uid; loose_ = 0.0f; }
+    }
+
+    // ---- the woodwork ----------------------------------------------------------------------
+    // The game says so, or the ball does: it was fast, and beside a post or the bar it
+    // suddenly goes somewhere else although nobody stands there.
+    void see_woodwork(float dt, const World& w) {
+        const BallState& ball = w.ball;
+        const Vec3  v{ ball.vx, ball.vy, ball.vz }, was = last_v_, here{ ball.x, ball.y, ball.z }, there = last_p_;
+        const float line = w.length * 0.5f;
+        knock.t = std::min(knock.t + dt, 99.0f);
+        last_v_ = v; last_p_ = here;
+        if (w.cut || !ball.valid) { last_v_ = {}; return; }
+        // It happened between the picture before and this one: whichever of the two places is nearer to the frame.
+        auto off = [&](const Vec3& p) { // how far from a post, and from the bar, metres
+            const float x = std::fabs(p.x) - line, side = std::fabs(std::fabs(p.y) - GoalNet::kHalf), up = std::fabs(p.z - GoalNet::kBar);
+            return Vec2{ std::hypot(x, side, std::max(0.0f, p.z - GoalNet::kBar)), std::hypot(x, up, std::max(0.0f, std::fabs(p.y) - GoalNet::kHalf)) };
+        };
+        auto nearest = [](Vec2 d) { return std::min(d.x, d.y); };
+        const Vec3 b = was.len() > 0.0f && nearest(off(there)) < nearest(off(here)) ? there : here;
+        const Vec2 d = off(b);
+        bool felt = ball.owner < 0 && was.len() > 9.0f && nearest(d) < 1.0f && (v - was).len() > 0.55f * was.len() && // whoever has it has headed it, or put his boot to it
+                    (std::fabs(std::fabs(b.y) - GoalNet::kHalf) < 0.45f ? b.z < GoalNet::kBar + 0.20f : std::fabs(b.z - GoalNet::kBar) < 0.35f && std::fabs(b.y) < GoalNet::kHalf);
+        // A keeper at full stretch reaches further than anybody else: the nearer he is, the closer to the frame it has to have been.
+        for (int i = 0; i < w.count && felt; ++i) felt = !w.men[i].footballer() || std::hypot(w.men[i].x - b.x, w.men[i].y - b.y) > (w.men[i].keeper() ? 1.2f + 1.5f * nearest(d) : 1.2f);
+        if (knock.t < 0.5f || (!felt && !(woodwork && std::fabs(b.x) > line - 25.0f))) return;
+        const bool on_bar = d.y < d.x;
+        knock = { 0.0f, on_bar ? clampv(b.y, -GoalNet::kHalf, GoalNet::kHalf) : std::copysign(GoalNet::kHalf, b.y), on_bar ? GoalNet::kBar : clampv(b.z, 0.12f, GoalNet::kBar), clampv(std::max(was.len(), v.len()) / 25.0f, 0.35f, 1.0f), b.x > 0.0f, on_bar };
+        ++knocks;
+    }
+
+    // ---- so close --------------------------------------------------------------------------------
+    // A shot that passes a post or the bar by little, or comes back off it: whoever took it, and the
+    // two of his side nearest to him, put their hands to their heads.
+    void see_misses(float dt, World& w, const DramaCues& c) {
+        const Touch& t = w.next_touch;
+        if (w.cut || w.phase == FM3D_PHASE_REPLAY || c.goal_age < 9.0f) { shot_ = {}; for (Sigh& s : sigh_) s = {}; before_over_ = -99.0f; if (w.cut) return; }
+        shot_.t += dt;
+        if (t.time > 0.0 && t.time != shot_touch_ && t.time - w.time < std::max(0.03, 1.2 * static_cast<double>(dt))) {
+            shot_touch_ = t.time;
+            const Man*  m = w.find(t.uid);
+            const bool  own = m && m->footballer() && !m->keeper();
+            const float way = own ? attack(m->side) : 0.0f;
+            if (own && t.speed > 12.0f && std::cos(t.dir) * way > 0.55f && way * t.ball.x > w.length * 0.5f - 34.0f) shot_ = { t.uid, m->side, 0.0f, way };
+            else if (own) shot_ = {}; // somebody else has it now; a keeper's glove changes nothing
+        }
+        const float over = shot_.uid ? w.ball.x * shot_.way - w.length * 0.5f : -99.0f;
+        if (shot_.uid && shot_.t < 2.6f && w.ball.valid) {
+            const float wide = std::max(0.0f, std::fabs(w.ball.y) - GoalNet::kHalf), high = std::max(0.0f, w.ball.z - GoalNet::kBar);
+            const bool  past = before_over_ > -50.0f && before_over_ <= 0.0f && over > 0.0f;
+            if (knock.t < 0.05f || (past && (wide > 0.10f || high > 0.05f) && wide < 2.6f && high < 1.9f)) despair(w);
+            if (past || knock.t < 0.05f) shot_ = {};
+        }
+        before_over_ = over;
+        for (Sigh& s : sigh_) {
+            if (!s.uid) continue;
+            Man* m = nullptr;
+            for (int i = 0; i < w.count; ++i) if (w.men[i].uid == s.uid) m = &w.men[i];
+            s.wait += dt;
+            if (!m || s.t > kSighTime || (s.t <= 0.0f && s.wait > 1.5f)) { s = {}; continue; }
+            if (s.t <= 0.0f && (s.wait < s.late || speed_of(*m) > 3.0f)) continue; // first he comes to a stop
+            s.t += dt;
+            give(*m, ACT_HEAD, s.t, s.uid & 1u ? kPi * 0.5f : std::atan2(1.0f, 0.7f * s.way)); // half turned away from the goal, so that everybody sees his face
+        }
+    }
+    void despair(const World& w) {
+        const Man* star = w.find(shot_.uid);
+        if (!star) return;
+        ++sighs;
+        sigh_[0] = { star->uid, 0.0f, 0.0f, 0.10f, shot_.way };
+        for (int n = 1; n < 3; ++n) {
+            float best = 17.0f;
+            sigh_[n] = {};
+            for (int i = 0; i < w.count; ++i) {
+                const Man& m = w.men[i];
+                const float d = std::hypot(m.x - star->x, m.y - star->y);
+                if (m.side == star->side && m.footballer() && !m.keeper() && m.uid != star->uid && m.uid != sigh_[1].uid && d < best) { best = d; sigh_[n] = { m.uid, 0.0f, 0.0f, 0.10f + 0.14f * static_cast<float>(n), shot_.way }; }
+            }
+        }
+    }
+
+    // ---- brought down --------------------------------------------------------------------------------
+    // Somebody goes in with a slide. The nearest man of the other side, best the one with the ball,
+    // falls when it stops him, or when the game speaks of a foul in the same moment.
+    void see_falls(float dt, World& w) {
+        if (w.cut) { tackle_ = {}; for (Fall& f : fall_) f = {}; }
+        tackle_.t += dt;
+        for (int i = 0; i < w.count; ++i) {
+            const Man& m = w.men[i];
+            if (!m.footballer() || m.hint != FM3D_ANIM_TACKLE || (tackle_.by == m.uid && tackle_.t < 1.6f)) continue; // one slide, one man
+            const Man* on = nullptr;
+            float      best = 4.2f;
+            for (int j = 0; j < w.count; ++j) {
+                const Man& q = w.men[j];
+                if (!q.footballer() || q.side == m.side || q.keeper()) continue;
+                const float d = std::hypot(q.x - m.x, q.y - m.y) - (w.ball.owner == j ? 1.4f : 0.0f);
+                if (d < best) { best = d; on = &q; }
+            }
+            if (on) tackle_ = { m.uid, on->uid, 0.0f, speed_of(*on), false, std::atan2(on->vy, on->vx) };
+        }
+        if (tackle_.on && tackle_.t < 0.90f) {
+            const Man *by = w.find(tackle_.by), *on = w.find(tackle_.on);
+            if (by && on) {
+                const float v = speed_of(*on);
+                if (v > tackle_.was) { tackle_.was = v; }
+                if (v > 1.2f) tackle_.aim = std::atan2(on->vy, on->vx);
+                tackle_.met = tackle_.met || std::hypot(by->x - on->x, by->y - on->y) < 1.7f;
+                if (tackle_.met && tackle_.was > 2.6f && (v < 0.62f * tackle_.was || fouled_ < 0.25f)) { drop(on->uid, tackle_.aim); tackle_.on = 0; }
+            }
+        }
+        for (Fall& f : fall_) {
+            if (!f.uid) continue;
+            f.t += dt;
+            Man* m = nullptr;
+            for (int i = 0; i < w.count; ++i) if (w.men[i].uid == f.uid) m = &w.men[i];
+            if (!m || f.t > kFallTime) { f = {}; continue; }
+            if (speed_of(*m) > 3.6f && f.t > 0.30f) f.t = std::max(f.t, 0.84f); // the game has him on his feet already
+            give(*m, ACT_FALL, f.t, f.aim);
+        }
+    }
+    void drop(uint32_t uid, float aim) {
+        for (const Fall& f : fall_) if (f.uid == uid) return;
+        Fall& f = fall_[0].uid ? fall_[1] : fall_[0];
+        f = { uid, 0.0f, aim };
+        ++falls;
     }
 
     // ---- bookings -----------------------------------------------------------------------
@@ -285,7 +416,8 @@ private:
     static void give(Man& m, uint8_t act, float t, float aim) { m.act = act; m.act_t = t; m.aim = aim; }
     void officials(float dt, World& w, const DramaCues& c) {
         flag.t = std::min(flag.t + dt, 99.0f);
-        if (c.goal_age > 0.7f && c.goal_age < 2.9f) { pointing_ = 0.1f; point_at_ = { 0.0f, 0.0f }; } // back to the centre
+        if (c.goal_age < 0.2f) centre_ = 0.0f;
+        if (c.goal_age > 0.7f && c.goal_age < 6.5f && centre_ < 1.9f) { pointing_ = 0.1f; point_at_ = { 0.0f, 0.0f }; } // back to the centre: as soon as he stands, and for almost two seconds
         pointing_ -= dt;
         for (int i = 0; i < w.count; ++i) {
             Man& m = w.men[i];
@@ -300,7 +432,7 @@ private:
                 card_wait_ = 0.0f;
                 give(m, ACT_CARD, card.t, who ? std::atan2(who->y - m.y, who->x - m.x) : m.facing);
             } else if (pointing_ > 0.0f && speed_of(m) < 2.6f) {
-                point_t_ += dt;
+                point_t_ += dt; centre_ += dt;
                 give(m, ACT_POINT, point_t_, std::atan2(point_at_.y - m.y, point_at_.x - m.x));
             } else point_t_ = 0.0f;
         }
@@ -455,6 +587,13 @@ private:
         (void)star;
     }
 
+    struct Shot { uint32_t uid = 0; int side = 0; float t = 99.0f, way = 1.0f; } shot_;        // the last one, and toward which goal
+    struct Sigh { uint32_t uid = 0; float t = 0.0f, wait = 0.0f, late = 0.0f, way = 1.0f; } sigh_[3];
+    struct Tackle { uint32_t by = 0, on = 0; float t = 99.0f, was = 0.0f; bool met = false; float aim = 0.0f; } tackle_;
+    struct Fall { uint32_t uid = 0; float t = 0.0f, aim = 0.0f; } fall_[2];
+    Vec3     last_v_, last_p_;            // of the ball, a picture ago
+    double   shot_touch_ = -1.0;
+    float    before_over_ = -99.0f, fouled_ = 99.0f;
     struct Known { uint32_t uid = 0; uint8_t cards = 0; };
     struct Watched { uint32_t uid = 0; Vec2 at; };
     uint8_t  defends_[2] = { 0, 1 };
@@ -466,7 +605,7 @@ private:
     float    still_ = 0.0f, since_cut_ = 0.0f;
     Known    known_[40];
     int      known_n_ = 0;
-    float    card_wait_ = 0.0f, pointing_ = 0.0f, point_t_ = 0.0f;
+    float    card_wait_ = 0.0f, pointing_ = 0.0f, point_t_ = 0.0f, centre_ = 0.0f;
     Vec2     point_at_;
     double   seen_touch_ = -1.0;
     Watched  watch_[5];

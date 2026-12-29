@@ -37,7 +37,7 @@ private:
     T* p_ = nullptr;
 };
 
-enum InstFlags : uint8_t { IF_FLIP_X = 1, IF_SOLID = 2 };
+enum InstFlags : uint8_t { IF_FLIP_X = 1, IF_SOLID = 2, IF_WORLD = 4 }; // world: moves with the lens while the zoom glides
 
 struct Inst {                     // one sprite, 24 bytes
     int16_t  x = 0, y = 0;        // screen pixels
@@ -56,6 +56,7 @@ struct FrameParams {
     int cam_x = 0, cam_y = 0; // screen pixels from the centre spot to the middle of the view
     int zoom  = 3;
     int map_x0 = 0, map_y0 = 0;
+    float scale = 1.0f; // of the world about the middle of the view: 1, but for the moment in which one whole zoom becomes another
 };
 
 class Gpu {
@@ -138,10 +139,11 @@ public:
     // ---- one frame -----------------------------------------------------------
     void draw(const FrameParams& f, const std::vector<Inst>& sprites) {
         begin_timing();
-        struct Constants { int32_t view[4], cam[4], map[4]; } c{};
+        struct Constants { int32_t view[4], cam[4], map[4]; float lens[4]; } c{};
         c.view[0] = w_; c.view[1] = h_; c.view[2] = f.zoom;
         c.cam[0] = f.cam_x - w_ / 2; c.cam[1] = f.cam_y - h_ / 2;
         c.map[0] = f.map_x0; c.map[1] = f.map_y0;
+        c.lens[0] = f.scale; c.lens[1] = static_cast<float>(w_ / 2); c.lens[2] = static_cast<float>(h_ / 2);
         D3D11_MAPPED_SUBRESOURCE m{};
         if (SUCCEEDED(ctx_->Map(cb_.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { std::memcpy(m.pData, &c, sizeof(c)); ctx_->Unmap(cb_.get(), 0); }
 
@@ -295,6 +297,7 @@ cbuffer Frame : register(b0) {
     int4 view; // width, height, zoom of the world
     int4 cam;  // world position of the top-left screen pixel, in screen pixels
     int4 map;  // art position of the ground picture
+    float4 lens; // scale of the world, and the middle of the view it is scaled about
 };
 Texture2D<uint>   t0 : register(t0); // ground slots, or the sprite sheet
 Texture2D<uint>   t1u : register(t1); // light levels
@@ -303,11 +306,14 @@ Texture2D<float4> t2 : register(t2); // ground palette, one row per light level
 
 int2 floor_div(int2 a, int b) { return int2(a.x >= 0 ? a.x / b : -((b - 1 - a.x) / b), a.y >= 0 ? a.y / b : -((b - 1 - a.y) / b)); }
 
+// The pixel this one would be if the zoom stood still. It nearly always does: then nothing is calculated.
+int2 at_rest(float2 pos, bool world) { return world && lens.x != 1.0 ? int2(floor((pos - lens.yz) / lens.x + lens.yz)) : int2(pos); }
+
 float4 ground_vs(uint id : SV_VertexID) : SV_Position {
     return float4((id & 1) ? 1.0 : -1.0, (id & 2) ? -1.0 : 1.0, 0.0, 1.0);
 }
 float4 ground_ps(float4 pos : SV_Position) : SV_Target {
-    int2 art = floor_div(int2(pos.xy) + cam.xy, view.z) - map.xy;
+    int2 art = floor_div(at_rest(pos.xy, true) + cam.xy, view.z) - map.xy;
     int3 at  = int3(art, 0);
     uint ix  = t0.Load(at); // outside the picture this is 0: the dark beyond the stands
     uint lit = t1u.Load(at);
@@ -332,6 +338,7 @@ SpriteOut sprite_vs(SpriteIn i) {
     SpriteOut o;
     float2 corner = float2(i.id & 1, i.id >> 1);
     float2 p = float2(i.at) + corner * float2(i.size) * float(i.misc.x);
+    if ((i.misc.y & 4) && lens.x != 1.0) p = (p - lens.yz) * lens.x + lens.yz;
     o.pos  = float4(p.x * 2.0 / view.x - 1.0, 1.0 - p.y * 2.0 / view.y, 0.0, 1.0);
     o.rect = int4(i.at, int2(i.uv));
     o.misc = int4(i.misc.x, i.misc.y, i.misc.z | (i.misc.w << 8), i.size.x);
@@ -340,7 +347,7 @@ SpriteOut sprite_vs(SpriteIn i) {
 }
 float4 sprite_ps(SpriteOut i) : SV_Target {
     if (i.misc.y & 2) return i.tint;
-    int2 art = (int2(i.pos.xy) - i.rect.xy) / i.misc.x;
+    int2 art = (at_rest(i.pos.xy, (i.misc.y & 4) != 0) - i.rect.xy) / i.misc.x;
     if (i.misc.y & 1) art.x = i.misc.w - 1 - art.x;
     uint ix = t0.Load(int3(i.rect.zw + art, 0));
     if (ix == 0) discard;
@@ -370,7 +377,7 @@ float4 sprite_ps(SpriteOut i) : SV_Target {
             FAILED(hr_ = dev_->CreateInputLayout(el, 5, svs->GetBufferPointer(), svs->GetBufferSize(), layout_.put()))) return false;
 
         D3D11_BUFFER_DESC b{};
-        b.ByteWidth = 48; b.Usage = D3D11_USAGE_DYNAMIC; b.BindFlags = D3D11_BIND_CONSTANT_BUFFER; b.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        b.ByteWidth = 64; b.Usage = D3D11_USAGE_DYNAMIC; b.BindFlags = D3D11_BIND_CONSTANT_BUFFER; b.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         if (FAILED(hr_ = dev_->CreateBuffer(&b, nullptr, cb_.put()))) return false;
         b.ByteWidth = static_cast<UINT>(kMaxSprites * sizeof(Inst)); b.BindFlags = D3D11_BIND_VERTEX_BUFFER;
         if (FAILED(hr_ = dev_->CreateBuffer(&b, nullptr, vb_.put()))) return false;

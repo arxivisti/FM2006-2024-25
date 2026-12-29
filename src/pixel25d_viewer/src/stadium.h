@@ -60,13 +60,19 @@ struct Seat {
     uint8_t block; // which side of the ground: 0 far, 1 near, 2 left, 3 right
 };
 
+struct ClubCloth { // what a club's people write on their banners, in the letters of cloth.h
+    std::array<char, 48> name{}, nick{};
+    uint16_t             year = 0;          // of its foundation, 0 if nobody knows
+    bool                 operator==(const ClubCloth&) const = default;
+};
+
 struct GroundPlan { // the words of HD 2D++, see game_mode/pixel25d_extra.h
     uint8_t  rows = 6;                    // of the far and the side stands
     uint8_t  stands = 0x0F;               // bit 0 far, 1 near, 2 left, 3 right
     uint8_t  shape = 6, apron = 2, barrier = 3, roof = 2, banners = 0, details = 0, mow = 1, pylons = 0, iconic = 0, tier = 2;
     uint32_t seed = 0;
     int      reach_w = 0, reach_h = 0;    // paint at least this much of the neighbourhood
-    std::array<char, 16> home{}, away{};  // what stands on the banners, in the letters of font.h
+    ClubCloth home, away;                 // what stands on the banners
     bool     operator==(const GroundPlan&) const = default;
 };
 
@@ -89,6 +95,8 @@ struct Stadium {
     Image8 map;
     std::vector<Seat> seats;       // spectators, far to near within each block
     std::vector<Seat> stewards;    // between the visitors and everybody else
+    struct Banner { int x, y, w, h; bool away; std::array<char, 48> words; }; // those with something written on them
+    std::vector<Banner> banners;
     float  medic_station[2][2] = {}; // metres: where the medics wait, beside either dugout
 
     int right() const { return x0 + map.w; }

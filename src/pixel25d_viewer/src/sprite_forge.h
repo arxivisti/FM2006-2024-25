@@ -400,7 +400,7 @@ struct AtlasRect { int x = 0, y = 0, w = 0, h = 0; };
 struct Atlas {
     // The upper part belongs to the sixteen figures, a page for each; everything else is
     // packed into the strip below, the chalk layer of match_info.h too.
-    static constexpr int kPageW = 2048, kPageH = 512, kPagesH = kPageH * (kBuilds / 2);
+    static constexpr int kPageW = 2048, kPageH = 640, kPagesH = kPageH * (kBuilds / 2);
     Image8 sheet{ kPageW * 2, kPagesH + 1024 };
     int    pen_x = 1, pen_y = kPagesH + 1, shelf = 0;
     bool   overflow = false;

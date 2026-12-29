@@ -29,14 +29,22 @@ struct GoalNet {
     float hit_y = 0.0f, hit_z = 1.0f; // where, metres
     float power = 0.0f;
 
+    float knock_age = 99.0f;          // seconds since the ball struck a post or the bar
+
+    // The woodwork gives a jolt: a pixel out, a pixel back, a pixel out again, and it stands. Its
+    // feet are in the ground and never leave the line.
+    void knock(float y, float z, float speed) { strike(y, z, speed * 0.42f); knock_age = 0.0f; }
+    static constexpr float kJolt = 0.034f; // of one of its three swings, two pictures of a display with 60 Hz
+    int jolt() const { return knock_age < kJolt || (knock_age >= 2.0f * kJolt && knock_age < 3.0f * kJolt) ? 1 : (knock_age < 2.0f * kJolt ? -1 : 0); }
+
     void strike(float y, float z, float speed) {
         hit_age = 0.0f;
         hit_y   = clampv(y, -kHalf, kHalf);
         hit_z   = clampv(z, 0.1f, kBar);
         power   = clampv(speed / 22.0f, 0.35f, 1.15f);
     }
-    void advance(float dt) { hit_age = std::min(hit_age + dt, 99.0f); }
-    bool moving() const { return hit_age < 2.4f; }
+    void advance(float dt) { hit_age = std::min(hit_age + dt, 99.0f); knock_age = std::min(knock_age + dt, 99.0f); }
+    bool moving() const { return hit_age < 2.4f || knock_age < 4.0f * kJolt; }
 
     static float depth_at(float z) { return lerpf(kDepthLow, kDepthTop, sat(z / kBar)); } // how far behind the line the net hangs
 
@@ -118,18 +126,21 @@ struct GoalNet {
         // The woodwork, as wide as the line it stands on, inside a dark contour. The light
         // comes from the left of the picture for both goals.
         const uint8_t lit = left ? PX_POST_D : PX_POST, shaded_ = left ? PX_POST : PX_POST_D;
-        auto wood = [&](Image8& img, int y0, int y1, uint8_t a, uint8_t b) { // rows y0 to y1 - 1
-            for (int y = y0 - 1; y <= y1; ++y)
+        const int shake = jolt();
+        auto wood = [&](Image8& img, int y0, int y1, uint8_t a, uint8_t b, int bent) { // rows y0 to y1 - 1; the rows above `bent` swing with a jolt
+            for (int y = y0 - 1; y <= y1; ++y) {
+                const int dx = y < bent ? shake : 0;
                 for (int x = kAx - 2; x <= kAx + 1; ++x) {
                     const bool in = y >= y0 && y < y1 && x >= kAx - 1 && x <= kAx;
-                    if (in) img.set(x, y, x < kAx ? a : b);
-                    else if ((y >= y0 && y < y1) || (x >= kAx - 1 && x <= kAx)) img.set(x, y, PX_OUTLINE);
+                    if (in) img.set(x + dx, y, x < kAx ? a : b);
+                    else if ((y >= y0 && y < y1) || (x >= kAx - 1 && x <= kAx)) img.set(x + dx, y, PX_OUTLINE);
                 }
+            }
         };
-        wood(behind, row(-kHalf, kBar), row(-kHalf, 0.0f), lit, shaded_);                   // far post
-        wood(front, row(-kHalf, kBar), row(kHalf, kBar), PX_POST, PX_POST);                 // bar
-        wood(front, row(kHalf, kBar), row(kHalf, 0.0f), lit, shaded_);                      // near post
-        front.set(kAx - 1, row(kHalf, kBar) - 1, PX_POST); front.set(kAx, row(kHalf, kBar) - 1, PX_POST); // where the two meet
+        wood(behind, row(-kHalf, kBar), row(-kHalf, 0.0f), lit, shaded_, 1000);                   // far post; nobody sees its foot behind the bar
+        wood(front, row(-kHalf, kBar), row(kHalf, kBar), PX_POST, PX_POST, 1000);                 // bar
+        wood(front, row(kHalf, kBar), row(kHalf, 0.0f), lit, shaded_, row(kHalf, 0.9f));          // near post
+        front.set(kAx - 1 + shake, row(kHalf, kBar) - 1, PX_POST); front.set(kAx + shake, row(kHalf, kBar) - 1, PX_POST); // where the two meet
         if (left) { behind = behind.mirrored(); front = front.mirrored(); }
     }
     // Cell corner relative to the crossing of goal line and pitch axis. The two columns of
@@ -139,7 +150,7 @@ struct GoalNet {
 
 private:
     float wave(float dist, float held) const {
-        if (!moving()) return 0.0f;
+        if (hit_age >= 2.4f) return 0.0f;
         const float amp = 0.95f * power * std::exp(-2.0f * hit_age) * std::exp(-dist * dist / (2.0f * 1.45f * 1.45f));
         return amp * held * sat(hit_age / 0.06f) * (0.48f + 0.72f * std::cos(13.0f * hit_age - 2.0f * dist));
     }

@@ -8,7 +8,7 @@
 
 namespace px {
 
-// page 0: movements. page 1: figures, haircuts, beards, tones, shirts, the crowd.
+// page 0: movements. page 1: figures, haircuts, beards, tones, shirts, the crowd. page 2: saves, falls, near misses, turf and light.
 inline void draw_sprite_sheet(Gpu& gpu, Scene& s, int view_w, int view_h, int z, int page = 0) {
     std::vector<Inst> list;
     Painter           p{ list, view_w, view_h, z, 0, 0, true };
@@ -45,18 +45,18 @@ inline void draw_sprite_sheet(Gpu& gpu, Scene& s, int view_w, int view_h, int z,
     const int aw = view_w / z, ah = view_h / z;
     for (int y = 0; y < ah; y += 16) for (int x = 0; x < aw; x += 16) if (((x + y) / 16) & 1) p.fill(x * z, y * z, 16 * z, 16 * z, rgba8(hex(0x719650)));
     p.fill(0, 0, view_w, 13 * z, rgba8(hex(0x2A2430)));
-    s.hud.text(p, page ? "FM2006 PIXEL 2.5D  -  WHO IS WHO" : "FM2006 PIXEL 2.5D  -  ORIGINAL SPRITES", 6 * z, 3 * z, z, ink);
+    s.hud.text(p, page == 2 ? "FM2006 PIXEL 2.5D  -  SAVES, FALLS AND NEAR MISSES" : (page ? "FM2006 PIXEL 2.5D  -  WHO IS WHO" : "FM2006 PIXEL 2.5D  -  ORIGINAL SPRITES"), 6 * z, 3 * z, z, ink);
     int poses = 0;
     for (int n : kFrameCount) poses += n;
     char legend[80];
-    if (page) std::snprintf(legend, sizeof(legend), "%d FIGURES  %d HAIRCUTS  %d BEARDS", kBuilds, static_cast<int>(HS_COUNT), static_cast<int>(BD_COUNT) - 1);
+    if (page == 1) std::snprintf(legend, sizeof(legend), "%d FIGURES  %d HAIRCUTS  %d BEARDS", kBuilds, static_cast<int>(HS_COUNT), static_cast<int>(BD_COUNT) - 1);
     else std::snprintf(legend, sizeof(legend), "%d MOVEMENTS  %d POSES  8 VIEWS", static_cast<int>(A_COUNT), poses);
     s.hud.text(p, legend, view_w - (text_width(legend) + 6) * z, 3 * z, z, dim);
 
     auto body = [&](const Look& look, uint16_t row, int anim, int frame, int dir, int x, int y, int number = 0, float lift = 0.0f) {
         const SpriteFrame& f   = s.people.get(anim, frame, dir, look.build);
         const int          up  = iround(lift);
-        const bool         lying = anim == A_SLIDE || ((anim == A_GK_DIVE_L || anim == A_GK_DIVE_R) && frame > 0);
+        const bool         lying = is_lying(anim, frame);
         const AtlasRect&   sh  = lying ? s.props.shadow_long : s.props.shadow_man;
         const int          sx  = lying ? f.ox + f.img.w / 2 : 0;
         p.at(sh, (x + sx - sh.w / 2) * z, (y - sh.h / 2) * z, z, ROW_PROPS, 0x57FFFFFFu);
@@ -138,6 +138,62 @@ inline void draw_sprite_sheet(Gpu& gpu, Scene& s, int view_w, int view_h, int z,
         label("CORNER FLAG", 446, y - 38); for (int i = 0; i < 4; ++i) p.at(s.props.flag[1][i * 2], (450 + i * 17) * z, (y - 23) * z, z, ROW_PROPS, 0xFFFFFFFFu);
         x = 536;
         label("BALL", x, y - 38);       for (int i = 0; i < kBallPhases / 2; ++i) p.at(s.props.ball[0][i], (x + i * 13) * z, (y - 12) * z, z, ROW_PROPS, 0xFFFFFFFFu);
+        gpu.draw({ 0, 0, z, 0, 0 }, list);
+        return;
+    }
+
+    if (page == 2) {
+        int y = 62;
+        label("ALONG THE GRASS", 6, y - 47); for (int i = 0; i < 5; ++i) man(5, A_GK_LOW_R, i, 4, 22 + i * 40, y); ball(150, y - 3, 1);
+        label("A DIVE BETWEEN", 216, y - 47); for (int i = 0; i < 5; ++i) man(5, A_GK_DIVE_R, i, 4, 232 + i * 38, y);
+        label("COMES FOR A CROSS AND HOLDS IT", 420, y - 47);
+        for (int i = 0; i < 5; ++i) { static constexpr float up[5] = { 0, 3, 8, 3, 0 }; const SpriteFrame& f = s.people.get(A_GK_CLAIM, i, 2); man(5, A_GK_CLAIM, i, 2, 434 + i * 38, y, false, up[i]); if (i > 1) ball(434 + i * 38 + iround(f.hands.x), y, 3, iround(up[i] - f.hands.y) - 3); }
+        y += 62;
+        label("INTO THE TOP CORNER, DOWN ON THE SHOULDER AND OVER", 6, y - 57);
+        for (int i = 0; i < 8; ++i) { static constexpr float up[8] = { 0, 5, 13, 14, 4, 0, 0, 0 }; man(5, A_GK_HIGH_R, i, 4, 24 + i * 44, y, false, up[i]); } ball(98, y, 7, 38);
+        label("PUNCHES THE OTHER ONE AWAY", 420, y - 57); for (int i = 0; i < 4; ++i) { static constexpr float up[4] = { 0, 4, 6, 2 }; man(5, A_GK_PUNCH, i, 0, 434 + i * 38, y, false, up[i]); } ball(434 + 2 * 38 + 13, y, 3, 33);
+        y += 48;
+        label("DIGS HIS HEELS IN", 6, y - 41); for (int i = 0; i < 3; ++i) man(1, A_BRAKE, i, 0, 20 + i * 32, y);
+        label("ROUND A CORNER", 122, y - 41); for (int i = 0; i < 2; ++i) { man(3, A_LEAN_L, i, 0, 134 + i * 28, y); man(3, A_LEAN_R, i, 0, 192 + i * 28, y); }
+        label("SO CLOSE", 256, y - 41); for (int i = 0; i < 3; ++i) man(0, A_HEADHOLD, i, 2, 268 + i * 28, y); man(9, A_HEADHOLD, 1, 1, 354, y); man(9, A_HEADHOLD, 2, 3, 384, y);
+        label("BROUGHT DOWN AND UP AGAIN", 420, y - 41); for (int i = 0; i < 7; ++i) { static constexpr int at[7] = { 0, 26, 62, 98, 134, 164, 190 }; man(2, A_FALL, i, 0, 430 + at[i], y); }
+        y += 48;
+        // What is only there for a moment, twice as large.
+        label("SPARKS AND CAMERAS", 6, y - 34); for (int i = 0; i < 3; ++i) p.at(s.props.spark[i], (8 + i * 24) * z, (y - 22) * z, z * 2, ROW_PROPS, 0xFFFFFFFFu);
+        label("BEHIND A HARD SHOT", 122, y - 34); for (int i = 3; i >= 0; --i) { static constexpr uint32_t a[4] = { 0x75FFFFFFu, 0x52FFFFFFu, 0x33FFFFFFu, 0x1CFFFFFFu }; p.at(s.props.ghost[i], (124 + (3 - i) * 14) * z, (y - 16 - i) * z, z * 2, ROW_PROPS, a[i]); } p.at(s.props.ball[0][2], (182) * z, (y - 20) * z, z * 2, ROW_PROPS, 0xFFFFFFFFu);
+        label("GRASS   WATER   SNOW   DUST", 256, y - 34);
+        for (int k = 0; k < 3; ++k) for (int i = 0; i < 3; ++i) p.at(s.props.bit[k][i], (258 + k * 42 + i * 9) * z, (y - 14 - (i & 1) * 7) * z, z * 2, ROW_PROPS, 0xFFFFFFFFu);
+        for (int i = 0; i < 3; ++i) p.at(s.props.dust[i], (382 + i * 22) * z, (y - 20) * z, z * 2, ROW_PROPS, 0xE0FFFFFFu);
+        // The lettering of the banners, accents and all.
+        y += 14;
+        label("LETTERS FOR THE BANNERS", 6, y - 4);
+        static constexpr const wchar_t* kWords[] = { L"EST. 1912", L"DIE LÖWEN", L"ŁÓDŹ", L"ŽĎÁR", L"SØNDER", L"ÇİĞDEM", L"NIÑOS", L"ÂGE D'OR", L"ĀBOLI", L"ŐRSÉG", L"ÅLESUND", L"ŞTEFĂNEŞTI", L"ĄĘ", L"ЛЬВІВ" };
+        int x = 6, line = y + 8;
+        for (int i = 0; i < static_cast<int>(sizeof(kWords) / sizeof(kWords[0])); ++i) {
+            const Line t = cloth_text(reinterpret_cast<const uint16_t*>(kWords[i]));
+            const int  w = cloth_width(t.c_str()) + 11;
+            if (x + w > 634) { x = 6; line += 15; }
+            const uint32_t a = rgba8(i & 1 ? hex(0x3A62A8) : hex(0xB8383C)), b = rgba8(hex(0xF4ECD9));
+            p.fill(x * z, line * z, w * z, 9 * z, a); p.fill(x * z, line * z, 2 * z, 9 * z, b); p.fill((x + w - 2) * z, line * z, 2 * z, 9 * z, b);
+            draw_cloth(t.c_str(), x + 6, line + 1, [&](int px_, int py_) { p.fill(px_ * z, py_ * z, z, z, b); });
+            x += w + 7;
+        }
+        // The net after a shot and the post after a hit. Every one of these pictures is made at its own moment; here they
+        // lie side by side where a match keeps the lines on the grass.
+        y = line + 20;
+        label("THE NET, A TENTH OF A SECOND AFTER THE OTHER", 6, y); label("AGAINST THE POST", 411, y);
+        constexpr int kTop = 44, kStep = 45;
+        Image8 all(kStep * 13, GoalNet::kH - kTop);
+        auto goal_at = [&](const GoalNet& n, int at) {
+            Image8 back, front; n.draw(false, back, front);
+            for (const Image8* img : { &back, &front }) for (int j = kTop; j < GoalNet::kH; ++j) for (int i = 0; i < kStep - 2; ++i) if (const uint8_t v = img->get(i, j)) all.set(at * kStep + i, j - kTop, v);
+        };
+        for (int i = 0; i < 9; ++i) { GoalNet n; n.strike(0.4f, 1.2f, 26.0f); n.advance(0.02f + 0.10f * static_cast<float>(i)); goal_at(n, i); }
+        for (int i = 0; i < 4; ++i) { GoalNet n; n.knock(GoalNet::kHalf, 1.1f, 26.0f); n.advance(i < 3 ? 0.005f + GoalNet::kJolt * static_cast<float>(i) : 2.5f); goal_at(n, 9 + i); }
+        const AtlasRect& place = s.chalk_layer().place;
+        gpu.update_atlas(place.x, place.y, all);
+        p.at({ place.x, place.y, kStep * 13, GoalNet::kH - kTop }, 6 * z, (y + 9) * z, z, ROW_PROPS, 0xFFFFFFFFu);
+        for (int i = 0; i < 2; ++i) p.at(s.props.spark[1 - i], (6 + (9 + i) * kStep + GoalNet::kAx - 4) * z, (y + 9 + GoalNet::kAy - kTop + iround(GoalNet::kHalf * kPxY - 1.1f * kPxZ) - 4) * z, z, ROW_PROPS, 0xFFFFFFFFu);
         gpu.draw({ 0, 0, z, 0, 0 }, list);
         return;
     }

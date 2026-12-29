@@ -25,8 +25,9 @@ struct AppOptions {
     bool         demo = false, attach = false, bench = false, warp = false, claim = true, hidden = false, behind = false, bad = false;
     int          russian = -1; // -1: whatever the game says
     std::wstring self_test, anchors;
-    std::wstring capture, shm = FM3D_SHM_NAME, extra = PX25_NAME, appearance, traits, report, sequence, waiting, shots;
+    std::wstring capture, shm = FM3D_SHM_NAME, extra = PX25_NAME, appearance, traits, db, report, sequence, waiting, shots;
     std::string  home = "HOME", away = "AWAY";
+    std::wstring home_as, away_as; // the same as they were typed
     int          frames = 0, weather = -1, zoom = 0, mode = 0;
     double       from = 0.0, to = 0.0;
     int          width = 0, height = 0;
@@ -49,13 +50,14 @@ inline AppOptions parse_options(const wchar_t* line) {
         else if (a == L"--attach") o.attach = true; // the game starts us like this on F10
         else if (a == L"--capture") o.capture = next();
         else if (a == L"--bench") o.bench = true;
-        else if (a == L"--home") o.home = narrow(next()).substr(0, 14);
-        else if (a == L"--away") o.away = narrow(next()).substr(0, 14);
+        else if (a == L"--home") { o.home_as = next(); o.home = pixel_text(narrow(o.home_as.c_str()).c_str(), 14).str(); }
+        else if (a == L"--away") { o.away_as = next(); o.away = pixel_text(narrow(o.away_as.c_str()).c_str(), 14).str(); }
         else if (a == L"--lang") { const std::wstring l = next(); o.russian = l == L"ru"; o.bad = o.bad || (l != L"ru" && l != L"en"); }
         else if (a == L"--self-test") { o.self_test = i + 1 < n && argv[i + 1][0] != L'-' ? argv[++i] : L"self_test"; }
         else if (a == L"--anchors") o.anchors = next();
         else if (a == L"--appearance") o.appearance = next();
         else if (a == L"--traits") o.traits = next();
+        else if (a == L"--db") o.db = next(); // the folder with server_db.dat and lang_db.dat
         else if (a == L"--no-claim") o.claim = false;
         else if (a == L"--zoom") o.zoom = clampv(_wtoi(next()), 2, 4);
         else if (a == L"--camera") o.mode = clampv(_wtoi(next()), 0, 2);
@@ -80,6 +82,7 @@ inline AppOptions parse_options(const wchar_t* line) {
         wchar_t v[MAX_PATH] = {};
         if (GetEnvironmentVariableW(L"PIXEL25D_REPORT", v, MAX_PATH)) o.report = v;
         if (GetEnvironmentVariableW(L"PIXEL25D_SHOTS", v, MAX_PATH)) o.shots = v;
+        if (GetEnvironmentVariableW(L"PIXEL25D_DB", v, MAX_PATH)) o.db = v;
     }
     return o;
 }
@@ -97,6 +100,18 @@ inline void load_looks(Scene& scene, const AppOptions& o) {
     if (!o.appearance.empty()) { scene.looks.load(o.appearance); return; }
     if (!scene.looks.load(exe_dir() + L"assets\\player_appearance.bin")) scene.looks.load(exe_dir() + L"player_appearance.bin");
 }
+
+// Years and nicknames of the clubs, out of the database of the game this viewer lies in. Read
+// beside the drawing of the sprites and over before the first picture.
+class ClubLoader {
+public:
+    ClubLoader(ClubBook& book, const AppOptions& o) : thread_([&book, folder = (o.db.empty() ? exe_dir() + L"..\\data\\db" : o.db) + L"\\"] { try { book.open(folder); } catch (...) {} }) {} // no memory, no book: the banners do without it
+    ~ClubLoader() { thread_.join(); }
+    ClubLoader(const ClubLoader&) = delete;
+    ClubLoader& operator=(const ClubLoader&) = delete;
+private:
+    std::thread thread_;
+};
 
 struct WaitWords { const char *title, *hint, *hidden, *odd, *reads; };
 inline constexpr WaitWords kWait[2] = {
@@ -167,6 +182,8 @@ inline int run_capture(const AppOptions& o) {
     save(L"shot1_sprite_sheet.png");
     draw_sprite_sheet(gpu, *scene, W, H, 3, 1);
     save(L"shot5_who_is_who.png");
+    draw_sprite_sheet(gpu, *scene, W, H, 3, 2);
+    save(L"shot6_saves_and_misses.png");
     if (!scene->upload(gpu)) return 3;
 
     DemoRunner run;
@@ -277,8 +294,8 @@ inline int run_bench(const AppOptions& o) {
             if (g.valid && i > 20) card.add(g.gpu_ms);
         }
         char line[400];
-        std::snprintf(line, sizeof(line), "    %s{\"scene\": \"%s\", \"cpu_ms\": %.3f, \"cpu_p99\": %.3f, \"cpu_max\": %.3f, \"gpu_ms\": %.3f, \"gpu_p99\": %.3f, \"sprites\": %zu}\n",
-                      first ? "" : ",", c.name, cpu.mean(), cpu.pct(0.99), cpu.pct(1.0), card.mean(), card.pct(0.99), most);
+        std::snprintf(line, sizeof(line), "    %s{\"scene\": \"%s\", \"cpu_ms\": %.3f, \"cpu_p95\": %.3f, \"cpu_p99\": %.3f, \"cpu_max\": %.3f, \"gpu_ms\": %.3f, \"gpu_p95\": %.3f, \"gpu_p99\": %.3f, \"sprites\": %zu}\n",
+                      first ? "" : ",", c.name, cpu.mean(), cpu.pct(0.95), cpu.pct(0.99), cpu.pct(1.0), card.mean(), card.pct(0.95), card.pct(0.99), most);
         json += line;
         first = false;
     }
@@ -296,7 +313,8 @@ public:
     int run(HINSTANCE inst, const AppOptions& o) {
         opt_ = o;
         const ViewerFlag flag(!o.demo && o.claim && o.shm == FM3D_SHM_NAME);
-        scene_->build_art();
+        if (!o.demo || !o.db.empty()) { const ClubLoader reading(clubs_, o); scene_->build_art(); } else scene_->build_art();
+        scene_->clubs = &clubs_;
         scene_->options.russian = o.russian == 1;
         if (o.demo) { // the statistics are there, but folded away: Tab brings them
             dress_demo(*scene_);
@@ -304,6 +322,7 @@ public:
             scene_->extra = numbers_.get();
             scene_->options.stats = false;
         } else { scene_->options.home = o.home; scene_->options.away = o.away; load_looks(*scene_, o); }
+        if (!o.home_as.empty() && !o.away_as.empty()) { scene_->options.home = o.home; scene_->options.away = o.away; scene_->call_clubs(reinterpret_cast<const uint16_t*>(o.home_as.c_str()), reinterpret_cast<const uint16_t*>(o.away_as.c_str())); }
         scene_->camera.mode = static_cast<Camera::Mode>(o.mode);
         if (!open_window(inst)) return 1;
         int code = start_graphics() ? 0 : 2;
@@ -322,7 +341,8 @@ public:
         const bool       real = o.shm == FM3D_SHM_NAME;
         const ViewerFlag flag(o.claim && real);
         if (o.claim && real && !flag.held()) return 0; // somebody shows this match already
-        scene_->build_art();
+        { const ClubLoader reading(clubs_, o); scene_->build_art(); }
+        scene_->clubs = &clubs_;
         scene_->options.in_game = true;
         load_looks(*scene_, o);
         OverlayWindow win;
@@ -398,6 +418,7 @@ private:
                     if (opt_.russian < 0) scene_->options.russian = extra.get()->russian != 0;
                     if (opt_.home == "HOME") if (const Line n = pixel_text(extra.get()->home_name, 14); !n.empty()) scene_->options.home = n.c_str();
                     if (opt_.away == "AWAY") if (const Line n = pixel_text(extra.get()->away_name, 14); !n.empty()) scene_->options.away = n.c_str();
+                    if (opt_.home_as.empty() && opt_.away_as.empty()) scene_->call_clubs(extra.get()->home_name, extra.get()->away_name);
                 }
                 const bool live = shm.status() == ShmClient::Status::Live && !buffer.empty();
                 if (live) {
@@ -431,8 +452,8 @@ private:
         timeEndPeriod(1);
         if (!opt_.report.empty()) {
             char text[400];
-            std::snprintf(text, sizeof(text), "{\"frames\": %d, \"live\": %d, \"waiting\": %d, \"cuts\": %d, \"stadiums\": %d, \"camera\": %d, \"zoom\": %d, \"hud\": %d, \"stats\": %d, \"weather\": %d, \"protect\": %lu, \"revived\": %d, \"live_seconds\": %.2f, \"seconds\": %.2f}\n",
-                          shown, live_frames, waiting_frames, cuts, scene_->stadium_builds(), static_cast<int>(scene_->camera.mode), scene_->camera.base_zoom, scene_->options.show_hud ? 1 : 0, scene_->options.stats ? 1 : 0, demo_.weather,
+            std::snprintf(text, sizeof(text), "{\"frames\": %d, \"live\": %d, \"waiting\": %d, \"cuts\": %d, \"stadiums\": %d, \"camera\": %d, \"zoom\": %d, \"shown_zoom\": %d, \"hud\": %d, \"stats\": %d, \"weather\": %d, \"protect\": %lu, \"revived\": %d, \"live_seconds\": %.2f, \"seconds\": %.2f}\n",
+                          shown, live_frames, waiting_frames, cuts, scene_->stadium_builds(), static_cast<int>(scene_->camera.mode), scene_->camera.base_zoom, scene_->camera.zoom(scene_->stadium, gpu_.width(), gpu_.height()), scene_->options.show_hud ? 1 : 0, scene_->options.stats ? 1 : 0, demo_.weather,
                           static_cast<unsigned long>(shm.protection()), revived, live_time, now_seconds() - first);
             write_file(opt_.report, text, std::strlen(text));
         }
@@ -453,7 +474,7 @@ private:
         double         begun = first;
         bool           told = true; // the second channel has spoken about this match
         bool           met = false, stale = true; // stale: what we hold is older than the last interruption
-        int            shown = 0, shows = 0, revived = 0, shots = 0, extras = 0;
+        int            shown = 0, shows = 0, revived = 0, shots = 0, extras = 0, received = 0;
         while (!quit_) {
             MSG m;
             while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { if (m.message == WM_QUIT) quit_ = true; DispatchMessageW(&m); }
@@ -463,6 +484,7 @@ private:
                 if (stale) { count_drama(); buffer.reset(); scene_->reset(); side.reset(); stale = false; told = false; begun = now; } // another highlight, maybe another match
                 to_metres(frame);
                 buffer.push(frame, now);
+                ++received;
                 place.learn(frame.viewport, frame.viewport.game_pid);
             }
             if (!shm.attached()) {
@@ -474,6 +496,7 @@ private:
             game_keys(shm.commands(), keys);
             if (extra.poll(now)) { side.push(*extra.get(), now); ++extras; told = !stale; }
             fold_key(extra.get(), win, place);
+            zoom_keys(win, place);
             if (!told && now - begun < 0.25) { Sleep(2); continue; } // the ground of this match is on its way
 
             RECT       r{};
@@ -483,6 +506,7 @@ private:
             // after a moment the picture from before comes back by itself.
             if (!on || buffer.empty() || (stale && now - since < 0.25) || !place.now(r)) {
                 win.hide();
+                hear_wheel(false);
                 Sleep(now - busy > 3.0 ? 25 : 5); // between highlights be ready, between matches be quiet
                 continue;
             }
@@ -514,17 +538,18 @@ private:
                 continue;
             }
             shows += fresh;
-            if (fresh) win.show(place.game()); else win.stack(place.game());
+            if (fresh) { win.show(place.game()); hear_wheel(true); } else win.stack(place.game());
             if (hr == DXGI_STATUS_OCCLUDED) Sleep(15);
             ++shown;
         }
         timeEndPeriod(1);
+        hear_wheel(false);
         count_drama();
         numbers = { shown, shows, folds_, scene_->stadium_builds() };
         if (!opt_.report.empty()) {
-            char text[600];
-            std::snprintf(text, sizeof(text), "{\"frames\": %d, \"shows\": %d, \"folds\": %d, \"camera\": %d, \"zoom\": %d, \"revived\": %d, \"extras\": %d, \"stadiums\": %d, \"told\": %d, \"told_restarts\": %d, \"penalties\": %d, \"throws\": %d, \"corners\": %d, \"offsides\": %d, \"width\": %d, \"height\": %d, \"seconds\": %.2f}\n",
-                          shown, shows, folds_, static_cast<int>(scene_->camera.mode), scene_->camera.base_zoom, revived, extras, scene_->stadium_builds(), told_, told_restarts_, penalties_, throws_, corners_, offsides_, gpu_.width(), gpu_.height(), now_seconds() - first);
+            char text[700];
+            std::snprintf(text, sizeof(text), "{\"frames\": %d, \"shows\": %d, \"folds\": %d, \"camera\": %d, \"zoom\": %d, \"shown_zoom\": %d, \"revived\": %d, \"received\": %d, \"extras\": %d, \"stadiums\": %d, \"told\": %d, \"told_restarts\": %d, \"penalties\": %d, \"throws\": %d, \"corners\": %d, \"offsides\": %d, \"clubs\": %zu, \"founded_home\": %d, \"founded_away\": %d, \"width\": %d, \"height\": %d, \"seconds\": %.2f}\n",
+                          shown, shows, folds_, static_cast<int>(scene_->camera.mode), scene_->camera.base_zoom, scene_->camera.zoom(scene_->stadium, gpu_.width(), gpu_.height()), revived, received, extras, scene_->stadium_builds(), told_, told_restarts_, penalties_, throws_, corners_, offsides_, clubs_.size(), scene_->cloth(0).year, scene_->cloth(1).year, gpu_.width(), gpu_.height(), now_seconds() - first);
             write_file(opt_.report, text, std::strlen(text));
         }
     }
@@ -568,10 +593,56 @@ private:
             case WM_NCHITTEST: return HTTRANSPARENT;
             case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
             case WM_ERASEBKGND: return 1;
+            case WM_INPUT: {
+                RAWINPUT raw{};
+                UINT     size = sizeof(raw);
+                if (a && GetRawInputData(reinterpret_cast<HRAWINPUT>(lp), RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1) && raw.header.dwType == RIM_TYPEMOUSE && (raw.data.mouse.usButtonFlags & RI_MOUSE_WHEEL)) a->wheel_ += static_cast<SHORT>(raw.data.mouse.usButtonData);
+                return DefWindowProcW(h, msg, wp, lp);
+            }
             case WM_CLOSE: if (a) a->quit_ = true; return 0;
             case WM_APP + 1: if (a) a->lost_ = true; return 0; // tests: behave as if the graphics device had gone
+            case WM_APP + 2: if (a) a->turned_ += static_cast<int>(wp) - 8; return 0; // tests: so many notches of the wheel, 8 for none
             default: return DefWindowProcW(h, msg, wp, lp);
         }
+    }
+
+    // ---- nearer and farther --------------------------------------------------------------------
+    void turn_zoom(int by) { // one notch of the wheel, + or -; 0 goes back to what the camera chooses itself
+        Camera&    c = scene_->camera;
+        const bool moved = c.turn(by, scene_->stadium, gpu_.width(), gpu_.height());
+        if (!moved && by) return; // this is as near, or as far, as it goes
+        Line en("ZOOM: "), ru("МАСШТАБ: ");
+        en += decimal(c.zoom(scene_->stadium, gpu_.width(), gpu_.height())); en += "x";
+        ru += decimal(c.zoom(scene_->stadium, gpu_.width(), gpu_.height())); ru += "x";
+        scene_->say(en.c_str(), ru.c_str());
+    }
+    void turn_wheel() { // fine wheels send parts of a notch
+        for (; wheel_ >= WHEEL_DELTA; wheel_ -= WHEEL_DELTA) turn_zoom(1);
+        for (; wheel_ <= -WHEEL_DELTA; wheel_ += WHEEL_DELTA) turn_zoom(-1);
+    }
+    // Over the game the wheel and the keys go to the game, as they should. We only look on: Windows
+    // tells a window in the background about the wheel if it asks for it, and only while our picture is there.
+    void hear_wheel(bool on) {
+        if (on == hears_) return;
+        hears_ = on; wheel_ = 0;
+        const RAWINPUTDEVICE d{ 1, 2, on ? static_cast<DWORD>(RIDEV_INPUTSINK) : static_cast<DWORD>(RIDEV_REMOVE), on ? hwnd_ : nullptr }; // the mouse
+        RegisterRawInputDevices(&d, 1, sizeof(d));
+    }
+    void zoom_keys(const OverlayWindow& win, const PitchPlace& place) {
+        const bool ours = win.shown() && place.game() && GetForegroundWindow() == place.game();
+        const bool plain = ours && !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_MENU) & 0x8000) && !(GetAsyncKeyState(VK_LWIN) & 0x8000) && !(GetAsyncKeyState(VK_RWIN) & 0x8000); // Ctrl+Alt and + is the mod's own: the size of the game's windows
+        static constexpr int kKeys[3][2] = { { VK_OEM_PLUS, VK_ADD }, { VK_OEM_MINUS, VK_SUBTRACT }, { '0', VK_NUMPAD0 } }, kBy[3] = { 1, -1, 0 };
+        for (int i = 0; i < 3; ++i) {
+            const bool down = plain && ((GetAsyncKeyState(kKeys[i][0]) | GetAsyncKeyState(kKeys[i][1])) & 0x8000);
+            if (down && !zoom_down_[i]) turn_zoom(kBy[i]);
+            zoom_down_[i] = down;
+        }
+        RECT  r{};
+        POINT c{};
+        if (!ours || !place.now(r) || !GetCursorPos(&c) || !PtInRect(&r, c)) wheel_ = 0; // beside the pitch it scrolls the game's lists
+        turn_wheel();
+        for (; turned_ > 0; --turned_) turn_zoom(1);
+        for (; turned_ < 0; ++turned_) turn_zoom(-1);
     }
 
     void key(WPARAM k) {
@@ -579,14 +650,19 @@ private:
         switch (k) {
             case 'C':
                 c.mode = static_cast<Camera::Mode>((c.mode + 1) % Camera::ModeCount);
+                c.steps = 0;
                 if (opt_.attach) { static const char* const ru[3] = { "КАМЕРА: ТРАНСЛЯЦИЯ", "КАМЕРА: ВСЁ ПОЛЕ", "КАМЕРА: ВБЛИЗИ" }; scene_->say((std::string("CAMERA: ") + Camera::name(c.mode)).c_str(), ru[c.mode]); }
                 else scene_->say(std::string("CAMERA: ") + Camera::name(c.mode));
                 break;
             case '1': case '2': case '3':
                 c.base_zoom  = static_cast<int>(k - '1') + 2;
+                c.steps      = 0;
                 chose_zoom_  = true;
                 scene_->say(("PIXELS: " + std::to_string(c.base_zoom) + "x").c_str(), ("ПИКСЕЛИ: " + std::to_string(c.base_zoom) + "x").c_str());
                 break;
+            case VK_OEM_PLUS: case VK_ADD: turn_zoom(1); break;
+            case VK_OEM_MINUS: case VK_SUBTRACT: turn_zoom(-1); break;
+            case '0': case VK_NUMPAD0: turn_zoom(0); break;
             case 'H': scene_->options.show_hud = !scene_->options.show_hud; break;
             case VK_TAB: if (scene_->has_stats()) { scene_->fold_stats(); ++folds_; } break;
             case VK_F12:
@@ -624,6 +700,7 @@ private:
         switch (msg) {
             case WM_SIZE: if (wp != SIZE_MINIMIZED) { a->new_w_ = LOWORD(lp); a->new_h_ = HIWORD(lp); } return 0;
             case WM_KEYDOWN: if (!(lp & 0x40000000)) a->key(wp); return 0;
+            case WM_MOUSEWHEEL: a->wheel_ += GET_WHEEL_DELTA_WPARAM(wp); a->turn_wheel(); return 0; // at once, like a key: on a busy computer several of them come in one picture
             case WM_LBUTTONDOWN: if (inside(a->scene_->fold_button(a->gpu_.width(), a->gpu_.height()), static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)))) a->key(VK_TAB); return 0;
             case WM_ERASEBKGND: return 1;
             case WM_GETMINMAXINFO: reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = { 480, 320 }; return 0;
@@ -640,6 +717,7 @@ private:
 
     AppOptions             opt_;
     Gpu                    gpu_;
+    ClubBook               clubs_;
     std::unique_ptr<Scene> scene_ = std::make_unique<Scene>();
     std::unique_ptr<Px25Extra> numbers_ = std::make_unique<Px25Extra>(); // made up, for the demo
     Show                   demo_;
@@ -649,6 +727,8 @@ private:
     int                    folds_ = 0, told_ = 0, told_restarts_ = 0, penalties_ = 0, throws_ = 0, corners_ = 0, offsides_ = 0;
     uint8_t                tab_count_ = 0;
     bool                   tab_down_ = false, button_down_ = false;
+    int                    wheel_ = 0, turned_ = 0;
+    bool                   hears_ = false, zoom_down_[3] = {};
     bool                   lost_ = false, quit_ = false, paused_ = false, full_ = false, chose_zoom_ = false, chose_weather_ = false;
 };
 

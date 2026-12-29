@@ -17,24 +17,34 @@ struct Painter {
     std::vector<Inst>& out;
     int  view_w = 0, view_h = 0, zoom = 3, cam_x = 0, cam_y = 0;
     bool snap = false;
+    // While the zoom glides the world is drawn at the whole zoom it is going to and scaled by the
+    // card; less than 1 shows more of it than the view is wide, so more has to be collected.
+    float scale = 1.0f;
+    bool  in_world = false;
+    int   pad_x = 0, pad_y = 0;
+    void lens(float s) { scale = s; pad_x = s < 1.0f ? static_cast<int>(static_cast<float>(view_w) * (1.0f / s - 1.0f) * 0.5f) + 1 : 0; pad_y = s < 1.0f ? static_cast<int>(static_cast<float>(view_h) * (1.0f / s - 1.0f) * 0.5f) + 1 : 0; }
+    int  shown_x(int x) const { return scale == 1.0f ? x : iround(static_cast<float>(x - view_w / 2) * scale) + view_w / 2; } // where a place of the world is on the screen
+    int  shown_y(int y) const { return scale == 1.0f ? y : iround(static_cast<float>(y - view_h / 2) * scale) + view_h / 2; }
 
     int dev_x(float art) const { return (snap ? iround(art) * zoom : iround(art * static_cast<float>(zoom))) - cam_x + view_w / 2; }
     int dev_y(float art) const { return (snap ? iround(art) * zoom : iround(art * static_cast<float>(zoom))) - cam_y + view_h / 2; }
 
     void at(const AtlasRect& r, int x, int y, int z, uint16_t row, uint32_t tint, bool flip = false) {
-        if (x >= view_w || y >= view_h || x + r.w * z <= 0 || y + r.h * z <= 0 || r.w == 0) return;
+        const int px_ = in_world ? pad_x : 0, py_ = in_world ? pad_y : 0;
+        if (x >= view_w + px_ || y >= view_h + py_ || x + r.w * z <= -px_ || y + r.h * z <= -py_ || r.w == 0) return;
         out.push_back({ static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<uint16_t>(r.w), static_cast<uint16_t>(r.h),
-                        static_cast<uint16_t>(r.x), static_cast<uint16_t>(r.y), static_cast<uint8_t>(z), static_cast<uint8_t>(flip ? IF_FLIP_X : 0), row, tint, 0u });
+                        static_cast<uint16_t>(r.x), static_cast<uint16_t>(r.y), static_cast<uint8_t>(z), static_cast<uint8_t>((flip ? IF_FLIP_X : 0) | (in_world ? IF_WORLD : 0)), row, tint, 0u });
     }
     // (x, y): art position of the anchor; (ox, oy): sprite corner relative to it, in art pixels.
     void world(const AtlasRect& r, float x, float y, int ox, int oy, uint16_t row, uint32_t tint = 0xFFFFFFFFu, bool flip = false) {
         at(r, dev_x(x) + ox * zoom, dev_y(y) + oy * zoom, zoom, row, tint, flip);
     }
     void fill(int x, int y, int w, int h, uint32_t color) { // screen pixels
-        const int x1 = std::min(x + w, view_w), y1 = std::min(y + h, view_h);
-        x = std::max(x, 0); y = std::max(y, 0);
+        const int px_ = in_world ? pad_x : 0, py_ = in_world ? pad_y : 0;
+        const int x1 = std::min(x + w, view_w + px_), y1 = std::min(y + h, view_h + py_);
+        x = std::max(x, -px_); y = std::max(y, -py_);
         if (x1 <= x || y1 <= y) return;
-        out.push_back({ static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<uint16_t>(x1 - x), static_cast<uint16_t>(y1 - y), 0, 0, 1, IF_SOLID, 0, color, 0u });
+        out.push_back({ static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<uint16_t>(x1 - x), static_cast<uint16_t>(y1 - y), 0, 0, 1, static_cast<uint8_t>(IF_SOLID | (in_world ? IF_WORLD : 0)), 0, color, 0u });
     }
 };
 

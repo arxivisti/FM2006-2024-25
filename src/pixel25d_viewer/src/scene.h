@@ -7,6 +7,7 @@
 #include "anim.h"
 #include "appearance.h"
 #include "camera.h"
+#include "clubs.h"
 #include "crowd.h"
 #include "drama.h"
 #include "extra.h"
@@ -52,6 +53,7 @@ public:
     const Px25Extra* extra = nullptr; // what HD 2D++ knows, when the game shares it
     TraitTable      traits;           // everybody the facepack and the database know, read once at the start
     AppearanceCache looks;            // the older cache of the mod, for a viewer without that file
+    ClubBook*       clubs = nullptr;  // years and nicknames out of the player's own database, if there is one
     Camera          camera;
 
     Atlas      atlas;
@@ -114,7 +116,10 @@ public:
         stadium_doubt_ = 99.0f; // a new match may be somewhere else: look at once
         crowd_known_ = false;
         tag_uid_ = 0; tag_left_ = tag_new_ = 0.0f; arrival_ = 0.0f;
-        drama.reset(); fx = {};
+        drama.reset(); fx.clear();
+        for (Aside& a : aside_) a = {};
+        for (Rank& r : rank_) r = {};
+        past_n_ = 0; trail_ = 0.0f; wet_touch_ = -1.0;
         for (Trace& t : trace_) t = {};
         for (int i = 0; i < 2; ++i) { coach_[i] = {}; waving_[i] = 0.0f; }
         ball_fall_ = ball_run_ = 0.0f; caption_ = {}; var_offside_ = false;
@@ -125,7 +130,7 @@ public:
         dt = clampv(dt, 0.0f, 0.1f);
         clock_ += dt;
         World w = seen;
-        if (w.cut) { for (Animator& a : actors_) a.uid = 0; camera.snap(); tied_ = {}; net_[0].hit_age = net_[1].hit_age = 99.0f; goal_age_ = 99.0f; }
+        if (w.cut) { for (Animator& a : actors_) a.uid = 0; camera.snap(); tied_ = {}; for (GoalNet& g : net_) g.hit_age = g.knock_age = 99.0f; goal_age_ = 99.0f; }
         // Who celebrates is read off the score. The telemetry guesses the side from the goal
         // the ball is in, which is wrong for one half of every match, and it lets them go on
         // celebrating into the replay.
@@ -149,7 +154,8 @@ public:
         drama.update(dt, w, { goal_age_, goal_side_, scorer_, live, flagged && !var_offside_, events, n, told });
         var_offside_ = flagged;
         if (told) heed_saves(w);
-        if (drama.woodwork && w.ball.valid) net_[w.ball.x > 0.0f].strike(w.ball.y, GoalNet::kBar, 7.0f); // post or bar: the net trembles with it
+        for (GoalNet& g : net_) g.advance(dt);
+        if (drama.knock.t <= 0.0f) net_[drama.knock.goal].knock(drama.knock.y, drama.knock.z, drama.knock.power * 22.0f); // post or bar: the frame gives a jolt, the net trembles with it
         choose_stadium(dt, w, view_w, view_h);
         choose_ambience(w);
         learn_colors(dt, w);
@@ -159,7 +165,9 @@ public:
         }
         for (int i = w.count; i < kMaxMen; ++i) actors_[i].uid = 0;
         place_ball(dt, w);
+        leave_trail(dt, w);
         watch_goals(dt, w);
+        step_aside(dt, w);
         kick_up(dt, w);
         move_coaches(dt);
         note_events(dt, w);
@@ -174,6 +182,17 @@ public:
         arrival_ = w.phase == FM3D_PHASE_PAUSED ? std::min(arrival_, 4.0f) : arrival_ + dt;
         follow_holder(dt, w);
     }
+
+    // The clubs as the game writes them, twenty-three letters at the most.
+    void call_clubs(const uint16_t* home, const uint16_t* away) {
+        const uint16_t* names[2] = { home, away };
+        for (int s = 0; s < 2; ++s) {
+            bool other = false, over = false;
+            for (int i = 0; i < ClubBook::kName; ++i) { const uint16_t c = over ? uint16_t{ 0 } : names[s][i]; over = over || !c; other = other || called_[s][i] != c; called_[s][i] = c; }
+            called_new_ = called_new_ || other;
+        }
+    }
+    const ClubCloth& cloth(int side) const { return cloth_[side & 1]; }
 
     void say(const Line& s) { note_ = s; note_left_ = 1.8f; }
     void say(const char* en, const char* ru) { say(pixel_text(russian() ? ru : en)); }
@@ -202,7 +221,7 @@ public:
     Vec2 boot_near_ball(int i) const {
         const AnimOut&     o = actors_[i].out();
         const SpriteFrame& f = people.get(o.anim, o.frame, o.dir, man_look_[i].build);
-        const Vec2 b = to_art(ball.x, ball.y, ball.z) - to_art(world_.men[i].x, world_.men[i].y);
+        const Vec2 b = to_art(ball.x, ball.y, ball.z) - spot(i);
         const Vec2 l{ f.boot_l.x, f.boot_l.y - o.lift }, r{ f.boot_r.x, f.boot_r.y - o.lift };
         return (b - l).len() < (b - r).len() ? l : r;
     }
@@ -215,8 +234,11 @@ public:
         const Vec2 c = camera.pos();
         list_.clear();
         Painter p{ list_, view_w, view_h, z, options.snap ? iround(c.x) * z : iround(c.x * static_cast<float>(z)), options.snap ? iround(c.y) * z : iround(c.y * static_cast<float>(z)), options.snap };
+        p.lens(camera.scale());
+        p.in_world = true;
         draw_masts(p, false);
         draw_crowd(p, false);
+        draw_flashes(p);
         draw_chalk(gpu, p);
         fx.draw_marks(p, props, clock_, soil() == Soil::Water);
         draw_shadows(p);
@@ -224,10 +246,11 @@ public:
         draw_crowd(p, true);
         draw_beams(p);
         draw_masts(p, true);
+        p.in_world = false; // from here on everything belongs to the glass, not to the ground
         draw_weather(p, props, ambience, stadium, clock_, static_cast<float>(world_.wind));
         if (options.in_game) draw_tag(p, hz);
         if (options.show_hud) draw_hud(p, hz);
-        gpu.draw({ p.cam_x, p.cam_y, z, stadium.x0, stadium.y0 }, list_);
+        gpu.draw({ p.cam_x, p.cam_y, z, stadium.x0, stadium.y0, p.scale }, list_);
     }
     size_t sprites() const { return list_.size(); }
     const std::vector<Inst>& instances() const { return list_; }
@@ -235,6 +258,16 @@ public:
     const GoalNet& net(int side) const { return net_[side]; }
     float mood() const { return std::max(mood_[0], mood_[1]); } // of the louder side
     float mood(int side) const { return mood_[side & 1]; }
+    float wave_front() const { return goal_age_ > 1.1f && goal_age_ < 7.0f ? static_cast<float>(stadium.x0) - 60.0f + (goal_age_ - 1.1f) * 400.0f : -1.0e6f; } // the wave that runs along the home side's stands after a goal, art pixels
+    static uint32_t seat_number(size_t i) { return seat_id(i); }
+    int   flashes() const { return flashes_; }                 // cameras that went off in this picture
+    float trail() const { return trail_; }                     // 0 .. 1, of the shot that is on its way
+    // Where a man is drawn, art pixels: his place, and the small step aside that keeps him apart from his neighbours.
+    Vec2  spot(int i) const { return to_art(world_.men[i].x, world_.men[i].y) + aside_[i].off; }
+    Vec2  aside(int i) const { return aside_[i].off; }
+    static constexpr float kAsideX = 4.0f, kAsideY = 2.2f; // at the most
+    struct Item { float y = 0.0f; int16_t kind = 0, index = 0; int seq = 0; }; // 0 man, 1 ball, 2 flag, 3 goal, 4 manager, 5 turf in the air, 6 spark
+    const Item* drawn(int& n) const { n = drawn_n_; return drawn_; } // men and ball, from far to near, as they were drawn last
     // What the ground is like: HD 2D++ knows it in the game, elsewhere the number of seats decides.
     const Px25Ground& ground() const { return from_game() ? extra->ground : own_ground_; }
     Carry carry(size_t i) const { return i < carry_.size() ? carry_[i] : CARRY_NONE; }
@@ -302,8 +335,8 @@ private:
         int z = camera.base_zoom; // paint as much of the neighbourhood as the widest picture shows
         const int hl = iround(w.length * 0.5f * kPxX), hw = iround(w.width * 0.5f * kPxY);
         while (z > 1 && !(view_w / z >= 2 * hl + 40 && view_h / z >= 2 * hw + 70)) --z;
-        const Line home = from_game() ? pixel_text(extra->home_name) : Line(options.home), away = from_game() ? pixel_text(extra->away_name) : Line(options.away);
-        const GroundPlan want = plan_of(ground(), view_w / z + 2, view_h / z + 2, home.c_str(), away.c_str());
+        sew_banners(w);
+        const GroundPlan want = plan_of(ground(), view_w / z + 2, view_h / z + 2, cloth_[0], cloth_[1]);
         const bool same = stadium.map.w && std::fabs(stadium.length - w.length) < 0.3f && std::fabs(stadium.width - w.width) < 0.3f && stadium.plan == want;
         const bool sure = from_game() || (crowd_known_ && !options.in_game); // in the game HD 2D++ knows the ground and says so a moment later
         if (sure && guessed_) { guessed_ = false; stadium_doubt_ = 99.0f; }   // so far it was only a guess: build the right one at once
@@ -317,6 +350,42 @@ private:
             chalk.forget();
             ++stadium_builds_;
         }
+    }
+
+    // What stands on the banners is looked up when a match brings new names, and stays for as long as it lasts.
+    void sew_banners(const World& w) {
+        if (from_game()) call_clubs(extra->home_name, extra->away_name);
+        ClubFacts f[2];
+        if (clubs && !called_new_ && clubs->answered(f)) { for (int s = 0; s < 2; ++s) cloth_[s] = cloth_of(f[s].name, countries_ ? Line() : f[s].nick, countries_ ? 0 : f[s].year); }
+        if (!called_[0][0] && !called_[1][0]) { // nobody has told us their names in the game's own letters
+            if (sewn_[0] == options.home && sewn_[1] == options.away) return;
+            sewn_[0] = options.home; sewn_[1] = options.away;
+            for (int s = 0; s < 2; ++s) cloth_[s] = cloth_of(Line(sewn_[s]));
+            return;
+        }
+        if (!called_new_) return;
+        called_new_ = false;
+        countries_ = countries(w);
+        if (clubs) clubs->drop();
+        if (!clubs || !clubs->size()) for (int s = 0; s < 2; ++s) f[s].name = cloth_text(called_[s]);
+        else if (!clubs->find(called_[0], called_[1], f) && !countries_) clubs->ask(called_[0], called_[1]);
+        for (int s = 0; s < 2; ++s) cloth_[s] = cloth_of(f[s].name, countries_ ? Line() : f[s].nick, countries_ ? 0 : f[s].year);
+    }
+    // Two national teams: everybody on either side comes from one country, and it is not the same one.
+    // There is a club that is called Uruguay, but it is not the one that plays Argentina.
+    static bool countries(const World& w) {
+        uint32_t of[2] = {};
+        int      men[2] = {};
+        bool     mixed = false;
+        for (int i = 0; i < w.count; ++i) {
+            const Man& m = w.men[i];
+            if (!m.footballer() || !m.nation) continue;
+            uint32_t& n = of[m.side & 1];
+            if (!n) n = m.nation;
+            mixed = mixed || n != m.nation;
+            ++men[m.side & 1];
+        }
+        return !mixed && men[0] >= 9 && men[1] >= 9 && of[0] != of[1];
     }
 
     void choose_ambience(const World& w) {
@@ -406,7 +475,7 @@ private:
         if (!w.ball.valid) return;
         Vec3  want{ w.ball.x, w.ball.y, w.ball.z };
         float pull = 0.0f, rate = 14.0f;
-        bool  striking = false;
+        bool  striking = false, firm = false; // firm: a hand is on it, whatever the game does with it in the meantime
         ball.holder = -1;
         for (int i = 0; i < w.count; ++i) {
             const Animator& a = actors_[i];
@@ -430,9 +499,16 @@ private:
                 striking    = true;
                 break;
             }
-            if (m.keeper() && (a.in_hands() || a.out().anim == A_GK_CATCH) && d < 3.0f) { // in his arms, wherever the game thinks it lies
+            if (m.keeper() && a.out().anim == A_GK_CLAIM && a.out().frame >= 2 && d < 3.0f) { // between his gloves, wherever they are just now
+                const SpriteFrame& f = people.get(A_GK_CLAIM, a.out().frame, a.out().dir, man_look_[i].build);
+                want = { m.x + f.hands.x / kPxX, m.y + 0.05f, std::max(0.5f, (a.out().lift - f.hands.y - 3.0f) / kPxZ) };
+                firm = true; rate = 40.0f; ball.holder = i;
+                break;
+            }
+            if (m.keeper() && (a.in_hands() || a.out().anim == A_GK_CATCH) && d < 3.0f && a.out().anim != A_GK_CLAIM) { // in his arms, wherever the game thinks it lies
                 want = { m.x + c * 0.42f, m.y + s * 0.42f + 0.05f, 0.92f };
                 pull = 1.0f; ball.holder = i;
+                if (a.busy() && v_of(m) < 2.0f) { firm = true; rate = 26.0f; } // the game drops it on the grass at that moment
                 break;
             }
             if (a.out().anim == A_THROW && a.out().frame < 3 && d < 2.0f) { want = { m.x, m.y + 0.02f, 2.05f }; pull = 1.0f; ball.holder = i; break; }
@@ -450,7 +526,8 @@ private:
         }
         // The correction itself glides, so the ball never hops from one owner to the next.
         const Vec3 raw{ w.ball.x, w.ball.y, w.ball.z };
-        if (!striking) tied_ = tied_ + ((want - raw) * pull - tied_) * (1.0f - std::exp(-dt * rate));
+        if (firm && !w.cut) { const Vec3 at{ ball.x, ball.y, ball.z }; tied_ = at + (want - at) * (1.0f - std::exp(-dt * rate)) - raw; }
+        else if (!striking) tied_ = tied_ + ((want - raw) * pull - tied_) * (1.0f - std::exp(-dt * rate));
         const Vec3 now{ raw.x + tied_.x, raw.y + tied_.y, std::max(0.0f, raw.z + tied_.z) };
 
         const float dx = now.x - ball.x, dy = now.y - ball.y, moved = std::hypot(dx, dy);
@@ -481,6 +558,89 @@ private:
             ball.x = std::copysign(line + GoalNet::depth_at(ball.z) + 0.16f, ball.x); // it runs down the outside of the net
         }
         ball.over_net = !in_goal_ && GoalNet::above_or_behind(std::fabs(ball.x) - line, ball.y, ball.z);
+    }
+
+    static float v_of(const Man& m) { return std::hypot(m.vx, m.vy); }
+
+    // A hard shot draws a short, thin line behind it; a pass does not.
+    static constexpr float kHardShot = 19.0f; // metres a second
+    void leave_trail(float dt, const World& w) {
+        if (w.cut || !w.ball.valid) { past_n_ = 0; trail_ = 0.0f; return; }
+        past_[past_n_++ % kPast] = { ball.x, ball.y, ball.z, clock_ };
+        const bool hard = ball.holder < 0 && !in_goal_ && std::sqrt(w.ball.vx * w.ball.vx + w.ball.vy * w.ball.vy + w.ball.vz * w.ball.vz) > kHardShot;
+        trail_ += ((hard ? 1.0f : 0.0f) - trail_) * (1.0f - std::exp(-dt * (hard ? 26.0f : 14.0f)));
+        if (!hard && trail_ < 0.03f) trail_ = 0.0f;
+    }
+    void draw_trail(Painter& p) {
+        if (trail_ < 0.05f || past_n_ < 2) return;
+        for (int k = 4; k >= 1; --k) {
+            const float when = clock_ - 0.017f * static_cast<float>(k);
+            Past a{}, b{};
+            bool found = false;
+            for (int j = 1; j < std::min(past_n_, kPast) && !found; ++j) { b = past_[(past_n_ - j) % kPast]; a = past_[(past_n_ - j - 1) % kPast]; found = a.t <= when; }
+            if (!found) continue;
+            const float u = b.t > a.t ? sat((when - a.t) / (b.t - a.t)) : 0.0f;
+            const Vec2  at = to_art(lerpf(a.x, b.x, u), lerpf(a.y, b.y, u), lerpf(a.z, b.z, u));
+            static constexpr float kFade[4] = { 0.46f, 0.32f, 0.20f, 0.11f };
+            const AtlasRect& r = props.ghost[k - 1];
+            p.world(r, at.x, at.y, -r.w / 2, -2 - r.h / 2, ROW_PROPS, shade(trail_ * kFade[k - 1]));
+        }
+    }
+
+    // ---- a crowd in the box ----------------------------------------------------------------------
+    // At a corner a dozen men stand on a few square metres, and drawn where they are they would be one
+    // blot of colour. So each is drawn up to four pixels beside his place, away from his neighbours:
+    // softly, on a spring, and only on the picture. Who has the ball, who takes a set piece, who is in the
+    // middle of a kick or a tackle, and a keeper on his line stay exactly where the game has them.
+    void step_aside(float dt, const World& w) {
+        Vec2  at[kMaxMen], want[kMaxMen] = {};
+        float free_[kMaxMen];
+        for (int i = 0; i < w.count; ++i) {
+            const Man& m = w.men[i];
+            const AnimId a = actors_[i].out().anim;
+            const bool bound = i == ball.holder || w.ball.owner == i || m.uid == drama.restart.taker || (m.keeper() && w.length * 0.5f - std::fabs(m.x) < 6.5f) || m.act == ACT_KNEES || m.act == ACT_HUG ||
+                               a == A_PASS || a == A_KICK || a == A_VOLLEY || a == A_SLIDE || a == A_THROW || is_dive(a);
+            at[i] = to_art(m.x, m.y); free_[i] = bound ? 0.0f : 1.0f;
+            if (aside_[i].uid != m.uid) aside_[i] = { m.uid, {}, {} };
+        }
+        for (int i = 0; i < w.count; ++i) for (int j = i + 1; j < w.count; ++j) {
+            const float dx = at[j].x - at[i].x, dy = at[j].y - at[i].y, q = std::sqrt(dx * dx / (14.0f * 14.0f) + dy * dy / (11.0f * 11.0f)), both = free_[i] + free_[j];
+            if (q >= 1.0f || both <= 0.0f) continue;
+            const float near_ = 1.0f - q, lean = clampv(dx / 5.0f, -1.0f, 1.0f), first = w.men[i].uid < w.men[j].uid ? 1.0f : -1.0f; // two on the very same spot: their ids decide, always the same way
+            const Vec2  push{ (lean + (1.0f - std::fabs(lean)) * first) * 9.0f * near_, clampv(dy / 6.0f, -1.0f, 1.0f) * 3.6f * near_ };
+            want[i] = want[i] - push * (free_[i] / both); want[j] = want[j] + push * (free_[j] / both);
+        }
+        for (int i = 0; i < w.count; ++i) {
+            Aside& a = aside_[i];
+            const Vec2 to{ clampv(want[i].x, -kAsideX, kAsideX), clampv(want[i].y, -kAsideY, kAsideY) };
+            if (w.cut || dt <= 0.0f) { a.off = to; a.vel = {}; continue; }
+            constexpr float o = 2.0f / 0.24f; // critically damped: it arrives and never swings back
+            const float e = o * dt, k = 1.0f / (1.0f + e + 0.48f * e * e + 0.235f * e * e * e);
+            auto glide = [&](float& x, float& v, float target) { const float d = x - target, t = (v + o * d) * dt; v = (v - o * t) * k; x = target + (d + t) * k; };
+            glide(a.off.x, a.vel.x, to.x); glide(a.off.y, a.vel.y, to.y);
+        }
+        for (int i = w.count; i < kMaxMen; ++i) aside_[i] = {};
+    }
+
+    // Strictly from far to near. Two men on the same line, less than a pixel apart, keep the order
+    // they had in the picture before: then nobody flickers through anybody. One after the other: of
+    // all who may come next, because nobody stands a pixel behind them, the one who came first last time.
+    static constexpr float kSameLine = 0.9f;
+    void order_men(Item* it, int n) {
+        std::sort(it, it + n, [](const Item& a, const Item& b) { return a.y != b.y ? a.y < b.y : (a.kind != b.kind ? a.kind < b.kind : a.index < b.index); });
+        auto rank = [&](const Item& a) -> Rank& { return rank_[a.kind ? kMaxMen : a.index]; };
+        auto uid  = [&](const Item& a) { return a.kind ? 1u : world_.men[a.index].uid; };
+        auto last = [&](const Item& a) { const Rank& r = rank(a); return r.uid == uid(a) ? r.at : 0; }; // 0: he was not there
+        for (int k = 0; k < n; ++k) { // it[k] is the farthest of those who are left
+            int next = k;
+            for (int j = k + 1; j < n && it[j].y < it[k].y + kSameLine; ++j) if (const int a = last(it[next]), b = last(it[j]); a && b && b < a) next = j;
+            std::rotate(it + k, it + next, it + next + 1); // the others stay sorted
+        }
+        for (Rank& r : rank_) r.at = 0;
+        float y = -1.0e9f;
+        for (int k = 0; k < n; ++k) { rank(it[k]) = { uid(it[k]), k + 1 }; y = std::max(y, it[k].y); it[k].y = y; it[k].seq = k; }
+        std::copy_n(it, n, drawn_);
+        drawn_n_ = n;
     }
 
     // FM slides its keepers sideways and never says that one of them dives. The ball
@@ -515,8 +675,6 @@ private:
     }
 
     void watch_goals(float dt, const World& w) {
-        net_[0].advance(dt);
-        net_[1].advance(dt);
         goal_age_ = std::min(goal_age_ + dt, 99.0f);
         const uint32_t ev = w.events & (FM3D_EV_GOAL_HOME | FM3D_EV_GOAL_AWAY);
         int side = -1;
@@ -530,7 +688,7 @@ private:
         events_ = ev;
         // Whoever of the attacking side touched it last gets the credit.
         if (w.next_touch.time > 0.0 && w.next_touch.time - w.time < 0.10) if (const Man* m = w.find(w.next_touch.uid)) if (m->footballer()) last_touch_[m->side] = m->uid;
-        if (side >= 0) { goal_age_ = 0.0f; goal_side_ = side; scorer_ = last_touch_[side]; }
+        if (side >= 0) { goal_age_ = 0.0f; goal_side_ = side; scorer_ = last_touch_[side]; goal_end_ = w.ball.x > 0.0f; }
 
         feel(dt, w);
     }
@@ -593,8 +751,8 @@ private:
             gpu.update_palette(ROW_MEN + i, make_player_palette(kit_of(m), man_look_[i], ambience.grade));
         }
         if (!options.in_game || !extra) return;
-        const uint64_t clubs = (static_cast<uint64_t>(extra->ground.home_primary) << 32) ^ extra->ground.away_primary ^ 0x5ull;
-        if (clubs != chalk_key_) { gpu.update_palette(ROW_CHALK, chalk_palette(extra->ground.home_primary, extra->ground.away_primary)); chalk_key_ = clubs; }
+        const uint64_t colours = (static_cast<uint64_t>(extra->ground.home_primary) << 32) ^ extra->ground.away_primary ^ 0x5ull;
+        if (colours != chalk_key_) { gpu.update_palette(ROW_CHALK, chalk_palette(extra->ground.home_primary, extra->ground.away_primary)); chalk_key_ = colours; }
         int slot = 0;
         for (uint32_t i = 0; i < extra->people_count && slot < kSubs; ++i) { // the bench
             const Px25Person& s = extra->people[i];
@@ -657,7 +815,7 @@ private:
 
     void draw_crowd(Painter& p, bool nearest) {
         take_seats();
-        const float wave = goal_age_ > 1.1f && goal_age_ < 7.0f ? static_cast<float>(stadium.x0) - 60.0f + (goal_age_ - 1.1f) * 400.0f : -1.0e6f;
+        const float wave = wave_front();
         big_flags_.clear();
         for (size_t i = 0; i < stadium.seats.size(); ++i) {
             const Seat& s = stadium.seats[i];
@@ -690,6 +848,34 @@ private:
             p.world(fans.fan[s.view == 2 ? 2 : (turned ? 0 : 1)][0][0], s.x, s.y, -kFanW / 2, -kFanH, static_cast<uint16_t>(ROW_STEWARD + s.row % 4), lit(static_cast<float>(s.x), static_cast<float>(s.y)), false);
         }
         draw_bench(p);
+    }
+
+    // Somebody behind a goal takes a picture: now and then in the seconds after a goal, once in a while
+    // when it gets exciting in front of it, otherwise hardly ever. Never more than three at a time, never
+    // twice in the same place running, and gone again within a tenth of a second.
+    static constexpr float kFlashSlot = 0.30f, kFlashTime = 0.10f;
+    void draw_flashes(Painter& p) {
+        flashes_ = 0;
+        if (stadium.seats.empty()) return;
+        const int   slot = static_cast<int>(clock_ / kFlashSlot);
+        const float t = clock_ - static_cast<float>(slot) * kFlashSlot;
+        const bool  party = goal_age_ > 0.2f && goal_age_ < 6.0f;
+        for (int k = 0; k < 3; ++k) {
+            const uint32_t id = hash2(slot, k * 31 + 5, 0xF1A5u);
+            const float start = hash01(id ^ 3u) * (kFlashSlot - kFlashTime), age = t - start;
+            const float chance = party ? 0.42f * (1.0f - goal_age_ / 7.5f) : (k ? 0.0f : 0.012f + 0.10f * sat((mood() - 0.30f) * 2.2f));
+            if (age < 0.0f || age >= kFlashTime || hash01(id ^ 7u) >= chance) continue;
+            const int block = (party ? goal_end_ : (id >> 9 & 1u) != 0u) ? 3 : 2; // the stand behind the goal in question
+            for (uint32_t n = 0; n < 24; ++n) {
+                const size_t i = mix32(id + n * 7919u) % stadium.seats.size();
+                const Seat&  s = stadium.seats[i];
+                if (s.block != block || seat_row_[i] == 0xFF || std::abs(s.y) > stadium.hw + 40) continue;
+                const AtlasRect& r = props.spark[age < 0.045f ? 2 : (age < 0.075f ? 1 : 0)];
+                p.world(r, static_cast<float>(s.x), static_cast<float>(s.y - kFanH + 3), -r.w / 2, -r.h / 2, ROW_PROPS, 0xFFFFFFFFu);
+                ++flashes_;
+                break;
+            }
+        }
     }
 
     // The men who really sit there today, each with his own hair and shirt.
@@ -749,12 +935,14 @@ private:
         return std::strchr(m.name, '?') ? Line() : pixel_text(m.name);
     }
     void draw_tag(Painter& p, int z) {
-        const Man* m = tag_left_ > 0.0f && tag_uid_ ? world_.find(tag_uid_) : nullptr;
-        if (!m) return;
+        int k = 0;
+        while (k < world_.count && world_.men[k].uid != tag_uid_) ++k;
+        if (tag_left_ <= 0.0f || !tag_uid_ || k >= world_.count) return;
+        const Man* m = &world_.men[k];
         Line t = name_of(*m);
         if (m->number) t = decimal(m->number) + (t.empty() ? "" : " ") + t;
-        const Vec2 g = to_art(m->x, m->y);
-        const int  x = p.dev_x(g.x), y = p.dev_y(g.y) + 4 * p.zoom, w = text_width(t.c_str()) * z;
+        const Vec2 g = spot(k);
+        const int  x = p.shown_x(p.dev_x(g.x)), y = p.shown_y(p.dev_y(g.y) + 4 * p.zoom), w = text_width(t.c_str()) * z;
         const uint32_t a = static_cast<uint32_t>(clampv(tag_left_ / 0.25f, 0.0f, 1.0f) * 255.0f) << 24;
         for (int i : { -1, 1 }) { hud.text(p, t.c_str(), x - w / 2 + i * z, y, z, a | 0x261C21u, false); hud.text(p, t.c_str(), x - w / 2, y + i * z, z, a | 0x261C21u, false); }
         hud.text(p, t.c_str(), x - w / 2, y, z, a | 0xE0F0F6u, false);
@@ -763,10 +951,9 @@ private:
     void draw_shadows(Painter& p) {
         if (!options.shadows) return;
         for (int i = 0; i < world_.count; ++i) {
-            const Man&     m = world_.men[i];
             const AnimOut& o = actors_[i].out();
-            const Vec2     g = to_art(m.x, m.y);
-            const bool     lying = o.anim == A_SLIDE || ((o.anim == A_GK_DIVE_L || o.anim == A_GK_DIVE_R) && o.frame > 0);
+            const Vec2     g = spot(i);
+            const bool     lying = is_lying(o.anim, o.frame);
             const float    a = ambience.shadow * (0.55f + 0.45f * light_at(stadium, ambience, g.x, g.y));
             if (ambience.night && !lying) // four masts, four soft shadows: the nearer the lamps, the deeper
                 for (int k = 0; k < 4; ++k) {
@@ -797,12 +984,12 @@ private:
         const Man&         m = world_.men[i];
         const AnimOut&     o = actors_[i].out();
         const SpriteFrame& f = people.get(o.anim, o.frame, o.dir, man_look_[i].build);
-        const Vec2         g = to_art(m.x, m.y);
+        const Vec2         g = spot(i);
         const int          up = iround(o.lift);
         const uint16_t     row = static_cast<uint16_t>(ROW_MEN + i);
         const uint32_t     tint = lit(g.x, g.y);
         p.world({ f.atlas_x, f.atlas_y, f.img.w, f.img.h }, g.x, g.y, f.ox, f.oy - up, row, tint);
-        if (f.back_visible && m.number > 0 && m.number < 100 && o.anim <= A_VOLLEY) { // the number on his back
+        if (f.back_visible && m.number > 0 && m.number < 100 && (o.anim <= A_VOLLEY || (o.anim >= A_BRAKE && o.anim <= A_HEADHOLD))) { // the number on his back
             const int bx = iround(f.back.x), by = iround(f.back.y) - up - 2;
             if (m.number < 10) p.world(props.digits[m.number], g.x, g.y, bx - 1, by, row, tint);
             else {
@@ -830,29 +1017,41 @@ private:
     }
 
     void draw_world(Gpu& gpu, Painter& p) {
-        struct Item { float y; int kind, index; }; // 0 man, 1 ball, 2 flag, 3 goal, 4 manager, 5 turf in the air
-        Item items[kMaxMen + 18 + TurfFx::kBursts];
+        Item items[kMaxMen + 16 + TurfFx::kSlots];
         coaches_y_ = static_cast<float>(-stadium.hw - 12);
         int  n = 0;
+        auto put = [&](float y, int kind, int index) { items[n++] = { y, static_cast<int16_t>(kind), static_cast<int16_t>(index), 0 }; };
         const float line = world_.length * 0.5f;
-        for (int i = 0; i < world_.count; ++i) items[n++] = { GoalNet::depth_key(world_.men[i].y, GoalNet::above_or_behind(std::fabs(world_.men[i].x) - line, world_.men[i].y, 0.0f)), 0, i };
-        if (ball.visible) items[n++] = { ball.over_net ? GoalNet::depth_key(ball.y, true) + 0.01f : std::min(ball.y * kPxY + 0.6f, std::fabs(ball.y) < GoalNet::kHalf ? GoalNet::kNearKey - 0.05f : 1.0e6f), 1, 0 };
+        for (int i = 0; i < world_.count; ++i) { const float y = spot(i).y / kPxY; put(GoalNet::depth_key(y, GoalNet::above_or_behind(std::fabs(world_.men[i].x) - line, y, 0.0f)), 0, i); }
+        if (ball.visible) put(ball.over_net ? GoalNet::depth_key(ball.y, true) + 0.01f : std::min(ball.y * kPxY + 0.6f, std::fabs(ball.y) < GoalNet::kHalf ? GoalNet::kNearKey - 0.05f : 1.0e6f), 1, 0);
+        order_men(items, n);
         const float hw = static_cast<float>(stadium.hw);
-        for (int c = 0; c < 4; ++c) items[n++] = { (c & 2) ? hw : -hw, 2, c };
-        for (int c = 0; c < 2; ++c) items[n++] = { coaches_y_, 4, c };
-        for (int k = 0; k < TurfFx::kBursts; ++k) if (fx.flying(k, clock_)) items[n++] = { fx.place(k), 5, k };
+        for (int c = 0; c < 4; ++c) put((c & 2) ? hw : -hw, 2, c);
+        for (int c = 0; c < 2; ++c) put(coaches_y_, 4, c);
+        for (int k = 0; k < TurfFx::kSlots; ++k) if (fx.flying(k, clock_)) put(fx.place(k, clock_), 5, k);
         for (int g = 0; options.goals && g < 2; ++g) {
             draw_net(gpu, g);
-            items[n++] = { GoalNet::kFarKey, 3, g * 2 };
-            items[n++] = { GoalNet::kNearKey, 3, g * 2 + 1 };
+            put(GoalNet::kFarKey, 3, g * 2);
+            put(GoalNet::kNearKey, 3, g * 2 + 1);
         }
-        std::sort(items, items + n, [](const Item& a, const Item& b) { return a.y != b.y ? a.y < b.y : a.kind < b.kind; });
+        if (drama.knock.t < 0.09f) put(drama.knock.bar || drama.knock.y > 0.0f ? GoalNet::kNearKey + 0.01f : GoalNet::kFarKey + 0.01f, 6, 0);
+        std::sort(items, items + n, [](const Item& a, const Item& b) {
+            if (a.y != b.y) return a.y < b.y;
+            const int ka = std::max<int>(a.kind, 1), kb = std::max<int>(b.kind, 1); // men and ball have settled it among themselves
+            return ka != kb ? ka < kb : (ka == 1 ? a.seq < b.seq : a.index < b.index);
+        });
         for (int k = 0; k < n; ++k) {
             const Item& it = items[k];
             if (it.kind == 0) draw_man(p, it.index);
             else if (it.kind == 4) draw_coach(p, it.index);
-            else if (it.kind == 5) fx.draw_burst(it.index, p, props, clock_, [this](float x, float y) { return lit(x, y); });
-            else if (it.kind == 1) {
+            else if (it.kind == 5) fx.draw(it.index, p, props, clock_, [this](float x, float y) { return lit(x, y); });
+            else if (it.kind == 6) { // the ball against post or bar: a tiny flash where they met
+                const auto&      c  = drama.knock;
+                const Vec2       at = to_art((c.goal ? 1.0f : -1.0f) * line, c.y, c.z);
+                const AtlasRect& r  = props.spark[c.t < 0.045f ? 1 : 0];
+                p.world(r, at.x, at.y, -r.w / 2, -r.h / 2, ROW_PROPS, 0xFFFFFFFFu);
+            } else if (it.kind == 1) {
+                draw_trail(p);
                 const Vec2 g = to_art(ball.x, ball.y);
                 const Vec2 a = to_art(ball.x, ball.y, ball.z);
                 p.world(props.ball[ball.dir][static_cast<int>(ball.roll * static_cast<float>(kBallPhases)) % kBallPhases], a.x, a.y, -kBallCell / 2, -kBallCell + 2, ROW_PROPS, lit(g.x, g.y));
@@ -897,7 +1096,7 @@ private:
         const uint8_t v = stadium.map.get(ifloor(a.x) - stadium.x0, ifloor(a.y) - stadium.y0);
         return turf_ == Turf::Waterlogged && v >= BG_PUDDLE_A && v <= BG_PUDDLE_RIM_B;
     }
-    struct Trace { uint32_t uid = 0; float run = 0.0f; int anim = 0, frame = 0, step = 0, n = 0; };
+    struct Trace { uint32_t uid = 0; float run = 0.0f, slow = 0.0f, dug = 9.0f; int anim = 0, frame = 0, step = 0, n = 0; };
 
     void kick_up(float dt, const World& w) {
         if (w.cut) { fx.clear(); ball_fall_ = 0.0f; }
@@ -909,7 +1108,8 @@ private:
             Trace&         t = trace_[i];
             if (t.uid != m.uid) { t = {}; t.uid = m.uid; }
             const float v = std::hypot(m.vx, m.vy), h = v > 0.3f ? std::atan2(m.vy, m.vx) : actors_[i].heading(), c = std::cos(h), s = std::sin(h);
-            const bool  knees = o.anim == A_KNEES && m.act_t < 1.0f, slide = o.anim == A_SLIDE && o.frame < 4, dive = o.anim == A_GK_DIVE_L || o.anim == A_GK_DIVE_R;
+            const bool  knees = o.anim == A_KNEES && m.act_t < 1.0f, slide = o.anim == A_SLIDE && o.frame < 4, dive = is_dive(o.anim);
+            const bool  low = o.anim == A_GK_LOW_L || o.anim == A_GK_LOW_R, fresh = t.anim != o.anim || t.frame != o.frame;
             if ((knees || slide) && v > 0.7f) { // he ploughs along
                 if (t.anim != o.anim) fx.burst(ground, m.x + c * 0.5f, m.y + s * 0.5f, m.vx * 0.30f, m.vy * 0.30f, sat(v / 7.0f), 8 + more, clock_, true);
                 t.run += v * dt;
@@ -920,10 +1120,19 @@ private:
                     if (++t.n % 2 == 0) fx.burst(ground, m.x + c * 0.8f, m.y + s * 0.8f, m.vx * 0.40f, m.vy * 0.40f, sat(v / 8.0f), 2 + more, clock_);
                 }
             } else t.run = 0.0f;
-            if (dive && (t.anim != o.anim || t.frame != o.frame)) {
+            // From a standstill into a sprint, or out of one: the studs tear a little out of the grass, always away from where he wants to go.
+            t.slow += (v - t.slow) * (1.0f - std::exp(-dt / 0.40f));
+            t.dug  += dt;
+            if (t.dug > 1.1f && m.footballer() && v > 4.8f && v > t.slow + 2.1f && !dive && !slide) { t.dug = 0.0f; fx.burst(ground, m.x - c * 0.25f, m.y - s * 0.25f, -c * 1.9f, -s * 1.9f, 0.34f, 4 + more, clock_); }
+            if (fresh && o.frame == 0 && (o.anim == A_BRAKE || o.anim == A_LEAN_L || o.anim == A_LEAN_R)) { t.dug = 0.0f; fx.burst(ground, m.x + c * 0.35f, m.y + s * 0.35f, c * 1.6f, s * 1.6f, 0.30f, 4 + more, clock_); }
+            if (fresh && o.anim == A_FALL && o.frame == 2) { // flat on his face
+                fx.burst(ground, m.x + c * 0.8f, m.y + s * 0.8f, c * 1.4f, s * 1.4f, 0.55f, 8 + more, clock_, true);
+                for (int k = 0; k < 4; ++k) fx.mark(m.x + c * 0.35f * static_cast<float>(k), m.y + s * 0.35f * static_cast<float>(k), clock_, 1);
+            }
+            if (dive && fresh) {
                 const Vec2 b = body_shift(o, man_look_[i].build);
                 if (o.frame == 1) fx.burst(ground, m.x, m.y, 0.0f, 0.0f, 0.35f, 4 + more, clock_);
-                if (o.frame == 4) { // he comes down at full length
+                if (o.frame == (low ? 2 : 4)) { // he comes down at full length
                     fx.burst(ground, m.x + b.x / kPxX, m.y + 0.1f, m.vx * 0.2f, m.vy * 0.2f, 0.75f, 13 + more, clock_, true);
                     for (int k = -2; k <= 2; ++k) fx.mark(m.x + (b.x + static_cast<float>(k) * 4.0f) / kPxX, m.y, clock_, 1);
                 }
@@ -939,6 +1148,11 @@ private:
             t.anim = o.anim; t.frame = o.frame;
         }
         if (!w.ball.valid || w.cut) return;
+        // On a wet pitch every kick throws up a few drops.
+        if (const Touch& c = w.next_touch; ground == Soil::Water && c.time > 0.0 && c.time != wet_touch_ && c.time - w.time < std::max(0.02, 1.2 * static_cast<double>(dt)) && c.height < 0.6f) {
+            wet_touch_ = c.time;
+            fx.burst(ground, ball.x, ball.y, std::cos(c.dir) * c.speed * 0.10f, std::sin(c.dir) * c.speed * 0.10f, 0.18f + 0.45f * sat(c.speed / 26.0f), 4 + iround(5.0f * sat(c.speed / 26.0f)), clock_, in_puddle(ball.x, ball.y));
+        }
         // The ball: where it comes down, and the spray behind it on a wet pitch.
         if (ball_fall_ < -1.6f && w.ball.vz > -0.4f && ball.z < 0.45f && std::fabs(ball.x) < w.length * 0.5f + 3.0f) {
             const float hard = sat(-ball_fall_ / 9.0f);
@@ -1108,6 +1322,18 @@ private:
     std::vector<Carry>   carry_;          // and what he has with him
     std::vector<uint32_t> big_flags_;
     Trace                trace_[kMaxMen];
+    struct Aside { uint32_t uid = 0; Vec2 off, vel; };  // art pixels
+    struct Rank { uint32_t uid = 0; int at = 0; };      // his place in the order of the picture before, 0 none
+    struct Past { float x = 0, y = 0, z = 0, t = 0; };
+    static constexpr int kPast = 16;
+    Aside                aside_[kMaxMen];
+    Rank                 rank_[kMaxMen + 1];            // the last one is the ball
+    Item                 drawn_[kMaxMen + 1];
+    int                  drawn_n_ = 0, past_n_ = 0, flashes_ = 0;
+    Past                 past_[kPast];                  // where the ball has just been
+    float                trail_ = 0.0f;
+    double               wet_touch_ = -1.0;
+    bool                 goal_end_ = false;             // the last goal fell on the right
     float                ball_fall_ = 0.0f, ball_run_ = 0.0f, coaches_y_ = 0.0f;
     Coach                coach_[2];
     int                  looks_made_ = 0;
@@ -1119,6 +1345,10 @@ private:
     float                folded_for_ = 9.0f;
     uint64_t             seated_key_ = 0, chalk_key_ = 0, sub_key_[kSubs] = {};
     Look                 sub_look_[kSubs];
+    uint16_t             called_[2][ClubBook::kName + 1] = {}; // the names the banners were made for
+    std::string          sewn_[2];
+    ClubCloth            cloth_[2];
+    bool                 called_new_ = false, countries_ = false;
     uint32_t             tag_uid_ = 0, tag_next_ = 0;
     float                tag_left_ = 0.0f, tag_new_ = 0.0f, arrival_ = 0.0f;
 };

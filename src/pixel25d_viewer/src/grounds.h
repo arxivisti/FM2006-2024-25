@@ -13,6 +13,7 @@
 #pragma once
 
 #include "../game_mode/pixel25d_extra.h"
+#include "cloth.h"
 #include "stadium.h"
 
 namespace px {
@@ -59,19 +60,9 @@ inline const Famous& famous(uint8_t iconic) { // the order of HD2DIconicStyle
     return k[iconic <= 30 ? iconic : 0];
 }
 
-// The words for a banner: a club's name without the small print, or a cry.
-inline std::array<char, 16> banner_words(const char* name) { // asked for in every picture
-    std::array<char, 16> out{};
-    size_t n = std::strlen(name);
-    while (n > 13) { // whole words only
-        size_t cut = n;
-        while (cut > 0 && name[cut - 1] != ' ') --cut;
-        if (cut < 4) { n = 13; break; }
-        n = cut - 1;
-    }
-    std::copy_n(name, n, out.begin());
-    return out;
-}
+// The words for a club's banners. A long name loses its last words, half a word is never left.
+inline constexpr int kNameRoom = 132; // pixels
+inline ClubCloth cloth_of(const Line& name, const Line& nick = {}, int year = 0) { return { kept<48>(cloth_fit(name, kNameRoom)), kept<48>(nick), static_cast<uint16_t>(year) }; }
 
 // A ground that fits a number of seats, for a match that comes without HD 2D++'s words.
 inline Px25Ground ground_for(uint32_t capacity, uint32_t attendance) {
@@ -86,9 +77,9 @@ inline Px25Ground ground_for(uint32_t capacity, uint32_t attendance) {
     return g;
 }
 
-inline GroundPlan plan_of(const Px25Ground& g, int reach_w, int reach_h, const char* home = "", const char* away = "") {
+inline GroundPlan plan_of(const Px25Ground& g, int reach_w, int reach_h, const ClubCloth& home = {}, const ClubCloth& away = {}) { // asked for in every picture
     GroundPlan p;
-    p.home = banner_words(home); p.away = banner_words(away);
+    p.home = home; p.away = away;
     p.tier = std::min<uint8_t>(g.tier, 3);
     p.shape = std::min<uint8_t>(g.shape, 7);
     p.stands = static_cast<uint8_t>(g.stands | 1u);
@@ -144,6 +135,7 @@ struct GroundPainter {
         s.view_top = crown - 34; s.view_bottom = foot + 18;
         s.seats.clear();
         s.stewards.clear();
+        s.banners.clear();
         const int corner = hl + s.margin_side + 8;
         s.far_r = p.shape == 0 ? hl * 44 / 100 : (p.shape <= 2 ? hl * 82 / 100 : (open_corners ? corner : half));
         s.far_l = -s.far_r;
@@ -398,7 +390,8 @@ struct GroundPainter {
         switch (kind) {
             case 0: // words between two bars
                 rect(x, y, 2, h, b); rect(x + w - 2, y, 2, h, b);
-                s.stamp_text_at(words, x + (w - text_width(words)) / 2, y + (h - 7) / 2, b);
+                draw_cloth(words, x + (w - cloth_width(words)) / 2, y + (h - 7) / 2, [&](int px_, int py_) { if (px_ > x + 1 && px_ < x + w - 2 && py_ >= y && py_ < y + h) put(px_, py_, b); });
+                s.banners.push_back({ x, y, w, h, away, kept<48>(Line(words)) });
                 break;
             case 1: rect(x, y + h / 2, w, h - h / 2, b); break;
             case 2: rect(x + w / 3, y, w - 2 * (w / 3), h, b); break;
@@ -415,26 +408,37 @@ struct GroundPainter {
     }
     void fold(int x, int y) { const uint8_t v = s.at(x, y); if (v >= BG_CLOTH0 && v <= BG_CLOTH_LAST) put(x, y, static_cast<uint8_t>(BG_FOLD0 + (v - BG_CLOTH0))); }
 
-    // The banners along a parapet: the home side's, and the visitors' own where they sit.
-    // A club's name comes first and seldom again, and no two neighbours are alike.
+    // The banners along a parapet: the home side's, and the visitors' own where they sit. What
+    // belongs to the club alone comes round again and again: what its people call it, the year it
+    // was founded, its name. In between patterns and cries, and no two neighbours are alike.
+    // A year that nobody knows is not written anywhere.
     void banners(int y, int h, int xa, int xb, uint32_t seed) {
-        static constexpr const char* kCries[8] = { "ULTRAS", "12", "FOREVER", "1906", "COME ON", "OUR CITY", "HEY HO", "SINCE 1906" };
+        static constexpr const char* kCries[8] = { "ULTRAS", "12", "FOREVER", "TOGETHER", "COME ON", "OUR CITY", "HEY HO", "ALWAYS" };
         const int  often = p.banners >= 3 ? 84 : (p.banners == 2 ? 68 : (p.banners == 1 ? 46 : 28)); // per cent of the places
         const bool words = h >= 9;
-        int        named[2] = { 9, 9 }, last = -1; // banners since the name was last seen; the look of the neighbour
+        char        est[2][12] = {};
+        const char* own[2][3] = {};
+        int         owns[2] = {}, said[2] = {}, since[2] = { 9, 9 }, last = -1; // banners since the club last had a word of its own; the look of the neighbour
+        for (int k = 0; k < 2; ++k) {
+            const ClubCloth& c = k ? p.away : p.home;
+            if (c.nick[0]) own[k][owns[k]++] = c.nick.data();
+            if (c.year) { std::snprintf(est[k], sizeof(est[k]), "EST. %u", static_cast<unsigned>(c.year)); if (!owns[k] && c.name[0]) own[k][owns[k]++] = c.name.data(); own[k][owns[k]++] = est[k]; }
+            if (c.name[0] && (!owns[k] || own[k][0] != c.name.data())) own[k][owns[k]++] = c.name.data();
+            said[k] = seed == 21u ? 1 : 0; // the upper tier begins with another one than the lower
+        }
         for (int x = xa + 10, n = 0; x < xb - 16; ++n) {
             const uint32_t k = hash2(n, y, p.seed ^ seed);
             const bool     away = x >= s.guest_x;
-            const char*    name = away ? p.away.data() : p.home.data();
-            const bool     say_name = words && *name && named[away] >= 9;
-            int            look = say_name ? 0 : 1 + static_cast<int>((k >> 6) % 13u); // 0 the name, 1..5 patterns, 6..13 cries
+            const bool     say = words && owns[away] && since[away] >= (away ? 1 : 3);
+            int            look = say ? 0 : 1 + static_cast<int>((k >> 6) % 13u); // 0 a word of its own, 1..5 patterns, 6..13 cries
             if (look > 5 && (!words || away)) look = 1 + look % 5;
-            if (look == last) look = look >= 13 ? 6 : (look == 5 ? 1 : look + 1);
-            const char* text = look == 0 ? name : kCries[std::max(look - 6, 0)];
-            const int   kind = look == 0 || look > 5 ? 0 : look, w = kind == 0 ? text_width(text) + 11 : 22 + static_cast<int>((k >> 16) % 4u) * 6;
-            if (!away && x + w + 6 > s.guest_x) { x = s.guest_x + 6; continue; }
-            if (x + w > xb - 6) break;
-            if (say_name || static_cast<int>(k % 100u) < (away ? 96 : often)) { banner(x, y, w, h, away, kind, text); last = look; named[away] = look == 0 ? 0 : named[away] + 1; }
+            if (look == last && !say) look = look >= 13 ? 6 : (look == 5 ? 1 : look + 1);
+            const char* text = look == 0 ? own[away][said[away] % owns[away]] : kCries[std::max(look - 6, 0)];
+            const int   room = std::min(away ? xb : s.guest_x, xb) - 6 - x; // up to the visitors, or to the end of the wall
+            for (int t = 1; look == 0 && t < owns[away] && cloth_width(text) + 11 > room; ++t) text = own[away][(said[away] + t) % owns[away]]; // the next one may be shorter
+            const int   kind = look == 0 || look > 5 ? 0 : look, w = kind == 0 ? cloth_width(text) + 11 : 22 + static_cast<int>((k >> 16) % 4u) * 6;
+            if (w > room) { if (away || s.guest_x >= xb) break; x = s.guest_x + 6; continue; }
+            if (say || static_cast<int>(k % 100u) < (away ? 96 : often)) { banner(x, y, w, h, away, kind, text); last = look; since[away] = look == 0 ? 0 : since[away] + 1; said[away] += look == 0; }
             x += w + 6 + static_cast<int>((k >> 20) % 3u) * 5;
         }
     }

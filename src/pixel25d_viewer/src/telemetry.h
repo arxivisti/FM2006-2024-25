@@ -74,7 +74,7 @@ inline FrameIssues sanitize(Fm3dMatchFrame& f) {
 // What the view works with at one instant.
 // -----------------------------------------------------------------------------
 // What the view lets somebody do besides running and kicking, see drama.h.
-enum Act : uint8_t { ACT_NONE, ACT_KNEES, ACT_HUG, ACT_CARD, ACT_POINT, ACT_FLAG_UP, ACT_FLAG_OUT, ACT_HOLD, ACT_RAISE, ACT_PLANE, ACT_FISTS, ACT_PUNCH };
+enum Act : uint8_t { ACT_NONE, ACT_KNEES, ACT_HUG, ACT_CARD, ACT_POINT, ACT_FLAG_UP, ACT_FLAG_OUT, ACT_HOLD, ACT_RAISE, ACT_PLANE, ACT_FISTS, ACT_PUNCH, ACT_HEAD, ACT_FALL };
 
 struct Man {
     uint32_t uid = 0;
@@ -113,6 +113,7 @@ struct World {
     int       count = 0;
     BallState ball;
     Touch     next_touch; // the closest one still ahead, or time < 0
+    Touch     next_catch; // the same for a ball that ends in a keeper's gloves
     uint8_t   phase = 0, score_home = 0, score_away = 0;
     bool      score_valid = false;
     uint32_t  clock = 0, events = 0;
@@ -144,7 +145,7 @@ private:
 
 class SnapshotBuffer {
 public:
-    void reset() { steps_.clear(); interval_ = 0.066; delay_ = 0.18; touches_.clear(); shown_ = -1.0; }
+    void reset() { steps_.clear(); interval_ = 0.066; delay_ = 0.18; touches_.clear(); catches_.clear(); shown_ = -1.0; }
     bool   empty() const { return steps_.empty(); }
     double delay() const { return delay_; }
     double interval() const { return interval_; }
@@ -176,6 +177,7 @@ public:
             if (!s.cut && dt < 0.5) {
                 interval_ += (clampv(dt, 0.012, 0.25) - interval_) * (dt > interval_ ? 0.25 : 0.06); // quick to widen, slow to tighten
                 find_touch(f, static_cast<float>(dt), t);
+                find_catch(f, static_cast<float>(dt), t);
             }
             if (!s.cut && dt > 3.0 * interval_) { // play stood still: wait in place, then take one normal step
                 Step hold = p;
@@ -187,6 +189,7 @@ public:
         steps_.push_back(s);
         while (steps_.size() > 40) steps_.pop_front();
         while (!touches_.empty() && touches_.front().time < t - 2.0) touches_.pop_front();
+        while (!catches_.empty() && catches_.front().time < t - 2.0) catches_.pop_front();
     }
 
     bool sample(double now, double dt, World& w) {
@@ -210,6 +213,8 @@ public:
         shown_ = t;
         w.next_touch = {};
         for (size_t n = 0; n < touches_.size(); ++n) if (touches_[n].time >= t - 1.0e-6) { w.next_touch = touches_[n]; break; }
+        w.next_catch = {};
+        for (size_t n = 0; n < catches_.size(); ++n) if (catches_[n].time >= t - 1.0e-6) { w.next_catch = catches_[n]; break; }
         w.live = true;
         return true;
     }
@@ -275,7 +280,7 @@ private:
         for (int i = 0; i < p1.player_count; ++i) {
             const Fm3dPlayer& m = p1.players[i];
             if (m.team_side > FM3D_SIDE_AWAY) continue;
-            const float d = std::hypot(m.x - p1.ball.x, m.y - p1.ball.y);
+            const float d = std::hypot(m.x - p1.ball.x, m.y - p1.ball.y) - (i == p1.ball.owner_slot ? 0.8f : 0.0f); // whoever had it is the likeliest, however close somebody marks him
             if (d < bd) { bd = d; best = i; }
         }
         if (best < 0 || p1.ball.z > 3.2f) return;
@@ -283,6 +288,22 @@ private:
         if (!touches_.empty() && when - touches_.back().time < 0.12) return;
         touches_.push_back({ when, p1.players[best].uid, p1.ball.z, v1.len(), v1.z, std::atan2(v1.y, v1.x), v0.len(),
                              { p1.ball.x, p1.ball.y, p1.ball.z }, { p1.players[best].x, p1.players[best].y } });
+    }
+
+    // Step n is the first one in which a keeper has the ball: it reached his gloves at step n-1.
+    void find_catch(const Fm3dMatchFrame& now, float dt, double t) {
+        const size_t n = steps_.size();
+        const int    k = now.ball.owner_slot;
+        if (n < 2 || steps_[n - 1].cut || dt < 0.004f || k < 0 || k >= now.player_count || !(now.players[k].role_flags & FM3D_ROLE_GK) || now.players[k].team_side > FM3D_SIDE_AWAY) return;
+        const Fm3dMatchFrame &p0 = steps_[n - 2].frame, &p1 = steps_[n - 1].frame;
+        const float           d0 = static_cast<float>(steps_[n - 1].time - steps_[n - 2].time);
+        if (d0 < 0.004f || !now.ball.valid || !p1.ball.valid || !p0.ball.valid) return;
+        const int was = p1.ball.owner_slot;
+        if (was >= 0 && was < p1.player_count && p1.players[was].uid == now.players[k].uid) return;
+        const float before = Vec3{ p1.ball.x - p0.ball.x, p1.ball.y - p0.ball.y, p1.ball.z - p0.ball.z }.len() / d0, after = std::hypot(now.ball.x - p1.ball.x, now.ball.y - p1.ball.y) / dt;
+        const Fm3dPlayer* m = find(p1, now.players[k].uid, k);
+        if (before < 4.0f || after > 0.7f * before || !m || std::hypot(m->x - p1.ball.x, m->y - p1.ball.y) > 2.6f) return;
+        catches_.push_back({ t - static_cast<double>(dt), m->uid, std::max(p1.ball.z, now.ball.z), after, 0.0f, 0.0f, before, { p1.ball.x, p1.ball.y, p1.ball.z }, { m->x, m->y } });
     }
 
     static void blend(const Step& a, const Step& b, float k, World& w) {
@@ -327,6 +348,7 @@ private:
 
     Ring<Step, 48>    steps_;
     Ring<Touch, 32>   touches_;
+    Ring<Touch, 8>    catches_;
     double            interval_ = 0.066, delay_ = 0.18, shown_ = -1.0;
 };
 

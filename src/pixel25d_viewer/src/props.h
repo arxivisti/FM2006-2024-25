@@ -24,6 +24,7 @@ enum PropIx : uint8_t { // slots of the shared props palette
     PX_YELLOW_L, PX_YELLOW, PX_YELLOW_D, PX_RED_L, PX_RED, PX_RED_D, // cards and the linesman's flag
     PX_BEAM1, PX_BEAM2, PX_BEAM3,           // light in the air
     PX_DUST_L, PX_DUST, PX_DUST_D,          // what a body stirs up on dry ground
+    PX_FLASH, PX_FLASH_D, PX_GHOST,         // sparks, cameras, the trail of a hard shot
     PX_COUNT
 };
 
@@ -58,6 +59,8 @@ inline Palette make_props_palette(const Grade& g, bool snow, bool night) {
     put(PX_YELLOW_L, hex(0xFFE27A)); put(PX_YELLOW, hex(0xF5C62E)); put(PX_YELLOW_D, hex(0xB98A22));
     put(PX_RED_L, hex(0xF2766A)); put(PX_RED, hex(0xD63A30)); put(PX_RED_D, hex(0x92262A));
     put(PX_DUST_L, hex(0xEDE3C4), 0.62f); put(PX_DUST, hex(0xD3C59B), 0.50f); put(PX_DUST_D, hex(0xA89B70), 0.34f);
+    p[PX_FLASH] = rgba8(hex(0xFFFFFF)); p[PX_FLASH_D] = rgba8(hex(0xFFF6D8), 0.86f); // light of their own, whatever the hour
+    put(PX_GHOST, snow ? hex(0xF2A45C) : hex(0xFFFDF5));
     p[PX_BEAM1] = rgba8(hex(0xFFF4D0), 0.26f); p[PX_BEAM2] = rgba8(hex(0xFFF2CC), 0.17f); p[PX_BEAM3] = rgba8(hex(0xFFF0C8), 0.10f);
     return p;
 }
@@ -119,6 +122,26 @@ inline Image8 make_dust(int size) { // a small cloud: light above, thinner at th
         { "..l.ll.", "l.mm.ml", ".m.mm.d", "m.m.m.d", ".dm.d.d", "d..d.d.", "..d.d.." } };
     Image8 img(7, 7);
     for (int y = 0; y < 7; ++y) for (int x = 0; x < 7; ++x) { const char c = kArt[size][y][x]; if (c != '.') img.set(x, y, c == 'l' ? PX_DUST_L : (c == 'm' ? PX_DUST : PX_DUST_D)); }
+    return img;
+}
+
+// Light that is gone again after a moment. size 0 a small cross, 1 a star with four rays, 2 the
+// same with a ring of sparks: a ball against the post, a camera in the stand.
+inline Image8 make_spark(int size) {
+    static constexpr const char* const kArt[3][9] = {
+        { ".........", ".........", ".........", "....s....", "...sSs...", "....s....", ".........", ".........", "........." },
+        { ".........", "....s....", "....s....", "...sSs...", ".ssSSSss.", "...sSs...", "....s....", "....s....", "........." },
+        { "....s....", ".s..s..s.", "..s...s..", "....S....", "ss.SSS.ss", "....S....", "..s...s..", ".s..s..s.", "....s...." } };
+    Image8 img(9, 9);
+    for (int y = 0; y < 9; ++y) for (int x = 0; x < 9; ++x) { const char c = kArt[size][y][x]; if (c != '.') img.set(x, y, c == 'S' ? PX_FLASH : PX_FLASH_D); }
+    return img;
+}
+// Where a hard shot has just been: the ball without its contour, smaller every time.
+inline Image8 make_ghost(int size) {
+    static constexpr int kD[4] = { 5, 4, 3, 2 };
+    const int d = kD[size];
+    Image8 img(d, d, PX_GHOST);
+    if (d > 3) for (int x : { 0, d - 1 }) for (int y : { 0, d - 1 }) img.set(x, y, 0);
     return img;
 }
 
@@ -232,7 +255,7 @@ inline Image8 make_penny(int pose, int frame) {
 struct PropBank {
     AtlasRect ball[kDirs][kBallPhases];
     AtlasRect card[2], penny[3][4], beam, shadow_cast[2]; // the shadow falls down the picture or up it
-    AtlasRect dust[3];
+    AtlasRect dust[3], spark[3], ghost[4];
     AtlasRect bit[3][3], ripple[3], mark[2][2]; // [grass, water, snow][size]; [knee, body][dry, wet]
     AtlasRect shadow_man, shadow_long, shadow_ball[4];
     AtlasRect flag[2][kFlagFrames];
@@ -275,7 +298,8 @@ struct PropBank {
         card[0] = a.add(make_card(false)); card[1] = a.add(make_card(true));
         for (int q = 0; q < 3; ++q) for (int f = 0; f < 4; ++f) penny[q][f] = a.add(make_penny(q, f));
         beam = a.add(make_beam());
-        for (int i = 0; i < 3; ++i) dust[i] = a.add(make_dust(i));
+        for (int i = 0; i < 3; ++i) { dust[i] = a.add(make_dust(i)); spark[i] = a.add(make_spark(i)); }
+        for (int i = 0; i < 4; ++i) ghost[i] = a.add(make_ghost(i));
         shadow_cast[0] = a.add(make_cast_shadow(false)); shadow_cast[1] = a.add(make_cast_shadow(true));
         for (int soil = 0; soil < 3; ++soil) {
             const uint8_t l = soil == 0 ? PX_BIT_L : (soil == 1 ? PX_DROP_L : PX_PUFF_L), b = static_cast<uint8_t>(l + 1), d = static_cast<uint8_t>(l + 2);
