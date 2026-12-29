@@ -248,7 +248,8 @@ struct UefaUeclAllocPlan {
 
 static inline UefaUeclAllocPlan uefa36_plan_uecl_alloc_pure(const UefaPoolClub* pool, int n_pool,
                                                             const int32_t* locked_uids, int n_locked,
-                                                            bool suspend_rus = g_mf_cfg.suspend_russian_clubs_uefa) {
+                                                            bool suspend_rus = g_mf_cfg.suspend_russian_clubs_uefa,
+                                                            uint16_t season_yr = 0u) {
     UefaUeclAllocPlan plan{};
     if (!pool || n_pool <= 0) return plan;
 
@@ -286,8 +287,12 @@ static inline UefaUeclAllocPlan uefa36_plan_uecl_alloc_pure(const UefaPoolClub* 
     auto dom_score = [&](int idx) -> double {
         const auto& c = pool[idx];
         double sc = 0.0;
-        if (c.is_cup_winner)   sc += 250000.0;
-        if (c.has_db_uecl_tag) sc += 200000.0; // Season 1 DB UECL priority (Chelsea, Betis, Hajduk Split, etc.)
+        int s1_ov = (season_yr == 2024u && suspend_rus)
+                  ? uefa_s1_2024_uecl_override_pure(c.club_uid) : 0;
+        if (s1_ov > 0)                       sc += 450000.0; // Authentic Season 1 (2024/25) UECL club priority
+        if (c.has_db_uecl_tag && s1_ov >= 0) sc += 300000.0; // Strict S1 DB-tag priority across all 55 UEFA nations
+        if (c.is_cup_winner)                 sc += 250000.0;
+        if (s1_ov < 0)                       sc -= 250000.0; // Suppress stale 2023/24 DB non-participants in S1 2024/25
         if (c.last_pos > 0 && c.last_pos <= 24) sc += 100000.0 + (25.0 - static_cast<double>(c.last_pos)) * 3000.0;
         sc += static_cast<double>(c.team_rep) * 0.8 + static_cast<double>(c.uefa_coeff) * 18.0;
         return sc;
@@ -695,14 +700,17 @@ static inline bool uecl36_launch_stage0_qual(void* comp, bool create_stage = tru
         pc.is_cup_winner   = is_ils_cup_w;
         pc.uefa_coeff      = uefa36_get_club_coeff(tm);
         pc.team_rep        = pc.elig.team_rep;
-        pc.has_db_uecl_tag = (yr == 2024u && cur_c == comp); // Preserve authentic S1 DB UECL entrants (Hajduk, Chelsea, Betis...)
+        bool s1_2024_uecl  = (yr == 2024u && g_mf_cfg.suspend_russian_clubs_uefa);
+        int  s1_uecl_ov    = s1_2024_uecl ? uefa_s1_2024_uecl_override_pure(cuid) : 0;
+        pc.has_db_uecl_tag = (s1_uecl_ov > 0) ||
+                             ((s1_uecl_ov == 0) && (yr == 2024u && cur_c == comp));
         s_cpool[n_pool++]  = pc;
     }
 
     const bool sus_rus = g_mf_cfg.suspend_russian_clubs_uefa;
     int exp_total = 0;
     for (int r = 0; r < 4; ++r) exp_total += static_cast<int>(uefa_get_qual_round_spec_pure(2, r, sus_rus).new_teams);
-    UefaUeclAllocPlan plan = uefa36_plan_uecl_alloc_pure(s_cpool, n_pool, locked, n_locked, sus_rus);
+    UefaUeclAllocPlan plan = uefa36_plan_uecl_alloc_pure(s_cpool, n_pool, locked, n_locked, sus_rus, yr);
     if (plan.n_q1 + plan.n_q2 + plan.n_q3 + plan.n_po != exp_total) return false;
 
     using SetContFn = void (__thiscall*)(void*, void*);

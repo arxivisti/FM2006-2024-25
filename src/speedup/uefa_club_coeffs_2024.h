@@ -369,6 +369,29 @@ using UefaCoeffRecalcFn  = void  (__thiscall*)(void* coeff_obj);
 
 static ClubGetUefaCoeffFn g_orig_club_get_uefa_coeff = nullptr;
 
+static inline void uefa_distribute_coeff_5yr_pure(int32_t total_x1000, int32_t out_yr[5]) {
+    if (!out_yr) return;
+    if (total_x1000 <= 0) {
+        for (int i = 0; i < 5; ++i) out_yr[i] = 0;
+        return;
+    }
+    int32_t base = total_x1000 / 5;
+    int32_t rem  = total_x1000 - base * 5;
+    for (int i = 0; i < 5; ++i) out_yr[i] = base;
+    out_yr[4] += rem;
+}
+
+static inline int32_t uefa_nat_20pct_floor_x1000_pure(int32_t nat_uid) {
+    switch (nat_uid) {
+        case 765: case 776: case 796: case 771: return 18000; // ENG, ITA, ESP, GER
+        case 769:                               return 13000; // FRA
+        case 784: case 788: case 757:           return 10000; // NED, POR, BEL
+        case 763: case 799: case 772: case 786: case 764: case 755: case 787: case 793:
+                                                return 6500;  // CZE, TUR, GRE, NOR, DEN, AUT, POL, SCO
+        default:                                return 2500;  // UEFA 20% floor for remaining associations
+    }
+}
+
 struct ApplyClubCoeff2024Ctx {
     void* club;
     void* coeff_obj;
@@ -379,8 +402,31 @@ static void __cdecl apply_uefa_club_coeff_2024_inner(void* raw_arg) {
     if (!is_plausible_ptr(ctx->club) || !is_plausible_ptr(ctx->coeff_obj)) return;
 
     int32_t club_uid = safe_get_uid(ctx->club);
+    int32_t target_yr[5] = {};
+    bool have_target = false;
+
+    // 1. Static 2024/25 UEFA club coefficient table
     const UefaClubCoeff2024Entry* e = lookup_uefa_club_coeff_2024(club_uid);
-    if (!e) return;
+    if (e) {
+        for (int i = 0; i < 5; ++i) target_yr[i] = static_cast<int32_t>(e->yr_milli[i]);
+        have_target = true;
+    }
+
+    // 2. Final UEFA 20% association-coefficient floor so NO European entrant ever renders a blank cell!
+    if (!have_target) {
+        const uint8_t* cb = reinterpret_cast<const uint8_t*>(ctx->club);
+        void* nat = *reinterpret_cast<void* const*>(cb + 0xDC);
+        if (is_plausible_ptr(nat)) {
+            void* cont = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(nat) + 0xC8);
+            if (is_plausible_ptr(cont) && safe_get_uid(cont) == 100004 /* MF_CONT_UEFA */) {
+                int32_t fl = uefa_nat_20pct_floor_x1000_pure(safe_get_uid(nat));
+                uefa_distribute_coeff_5yr_pure(fl, target_yr);
+                have_target = true;
+            }
+        }
+    }
+
+    if (!have_target) return;
 
     uint8_t* co = reinterpret_cast<uint8_t*>(ctx->coeff_obj);
     uint8_t cnt = co[8];
@@ -388,30 +434,89 @@ static void __cdecl apply_uefa_club_coeff_2024_inner(void* raw_arg) {
     void** arr = *reinterpret_cast<void***>(co + 4);
     if (!is_plausible_ptr(arr)) return;
 
+    bool changed = false;
     for (int i = 0; i < 5; ++i) {
         int32_t* p_val = reinterpret_cast<int32_t*>(arr[i]);
         if (!is_plausible_ptr(p_val)) continue;
-        int32_t real_milli = static_cast<int32_t>(e->yr_milli[i]);
-        if (real_milli > *p_val) {
-            *p_val = real_milli;
+        if (target_yr[i] > *p_val) {
+            *p_val = target_yr[i];
+            changed = true;
         }
     }
-    reinterpret_cast<UefaCoeffRecalcFn>(0x00A96390u)(ctx->coeff_obj);
+    if (changed) {
+        reinterpret_cast<UefaCoeffRecalcFn>(0x00A96390u)(ctx->coeff_obj);
+    }
 }
+
+static inline bool uefa_club_should_materialize_coeff_pure(int32_t era_cc_x1000,
+                                                           bool in_2024_table,
+                                                           int32_t cont_comp_uid) {
+    if (era_cc_x1000 > 0) return true;
+    if (in_2024_table)    return true;
+    return (cont_comp_uid == 1301394 || cont_comp_uid == 1301396 || cont_comp_uid == 1301398);
+}
+
+struct ClubMaterializeCheckCtx {
+    void* club;
+    bool  should_create;
+};
+
+static void __cdecl check_club_should_materialize_uefa_coeff_inner(void* raw_arg) {
+    auto* ctx = reinterpret_cast<ClubMaterializeCheckCtx*>(raw_arg);
+    ctx->should_create = false;
+    if (!is_plausible_ptr(ctx->club)) return;
+
+    int32_t cuid = safe_get_uid(ctx->club);
+    bool in_2024 = (lookup_uefa_club_coeff_2024(cuid) != nullptr);
+    int32_t cont_uid = 0;
+
+    if (!in_2024) {
+        using ClubGetTeamFn = void* (__thiscall*)(void*, int32_t);
+        void* ft = reinterpret_cast<ClubGetTeamFn>(0x009DDEE0u)(ctx->club, 0);
+        if (is_plausible_ptr(ft)) {
+            const uint8_t* tb = reinterpret_cast<const uint8_t*>(ft);
+            void* cur_c = *reinterpret_cast<void* const*>(tb + 0xAC);
+            if (is_plausible_ptr(cur_c)) {
+                cont_uid = safe_get_uid(cur_c);
+            } else {
+                void* nxt_c = *reinterpret_cast<void* const*>(tb + 0xB4);
+                if (is_plausible_ptr(nxt_c)) cont_uid = safe_get_uid(nxt_c);
+            }
+        }
+    }
+    ctx->should_create = uefa_club_should_materialize_coeff_pure(-1, in_2024, cont_uid);
+}
+
+static thread_local bool g_in_club_get_uefa_coeff_hook = false;
 
 static void* __fastcall hook_club_get_uefa_coeff(void* club, void* /*edx*/,
                                                  uint8_t create_flag, uint8_t shift_flag) {
     bool was_null = false;
-    if (create_flag != 0u && is_plausible_ptr(club)) {
+    if (is_plausible_ptr(club)) {
         void* existing = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(club) + 0x190);
         was_null = (existing == nullptr);
     }
     void* res = g_orig_club_get_uefa_coeff
         ? g_orig_club_get_uefa_coeff(club, create_flag, shift_flag)
         : nullptr;
-    if (was_null && is_plausible_ptr(res)) {
-        ApplyClubCoeff2024Ctx ctx{ club, res };
-        run_guarded_call(&apply_uefa_club_coeff_2024_inner, &ctx);
+
+    if (!res && create_flag == 0u && was_null && !g_in_club_get_uefa_coeff_hook && is_plausible_ptr(club)) {
+        g_in_club_get_uefa_coeff_hook = true;
+        ClubMaterializeCheckCtx chk{ club, false };
+        if (run_guarded_call(&check_club_should_materialize_uefa_coeff_inner, &chk) && chk.should_create) {
+            res = g_orig_club_get_uefa_coeff ? g_orig_club_get_uefa_coeff(club, 1u, shift_flag) : nullptr;
+        }
+        g_in_club_get_uefa_coeff_hook = false;
+    }
+
+    if (is_plausible_ptr(res)) {
+        const uint8_t* rb = reinterpret_cast<const uint8_t*>(res);
+        bool zero_sum = (*reinterpret_cast<const float*>(rb + 0x18) < 0.01f) ||
+                        (*reinterpret_cast<const int32_t*>(rb + 0x14) <= 0);
+        if (was_null || zero_sum) {
+            ApplyClubCoeff2024Ctx ctx{ club, res };
+            run_guarded_call(&apply_uefa_club_coeff_2024_inner, &ctx);
+        }
     }
     return res;
 }

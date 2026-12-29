@@ -5135,6 +5135,7 @@ static inline void shutdown_match3d_telemetry() {}
 #include "dof_autoverify_mod.h"
 #include "ecosystem_ui_mod.h"
 #include "si_legacy_fixes_mod.h"
+#include "weak_nt_grey_cap_mod.h"
 #include "chair_live_verify_mod.h"
 #include "ui_multipos_mod.h"
 #include "exe_integrity_mod.h"
@@ -5776,6 +5777,7 @@ static void install_all_hooks() {
     install_lang_club_nickname_hook();
     install_human_market_contract_hook();
     install_si_legacy_fixes_hooks();
+    install_weak_nt_grey_cap_hooks();
     clv_init_if_enabled();
     install_ui_multipos_hooks();
     install_menu_bg_anim_hooks();
@@ -33711,6 +33713,170 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v080_uefa_5season_zero_
         out_m[1] = static_cast<double>(total_quota_drift); // 0
         out_m[2] = static_cast<double>(total_ghost_ph);    // 0
         out_m[3] = static_cast<double>(total_dups);        // 0
+    }
+    return 0;
+}
+
+// =============================================================================
+// Test 216: v0.7.2 / v0.4.7 — 2024/25 UECL 5-Nation Authentic Entrants,
+//           Gornik Zabrze Lazy Coeff Materialization & Weak-NT Grey Player Cap
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v072_uecl5_gornik_coeff_and_weak_nt_grey_cap(double* out_m) {
+    static UefaPoolClub pool[700];
+    int n_pool = 0;
+    auto push_club = [&](int32_t cuid, int32_t nuid, int rk, int lpos, int16_t rep, float coeff, bool db_uecl) {
+        if (n_pool >= 700) return;
+        UefaPoolClub pc{};
+        pc.club_uid        = cuid;
+        pc.nat_uid         = nuid;
+        pc.nat_rank_1based = rk;
+        pc.last_pos        = lpos;
+        pc.team_rep        = rep;
+        pc.uefa_coeff      = coeff;
+        pc.has_db_uecl_tag = db_uecl;
+        pc.elig.cont_uid   = MF_CONT_UEFA;
+        pc.elig.nat_uid    = nuid;
+        pc.elig.div_level  = 0u;
+        pc.elig.team_rep   = rep;
+        pool[n_pool++]     = pc;
+    };
+
+    for (int r = 1; r <= 55; ++r) {
+        int32_t nu = kUefaAll55NatUids[r - 1];
+        if (nu == 791) continue;
+        int rk = uefa36_effective_nat_rank_pure(nu, true);
+        if (nu == 760) {
+            push_club(349,        nu, rk, 2, 5950,  8.4f, true);
+            push_club(1822069955, nu, rk, 3, 6000, 12.5f, true);
+            push_club(351,        nu, rk, 4, 5500,  8.4f, true);
+            push_club(356,        nu, rk, 5, 4900,  4.0f, false);
+            push_club(1822070174, nu, rk, 6, 5500,  5.0f, false);
+            push_club(138156,     nu, rk, 8, 4950,  4.5f, false);
+            push_club(341,        nu, rk, 10,4950,  3.0f, false);
+        } else if (nu == 758) {
+            push_club(130875,     nu, rk, 2, 5000,  9.5f, true);
+            push_club(1300125,    nu, rk, 3, 4500,  7.1f, false);
+            push_club(485665,     nu, rk, 4, 4750,  4.5f, false);
+            push_club(5410568,    nu, rk, 5, 4250,  3.0f, false);
+            push_club(307,        nu, rk, 7, 4750,  3.6f, false);
+            push_club(7485067,    nu, rk, 0, 4250,  3.0f, false);
+            push_club(485674,     nu, rk, 0, 3850,  2.0f, false);
+        } else if (nu == 787) {
+            push_club(1300885,    nu, rk, 2, 5150,  8.8f, true);
+            push_club(1456,       nu, rk, 3, 6450, 20.5f, true);
+            push_club(1459,       nu, rk, 4, 5850,  8.4f, false);
+            push_club(1455,       nu, rk, 5, 6100, 21.5f, false);
+            push_club(1452,       nu, rk, 6, 5150,  6.5f, false);
+        } else if (nu == 795) {
+            push_club(1639,       nu, rk, 2, 5500, 10.5f, true);
+            push_club(1632,       nu, rk, 4, 4900,  5.2f, true);
+            push_club(128652,     nu, rk, 5, 4900,  6.2f, false);
+            push_club(1864000753, nu, rk, 6, 4500,  4.0f, false);
+            push_club(1630,       nu, rk, 8, 4750,  8.3f, false);
+        } else if (nu == 783) {
+            push_club(1859007641, nu, rk, 2, 4300,  5.7f, true);
+            push_club(96500962,   nu, rk, 6, 3800,  2.5f, false);
+            push_club(1268,       nu, rk, 0, 4100,  5.2f, false);
+            push_club(96502157,   nu, rk, 6, 1900,  1.5f, false);
+        } else {
+            for (int c = 0; c < 6; ++c) {
+                push_club(900000 + r * 16 + c, nu, rk, c + 2, static_cast<int16_t>(6000 - r * 50 - c * 150),
+                          static_cast<float>(20 - c * 2), (c == 0));
+            }
+        }
+    }
+
+    UefaUeclAllocPlan plan24 = uefa36_plan_uecl_alloc_pure(pool, n_pool, nullptr, 0, true, 2024u);
+    if (plan24.n_q1 + plan24.n_q2 + plan24.n_q3 + plan24.n_po != 154) return -1;
+
+    auto in_real_uecl = [&](const UefaUeclAllocPlan& pl, int32_t cuid) -> bool {
+        for (int i = 0; i < pl.n_q1; ++i)                   if (pool[pl.q1_idx[i]].club_uid == cuid) return true;
+        for (int i = pl.q2_ph_count; i < pl.n_q2; ++i)      if (pool[pl.q2_idx[i]].club_uid == cuid) return true;
+        for (int i = pl.q3_ph_count; i < pl.n_q3; ++i)      if (pool[pl.q3_idx[i]].club_uid == cuid) return true;
+        for (int i = 0; i < pl.po_real_count && i < pl.n_po; ++i) if (pool[pl.po_idx[i]].club_uid == cuid) return true;
+        return false;
+    };
+
+    static const int32_t kMustIn[] = {
+        1822070174, 138156,
+        7485067, 307, 485665,
+        1300885, 1456,
+        1864000753, 1639,
+        1268, 1859007641
+    };
+    static const int32_t kMustOut[] = {
+        1822069955, 349, 351,
+        130875, 1300125,
+        1459,
+        1632,
+        96500962
+    };
+    int must_in_ok = 0;
+    for (int32_t u : kMustIn)  { if (!in_real_uecl(plan24, u)) return -2; ++must_in_ok; }
+    for (int32_t u : kMustOut) { if (in_real_uecl(plan24, u))  return -3; }
+
+    UefaUeclAllocPlan plan25 = uefa36_plan_uecl_alloc_pure(pool, n_pool, nullptr, 0, true, 2025u);
+    if (!in_real_uecl(plan25, 130875) || !in_real_uecl(plan25, 1822069955)) return -4;
+
+    if (!uefa_club_should_materialize_coeff_pure(11190, false, 0))    return -5;
+    if (!uefa_club_should_materialize_coeff_pure(-1, false, 1301394)) return -6;
+    if (!uefa_club_should_materialize_coeff_pure(-1, false, 1301398)) return -7;
+    if (!uefa_club_should_materialize_coeff_pure(-1, true,  0))       return -8;
+    if ( uefa_club_should_materialize_coeff_pure(-1, false, 0))       return -9;
+    if ( uefa_nat_20pct_floor_x1000_pure(787) < 6500)                 return -10;
+    int32_t gz_yr5[5] = {};
+    uefa_distribute_coeff_5yr_pure(11190, gz_yr5);
+    if (gz_yr5[0] + gz_yr5[1] + gz_yr5[2] + gz_yr5[3] + gz_yr5[4] != 11190) return -11;
+
+    int8_t attrs[0x4F];
+    auto init_high_attrs = [&]() {
+        memset(attrs, 0, sizeof(attrs));
+        attrs[0x0D] = 20;
+        for (int i = 0x19; i < 0x4F; ++i) {
+            if (weak_nt_is_ca_relative_attr_pure(i)) attrs[i] = 55;
+            else                                     attrs[i] = 78;
+        }
+    };
+
+    init_high_attrs();
+    if (weak_nt_apply_grey_cap_pure(false, true, 205, 175, 8, 50, 12345u, attrs) != 0) return -12;
+    if (attrs[0x1B] != 55 || attrs[0x3F] != 78 || attrs[0x46] != 78) return -13;
+
+    init_high_attrs();
+    if (weak_nt_apply_grey_cap_pure(true, false, 205, 175, 8, 50, 12345u, attrs) != 0) return -14;
+    if (attrs[0x1B] != 55 || attrs[0x3F] != 78) return -15;
+
+    init_high_attrs();
+    if (weak_nt_apply_grey_cap_pure(true, true, 174, 175, 8, 50, 12345u, attrs) != 0) return -16;
+    if (weak_nt_apply_grey_cap_pure(true, true,  20, 175, 8, 50, 12345u, attrs) != 0) return -17;
+    if (attrs[0x1B] != 55 || attrs[0x3F] != 78) return -18;
+
+    init_high_attrs();
+    int n_capped = weak_nt_apply_grey_cap_pure(true, true, 200, 175, 8, 50, 998877u, attrs);
+    if (n_capped != 37) return -19;
+    if (attrs[0x0D] != 20) return -20;
+    int max_ability_disp = 0;
+    int natural_preserved = 0;
+    for (int i = 0x19; i < 0x4F; ++i) {
+        int disp = weak_nt_eval_display_attr_pure(i, attrs[i], 50);
+        if (weak_nt_is_capped_ability_attr_pure(i)) {
+            if (disp < 7 || disp > 8) return -21;
+            if (disp > max_ability_disp) max_ability_disp = disp;
+        } else {
+            if (attrs[i] != 78 || disp != 16) return -22;
+            ++natural_preserved;
+        }
+    }
+    attrs[0x1B] = -10;
+    attrs[0x3F] = 18;
+    if (weak_nt_apply_grey_cap_pure(true, true, 200, 175, 8, 50, 998877u, attrs) != 0) return -23;
+    if (attrs[0x1B] != -10 || attrs[0x3F] != 18) return -24;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(must_in_ok);
+        out_m[1] = static_cast<double>(n_capped);
+        out_m[2] = static_cast<double>(max_ability_disp);
+        out_m[3] = static_cast<double>(natural_preserved);
     }
     return 0;
 }
