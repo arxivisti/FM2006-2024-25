@@ -657,7 +657,9 @@ int wmain(int argc, wchar_t** argv) {
     th.press('C');
     th.press('C');
     th.press(VK_F12);
-    th.run(1.5);
+    th.run(1.0);
+    PostMessageW(th.overlay(), WM_APP + 2, 8 + 1, 0); // the wheel over the pitch, one notch: a message to the viewer alone, nobody's real mouse is touched
+    th.run(0.6);
 
     // ---- the end of the match ----
     th.slot<DtorFn>(kPwp, 0)(match->pwp, nullptr, 0);

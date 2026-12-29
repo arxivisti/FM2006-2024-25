@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <functional>
 #include <limits>
+#include <map>
 #include <set>
 #include <thread>
 
@@ -34,7 +35,7 @@ static int g_checks = 0, g_failed = 0;
         ++g_checks;                                                             \
         if (!(cond)) {                                                          \
             ++g_failed;                                                         \
-            std::printf("  FAILED %s:%d  %s  ", "test_main.cpp", __LINE__, #cond); \
+            std::printf("  FAILED %s:%d  %s  ", std::strstr(__FILE__, "juice") ? "test_juice.h" : "test_main.cpp", __LINE__, #cond); \
             std::printf("" __VA_ARGS__);                                        \
             std::printf("\n");                                                  \
         }                                                                       \
@@ -411,11 +412,11 @@ static void test_anim() {
         CHECK(a.out().anim == A_GK_READY && a.out().dir == facing);
         w.ball.y = side * 3.0f; w.men[0].vy = side * 4.0f; w.men[0].z = 0.8f; w.men[0].hint = FM3D_ANIM_GK_DIVE;
         const AnimOut o = run_man(a, w, 0.22f);
-        CHECK(o.anim == A_GK_DIVE_L || o.anim == A_GK_DIVE_R);
+        CHECK(is_dive(o.anim));
         const float hands = bank().get(o.anim, 3, o.dir).hands.y - bank().get(o.anim, 3, o.dir).boot_l.y;
         CHECK(hands * side > 0.0f, "facing %d, ball to %.0f: hands at %.1f", facing, static_cast<double>(side), static_cast<double>(hands));
         run_man(a, w, 2.0f); // the game keeps saying so, he does not dive again
-        CHECK(a.out().anim != A_GK_DIVE_L && a.out().anim != A_GK_DIVE_R);
+        CHECK(!is_dive(a.out().anim));
     }
     { // celebration, on the run and on the spot
         World w = lone_man(4, 0); w.men[0].hint = FM3D_ANIM_CELEBRATE; Animator a; a.reset(w.men[0]);
@@ -586,7 +587,7 @@ static void test_ball() {
                 if (tc > -1.2f / static_cast<float>(rate) && tc < 1.0f / static_cast<float>(rate)) near_[i] = std::min(near_[i], gap); // the frames right at the strike
                 if (tc >= 1.0f / static_cast<float>(rate) && last_tc[i] < 1.0f / static_cast<float>(rate)) { ++contacts; far_contact = std::max(far_contact, near_[i]); strikes += std::string(" ") + anim_name(a.out().anim) + " " + std::to_string(near_[i]).substr(0, 4); near_[i] = 99.0f; }
                 last_tc[i] = tc;
-                dives += a.out().anim == A_GK_DIVE_R || a.out().anim == A_GK_DIVE_L;
+                dives += is_dive(a.out().anim);
             }
             if (const float v = (at - last).len() * static_cast<float>(rate); had && !run.world.cut && v > jump) { jump = v; jump_at = run.t; }
             last = at;
@@ -624,7 +625,7 @@ static void test_ball() {
         CHECK(s->scorer() == 700100u + DemoMatch::kScorer * 37u);
         CHECK(dives > static_cast<int>(rate * 0.8));
         CHECK(outside < frames / 50, "ball out of the picture for %d of %d frames", outside, frames);
-        for (AnimId a : { A_DRIBBLE, A_SPRINT, A_RUN, A_KICK, A_VOLLEY, A_SLIDE, A_GK_READY, A_GK_DIVE_R, A_CELEB_RUN, A_CELEB_JUMP }) CHECK(kinds.count(a), "%s never appears in the demo", anim_name(a));
+        for (AnimId a : { A_DRIBBLE, A_SPRINT, A_RUN, A_KICK, A_VOLLEY, A_SLIDE, A_GK_READY, A_CELEB_RUN, A_CELEB_JUMP }) CHECK(kinds.count(a), "%s never appears in the demo", anim_name(a));
         CHECK(s->stadium_builds() == 1);
         std::printf("  at %.0f Hz: ball %.1f px from the boot on average while dribbling, %.1f at most; at the strike%s\n", rate, sum_boot / dribble, static_cast<double>(far_boot), strikes.c_str());
     }
@@ -1192,13 +1193,6 @@ static void test_drama() {
         StoryRunner run; run.restart(*s, 0); run.run_to(*s, 28.0, 960, 540);
         CHECK(s->drama.offsides == 0 && s->drama.told == 0 && s->drama.corners == 1 && s->drama.throws == 1, "%d %d %d %d", s->drama.offsides, s->drama.told, s->drama.corners, s->drama.throws);
     }
-    // Grass in the air: a ring of fixed size, gone after a second.
-    TurfFx fx;
-    for (int i = 0; i < 500; ++i) { fx.burst(Soil::Water, 1.0f, 1.0f, 0, 0, 1.0f, 99, static_cast<float>(i) * 0.01f, true); fx.mark(1.0f, 1.0f, static_cast<float>(i) * 0.01f, 0); }
-    int alive = 0; for (int i = 0; i < TurfFx::kBursts; ++i) alive += fx.flying(i, 5.0f);
-    CHECK(alive == TurfFx::kBursts && fx.marks(5.0f) == TurfFx::kMarks && fx.marks(50.0f) == 0);
-    alive = 0; for (int i = 0; i < TurfFx::kBursts; ++i) alive += fx.flying(i, 6.5f);
-    CHECK(alive == 0);
 }
 
 static void test_sha() { // the examples of the standard
@@ -1513,7 +1507,7 @@ static void test_real_match() { // what the first real matches taught
             c.push(g, t);
             if (!c.sample(t, 1.0 / 60.0, w)) continue;
             q->update(1.0f / 60.0f, w, 1026, 741);
-            for (int i = 0; i < w.count; ++i) { const int a = q->actor(i).out().anim; if (a == A_GK_DIVE_L || a == A_GK_DIVE_R) { dived = dived || w.men[i].x * side > 0.0f; early = early || t < 1.6 || w.men[i].x * side < 0.0f; } }
+            for (int i = 0; i < w.count; ++i) { const int a = q->actor(i).out().anim; if (is_dive(a)) { dived = dived || w.men[i].x * side > 0.0f; early = early || t < 1.6 || w.men[i].x * side < 0.0f; } }
         }
         CHECK(dived && !early, "side %d, %.1f m beside him: %s", side, off, dived ? "too early, or the wrong keeper" : "he stands and looks");
     }
@@ -1554,6 +1548,8 @@ static void test_game_memory() { // hours of matches: other grounds, other bench
     std::printf("  %d grounds built, 2000 pictures: %+.2f MB (our heap %+.0f KB)\n", s->stadium_builds(), grown, ours);
 }
 
+static void write_made_up(const std::wstring& dir); // test_juice.h
+static const uint16_t* u16(const wchar_t* s);
 static void test_frames() { // sixty times a second: nothing allocated, nothing read from the disk
     auto s = std::make_unique<Scene>();
     s->build_art(); s->finish_art();
@@ -1562,14 +1558,20 @@ static void test_frames() { // sixty times a second: nothing allocated, nothing 
     s->extra = e.get();
     Gpu gpu;
     CHECK(gpu.init(false, false) && gpu.offscreen(1026, 741) && s->upload(gpu));
-    long long push = 0, sample = 0, update = 0, draw = 0; int frames = 0, goals = 0, replays = 0, faces = 0, worst = 0;
+    ClubBook book; // years and nicknames, read beforehand: when a match brings other clubs, nothing is read any more
+    write_made_up(L"build\\tmp\\made_up_frames_"); CHECK(book.open(L"build\\tmp\\made_up_frames_")); s->clubs = &book;
+    struct { int knocks = 0, sighs = 0, falls = 0, turf = 0, trail = 0, flashes = 0, aside = 0, glides = 0, saves = 0; std::set<int> zooms; } saw;
+    long long push = 0, sample = 0, update = 0, draw = 0; int frames = 0, goals = 0, replays = 0, faces = 0, worst = 0, stands = 0;
     uint64_t  reads = 0;
     auto io = [] { IO_COUNTERS c{}; GetProcessIoCounters(GetCurrentProcess(), &c); return c.ReadOperationCount; };
     auto play = [&](auto& match, double length, int weather, bool count) {
         match.weather = weather; match.restart();
         SnapshotBuffer b; World w; s->reset();
+        const wchar_t* const clubs[2] = { stands & 1 ? L"Old Harbour" : L"Löwenbrück", stands & 1 ? L"Łódź Ćma" : L"Žďárské Pole" };
+        std::memcpy(e->home_name, u16(clubs[0]), 46); std::memcpy(e->away_name, u16(clubs[1]), 46); ++stands;
         const uint64_t r0 = io();
         for (double t = 0.0; t < length; t += 1.0 / 60.0) {
+            const int k = static_cast<int>(t * 60.0 + 0.5);
             long long n[4] = {};
             match.advance(t, [&](const Fm3dMatchFrame& g, double at) {
                 Fm3dMatchFrame f = g;
@@ -1582,22 +1584,29 @@ static void test_frames() { // sixty times a second: nothing allocated, nothing 
             bool ok = false;
             n[1] = news_of([&] { ok = b.sample(t, 1.0 / 60.0, w); });
             if (ok) n[2] = news_of([&] { s->update(1.0f / 60.0f, w, 1026, 741); });
+            if (k % 240 == 120) n[2] += news_of([&] { s->camera.turn((k / 240) % 7 < 4 ? 1 : ((k / 240) % 7 < 6 ? -2 : 0), s->stadium, 1026, 741); }); // the wheel
             n[3] = news_of([&] { s->draw(gpu, 1026, 741); });
             if (!count || t < 0.1) continue; // the ground has just been built
             push += n[0]; sample += n[1]; update += n[2]; draw += n[3]; ++frames;
+            saw.turf = std::max(saw.turf, s->fx.alive(s->seconds())); saw.trail += s->trail() > 0.3f; saw.flashes += s->flashes(); saw.glides += s->camera.gliding(); saw.zooms.insert(s->camera.zoom(s->stadium, 1026, 741));
+            for (int i = 0; i < w.count; ++i) { saw.aside += s->aside(i).len() > 1.0f; saw.saves += is_dive(s->actor(i).out().anim) || s->actor(i).out().anim == A_GK_CLAIM; }
             worst = std::max(worst, static_cast<int>(n[0] + n[1] + n[2] + n[3]));
         }
-        if (count) reads += io() - r0;
+        if (count) { reads += io() - r0; saw.knocks += s->drama.knocks; saw.sighs += s->drama.sighs; saw.falls += s->drama.falls; }
         faces = static_cast<int>(s->looks_made());
     };
     DemoMatch attack; StoryMatch story;
     play(attack, DemoMatch::kLoop, 1, false);
     play(story, StoryMatch::kLoop, 1, true);
     play(attack, DemoMatch::kLoop, 0, true);
+    play(story, StoryMatch::kLoop, 2, true);
+    CHECK(frames > 9000 && s->stadium_builds() == stands, "%d pictures, %d grounds", frames, s->stadium_builds());
+    CHECK(saw.knocks == 2 && saw.sighs >= 2 && saw.falls == 4 && saw.turf > 60 && saw.trail > 40 && saw.flashes > 0 && saw.aside > 500 && saw.glides > 200 && saw.zooms.size() >= 4 && saw.saves > 300,
+          "among them: post %d, heads in hands %d, falls %d, %d bits of turf at once, %d with a trail, %d cameras, %d steps aside, %d gliding, %zu zooms, %d of saves", saw.knocks, saw.sighs, saw.falls, saw.turf, saw.trail, saw.flashes, saw.aside, saw.glides, saw.zooms.size(), saw.saves);
     CHECK(goals > 60 && replays > 60, "%d and %d pictures of goals and replays", goals, replays);
     CHECK(push + sample + update + draw == 0, "in %d pictures: telemetry %lld, blending %lld, scene %lld, drawing %lld allocations, %d in the worst one", frames, push, sample, update, draw, worst);
     CHECK(reads == 0, "%llu reads from files", static_cast<unsigned long long>(reads));
-    std::printf("  %d pictures with goals, replays and substitutes: %lld allocations, %llu file reads, %d looks made\n", frames, push + sample + update + draw, static_cast<unsigned long long>(reads), faces);
+    std::printf("  %d pictures with goals, replays, substitutes, two pairs of clubs and %zu zooms: %lld allocations, %llu file reads, %d looks made; up to %d particles at once\n", frames, saw.zooms.size(), push + sample + update + draw, static_cast<unsigned long long>(reads), faces, saw.turf);
 }
 
 static void test_game() { // the finished picture in the game
@@ -1717,11 +1726,13 @@ static void test_game_speed() { // the largest arena, all of it, in the rain, wi
     std::printf("  in the game, whole arena at night in the rain: %.2f ms a picture (CPU %.2f, card %.2f; 99th percentile %.2f + %.2f), %zu sprites\n", cpu.mean() + card.mean(), cpu.mean(), card.mean(), cpu.pct(0.99), card.pct(0.99), s->sprites());
 }
 
+#include "test_juice.h"
+
 int main(int argc, char** argv) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const struct { const char* name; void (*fn)(); } groups[] = {
         { "contract", test_contract }, { "shm", test_shm }, { "palette", test_palette }, { "sprites", test_sprites }, { "anim", test_anim }, { "buffer", test_buffer },
-        { "ball", test_ball }, { "looks", test_looks }, { "traits", test_traits }, { "scene", test_scene }, { "cards", test_cards }, { "folding", test_folding }, { "goal", test_goal }, { "drama", test_drama }, { "sha", test_sha }, { "extra", test_extra }, { "strips", test_strips }, { "real_match", test_real_match }, { "game_memory", test_game_memory }, { "frames", test_frames }, { "grounds", test_grounds }, { "game", test_game }, { "game_speed", test_game_speed }, { "render", test_render }, { "leaks", test_leaks }, { "memory", test_memory } };
+        { "ball", test_ball }, { "looks", test_looks }, { "traits", test_traits }, { "scene", test_scene }, { "cards", test_cards }, { "folding", test_folding }, { "goal", test_goal }, { "drama", test_drama }, { "sha", test_sha }, { "extra", test_extra }, { "strips", test_strips }, { "real_match", test_real_match }, { "game_memory", test_game_memory }, { "frames", test_frames }, { "woodwork", test_woodwork }, { "saves", test_saves }, { "pool", test_pool }, { "officials", test_officials }, { "stands", test_stands }, { "micro", test_micro }, { "zoom", test_zoom }, { "clubs", test_clubs }, { "crowding", test_crowding }, { "grounds", test_grounds }, { "game", test_game }, { "game_speed", test_game_speed }, { "render", test_render }, { "leaks", test_leaks }, { "memory", test_memory } };
     int bad_groups = 0, ran = 0;
     for (const auto& g : groups) {
         bool wanted = argc < 2;
