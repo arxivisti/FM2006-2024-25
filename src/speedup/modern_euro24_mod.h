@@ -253,7 +253,7 @@ static void __cdecl e24_pick_teams_inner(void* raw) {
     if (!is_plausible_ptr(ec)) return;
     if (safe_get_uid(ec) != MF_UID_EURO_CHAMP) return;
     uint16_t yr = mf_comp_year(ec);
-    if (yr <= 2004u) return;
+    if (!era_is_modern_formats() || yr <= 2004u) return;
 
     uint8_t* eb = reinterpret_cast<uint8_t*>(ec);
     FmTeamVec tvec;
@@ -343,7 +343,7 @@ static void __cdecl e24_defer_stage1_inner(void* raw) {
     auto* c = reinterpret_cast<E24Stg1DeferCtx*>(raw);
     c->handled = false;
     if (!is_plausible_ptr(c->ec) || safe_get_uid(c->ec) != MF_UID_EURO_CHAMP) return;
-    if (mf_comp_year(c->ec) <= 2004u) return;
+    if (!era_is_modern_formats() || mf_comp_year(c->ec) <= 2004u) return;
 
     // Run native squad/draw/news setup calls (0x00ACD4B0, 0x00ACD7B0, 0x00AC7EF0) WITHOUT
     // attaching premature 8-team Stage 1 — Stage 1 (16 teams) attaches cleanly on slot[72]!
@@ -462,7 +462,7 @@ static void __cdecl e24_slot71_inner(void* raw) {
     void* ec = c->ec;
     if (!is_plausible_ptr(ec) || safe_get_uid(ec) != MF_UID_EURO_CHAMP) return;
     uint16_t yr = mf_comp_year(ec);
-    if (yr <= 2004u) return;
+    if (!era_is_modern_formats() || yr <= 2004u) return;
 
     using GameNewFn       = void* (__cdecl*)(uint32_t);
     using GsSettingsCtor  = void* (__thiscall*)(void*);

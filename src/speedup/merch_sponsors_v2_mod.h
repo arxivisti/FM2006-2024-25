@@ -433,13 +433,29 @@ static inline bool m2_skip_lang_str(const uint8_t* p, size_t sz, size_t& pos, ch
     return true;
 }
 
+static inline void m2_reset_lang_nick_cache() {
+    if (g_m2_nick_cache.entries) {
+        HeapFree(GetProcessHeap(), 0, g_m2_nick_cache.entries);
+        g_m2_nick_cache.entries = nullptr;
+    }
+    g_m2_nick_cache.count  = 0;
+    g_m2_nick_cache.loaded = false;
+}
+
 static inline void m2_ensure_lang_nick_cache_loaded(const wchar_t* base_dir) {
     if (g_m2_nick_cache.loaded) return;
     g_m2_nick_cache.loaded = true;
     if (!base_dir || !base_dir[0]) return;
 
     wchar_t path[MAX_PATH] = {};
-    _snwprintf(path, MAX_PATH - 1, L"%ls\\data\\db\\lang_db.dat", base_dir);
+    wchar_t era_dir[MAX_PATH] = {};
+    if (era_get_active_db_dir_w(era_dir, MAX_PATH)) {
+        _snwprintf(path, MAX_PATH - 1, L"%ls\\lang_db.dat", era_dir);
+        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) path[0] = L'\0';
+    }
+    if (!path[0]) {
+        _snwprintf(path, MAX_PATH - 1, L"%ls\\data\\db\\lang_db.dat", base_dir);
+    }
     HANDLE hf = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hf == INVALID_HANDLE_VALUE) return;
     LARGE_INTEGER fsz{};
@@ -797,7 +813,7 @@ static inline bool m2_launch_batch_pure(
     Merch2BatchPreview pv = m2_preview_batch_pure(ctx, cur_boost, category, run_tier, price_tier);
 
     // Track seasonal year for strict <= 18% annual net contribution cap across ALL 6 merch categories!
-    int16_t yr_now = ctx.cur_year > 0 ? ctx.cur_year : 2024;
+    int16_t yr_now = ctx.cur_year > 0 ? ctx.cur_year : static_cast<int16_t>(era_start_year());
     if (rec->season_merch_year != yr_now) {
         if (rec->season_merch_year > 0) rec->archived_seasons++;
         rec->season_merch_year    = yr_now;
@@ -912,7 +928,7 @@ static inline int32_t m2_credit_gradual_merch_tranche_pure(
     uint8_t* cf_ptr, int64_t raw_gross_gbp, int32_t cur_abs_day, uint8_t kind) {
     if (raw_gross_gbp <= 0 || !o2_is_actual_cf_strict(cf_ptr)) return 0;
 
-    int16_t yr_now = ctx.cur_year > 0 ? ctx.cur_year : (ln.season_year > 0 ? ln.season_year : 2024);
+    int16_t yr_now = ctx.cur_year > 0 ? ctx.cur_year : (ln.season_year > 0 ? ln.season_year : static_cast<int16_t>(era_start_year()));
     if (rec.season_merch_year != yr_now) {
         if (rec.season_merch_year > 0) rec.archived_seasons++;
         rec.season_merch_year    = yr_now;
@@ -952,7 +968,7 @@ static inline int32_t m2_tick_gradual_merch_sales_pure(
     Merch2ClubRecord* rec = m2_find_or_create_club_pure(store, ctx.club_uid, false);
     if (!rec) return 0;
 
-    int16_t cy = 2024; uint8_t cm = 8, cd = 1;
+    int16_t cy = static_cast<int16_t>(era_start_year()); uint8_t cm = 8, cd = 1;
     campus2_abs_day_to_ymd_pure(cur_abs_day, &cy, &cm, &cd);
     double month_mult = (cm == 7u || cm == 8u || cm == 9u || cm == 12u) ? 1.18
                       : ((cm == 1u || cm == 6u) ? 0.85 : 1.00);
@@ -1171,7 +1187,7 @@ static inline bool m2_commit_sponsor_deal_internal(
     Merch2ClubRecord& rec, const Merch2LiveCtx& ctx, uint8_t* cf_ptr, uint8_t* mconf_ptr,
     const Spon2Offer& off, bool by_board, int32_t cur_abs_day) {
     uint8_t sl = off.slot % SPON2_SLOT_COUNT;
-    int16_t yr = ctx.cur_year > 0 ? ctx.cur_year : 2024;
+    int16_t yr = ctx.cur_year > 0 ? ctx.cur_year : static_cast<int16_t>(era_start_year());
     if (rec.deals[sl].active && rec.deals[sl].end_year > yr) return false;
 
     auto& d = rec.deals[sl];
@@ -1239,7 +1255,7 @@ static inline bool m2_sign_sponsor_offer_pure(
     }
     Merch2ClubRecord* rec = m2_find_or_create_club_pure(store, ctx.club_uid, true);
     if (!rec) return false;
-    int16_t yr = ctx.cur_year > 0 ? ctx.cur_year : 2024;
+    int16_t yr = ctx.cur_year > 0 ? ctx.cur_year : static_cast<int16_t>(era_start_year());
     if (rec->deals[sl].active && rec->deals[sl].end_year > yr) {
         setm("Такой контракт у клуба уже есть.",
              "The club already has a contract of this kind.");
@@ -1269,7 +1285,7 @@ static inline bool m2_tick_board_auto_sponsors_pure(
     if (!rec) return false;
     if (rec->last_board_spon_abs_day > 0 && cur_abs_day < rec->last_board_spon_abs_day + 14) return false;
 
-    int16_t yr = ctx.cur_year > 0 ? ctx.cur_year : 2024;
+    int16_t yr = ctx.cur_year > 0 ? ctx.cur_year : static_cast<int16_t>(era_start_year());
     // Order: Kit Supplier -> Regional -> Main Kit (only if no native kit/general sponsor!) -> Naming (only if owned + financially justified)
     static constexpr uint8_t kOrder[4] = { SP2_SLOT_TECH_KIT, SP2_SLOT_REGIONAL, SP2_SLOT_MAIN_KIT, SP2_SLOT_NAMING };
     for (int oi = 0; oi < 4; ++oi) {
@@ -1456,7 +1472,7 @@ static inline void m2_parse_json_block_pure(const char* json, Merch2Store& out) 
                 l.prod_cost_gbp    = rd_i(o0, o1, "pc", 0);
                 l.net_profit_gbp   = rd_i(o0, o1, "np", 0);
                 l.boost_pct        = std::max(0.0f, std::min(12.0f, rd_f(o0, o1, "bp", 0.0f)));
-                l.season_year      = static_cast<int16_t>(rd_i(o0, o1, "yr", 2024));
+                l.season_year      = static_cast<int16_t>(rd_i(o0, o1, "yr", static_cast<int>(era_start_year())));
                 l.unit_cost_gbp    = rd_i(o0, o1, "uc", 0);
                 l.unit_price_gbp   = rd_i(o0, o1, "up", 0);
                 l.gross_earned_gbp = rd_i(o0, o1, "ge", 0);
@@ -1487,9 +1503,9 @@ static inline void m2_parse_json_block_pure(const char* json, Merch2Store& out) 
                 rd_s(o0, o1, "nm", dl.partner_name, sizeof(dl.partner_name));
                 dl.annual_fixed_gbp = rd_i(o0, o1, "fix", 0);
                 dl.kpi_bonus_gbp    = rd_i(o0, o1, "kpi", 0);
-                dl.start_year       = static_cast<int16_t>(rd_i(o0, o1, "sy", 2024));
-                dl.end_year         = static_cast<int16_t>(rd_i(o0, o1, "ey", 2027));
-                dl.last_paid_year   = static_cast<int16_t>(rd_i(o0, o1, "py", 2024));
+                dl.start_year       = static_cast<int16_t>(rd_i(o0, o1, "sy", static_cast<int>(era_start_year())));
+                dl.end_year         = static_cast<int16_t>(rd_i(o0, o1, "ey", static_cast<int>(era_start_year() + 3u)));
+                dl.last_paid_year   = static_cast<int16_t>(rd_i(o0, o1, "py", static_cast<int>(era_start_year())));
                 dl.signed_by_board  = (rd_i(o0, o1, "bd", 0) != 0);
                 dc = o1 + 1;
             }
@@ -1740,7 +1756,7 @@ static void m2_paint_merchandise(FmUi& u, const D2D1_RECT_F& c, const Merch2Club
         y = fmui_columns(u, lx, lh, "llr", 3, y + FMUI_GAP);
         for (int i = 0; i < rec->ledger_count && y + FMUI_ROW <= bot + 0.5f; ++i) {
             const auto& g = rec->ledger[i];
-            int16_t gy = 2024; uint8_t gm = 7, gd = 1;
+            int16_t gy = static_cast<int16_t>(era_start_year()); uint8_t gm = 7, gd = 1;
             campus2_abs_day_to_ymd_pure(g.abs_day, &gy, &gm, &gd);
             fmui_row_bg(u, rx, c.right, y);
             snprintf(v, sizeof(v), "%02u.%02u", static_cast<unsigned>(gd), static_cast<unsigned>(gm));
@@ -1815,7 +1831,7 @@ static void m2_paint_sponsors(FmUi& u, const D2D1_RECT_F& c, const Merch2ClubRec
         y = fmui_columns(u, lx, lh, "llr", 3, y + FMUI_GAP);
         for (int i = 0; i < rec->ledger_count && y + FMUI_ROW <= bot + 0.5f; ++i) {
             const auto& g = rec->ledger[i];
-            int16_t gy = 2024; uint8_t gm = 7, gd = 1;
+            int16_t gy = static_cast<int16_t>(era_start_year()); uint8_t gm = 7, gd = 1;
             campus2_abs_day_to_ymd_pure(g.abs_day, &gy, &gm, &gd);
             fmui_row_bg(u, c.left, mid, y);
             snprintf(v, sizeof(v), "%02u.%02u", static_cast<unsigned>(gd), static_cast<unsigned>(gm));

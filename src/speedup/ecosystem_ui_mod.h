@@ -249,7 +249,7 @@ static void campus2_on_sidecar_load_w(const wchar_t* sidecar_w) {
     eco2_load_unified_sidecar_safe_w(sidecar_w, g_c2.store, g_o2.state, g_pl2.state, g_m2.store);
 }
 static bool campus2_on_sidecar_save_w(const wchar_t* sidecar_w, const Dof2SaveLockConfig& sc) {
-    int16_t yr = g_pl2.cur_year > 2000 ? g_pl2.cur_year : (g_c2.snap.cur_year > 2000 ? g_c2.snap.cur_year : 2024);
+    int16_t yr = g_pl2.cur_year > 2000 ? g_pl2.cur_year : (g_c2.snap.cur_year > 2000 ? g_c2.snap.cur_year : static_cast<int16_t>(era_start_year()));
     eco_bal_compact_all_sidecar_pure(yr, g_c2.store, g_o2.state, g_m2.store);
     return eco2_save_unified_sidecar_atomic_w(sidecar_w, sc, g_c2.store, g_o2.state, g_pl2.state, g_m2.store);
 }
@@ -263,7 +263,7 @@ static void campus2_persist_active_save_sidecar_now() {
     sc.career_mode  = g_dof_cfg.career_mode;
     sc.club_profile = g_dof_cfg.club_profile;
     eco_get_submodules_flags(&sc.campus_enabled, &sc.personal_life_enabled, &sc.merch_enabled, &sc.train_med_enabled, &sc.scouting_enabled);
-    int16_t yr = g_pl2.cur_year > 2000 ? g_pl2.cur_year : (g_c2.snap.cur_year > 2000 ? g_c2.snap.cur_year : 2024);
+    int16_t yr = g_pl2.cur_year > 2000 ? g_pl2.cur_year : (g_c2.snap.cur_year > 2000 ? g_c2.snap.cur_year : static_cast<int16_t>(era_start_year()));
     eco_bal_compact_all_sidecar_pure(yr, g_c2.store, g_o2.state, g_m2.store);
     eco2_save_unified_sidecar_atomic_w(sc_w, sc, g_c2.store, g_o2.state, g_pl2.state, g_m2.store);
 }
@@ -281,7 +281,7 @@ static inline void eco_init_default_state(EcoSaveState& st, const char* save_id)
     snprintf(st.club_name, sizeof(st.club_name), "Active Club");
     st.portfolio.cash_gbp = 150000LL; // Modest starting savings (~€420k scaled)
     pl_init_default(st.life, 0);
-    merch_init_default_pure(st.merch, 2024, 4500);
+    merch_init_default_pure(st.merch, static_cast<int16_t>(era_start_year()), 4500);
 }
 
 // -----------------------------------------------------------------------------
@@ -730,7 +730,7 @@ static void __cdecl eco_sync_live_inner(void* /*unused*/) {
     if (!dof_is_heap_ptr(tarr) || tarr->count <= 0 || tarr->count > 300000) return;
 
     uint32_t gdate = *reinterpret_cast<const uint32_t*>(VA_DOF_GAME_DATE_U32);
-    int16_t cur_yr = 2024; int cur_mon = 8, cur_dom = 1; int32_t abs_day = 0;
+    int16_t cur_yr = static_cast<int16_t>(era_start_year()); int cur_mon = 8, cur_dom = 1; int32_t abs_day = 0;
     dof_decode_fm_date(gdate, &cur_yr, &cur_mon, &cur_dom, &abs_day);
 
     // 1. Locate Human Manager's TEAM*, CLUB*, STADIUM* ([TEAM+0x54]), ACTUAL_CLUB_FINANCE* ([CLUB+0x118]) & Salary!
@@ -1256,7 +1256,7 @@ static void __cdecl eco_sync_live_inner(void* /*unused*/) {
     // + RELATIONSHIPS FavPerson link, salary/relocation adaptation)
     // =========================================================================
     {
-        int16_t gd_yr = 2024; uint8_t gd_mo = 7, gd_da = 20;
+        int16_t gd_yr = static_cast<int16_t>(era_start_year()); uint8_t gd_mo = 7, gd_da = 20;
         campus2_abs_day_to_ymd_pure(abs_day, &gd_yr, &gd_mo, &gd_da);
         int16_t gd_doy = static_cast<int16_t>(std::max(0, (static_cast<int>(gd_mo) - 1) * 30 + static_cast<int>(gd_da)));
         g_pl2.cur_doy                 = gd_doy;
@@ -1430,7 +1430,7 @@ static void __cdecl eco_sync_live_inner(void* /*unused*/) {
         mc.att_avg       = (aavg >= 100 && aavg <= 150000) ? aavg : std::max(500, stad_cap / 2);
         mc.balance_gbp   = g_o2.cockpit.balance_gbp;
         mc.native_merch_yr_gbp = static_cast<int32_t>(std::max(g_o2.cockpit.periods[3].inc[8], g_o2.cockpit.periods[2].inc[8]));
-        mc.cur_year      = g_pl2.cur_year > 0 ? g_pl2.cur_year : 2024;
+        mc.cur_year      = g_pl2.cur_year > 0 ? g_pl2.cur_year : static_cast<int16_t>(era_start_year());
         mc.cur_abs_day   = abs_day;
         mc.fan_conf_100  = g_o2.cockpit.fan_conf_100;
         mc.prim_rgb      = g_eco_rt.live_club_colors.primary_rgb;

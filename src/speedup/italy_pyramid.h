@@ -370,7 +370,7 @@ static void* __fastcall hook_ita_c_div_lss(void* comp, void*, uint32_t a1, void*
     if (is_plausible_ptr(cnt) && *cnt == -1) *cnt = 20;
     int cur_n = (is_plausible_ptr(cnt) && *cnt > 0) ? *cnt : 20;
 
-    int yr = 2024;
+    int yr = static_cast<int>(era_start_year());
     if (is_plausible_ptr(comp)) {
         uint16_t cy = *reinterpret_cast<const uint16_t*>(reinterpret_cast<const uint8_t*>(comp) + 0x9C);
         if (cy >= 1990 && cy <= 2200) yr = static_cast<int>(cy);

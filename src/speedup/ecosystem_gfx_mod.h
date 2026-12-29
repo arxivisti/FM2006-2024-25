@@ -1553,7 +1553,8 @@ static bool ecogfx_export_3_reference_previews(const wchar_t* out_dir, EcoGfxBen
                     const DofThemePalette pal = dof_palette_for_skin_theme(SKIN_THEME_OBSIDIAN_CRIMSON);
                     EcoClubColors cc{ 0xB81D2Eu, 0xF4F6FAu, 0xE5C158u, true };
                     MerchStudioState ms{};
-                    merch_init_default_pure(ms, 2025, 8200);
+                    const uint16_t sy = era_start_year();
+                    merch_init_default_pure(ms, static_cast<int16_t>(sy), 8200);
                     ms.model = MERCH_MODEL_INHOUSE;
                     ms.active_drop = MERCH_DROP_CHAMPIONS;
                     ms.kits[0] = { KIT_PAT_STRIPES,    KIT_COL_VNECK, cc.primary_rgb, cc.secondary_rgb, cc.accent_rgb };
@@ -1576,7 +1577,10 @@ static bool ecogfx_export_3_reference_previews(const wchar_t* out_dir, EcoGfxBen
                     // Left Card: 3 Large Tailored Vector Jerseys (Home / Away / Third) + Limited Drop Preview
                     D2D1_RECT_F lc = d2d_rc(12.f, 110.f, 980.f, H - 16.f);
                     dof_draw_card(rt, br, lc, pal);
-                    dof_draw_text_utf8(rt, br, tx.f_sub, "КОМПЛЕКТЫ СЕЗОНА 2025/26 В РЕАЛЬНЫХ ЦВЕТАХ КЛУБА (ДОМАШНЯЯ / ГОСТЕВАЯ / ТРЕТЬЯ)",
+                    char kits_hdr[160] = {};
+                    snprintf(kits_hdr, sizeof(kits_hdr), "КОМПЛЕКТЫ СЕЗОНА %u/%02u В РЕАЛЬНЫХ ЦВЕТАХ КЛУБА (ДОМАШНЯЯ / ГОСТЕВАЯ / ТРЕТЬЯ)",
+                             static_cast<unsigned>(sy), static_cast<unsigned>((sy + 1u) % 100u));
+                    dof_draw_text_utf8(rt, br, tx.f_sub, kits_hdr,
                                        d2d_rc(lc.left + 16.f, lc.top + 12.f, lc.right - 16.f, lc.top + 34.f), pal.gold_sel);
 
                     const char* kLbl[3] = { "ДОМАШНЯЯ (Полосы / V-neck)", "ГОСТЕВАЯ (Лента / Поло)", "ТРЕТЬЯ (Ретро-кант)" };

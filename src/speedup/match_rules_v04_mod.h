@@ -312,25 +312,29 @@ static inline HomegrownStatus mr_compute_homegrown_from_history(
 
     // Deduplicate by season_year (multiple half-season loan spells in one year count at most once per year)
     bool club_yr_seen[10]   = {}; // age 15..21 mapped via idx = age - 15
+    const int era_sy   = static_cast<int>(era_start_year());
+    const int era_prev = era_sy - 1;
+    const int era_p2   = era_sy - 2;
+    const int era_lb_y = static_cast<int>(era_list_b_birth_cutoff());
     bool nation_yr_seen[10] = {};
     int club_yrs = 0, nat_yrs = 0;
-    bool has_external_nonloan_before_2024 = false;
-    bool at_club_2022 = false, in_nat_2022 = false;
-    bool has_any_2023_row = false, has_ext_2023_row = false;
+    bool has_external_nonloan_before_start = false;
+    bool at_club_p2 = false, in_nat_p2 = false;
+    bool has_any_prev_row = false, has_ext_prev_row = false;
 
     for (int i = 0; i < hist_count; ++i) {
         const auto& r = hist[i];
         if (r.season_year >= ref_season_year) continue; // only completed seasons before July 1 of ref_season_year
-        if (r.season_year == 2022) {
-            if (is_club_or_bteam(r.club_uid) && !r.is_loan) at_club_2022 = true;
-            if (r.club_nat_uid == target_nat_uid)           in_nat_2022  = true;
+        if (r.season_year == era_p2) {
+            if (is_club_or_bteam(r.club_uid) && !r.is_loan) at_club_p2 = true;
+            if (r.club_nat_uid == target_nat_uid)           in_nat_p2  = true;
         }
-        if (r.season_year == 2023) {
-            has_any_2023_row = true;
-            if (!is_club_or_bteam(r.club_uid) && !r.is_loan) has_ext_2023_row = true;
+        if (r.season_year == era_prev) {
+            has_any_prev_row = true;
+            if (!is_club_or_bteam(r.club_uid) && !r.is_loan) has_ext_prev_row = true;
         }
-        if (r.season_year < 2024 && !r.is_loan && r.club_uid > 0 && !is_club_or_bteam(r.club_uid)) {
-            has_external_nonloan_before_2024 = true;
+        if (r.season_year < era_sy && !r.is_loan && r.club_uid > 0 && !is_club_or_bteam(r.club_uid)) {
+            has_external_nonloan_before_start = true;
         }
         int age_in_season = age_turned_in_season(r.season_year);
         // Official UEFA age window: 15..21 (inclusive: season during which player turns 15..21)
@@ -354,29 +358,29 @@ static inline HomegrownStatus mr_compute_homegrown_from_history(
     // FM24 pl_hist ends at yr=2022 (2022/23) for ~95% of players because 2023/24 hadn't closed yet.
     // A player registered at club (or its B-team) in 2022 who is STILL at the club in June 2024
     // with no external 2023 row served uninterruptedly through 2023/24!
-    bool implicit_2023_at_club = (ref_season_year >= 2024 && currently_at_target_club &&
-                                  at_club_2022 && !has_ext_2023_row);
-    bool implicit_2023_in_nat  = (ref_season_year >= 2024 && !has_any_2023_row &&
-                                  in_nat_2022 && (currently_at_target_club || cur_club_nat_uid == target_nat_uid));
-    if (implicit_2023_at_club && !has_any_2023_row) {
-        int age_2023 = age_turned_in_season(2023);
-        if (age_2023 >= 15 && age_2023 <= 21) {
-            int idx = age_2023 - 15;
+    bool implicit_prev_at_club = (ref_season_year >= era_sy && currently_at_target_club &&
+                                  at_club_p2 && !has_ext_prev_row);
+    bool implicit_prev_in_nat  = (ref_season_year >= era_sy && !has_any_prev_row &&
+                                  in_nat_p2 && (currently_at_target_club || cur_club_nat_uid == target_nat_uid));
+    if (implicit_prev_at_club && !has_any_prev_row) {
+        int age_prev = age_turned_in_season(era_prev);
+        if (age_prev >= 15 && age_prev <= 21) {
+            int idx = age_prev - 15;
             if (!club_yr_seen[idx])   { club_yr_seen[idx]   = true; ++club_yrs; }
             if (!nation_yr_seen[idx]) { nation_yr_seen[idx] = true; ++nat_yrs; }
         }
-    } else if (implicit_2023_in_nat) {
-        int age_2023 = age_turned_in_season(2023);
-        if (age_2023 >= 15 && age_2023 <= 21) {
-            int idx = age_2023 - 15;
+    } else if (implicit_prev_in_nat) {
+        int age_prev = age_turned_in_season(era_prev);
+        if (age_prev >= 15 && age_prev <= 21) {
+            int idx = age_prev - 15;
             if (!nation_yr_seen[idx]) { nation_yr_seen[idx] = true; ++nat_yrs; }
         }
     }
 
-    // Continuous recent seasons at club (incl. linked B-team & 2023 bridge!) for List B
+    // Continuous recent seasons at club (incl. linked B-team & prev-season bridge!) for List B
     int cont = 0;
     for (int y = ref_season_year - 1; y >= ref_season_year - 6; --y) {
-        bool at_club = (y == 2023 && implicit_2023_at_club);
+        bool at_club = (y == era_prev && implicit_prev_at_club);
         if (!at_club) {
             for (int i = 0; i < hist_count; ++i) {
                 if (hist[i].season_year == y && is_club_or_bteam(hist[i].club_uid) && !hist[i].is_loan) {
@@ -389,25 +393,21 @@ static inline HomegrownStatus mr_compute_homegrown_from_history(
         else break;
     }
 
-    // Fix June-2024 Academy Tenure Bootstrap (fixes List B 0 -> 0 -> 31 anomaly!):
-    // In FM24->FM06 conversion, people_db.dat cl_dt defaults to 2024 for youth squads and pl_hist only
-    // logs senior appearances (omitting U16-U19 academy seasons). Domestic U21 academy players (born >= 2003,
-    // same nation as club) CURRENTLY at the club with ZERO prior external club history qualify for
-    // continuous youth tenure since age 15!
-    if (ref_season_year >= 2024 && currently_at_target_club && birth_year >= 2003 &&
-        player_nat_uid == target_nat_uid && !has_external_nonloan_before_2024 &&
-        (current_club_joined_year == 0 || current_club_joined_year == 2024)) {
-        int age_2024 = 2024 - birth_year; // e.g. born 2006 -> 18yo -> 3 academy seasons (15,16,17) before July 2024!
-        int acad_pre_2024 = age_2024 - 15;
-        if (acad_pre_2024 > 6) acad_pre_2024 = 6;
-        if (acad_pre_2024 > 0) {
-            for (int a = 15; a < 15 + acad_pre_2024 && a <= 21; ++a) {
+    // Era Start-Year Academy Tenure Bootstrap (fixes List B 0 -> 0 -> 31 anomaly!):
+    if (ref_season_year >= era_sy && currently_at_target_club && birth_year >= era_lb_y &&
+        player_nat_uid == target_nat_uid && !has_external_nonloan_before_start &&
+        (current_club_joined_year == 0 || current_club_joined_year == era_sy)) {
+        int age_sy = era_sy - birth_year;
+        int acad_pre_sy = age_sy - 15;
+        if (acad_pre_sy > 6) acad_pre_sy = 6;
+        if (acad_pre_sy > 0) {
+            for (int a = 15; a < 15 + acad_pre_sy && a <= 21; ++a) {
                 int idx = a - 15;
                 if (!club_yr_seen[idx]) { club_yr_seen[idx] = true; ++club_yrs; }
                 if (!nation_yr_seen[idx]) { nation_yr_seen[idx] = true; ++nat_yrs; }
             }
-            int post_2024 = (ref_season_year > 2024) ? (ref_season_year - 2024) : 0;
-            int total_cont = acad_pre_2024 + post_2024;
+            int post_sy = (ref_season_year > era_sy) ? (ref_season_year - era_sy) : 0;
+            int total_cont = acad_pre_sy + post_sy;
             if (total_cont > cont) cont = total_cont;
         }
     }
@@ -1916,6 +1916,10 @@ static bool mr_plhist_ensure_loaded(const char* override_dir = nullptr) {
         if (GetEnvironmentVariableA("FM2006_TEST_DB_DIR", dir_buf, MAX_PATH) > 0 && dir_buf[0]) {
             ok = mr_plhist_try_open_dir(dir_buf);
         }
+        // 1b. Active Module 47 Era Profile DB directory (e.g. data\db_profiles\2026_27)
+        if (!ok && era_get_active_db_dir_a(dir_buf, sizeof(dir_buf))) {
+            ok = mr_plhist_try_open_dir(dir_buf);
+        }
         // 2. Host executable directory -> <exe_dir>\data\db
         if (!ok) {
             DWORD n = GetModuleFileNameA(nullptr, dir_buf, MAX_PATH);
@@ -2223,7 +2227,7 @@ static void __cdecl mr_eval_live_hg_inner(void* raw) {
     // Current game date from global SI_DATE at 0x014EAB34 (+4=day_of_year, +6=year)
     int16_t g_day  = *reinterpret_cast<const int16_t*>(VA_MR_GAME_DATE_GLOB + 4u);
     int16_t g_year = *reinterpret_cast<const int16_t*>(VA_MR_GAME_DATE_GLOB + 6u);
-    if (g_year < 2005 || g_year > 2150) g_year = 2024;
+    if (g_year < 2005 || g_year > 2150) g_year = static_cast<int>(era_start_year());
     // Before June 20 (day < 170, e.g. Feb 1 winter KO registration), the current season started in g_year - 1!
     int16_t ref_season_year = (g_day < 170) ? static_cast<int16_t>(g_year - 1) : g_year;
 
@@ -2322,8 +2326,9 @@ static void __cdecl mr_eval_live_hg_inner(void* raw) {
         hist[n_hist].is_loan      = raw_rows[i].is_loan;
         ++n_hist;
     }
-    if (ref_season_year > 2024 && cur_club_uid > 0) {
-        int start_y = (joined_club_yr > 2024) ? joined_club_yr : 2024;
+    const int sy_base = static_cast<int>(era_start_year());
+    if (ref_season_year > sy_base && cur_club_uid > 0) {
+        int start_y = (joined_club_yr > sy_base) ? joined_club_yr : sy_base;
         for (int y = start_y; y < ref_season_year && n_hist < 64; ++y) {
             bool dup = false;
             for (int j = 0; j < n_hist; ++j) {
@@ -2532,4 +2537,205 @@ static void install_match_rules_v04_hooks() {
                      ok_eur ? 1 : 0, ok_hg_fn ? 1 : 0, ok_hg_imm ? 1 : 0, ok_reg ? 1 : 0, ok_viol ? 1 : 0, ok_eval ? 1 : 0,
                      g_mr_cfg.max_subs_regular, g_mr_cfg.max_windows_regular,
                      g_mr_cfg.uefa_min_hgc, g_mr_cfg.uefa_min_hgn, g_mr_cfg.uefa_list_a_max);
+}
+
+// Env-gated (FM2006_ERA_VERIFY_DUMP=1) live in-memory verification snapshot for multi-era QA.
+// Strictly NO-OP unless FM2006_ERA_VERIFY_DUMP=1 is set in the process environment.
+struct EraLiveDumpCtx {
+    uint16_t    cur_year;
+    uint16_t    cur_doy;
+    const char* trigger;
+};
+
+static void __cdecl era_dump_live_verification_inner(void* raw) {
+    const auto* ctx = reinterpret_cast<const EraLiveDumpCtx*>(raw);
+    log_newgame_diag("ERA_VERIFY_SNAPSHOT_BEGIN: profile=%s loaded_srv=%s start_year=%u cur=%u doy=%u trigger=%s db_redirects=%u db_reloads=%u",
+                     g_era.profile_id,
+                     g_era_loaded_srv_profile[0] ? g_era_loaded_srv_profile : "none",
+                     static_cast<unsigned>(g_era.start_year),
+                     static_cast<unsigned>(ctx->cur_year), static_cast<unsigned>(ctx->cur_doy),
+                     ctx->trigger ? ctx->trigger : "?",
+                     static_cast<unsigned>(g_era_db_redirects.load(std::memory_order_relaxed)),
+                     static_cast<unsigned>(g_era_db_reloads.load(std::memory_order_relaxed)));
+
+    DbTable* club_db = *reinterpret_cast<DbTable**>(VA_CLUB_DB_PTR);
+    DbTable* team_db = *reinterpret_cast<DbTable**>(VA_TEAM_DB_PTR);
+    DbTable* comp_db = *reinterpret_cast<DbTable**>(VA_COMP_DB_PTR);
+    DbTable* ch_db   = *reinterpret_cast<DbTable**>(VA_COMP_HISTORY_DB_PTR);
+    DbTable* pers_db = *reinterpret_cast<DbTable**>(0x014EAA20u + 0x34u);
+
+    // 1. Premier League (UID 11) 20-club roster from live TEAM_DB (team_type==0 && div_uid==11)
+    if (is_plausible_ptr(team_db) && is_plausible_ptr(team_db->arr) && is_plausible_ptr(team_db->arr->data)) {
+        char pl_buf[1536] = {};
+        size_t pos = 0u;
+        int pl_cnt = 0;
+        StepArray* tarr = team_db->arr;
+        for (int32_t i = 0; i < tarr->count; ++i) {
+            uint8_t* tm = reinterpret_cast<uint8_t*>(get_array_elem(tarr, i));
+            if (!is_plausible_ptr(tm)) continue;
+            if (tm[0x40] != 0u || tm[0x41] != 0u) continue;
+            void* div = *reinterpret_cast<void**>(tm + 0x54);
+            if (!is_plausible_ptr(div) || safe_get_uid(div) != 11) continue;
+            void* cl = *reinterpret_cast<void**>(tm + 0x38);
+            if (!is_plausible_ptr(cl)) continue;
+            char cname[64] = {};
+            read_club_best_name(cl, cname, sizeof(cname));
+            int32_t cuid = safe_get_uid(cl);
+            pos += static_cast<size_t>(snprintf(pl_buf + pos, sizeof(pl_buf) - pos, "%s%s(%d)",
+                                                pl_cnt ? ", " : "", cname[0] ? cname : "?", static_cast<int>(cuid)));
+            ++pl_cnt;
+            if (pos + 48u >= sizeof(pl_buf)) break;
+        }
+        log_newgame_diag("ERA_VERIFY_PL_ROSTER (%d clubs): %s", pl_cnt, pl_buf);
+    }
+
+    // 2. Liverpool (UID 676) live squad + James Milner & Lamine Yamal lookup from PERSON_DB
+    void* liv_club = (is_plausible_ptr(club_db)) ? hook_find_by_uid(club_db, nullptr, 676) : nullptr;
+    int32_t milner_uid = 0, yamal_uid = 0, salah_uid = 0;
+    if (is_plausible_ptr(pers_db) && is_plausible_ptr(pers_db->arr) && is_plausible_ptr(pers_db->arr->data)) {
+        char liv_buf[2048] = {};
+        size_t lpos = 0u;
+        int liv_cnt = 0;
+        StepArray* parr = pers_db->arr;
+        using PersonGetClubFn = void* (__thiscall*)(void*);
+        auto get_club = reinterpret_cast<PersonGetClubFn>(0x00A4F4F0u);
+        for (int32_t i = 0; i < parr->count; ++i) {
+            void* p = get_array_elem(parr, i);
+            if (!is_plausible_ptr(p)) continue;
+            void* pc = get_club(p);
+            char pname[64] = {};
+            if (liv_club && pc == liv_club) {
+                mr_read_person_name_ascii(reinterpret_cast<const uint8_t*>(p), pname, sizeof(pname));
+                int32_t puid = safe_get_uid(p);
+                void** pvt = *reinterpret_cast<void***>(p);
+                bool has_player = false;
+                if (is_plausible_ptr(pvt)) {
+                    using GetPlayerFn = void* (__thiscall*)(void*);
+                    has_player = (reinterpret_cast<GetPlayerFn>(pvt[0x274 / 4])(p) != nullptr);
+                }
+                if (has_player) {
+                    ++liv_cnt;
+                    if (lpos + 64u < sizeof(liv_buf)) {
+                        lpos += static_cast<size_t>(snprintf(liv_buf + lpos, sizeof(liv_buf) - lpos, "%s%s(%d)",
+                                                             liv_cnt > 1 ? ", " : "", pname[0] ? pname : "?", static_cast<int>(puid)));
+                    }
+                }
+            }
+            if (milner_uid == 0 || yamal_uid == 0 || salah_uid == 0) {
+                int32_t puid = safe_get_uid(p);
+                if (puid == 98028755) salah_uid = puid;
+                if (pname[0] == '\0') mr_read_person_name_ascii(reinterpret_cast<const uint8_t*>(p), pname, sizeof(pname));
+                if (milner_uid == 0 && _stricmp(pname, "James Milner") == 0) milner_uid = puid;
+                if (yamal_uid  == 0 && strstr(pname, "Yamal") != nullptr)    yamal_uid  = puid;
+            }
+        }
+        log_newgame_diag("ERA_VERIFY_LIVERPOOL_SQUAD (%d players): %s", liv_cnt, liv_buf);
+    }
+
+    // 3. UCL (1301394) & FIFA World Cup (1301385) COMP_HISTORY (recent entries >= 2018)
+    if (is_plausible_ptr(ch_db) && is_plausible_ptr(ch_db->arr) && is_plausible_ptr(ch_db->arr->data)) {
+        char ucl_h[768] = {}, wc_h[768] = {};
+        size_t up = 0u, wp = 0u;
+        StepArray* harr = ch_db->arr;
+        for (int32_t i = 0; i < harr->count; ++i) {
+            uint8_t* h = reinterpret_cast<uint8_t*>(get_array_elem(harr, i));
+            if (!is_plausible_ptr(h)) continue;
+            void* comp = *reinterpret_cast<void**>(h + 0x1C);
+            if (!is_plausible_ptr(comp)) continue;
+            int32_t cuid = safe_get_uid(comp);
+            if (cuid != 1301394 && cuid != 1301385) continue;
+            int16_t yr = *reinterpret_cast<const int16_t*>(h + 0x20);
+            if (yr < 2018) continue;
+            auto get_tm_owner_name = [](void* tm, char* out, size_t cap) -> int32_t {
+                out[0] = '\0';
+                if (!is_plausible_ptr(tm)) return 0;
+                uint8_t* tb = reinterpret_cast<uint8_t*>(tm);
+                void* own = *reinterpret_cast<void**>(tb + 0x38);
+                if (!is_plausible_ptr(own)) return 0;
+                if (tb[0x40] == 0u) read_club_best_name(own, out, cap);
+                else mr_read_obj_name_ascii(own, 0x20, out, cap);
+                return safe_get_uid(own);
+            };
+            char wn[48] = {}, rn[48] = {};
+            int32_t wuid = get_tm_owner_name(*reinterpret_cast<void**>(h + 0x24), wn, sizeof(wn));
+            int32_t ruid = get_tm_owner_name(*reinterpret_cast<void**>(h + 0x28), rn, sizeof(rn));
+            if (cuid == 1301394 && up + 80u < sizeof(ucl_h)) {
+                up += static_cast<size_t>(snprintf(ucl_h + up, sizeof(ucl_h) - up, "%s%d:%s(%d)>%s(%d)",
+                                                   up ? " | " : "", static_cast<int>(yr),
+                                                   wn[0] ? wn : "?", static_cast<int>(wuid),
+                                                   rn[0] ? rn : "?", static_cast<int>(ruid)));
+            } else if (cuid == 1301385 && wp + 80u < sizeof(wc_h)) {
+                wp += static_cast<size_t>(snprintf(wc_h + wp, sizeof(wc_h) - wp, "%s%d:%s(%d)>%s(%d)",
+                                                   wp ? " | " : "", static_cast<int>(yr),
+                                                   wn[0] ? wn : "?", static_cast<int>(wuid),
+                                                   rn[0] ? rn : "?", static_cast<int>(ruid)));
+            }
+        }
+        log_newgame_diag("ERA_VERIFY_UCL_HISTORY (>=2018): %s", ucl_h[0] ? ucl_h : "NONE");
+        log_newgame_diag("ERA_VERIFY_WC_HISTORY (>=2018): %s", wc_h[0] ? wc_h : "NONE");
+    }
+
+    // 4. Live WC_WORLD_CUP (1301385) state: year (+0x9C), qualified teams ([wc+0x120])
+    if (is_plausible_ptr(comp_db)) {
+        void* wc = hook_find_by_uid(comp_db, nullptr, 1301385);
+        if (is_plausible_ptr(wc)) {
+            uint8_t* wb = reinterpret_cast<uint8_t*>(wc);
+            uint16_t wc_yr = *reinterpret_cast<const uint16_t*>(wb + 0x9C);
+            int16_t qcnt   = *reinterpret_cast<const int16_t*>(wb + 0x120);
+            char qbuf[512] = {};
+            size_t qp = 0u;
+            if (qcnt > 0 && qcnt <= 256) {
+                void* qvec = wb + 0x118;
+                void** qvt = *reinterpret_cast<void***>(qvec);
+                if (is_plausible_ptr(qvt)) {
+                    using VecGetFn = void* (__thiscall*)(void*, int);
+                    auto qget = reinterpret_cast<VecGetFn>(qvt[10]);
+                    for (int i = 0; i < qcnt && i < 16 && qp + 32u < sizeof(qbuf); ++i) {
+                        uint8_t* ent = reinterpret_cast<uint8_t*>(qget(qvec, i));
+                        void* tm = is_plausible_ptr(ent) ? *reinterpret_cast<void**>(ent) : nullptr;
+                        void* own = is_plausible_ptr(tm) ? *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(tm) + 0x38) : nullptr;
+                        char nn[32] = {};
+                        if (is_plausible_ptr(own)) mr_read_obj_name_ascii(own, 0x20, nn, sizeof(nn));
+                        qp += static_cast<size_t>(snprintf(qbuf + qp, sizeof(qbuf) - qp, "%s%s(%d)",
+                                                           i ? "," : "", nn[0] ? nn : "?", safe_get_uid(own)));
+                    }
+                }
+            }
+            log_newgame_diag("ERA_VERIFY_WC_LIVE: next_yr=%u qcnt=%d first_q=[%s]",
+                             static_cast<unsigned>(wc_yr), static_cast<int>(qcnt), qbuf);
+        }
+    }
+
+    // 5. Active pl_hist verification (James Milner, Lamine Yamal, Mohamed Salah)
+    auto dump_plhist = [&](const char* label, int32_t uid) {
+        if (uid <= 0) {
+            log_newgame_diag("ERA_VERIFY_PLHIST (%s): NOT_FOUND_IN_PERSON_DB", label);
+            return;
+        }
+        MrRawPlHistRow rows[48] = {};
+        int nr = mr_plhist_load_raw(uid, rows, 48);
+        char hb[768] = {};
+        size_t hp = 0u;
+        int start = (nr > 8) ? (nr - 8) : 0;
+        for (int i = start; i < nr && hp + 40u < sizeof(hb); ++i) {
+            hp += static_cast<size_t>(snprintf(hb + hp, sizeof(hb) - hp, "%s%d:club=%d",
+                                               i > start ? "," : "",
+                                               static_cast<int>(rows[i].season_year),
+                                               static_cast<int>(rows[i].club_uid)));
+        }
+        log_newgame_diag("ERA_VERIFY_PLHIST (%s uid=%d total=%d idx_cnt=%u): last=[%s]",
+                         label, static_cast<int>(uid), nr,
+                         static_cast<unsigned>(g_mr_plhist.index_count), hb);
+    };
+    dump_plhist("James Milner", milner_uid);
+    dump_plhist("Lamine Yamal", yamal_uid);
+    dump_plhist("Mohamed Salah", salah_uid);
+    log_newgame_diag("ERA_VERIFY_SNAPSHOT_END");
+}
+
+static void era_maybe_dump_live_verification_snapshot(uint16_t cur_year, uint16_t cur_doy, const char* trigger) {
+    char env[16] = {};
+    if (GetEnvironmentVariableA("FM2006_ERA_VERIFY_DUMP", env, sizeof(env)) == 0 || env[0] != '1') return;
+    EraLiveDumpCtx ctx{ cur_year, cur_doy, trigger };
+    run_guarded_call(&era_dump_live_verification_inner, &ctx);
 }

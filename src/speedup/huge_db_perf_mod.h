@@ -755,6 +755,22 @@ static DWORD WINAPI hook_hdb_get_file_attributes_w(LPCWSTR lpFileName) {
     if (!lpFileName || !lpFileName[0]) {
         return orig_fn(lpFileName);
     }
+    // Module 47 (Era Profile & Graphics Delta Overlay): check DB profile redirect or Era Graphics Slot 1 first!
+    wchar_t era_redir[MAX_PATH] = {};
+    if (era_try_redirect_db_read_w(lpFileName, era_redir, MAX_PATH, false)) {
+        return orig_fn(era_redir);
+    }
+    if (era_try_redirect_gfx_read_w(lpFileName, era_redir, MAX_PATH)) {
+        if (g_hdb_cfg.fast_graphics_dir_index) {
+            DWORD ov_attrs = INVALID_FILE_ATTRIBUTES;
+            DWORD ov_err   = NO_ERROR;
+            if (hdb_gfx_index_lookup(era_redir, &ov_attrs, &ov_err)) {
+                if (ov_attrs == INVALID_FILE_ATTRIBUTES) SetLastError(ov_err);
+                return ov_attrs;
+            }
+        }
+        return orig_fn(era_redir);
+    }
     // Module 45B Fast-Path: O(1) Full Directory-Entry Index for data\graphics (700k+ files, 0 syscalls!)
     if (g_hdb_cfg.fast_graphics_dir_index) {
         DWORD gfx_attrs = INVALID_FILE_ATTRIBUTES;
@@ -2380,10 +2396,22 @@ static bool hdb_gfx_split_graphics_path(const wchar_t* full_path,
     // Reject relative traversal "\..\"
     if (wcsstr(norm, L"\\..\\") != nullptr || (len >= 3u && wcscmp(norm + len - 3u, L"\\..") == 0)) return false;
 
-    const wchar_t* marker = wcsstr(norm, L"\\data\\graphics");
-    if (!marker) return false;
-    const size_t root_end = static_cast<size_t>((marker - norm) + 14u); // len("\\data\\graphics") == 14
-    if (root_end < len && norm[root_end] != L'\\') return false;        // e.g. "\data\graphics_old"
+    // Support BOTH "<root>\data\graphics[\<rel>]" (Slot 0) AND "<root>\data\graphics_eras\<profile>[\<rel>]" (Slot 1)
+    size_t root_end = 0u;
+    const wchar_t* eras_marker = wcsstr(norm, L"\\data\\graphics_eras\\");
+    if (eras_marker) {
+        size_t pstart = static_cast<size_t>((eras_marker - norm) + 20u); // len("\\data\\graphics_eras\\") == 20
+        if (pstart >= len) return false;
+        size_t pend = pstart;
+        while (pend < len && norm[pend] != L'\\') ++pend;
+        if (pend == pstart) return false;
+        root_end = pend;
+    } else {
+        const wchar_t* marker = wcsstr(norm, L"\\data\\graphics");
+        if (!marker) return false;
+        root_end = static_cast<size_t>((marker - norm) + 14u); // len("\\data\\graphics") == 14
+        if (root_end < len && norm[root_end] != L'\\') return false;        // e.g. "\data\graphics_old"
+    }
     if (root_end >= root_cap) return false;
 
     memcpy(out_root, norm, root_end * sizeof(wchar_t));
@@ -2614,6 +2642,22 @@ static void hdb_gfx_index_on_fs_mutation(const wchar_t* path) {
         }
     }
     ReleaseSRWLockExclusive(&g_hdb_gfx_srw);
+}
+
+static void hdb_gfx_invalidate_overlay_slot() {
+    AcquireSRWLockExclusive(&g_hdb_gfx_srw);
+    for (int i = 0; i < static_cast<int>(HDB_GFX_MAX_ROOTS); ++i) {
+        if (g_hdb_gfx_roots[i].used && wcsstr(g_hdb_gfx_roots[i].root_norm, L"\\data\\graphics_eras\\") != nullptr) {
+            hdb_gfx_free_root_locked(&g_hdb_gfx_roots[i]);
+            g_hdb_gfx_roots[i].used = false;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_hdb_gfx_srw);
+}
+
+static bool hdb_gfx_overlay_probe_file(const wchar_t* overlay_full_path, DWORD* out_attrs, DWORD* out_err) {
+    if (!overlay_full_path || !overlay_full_path[0]) return false;
+    return hdb_gfx_index_lookup(overlay_full_path, out_attrs, out_err);
 }
 
 static void hdb_gfx_index_invalidate_all() {

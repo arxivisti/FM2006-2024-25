@@ -770,6 +770,7 @@ struct DofRuntime {
     D2D1_RECT_F rc_mm_mode_owner;
     D2D1_RECT_F rc_mm_sub[5];
     D2D1_RECT_F rc_mm_prof[3];
+    D2D1_RECT_F rc_mm_era[ERA_MAX_PROFILES];
     D2D1_RECT_F rc_tabs[4];
     D2D1_RECT_F rc_btn_back_coach;
     D2D1_RECT_F rc_btn_warn_coach;
@@ -964,7 +965,7 @@ static inline DofSeasonPhaseInfo dof_seasonal_focus_for_month(int month, bool is
 static inline void dof_decode_fm_date(uint32_t packed_u32, int16_t* out_year, int* out_month, int* out_day, int32_t* out_abs) {
     int doy  = static_cast<int>(packed_u32 & 0xFFFFu);
     int year = static_cast<int>((packed_u32 >> 16) & 0xFFFFu);
-    if (year < 1990 || year > 2200) { year = 2024; doy = 220; }
+    if (year < 1990 || year > 2200) { year = static_cast<int16_t>(era_start_year()); doy = 220; }
     if (doy < 0) doy = 0;
     if (doy > 365) doy = 365;
     static const int kMonthDays[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
@@ -2318,7 +2319,7 @@ static void dof_init_default_state(DofSaveState& st, const char* save_id) {
     memset(&st, 0, sizeof(st));
     snprintf(st.save_id, sizeof(st.save_id), "%s", (save_id && save_id[0]) ? save_id : "active_dof_save");
     snprintf(st.club_name, sizeof(st.club_name), "Active Club");
-    st.season_year      = 2024;
+    st.season_year      = static_cast<int16_t>(era_start_year());
     st.board_pressure   = 70;
     st.coach_trust      = 72;
     st.dressing_room    = 70;
@@ -4782,6 +4783,7 @@ static void dof_apply_save_lock_config_internal(const Dof2SaveLockConfig& cfg, c
 }
 
 static void dof_on_return_to_main_menu() {
+    era_on_return_to_main_menu();
     nl_on_return_to_main_menu();
     bool was_in_save = g_dof2_lock.in_loaded_save.exchange(false, std::memory_order_acq_rel);
     g_dof2_lock.locked.store(false, std::memory_order_release);
@@ -4806,6 +4808,7 @@ static void dof_on_start_new_game_menu() {
 
 static void dof_on_fm_save_loaded_w(const wchar_t* fm_path) {
     if (!fm_path || !fm_path[0]) return;
+    era_on_fm_save_loaded_w(fm_path);
     nl_on_fm_save_loaded_w(fm_path);
     // Clear live match substitution / VAR clock state on save switch (Save A -> Save B)!
     mr_reset_all_live_match_state();
@@ -4832,6 +4835,7 @@ static void dof_on_fm_save_loaded_w(const wchar_t* fm_path) {
 static void dof_on_fm_save_committed_w(const wchar_t* fm_path) {
     if (!fm_path || !fm_path[0]) return;
     if (dof_av_should_isolate_sidecar()) return;
+    era_on_fm_save_committed_w(fm_path);
     nl_on_fm_save_committed_w(fm_path);
     wcsncpy(g_dof2_lock.active_fm_path, fm_path, MAX_PATH - 1);
     g_dof2_lock.active_fm_path[MAX_PATH - 1] = L'\0';
@@ -5337,6 +5341,27 @@ static void dof_paint_menu_card(FmUi& u) {
     auto cell = [&](int col, float y) { return fmui_rc(x0 + 4.f + col * cw, y, x0 + (col + 1) * cw - 2.f, y + 24.f); };
     auto line = [&](float y) { fmui_row_bg(u, x0, x1, y, false, false, 25.f); };
     float y = c.top + 5.f;
+
+    // Optional Season / Database profile pills right-aligned in panel title header (zero vertical height change!)
+    for (int e = 0; e < ERA_MAX_PROFILES; ++e) g_dof_rt.rc_mm_era[e] = d2d_rc(0.f, 0.f, 0.f, 0.f);
+    const int n_era = era_profile_count();
+    if (n_era > 1) {
+        const int show_n = (n_era > 4) ? 4 : n_era;
+        const float pill_w = 78.f, pill_gap = 6.f;
+        float px = x1 - 6.f - show_n * pill_w - (show_n - 1) * pill_gap;
+        const float py0 = 4.f, py1 = 24.f;
+        for (int e = 0; e < show_n; ++e) {
+            const EraConfig* ep = era_get_profile(e);
+            D2D1_RECT_F pr = fmui_rc(px, py0, px + pill_w, py1);
+            g_dof_rt.rc_mm_era[e] = pr;
+            const bool sel = (era_active_profile_idx() == e);
+            const bool hot = fmui_hot(u, pr);
+            fmui_fill(u, pr, sel ? u.c->value : (hot ? 0x36669Au : 0x162230u), sel ? 0.24f : (hot ? 0.35f : 0.72f));
+            fmui_text(u, ep->display_name, pr, FF_12, sel ? u.c->value : u.c->text, FA_C, sel ? 1.0f : 0.85f);
+            fmui_hit(u, pr, ep->display_name);
+            px += pill_w + pill_gap;
+        }
+    }
 
     // Role
     const char* roles[3] = { ru ? "Менеджер" : "Manager", ru ? "Спортивный директор" : "Director of Football", ru ? "Владелец клуба" : "Club Owner" };
@@ -6158,7 +6183,17 @@ static LRESULT CALLBACK dof_standalone_wndproc(HWND hwnd, UINT msg, WPARAM wp, L
             float fy = static_cast<float>(static_cast<int16_t>(HIWORD(lp))) / s;
 
             if (g_dof_rt.ui_mode == 4u) {
-                // Main menu: role, philosophy (Director of Football only) and optional modules
+                // Main menu: season profile, role, philosophy (Director of Football only) and optional modules
+                bool handled_era = false;
+                for (int e = 0; e < era_profile_count() && e < ERA_MAX_PROFILES; ++e) {
+                    if (dof_pt_in_rc(fx, fy, g_dof_rt.rc_mm_era[e])) {
+                        era_select_profile_index(e, "main_menu");
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        handled_era = true;
+                        break;
+                    }
+                }
+                if (handled_era) return 0;
                 if (dof_pt_in_rc(fx, fy, g_dof_rt.rc_mm_mode_mgr)) {
                     dof_set_career_mode_v055_live(DOF_CAREER_MANAGER, g_dof_cfg.club_profile, true);
                 } else if (dof_pt_in_rc(fx, fy, g_dof_rt.rc_mm_mode_dof)) {

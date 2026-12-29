@@ -267,7 +267,7 @@ static Campus2Runtime g_c2 = {};
 // 1. PURE HELPERS: DATE ARITHMETIC, TIER NAMES, DEFAULT LEVELS & STORE LOOKUP
 // =============================================================================
 static inline void campus2_abs_day_to_ymd_pure(int32_t abs_day, int16_t* out_y, uint8_t* out_m, uint8_t* out_d) {
-    if (abs_day < 365) abs_day = 2024 * 365 + 180;
+    if (abs_day < 365) abs_day = static_cast<int32_t>(era_start_year()) * 365 + 180;
     int32_t y = abs_day / 365;
     int32_t doy = abs_day % 365;
     static const int kDim[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
@@ -654,7 +654,7 @@ static inline bool campus2_read_club_snapshot_pure(
     dof_read_club_name_utf8(club, uid, out.club_name, sizeof(out.club_name));
 
     out.year_founded = *reinterpret_cast<const uint16_t*>(club + 0xE2u);
-    if (out.year_founded < 1850u || out.year_founded > 2026u) out.year_founded = 1900u;
+    if (out.year_founded < 1850u || out.year_founded > static_cast<uint16_t>(era_start_year() + 2u)) out.year_founded = 1900u;
     out.pro_status   = club[0xEAu];
     uint8_t cflags   = club[0xECu];
     out.is_plc       = (cflags & 0x01u) != 0u;
@@ -1335,7 +1335,7 @@ static inline int campus2_tick_club_game_date_pure(
         rec.monthly_opex_gbp = std::min<int32_t>(EcoBalCfg::OPEX_MONTHLY_MAX_GBP, rec.monthly_opex_gbp + b.opex_delta_gbp);
         rec.builds_archived++;
         rec.capex_archived_gbp = eco_bal_add_i64_saturating(rec.capex_archived_gbp, b.capex_gbp, 0LL, EcoBalCfg::PERSONAL_CASH_MAX_GBP);
-        int16_t done_y = 2024; uint8_t done_m = 7, done_d = 1;
+        int16_t done_y = static_cast<int16_t>(era_start_year()); uint8_t done_m = 7, done_d = 1;
         campus2_abs_day_to_ymd_pure(cur_abs_day, &done_y, &done_m, &done_d);
         rec.last_invest_year = done_y;
         rec.years_no_invest  = 0;
@@ -1346,7 +1346,7 @@ static inline int campus2_tick_club_game_date_pure(
     }
 
     // Monthly Progressive OPEX deduction (strictly under 0x010EFE14 guard + saturating clamp!)
-    int16_t cy = 2024; uint8_t cm = 7, cd = 1;
+    int16_t cy = static_cast<int16_t>(era_start_year()); uint8_t cm = 7, cd = 1;
     campus2_abs_day_to_ymd_pure(cur_abs_day, &cy, &cm, &cd);
     int32_t mkey = static_cast<int32_t>(cy) * 12 + static_cast<int32_t>(cm);
     if (rec.last_opex_mkey == 0) {
