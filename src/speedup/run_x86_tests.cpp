@@ -3158,6 +3158,18 @@ int main(int argc, char** argv) {
                m[0], m[1], m[2], m[3]);
     }
 
+    // 213. Module 47 (Phases 0+1+3): EraConfig 2024/25 Parity, 60-Site Switcher, Save-Lock Round-Trip & GfxDirIdx Slot 1
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v080_era_profile_and_gfx_overlay"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v080_era_profile_and_gfx_overlay", rc);
+        printf("         Era+GfxOverlay: sites=%.0f/60 | db_redir=%.0f | gfx_redir=%.0f | legacy24_restores=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
     // 214. Priority #0 WC IPO NULL Stage 0 Crash Guards (0x00C42120 / 0x00C41DE0) + Hajduk Split & 55-Nation Zero-Ghost UECL/UEL
     {
         ++total;
@@ -3170,7 +3182,7 @@ int main(int argc, char** argv) {
                m[0], m[1], m[2], m[3]);
     }
 
-    // 215. 5-Season UEFA 3-Tier Dynamic Parity Harness (2024/25, rus=0 & rus=1, 55/55 Nations, 0 Ghosts/Drift/Dupes)
+    // 215. 5-Season UEFA 3-Tier Dynamic Parity Harness (2024/25 + 2026/27, rus=0 & rus=1, 55/55 Nations, 0 Ghosts/Drift/Dupes)
     {
         ++total;
         auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v080_uefa_5season_zero_ghost_parity"));
@@ -3179,6 +3191,30 @@ int main(int argc, char** argv) {
         if (rc == 0) ++pass;
         printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v080_uefa_5season_zero_ghost_parity", rc);
         printf("         UEFA 5-Season Parity: season_modes=%.0f/20 | quota_drift=%.0f | ghost_ph=%.0f | dupes=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 217. Multi-Era DB Redirect (Relative/Absolute/Forward-Slash/ANSI) + Cache Invalidation + Skip-Jump Reload
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v080_era_db_redirect_and_cache_invalidation"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v080_era_db_redirect_and_cache_invalidation", rc);
+        printf("         Era DB Redirect: hits=%.0f/6 | zero_2024=%.0f | cache_cleared=%.0f | skip_patch=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 218. 2026/27 UCL Tier-1 last_div Guard, Non-Blank Club Coeffs & WC 2030 Early-Qualification Fix
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v080_ucl_tier1_guard_and_wc2030_early_qual_fix"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v080_ucl_tier1_guard_and_wc2030_early_qual_fix", rc);
+        printf("         UCL-T1+WC30 Fix: t1_guard=%.0f | coeff_sum=%.0f | wcq_floor=%.0f/6 | early_blocked=%.0f/20\n",
                m[0], m[1], m[2], m[3]);
     }
     }

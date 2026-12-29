@@ -469,7 +469,7 @@ static void __cdecl u21_euro_slot69_inner(void* raw) {
     c->handled = false;
     if (!is_plausible_ptr(c->comp) || safe_get_uid(c->comp) != MF_UID_U21_EURO) return;
     uint16_t yr = mf_comp_year(c->comp);
-    if (yr <= 2004u) return;
+    if (!era_is_modern_formats() || yr <= 2004u) return;
 
     // 1. Native Stage 0 creation (collects qualifiers -> COMP::fill_teams -> 16 teams -> 4x4 GROUP_STAGE)
     using SetupStg0Fn = void (__thiscall*)(void* comp);
@@ -919,7 +919,7 @@ static void __cdecl youth_enforce_u21_odd_years_inner(void* /*arg*/) {
         b[0x85] = 5u; // June start month (0-based)
         b[0x87] = 6u; // July season end/rollover month (0-based; safely after Jun 28 Final!)
         uint16_t syr = *reinterpret_cast<uint16_t*>(b + 0x9C);
-        if (b[0x98] == 0u && syr >= 2024u && (syr % 2u) == 0u) {
+        if (era_is_modern_formats() && b[0x98] == 0u && syr >= era_start_year() && (syr % 2u) == 0u) {
             uint16_t ny = (cur_yr > 0u && syr > cur_yr + 1u) ? static_cast<uint16_t>(syr - 1u)
                                                              : static_cast<uint16_t>(syr + 1u);
             *reinterpret_cast<uint16_t*>(b + 0x9C) = ny;
@@ -934,7 +934,7 @@ static void __cdecl youth_enforce_u21_odd_years_inner(void* /*arg*/) {
         *reinterpret_cast<uint16_t*>(b + 0xAA) = MF_U21_ODD_BASE_YEAR; // 2001 (odd!)
         b[0xA9] = 2u;
         uint16_t syr = *reinterpret_cast<uint16_t*>(b + 0x9C);
-        if (b[0x98] == 0u && syr >= 2024u && (syr % 2u) == 0u) {
+        if (era_is_modern_formats() && b[0x98] == 0u && syr >= era_start_year() && (syr % 2u) == 0u) {
             uint16_t ny = static_cast<uint16_t>(syr + 1u);
             *reinterpret_cast<uint16_t*>(b + 0x9C) = ny;
             if (g_youth_cfg.log_events) {

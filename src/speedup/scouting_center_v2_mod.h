@@ -1027,8 +1027,8 @@ static inline int sc2_filter_index_pure(
                         const int gb = rb.is_free_agent ? 2 : (rb.is_loaned ? 1 : 0);
                         if (ga != gb) return ga < gb; // Loans & Free agents always predictably after dated contracts!
                         if (ga == 0) {
-                            const int ya = ra.ct_exp_year ? static_cast<int>(ra.ct_exp_year) : 2026;
-                            const int yb = rb.ct_exp_year ? static_cast<int>(rb.ct_exp_year) : 2026;
+                            const int ya = ra.ct_exp_year ? static_cast<int>(ra.ct_exp_year) : static_cast<int>(era_start_year() + 2u);
+                            const int yb = rb.ct_exp_year ? static_cast<int>(rb.ct_exp_year) : static_cast<int>(era_start_year() + 2u);
                             if (ya != yb) return sort_asc ? (ya < yb) : (ya > yb);
                             const int ma = (ra.ct_months_left >= 0) ? static_cast<int>(ra.ct_months_left) : 24;
                             const int mb = (rb.ct_months_left >= 0) ? static_cast<int>(rb.ct_months_left) : 24;
@@ -1446,7 +1446,7 @@ static inline void sc2_sync_live_index(
     g_sc2.club_primary_rgb = club_primary_rgb ? club_primary_rgb : 0x2563EBu;
     snprintf(g_sc2.club_name, sizeof(g_sc2.club_name), "%s", (club_name && club_name[0]) ? club_name : "Club");
 
-    int16_t cur_yr = 2024; uint8_t cur_mo = 7, cur_da = 20;
+    int16_t cur_yr = static_cast<int16_t>(era_start_year()); uint8_t cur_mo = 7, cur_da = 20;
     campus2_abs_day_to_ymd_pure(abs_day, &cur_yr, &cur_mo, &cur_da);
 
     // Resolve home region from club's real NATION* (via team->get_nation -> NATION+0xC8 CONTINENT*)
@@ -2345,7 +2345,7 @@ static void sc2_paint_table(FmUi& u, const D2D1_RECT_F& c, double rate, const ch
         fmui_cell(u, cx[5], cx[6], y, v, cheap ? u.c->good : u.c->value, FA_R);
         if (p.is_free_agent) snprintf(v, sizeof(v), "-");
         else if (p.is_loaned) snprintf(v, sizeof(v), "%s", ru ? "аренда" : "loan");
-        else snprintf(v, sizeof(v), "%d", static_cast<int>(p.ct_exp_year ? p.ct_exp_year : 2026));
+        else snprintf(v, sizeof(v), "%d", static_cast<int>(p.ct_exp_year ? p.ct_exp_year : static_cast<uint16_t>(era_start_year() + 2u)));
         fmui_cell(u, cx[6], cx[7], y, v, (!p.is_free_agent && p.ct_months_left <= 6) ? u.c->warn : u.c->text, FA_R);
         if (far_off) fmui_cell(u, cx[7], cx[8], y, ru ? "Неизвестен" : "Unknown", u.c->text, FA_L, FX_NONE, 0.45f);
         else {
@@ -2409,7 +2409,7 @@ static void sc2_paint_report(FmUi& u, const D2D1_RECT_F& c, double rate, const c
     pair(ru ? "Стоимость" : "Value", a, gold, ru ? "Цена" : "Price", b, cheap ? u.c->good : gold);
     if (p.wage_gbp > 0) fmui_money(p.wage_gbp, rate, sym, FM_WEEK, ru, a, sizeof(a)); else snprintf(a, sizeof(a), "-");
     if (p.is_free_agent) snprintf(b, sizeof(b), "%s", ru ? "Нет" : "None");
-    else snprintf(b, sizeof(b), ru ? "до %d г." : "until %d", static_cast<int>(p.ct_exp_year ? p.ct_exp_year : 2026));
+    else snprintf(b, sizeof(b), ru ? "до %d г." : "until %d", static_cast<int>(p.ct_exp_year ? p.ct_exp_year : static_cast<uint16_t>(era_start_year() + 2u)));
     pair(ru ? "Зарплата" : "Wage", a, gold, ru ? "Контракт" : "Contract", b, (!p.is_free_agent && p.ct_months_left <= 6) ? u.c->warn : gold);
     auto stars = [&](const char* l, uint8_t hs) {
         fmui_row_bg(u, c.left, c.right, y);

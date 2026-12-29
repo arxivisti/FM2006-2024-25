@@ -218,7 +218,7 @@ static inline void pl2_init_default_state_pure(Pl2SaveState& st, int16_t cur_yea
     snprintf(st.partner_tag,  sizeof(st.partner_tag),  "partner");
     snprintf(st.son_name,     sizeof(st.son_name),     "Lucas");
     snprintf(st.son_tag,      sizeof(st.son_tag),      "son");
-    st.son_birth_year        = static_cast<int16_t>((cur_year >= 1980 ? cur_year : 2024) - 14);
+    st.son_birth_year        = static_cast<int16_t>((cur_year >= 1980 ? cur_year : static_cast<int16_t>(era_start_year())) - 14);
     st.son_birth_doy         = 120;
     st.lifestyle_tier        = (weekly_wage_gbp > 0 || is_owner)
                              ? eco_bal_auto_lifestyle_tier_pure(weekly_wage_gbp, is_owner, owner_cash_gbp)
@@ -744,7 +744,7 @@ static inline void pl2_paint_docked_screen(
 
     // Son
     y = fmui_heading(u, rx, c.right, c.top, ru ? "Сын" : "Son");
-    const int son_age = pl2_compute_son_age_pure(st, g_pl2.cur_year > 0 ? g_pl2.cur_year : 2024, g_pl2.cur_doy);
+    const int son_age = pl2_compute_son_age_pure(st, g_pl2.cur_year > 0 ? g_pl2.cur_year : static_cast<int16_t>(era_start_year()), g_pl2.cur_doy);
     if (st.family_status < 2u) {
         fmui_none(u, rx, c.right, y, ru ? "Нет" : "None");
         y += FMUI_ROW;

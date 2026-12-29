@@ -742,6 +742,12 @@ static bool ram_stream_attach_ex(void* fs, const wchar_t* wpath, int32_t header_
                                  int32_t raw_pos, bool big_endian,
                                  uint32_t full_preload_max, uint32_t window_bytes) {
     if (!fs || !wpath || !wpath[0] || raw_pos < 0 || header_base < 0) return false;
+    // Module 47 defense-in-depth: never let direct CreateFileW inside ram_stream_attach_ex
+    // bypass active season profile DB redirection!
+    wchar_t era_redir[MAX_PATH * 2] = {};
+    if (era_try_redirect_db_read_w(wpath, era_redir, MAX_PATH * 2, true)) {
+        wpath = era_redir;
+    }
     ram_ensure_cs();
 
     uint8_t* buf = nullptr;
@@ -8275,6 +8281,14 @@ static uint32_t __fastcall hook_prof_load_srv_cli(void* db, void*, void* a1, uin
     uint64_t t0 = perf_phase_enter(PHASE_SRV_CLI_DB);
     uint32_t r = g_orig_db_load_srv_cli ? g_orig_db_load_srv_cli(db, a1, a2, a3, a4, a5) : 0;
     perf_phase_leave(PHASE_SRV_CLI_DB, t0);
+    // a3 == 0 is the real load pass (a3 == 1 is the progress-count dry-run); record loaded profile!
+    if (a3 == 0u && (r & 0xFFu) != 0u) {
+        era_note_db_loaded(a2 != 0u, g_era.profile_id);
+        log_newgame_diag("ERA_DB_LOADED: kind=%s profile=%s start_year=%u db_redirects=%u",
+                         a2 ? "client_db" : "server_db", g_era.profile_id,
+                         static_cast<unsigned>(g_era.start_year),
+                         static_cast<unsigned>(g_era_db_redirects.load(std::memory_order_relaxed)));
+    }
     return r;
 }
 static uint32_t __fastcall hook_prof_load_lang_toc(void* db, void*, void* a1) {
@@ -8317,6 +8331,11 @@ static uint32_t __fastcall hook_prof_create_new_game(void* game, void*, uint32_t
     huge_db_perf_invalidate_all("new_game");
     cmt_ramdisk_clear_all(true);
     perf_ai_bucket_index_invalidate(true);
+    log_newgame_diag("ERA_NEW_GAME_BEGIN: active=%s loaded_srv=%s start_year=%u db_redirects=%u",
+                     g_era.profile_id,
+                     g_era_loaded_srv_profile[0] ? g_era_loaded_srv_profile : "none",
+                     static_cast<unsigned>(g_era.start_year),
+                     static_cast<unsigned>(g_era_db_redirects.load(std::memory_order_relaxed)));
     if (g_startup_flushed) perf_reset_startup_stats();
     uint64_t t0 = perf_phase_enter(PHASE_NEW_GAME_TOT);
     uint32_t r = g_orig_game_new_game ? g_orig_game_new_game(game, a1) : 0;
@@ -8421,8 +8440,13 @@ static void install_perf_speedup_v32() {
         g_orig_read_exact = reinterpret_cast<ReadExactFn>(install_hook(0x00C596E0u, b_ex,  sizeof(b_ex),  reinterpret_cast<void*>(&hook_fast_read_exact), true));
         fast_rd_ok = (g_orig_read_u8 && g_orig_read_u16 && g_orig_read_i16 && g_orig_read_i32 && g_orig_read_exact) ? 1 : 0;
     }
+    // Always hook DATABASE::load_srv_cli (0x00A12120) so Module 47 tracks which profile is currently loaded in DATABASE!
+    {
+        static const uint8_t b_sc[7] = { 0x6A, 0xFF, 0x68, 0xBA, 0x26, 0xDE, 0x00 };
+        g_orig_db_load_srv_cli = reinterpret_cast<DbLoadSrvCliFn>(
+            install_hook(0x00A12120u, b_sc, sizeof(b_sc), reinterpret_cast<void*>(&hook_prof_load_srv_cli), true));
+    }
     if (g_speedup_startup_profile) {
-        static const uint8_t b_sc[7]  = { 0x6A, 0xFF, 0x68, 0xBA, 0x26, 0xDE, 0x00 };
         static const uint8_t b_lt[7]  = { 0x6A, 0xFF, 0x68, 0x98, 0xEA, 0xDD, 0x00 };
         static const uint8_t b_lo[7]  = { 0x6A, 0xFF, 0x68, 0x7B, 0xE8, 0xDD, 0x00 };
         static const uint8_t b_hi[6]  = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8 };
@@ -8430,7 +8454,6 @@ static void install_perf_speedup_v32() {
         static const uint8_t b_sq[6]  = { 0x51, 0x80, 0x7C, 0x24, 0x0C, 0x00 };
         static const uint8_t b_ie[7]  = { 0x6A, 0xFF, 0x68, 0x18, 0xEB, 0xDD, 0x00 };
         static const uint8_t b_ng[7]  = { 0x6A, 0xFF, 0x68, 0x50, 0x5B, 0xD9, 0x00 };
-        g_orig_db_load_srv_cli  = reinterpret_cast<DbLoadSrvCliFn> (install_hook(0x00A12120u, b_sc, sizeof(b_sc), reinterpret_cast<void*>(&hook_prof_load_srv_cli),  true));
         g_orig_db_load_lang_toc = reinterpret_cast<DbLoadLangTocFn>(install_hook(0x009E56B0u, b_lt, sizeof(b_lt), reinterpret_cast<void*>(&hook_prof_load_lang_toc), true));
         g_orig_db_load_lang_one = reinterpret_cast<DbLoadLangOneFn>(install_hook(0x009E1DD0u, b_lo, sizeof(b_lo), reinterpret_cast<void*>(&hook_prof_load_lang_one), true));
         g_orig_db_load_pl_hist  = reinterpret_cast<DbLoadPlHistFn> (install_hook(0x009E5860u, b_hi, sizeof(b_hi), reinterpret_cast<void*>(&hook_prof_load_pl_hist),  true));

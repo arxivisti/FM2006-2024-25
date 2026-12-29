@@ -3481,7 +3481,7 @@ static float compute_team_top14_avg_ca(void* team) {
 static void __cdecl simulate_inactive_confed_inner(void* raw_cont) {
     int target_cont = static_cast<int>(reinterpret_cast<intptr_t>(raw_cont));
     uint16_t year = *reinterpret_cast<const uint16_t*>(VA_GAME_YEAR_U16);
-    if (year < 2025u) return; // Season 1 (2024/25) preserves real db_2024 qualifiers
+    if (year < era_season2_year()) return; // Season 1 preserves authentic starting qualifiers
     if (year < g_vsim_last_seen_year) {
         reset_virtual_league_state();
     }
@@ -3626,7 +3626,7 @@ static int16_t __cdecl hook_pick_nat_teams(int32_t neg1, void* vec, int32_t cnt,
 
     if (!g_no_inactive_rot && nat_uid != 0) {
         uint16_t year = *reinterpret_cast<const uint16_t*>(VA_GAME_YEAR_U16);
-        if (year >= 2025u) {
+        if (year >= era_season2_year()) {
             const WorldLeagueEntry* e = find_wl_by_nat(nat_uid);
             if (e && e->d1_uid != 0) {
                 void* nat = find_nation_by_uid(nat_uid);
@@ -3832,7 +3832,7 @@ static int classify_zombie_free_agent(bool is_pure_player, bool has_club,
                                       uint16_t max_hist_start_yr, uint16_t birth_year) {
     if (!is_pure_player) return ZOMBIE_KEEP_NON_PLAYER;
     // Universal age 43+ retirement cutoff on summer 2024 (birth_year <= 1981), regardless of club contract!
-    if (birth_year > 0u && birth_year <= 1981u) {
+    if (birth_year > 0u && birth_year <= era_stale_age_birth_cutoff()) {
         return ZOMBIE_RETIRE_AGE_43PLUS;
     }
     if (has_club)        return ZOMBIE_KEEP_HAS_CLUB;
@@ -4098,7 +4098,7 @@ struct PlHistMaxYearReader {
             int32_t nxt = -1;
             memcpy(&yr,  f_dt.ptr + dt_off,      2);
             memcpy(&nxt, f_dt.ptr + dt_off + 13, 4);
-            if (yr >= 1940u && yr <= 2026u && yr > max_yr) {
+            if (yr >= 1940u && yr <= static_cast<uint16_t>(era_start_year() + 2u) && yr > max_yr) {
                 max_yr = yr;
             }
             if (cur == e_off) break;
@@ -4172,7 +4172,13 @@ static void __cdecl retire_zombies_after_db_load_inner(void* raw_db) {
     char gm_dir[MAX_PATH * 2] = {0};
     extract_fm_str_utf8(reinterpret_cast<const void*>(VA_DB_DIR_FM_STR), gm_dir, sizeof(gm_dir));
     init_exe_dir_only();
-    if (gm_dir[0] && hist.open(gm_dir)) {
+    // Module 47: Always prefer active season profile DB folder first when non-default profile is active!
+    char era_db_a[MAX_PATH] = {0};
+    if (era_get_active_db_dir_a(era_db_a, sizeof(era_db_a)) && hist.open(era_db_a)) {
+        snprintf(used_db_dir, sizeof(used_db_dir), "%s", era_db_a);
+        hist_ok = true;
+    }
+    if (!hist_ok && gm_dir[0] && hist.open(gm_dir)) {
         snprintf(used_db_dir, sizeof(used_db_dir), "%s", gm_dir);
         hist_ok = true;
     }
@@ -4315,7 +4321,7 @@ static void __cdecl retire_zombies_after_db_load_inner(void* raw_db) {
             dob_yr = *reinterpret_cast<const uint16_t*>(dob_obj + 6);
         }
 
-        bool force_43plus = (dob_yr > 0u && dob_yr <= 1981u);
+        bool force_43plus = (dob_yr > 0u && dob_yr <= era_stale_age_birth_cutoff());
         if (has_club && !force_43plus) {
             ++cnt_with_club;
             continue;
@@ -5599,7 +5605,7 @@ static void maybe_swap_lowest_div_with_inactive(void* comp, const WorldLeagueEnt
 
     // Trigger ONLY on summer rollovers starting year >= 2025 (never alter Season 1 2024/25)
     uint16_t cur_year = *reinterpret_cast<const uint16_t*>(VA_GAME_YEAR_U16);
-    if (cur_year < 2025u || cur_year > 2500u) return;
+    if (cur_year < era_season2_year() || cur_year > 2500u) return;
 
     uint32_t wl_idx = static_cast<uint32_t>(e - g_world_leagues);
     if (wl_idx >= WORLD_LEAGUE_COUNT) return;
@@ -7026,9 +7032,10 @@ static void __cdecl scan_and_clean_stale_clubs_inner(void* raw_db) {
         if (st.tot == 0u) ++census_teams_populated;
         if (st.tot < 500u) {
             st.tot     += 1u;
-            st.sum_age += static_cast<uint32_t>(2024u - dob_yr);
-            if (dob_yr <= 1981u) st.le81 += 1u;
-            if (dob_yr <= 1982u) st.le82 += 1u;
+            const uint16_t sy = era_start_year();
+            st.sum_age += static_cast<uint32_t>((sy > dob_yr) ? (sy - dob_yr) : 0u);
+            if (dob_yr <= static_cast<uint16_t>(sy - 43u)) st.le81 += 1u;
+            if (dob_yr <= static_cast<uint16_t>(sy - 42u)) st.le82 += 1u;
             if (dob_yr >= 1985u) st.ge85 += 1u;
             ++census_players_mapped;
         }
@@ -8223,7 +8230,7 @@ static void __cdecl generate_season_audit_inner(void* raw_arg) {
     // ------------------------------------------------------------------------
     // 5. [STALE_CLUB_AUDIT] -- 206-league old-roster scan & protected 1-for-1 swaps
     // ------------------------------------------------------------------------
-    if (g_stale_scan_divs_checked > 0u && a->year <= 2024u) {
+    if (g_stale_scan_divs_checked > 0u && a->year <= era_start_year()) {
         log.appendf("[STALE_CLUB_AUDIT]\r\n");
         log.appendf("  Scanned %u playable divisions across 206 countries | divs_with_old_clubs(avg>=33 or >40%% <=1982)=%u | total_clubs_flagged=%u | auto_swaps=%u (EXT + Ukraine Persha Liha; Germany untouched)\r\n",
                     g_stale_scan_divs_checked, g_stale_scan_divs_flagged,
@@ -8338,6 +8345,8 @@ static void __cdecl generate_season_audit_inner(void* raw_arg) {
                      static_cast<unsigned long>(dt_ms));
 }
 
+static void era_maybe_dump_live_verification_snapshot(uint16_t cur_year, uint16_t cur_doy, const char* trigger);
+
 static void run_season_audit_guarded(uint16_t yr, uint16_t doy, const char* trigger) {
     if (g_no_season_audit) return;
     SeasonAuditArg arg{ yr, doy, trigger };
@@ -8345,19 +8354,20 @@ static void run_season_audit_guarded(uint16_t yr, uint16_t doy, const char* trig
         log_newgame_diag("season_audit: VEH caught fault during %s (year=%u doy=%u)",
                          trigger ? trigger : "?", static_cast<unsigned>(yr), static_cast<unsigned>(doy));
     }
+    era_maybe_dump_live_verification_snapshot(yr, doy, trigger);
 }
 
 static void maybe_flush_annual_season_audit_on_save() {
     if (g_no_season_audit || !g_in_fm2006_host) return;
     uint16_t cur_year = *reinterpret_cast<const uint16_t*>(VA_GAME_YEAR_U16);
     uint16_t cur_doy  = *reinterpret_cast<const uint16_t*>(VA_GAME_DAY_OF_YEAR_U16);
-    if (g_audit_newgame_pending && cur_year >= 2024u && cur_year <= 2500u) {
+    if (g_audit_newgame_pending && cur_year >= era_start_year() && cur_year <= 2500u) {
         g_audit_newgame_pending = false;
         g_audit_last_year = cur_year;
         run_season_audit_guarded(cur_year, cur_doy, "NEW_GAME_START_SAVE");
         return;
     }
-    if (cur_year >= 2025u && cur_year <= 2500u && cur_year > g_audit_last_year && cur_doy >= 182u) {
+    if (cur_year >= era_season2_year() && cur_year <= 2500u && cur_year > g_audit_last_year && cur_doy >= 182u) {
         g_audit_last_year = cur_year;
         run_season_audit_guarded(cur_year, cur_doy, "ANNUAL_ROLLOVER_SAVE");
     }
@@ -8377,13 +8387,14 @@ static bool __fastcall hook_rgm_setup_new_game(void* rgm, void* /*edx*/, void* a
         reset_season_audit_state();
         uint16_t cur_year = *reinterpret_cast<const uint16_t*>(VA_GAME_YEAR_U16);
         uint16_t cur_doy  = *reinterpret_cast<const uint16_t*>(VA_GAME_DAY_OF_YEAR_U16);
-        if (cur_year >= 2024u && cur_year <= 2500u) {
+        if (cur_year >= era_start_year() && cur_year <= 2500u) {
             g_audit_last_year = cur_year;
             run_season_audit_guarded(cur_year, cur_doy, "NEW_GAME_START");
         } else {
-            // During pre-start 2022/2023 international sim, defer baseline audit until New Game reaches 2024
+            // During pre-start international sim, defer baseline audit until New Game reaches start year
             g_audit_newgame_pending = true;
-            log_newgame_diag("season_audit: deferring NEW_GAME_START baseline until game reaches 2024 (current=%u doy=%u)",
+            log_newgame_diag("season_audit: deferring NEW_GAME_START baseline until game reaches %u (current=%u doy=%u)",
+                             static_cast<unsigned>(era_start_year()),
                              static_cast<unsigned>(cur_year), static_cast<unsigned>(cur_doy));
         }
     }
@@ -8422,7 +8433,7 @@ static uint8_t __fastcall hook_comp_attach_stage(void* comp, void* /*edx*/, void
     if (res && !g_no_season_audit) {
         uint16_t cur_year = *reinterpret_cast<const uint16_t*>(VA_GAME_YEAR_U16);
         uint16_t cur_doy  = *reinterpret_cast<const uint16_t*>(VA_GAME_DAY_OF_YEAR_U16);
-        if (cur_year >= 2024u && cur_year <= 2500u) {
+        if (cur_year >= era_start_year() && cur_year <= 2500u) {
             AttachStageAuditArg arg{ comp, stage, cur_year };
             run_guarded_call(&audit_record_attached_stage_inner, &arg);
 
@@ -8433,7 +8444,7 @@ static uint8_t __fastcall hook_comp_attach_stage(void* comp, void* /*edx*/, void
                 run_season_audit_guarded(cur_year, cur_doy, "NEW_GAME_START");
             }
             // Annual June-July rollover flush (July 21+, after domestic swaps & continental draws finish)
-            else if (!g_audit_newgame_pending && cur_year >= 2025u && cur_year > g_audit_last_year && cur_doy >= 202u) {
+            else if (!g_audit_newgame_pending && cur_year >= era_season2_year() && cur_year > g_audit_last_year && cur_doy >= 202u) {
                 g_audit_last_year = cur_year;
                 run_season_audit_guarded(cur_year, cur_doy, "ANNUAL_ROLLOVER");
             }
@@ -8469,7 +8480,7 @@ static void reset_on_rgm_load_enter() {
 
 static void on_rgm_load_success() {
     uint16_t cur_year = *reinterpret_cast<const uint16_t*>(VA_GAME_YEAR_U16);
-    if (cur_year >= 2024u && cur_year <= 2500u) {
+    if (cur_year >= era_start_year() && cur_year <= 2500u) {
         g_audit_last_year = cur_year;
     }
     // Sanitize older saves created before the 0-team shell-club fix & 4-nation board colors

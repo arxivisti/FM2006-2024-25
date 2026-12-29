@@ -2324,6 +2324,19 @@ cleanup:
     return ok;
 }
 
+static bool era_get_active_db_dir_a(char* out, size_t cap);
+
+static void era_reset_server_db_snapshot() {
+    EnterCriticalSection(&g_cache_cs);
+    if (g_hist_snap) {
+        HeapFree(GetProcessHeap(), 0, g_hist_snap);
+        g_hist_snap = nullptr;
+    }
+    g_hist_snap_cnt = 0;
+    LeaveCriticalSection(&g_cache_cs);
+    InterlockedExchange(&g_db_snap_state, 0);
+}
+
 static void ensure_server_db_snapshot_loaded() {
     if (g_hist_snap_cnt > 0) return;
     if (InterlockedCompareExchange(&g_db_snap_state, 1, 0) != 0) return;
@@ -2332,6 +2345,18 @@ static void ensure_server_db_snapshot_loaded() {
     if (!g_exe_dir[0]) return;
 
     char db_path[MAX_PATH * 2];
+    char era_dir[MAX_PATH] = {};
+    if (era_get_active_db_dir_a(era_dir, sizeof(era_dir))) {
+        snprintf(db_path, sizeof(db_path), "%s\\server_db.dat", era_dir);
+        if (file_exists_a(db_path) && load_comp_hist_from_server_db_file(db_path)) {
+            int liv_c = 0, liv_m = 0, slo_c = 0, slo_m = 0;
+            count_owner_trophies_in_snap(676, false, &liv_c, &liv_m);
+            count_owner_trophies_in_snap(1622, false, &slo_c, &slo_m);
+            log_gfx_error("Loaded %ld wins from %s | Liverpool(676): %d comps (max x%d) | Slovan(1622): %d comps (max x%d)",
+                          static_cast<long>(g_hist_snap_cnt), db_path, liv_c, liv_m, slo_c, slo_m);
+            return;
+        }
+    }
     const char* rels[2] = { "data\\db_2024\\server_db.dat", "data\\db\\server_db.dat" };
     for (int i = 0; i < 2; ++i) {
         snprintf(db_path, sizeof(db_path), "%s\\%s", g_exe_dir, rels[i]);
@@ -3399,8 +3424,20 @@ static void perf_wfs_format_top4(char* out, size_t cap, bool reset_tbl) {
 }
 
 static inline void hdb_stat_cache_invalidate_path(const wchar_t* path);
+static bool era_try_redirect_db_read_w(const wchar_t* full_path, wchar_t* out_path, size_t out_cap, bool log_redir);
+static bool era_try_redirect_gfx_read_w(const wchar_t* full_path, wchar_t* out_path, size_t out_cap);
 
 static void* __cdecl hook_crt_wfsopen(const wchar_t* filename, const wchar_t* mode) {
+    // Module 47: Redirect read-only DB and Era Graphics opens BEFORE CRT _wfsopen AND before
+    // g_fs_open_captured_wpath capture, so FILE_STREAM::open, ram_stream_attach_ex, and
+    // g_mmap_cache all open/map the exact active profile file (0 bypasses!).
+    wchar_t era_redir[MAX_PATH * 2] = {};
+    if (filename && (!mode || (wcschr(mode, L'w') == nullptr && wcschr(mode, L'a') == nullptr && wcschr(mode, L'+') == nullptr))) {
+        if (era_try_redirect_db_read_w(filename, era_redir, MAX_PATH * 2, true) ||
+            era_try_redirect_gfx_read_w(filename, era_redir, MAX_PATH * 2)) {
+            filename = era_redir;
+        }
+    }
     if (!g_no_scale_hook && g_img_tls != TLS_OUT_OF_INDEXES && filename) {
         ImgPathNode* cur = reinterpret_cast<ImgPathNode*>(TlsGetValue(g_img_tls));
         if (cur && cur->capturing) {
@@ -5074,6 +5111,7 @@ static inline uint8_t fm_read_comp_div_level_0based(const void* comp) {
     return cb[0x74];
 }
 
+#include "era_profile_mod.h"
 #include "huge_db_perf_mod.h"
 #include "bteams_global_mod.h"
 #include "world_leagues_mod.h"
@@ -5552,6 +5590,7 @@ static void install_all_hooks() {
     g_in_fm2006_host = true;
     install_newgame_crash_tracer();
     verify_host_exe_integrity_on_startup();
+    init_era_profile_mod();
 
     // 1. DB_TABLE::find_by_uid + DATABASE::clear
     static const uint8_t exp_find[5]  = { 0x51, 0x8B, 0x41, 0x04, 0x53 };
@@ -5792,7 +5831,26 @@ static void install_all_hooks() {
     install_kit_loop_cap();
     install_perf_speedup_v32();
     install_huge_db_perf_hooks();
+    install_era_find_overlay_hooks();
+    install_era_db_reload_and_ansi_hooks();
     start_hang_sampler();
+}
+
+static void era_invalidate_all_db_caches(const char* reason) {
+    EnterCriticalSection(&g_cache_cs);
+    free_all_caches_locked();
+    LeaveCriticalSection(&g_cache_cs);
+    hdb_gfx_invalidate_overlay_slot();
+    hdb_stat_cache_invalidate_all();
+    huge_db_perf_invalidate_all(reason ? reason : "era_cache_inval");
+    cmt_ramdisk_clear_all(true);
+    perf_ai_bucket_index_invalidate(true);
+    ram_mmap_cache_clear();
+    reset_virtual_league_state();
+    mr_hg_cache_clear();
+    mr_plhist_shutdown();
+    era_reset_server_db_snapshot();
+    m2_reset_lang_nick_cache();
 }
 
 // Exported IAT anchor imported by fm2006_2024.exe
@@ -33414,6 +33472,191 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v064_nl_2026_cycle_tran
     return 0;
 }
 
+// Test #214 (v0.8.0 Phase 0+1+3): Isolated Multi-Era Profile, 60-Site Year Switcher,
+// Save-Scoped Era Lock Round-Trip (2026/27 -> legacy 2024/25 -> 2026/27) & GfxDirIdx Slot 1 Overlay
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v080_era_profile_and_gfx_overlay(double* out_m) {
+    // 1. Default 2024/25 parity
+    if (era_start_year() != 2024u || era_season2_year() != 2025u ||
+        era_list_b_birth_cutoff() != 2003u || era_stale_age_birth_cutoff() != 1981u ||
+        !era_is_default_2024() || !era_is_modern_formats()) return 1;
+
+    // 2. Exact 60-site .text year switcher + 3 excluded Liverpool 2005 UCL QR1 sites
+    static constexpr uintptr_t kMockBase = 0x00400000u;
+    static constexpr size_t    kMockSize = 0x00880000u; // covers up to 0x00C80000
+    uint8_t* mock_img = reinterpret_cast<uint8_t*>(VirtualAlloc(nullptr, kMockSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!mock_img) return 2;
+    for (int i = 0; i < ERA_EXE_YEAR_SITE_COUNT; ++i) {
+        const auto& s = kEraExeYearSites[i];
+        size_t off = static_cast<size_t>(s.va - kMockBase);
+        uint32_t v24 = static_cast<uint32_t>(2024 + s.year_off);
+        if (s.size_bytes == 4u) memcpy(mock_img + off, &v24, 4u);
+        else { uint16_t v16 = static_cast<uint16_t>(v24); memcpy(mock_img + off, &v16, 2u); }
+    }
+    // Stamp the 3 excluded Liverpool 2005 UCL QR1 sites
+    static const uintptr_t kExclSites[3] = { 0x00B6528Eu, 0x00B6561Cu, 0x00B659CCu };
+    for (int k = 0; k < 3; ++k) {
+        uint16_t v05 = 2005u;
+        memcpy(mock_img + (kExclSites[k] - kMockBase), &v05, 2u);
+    }
+    int p26 = era_apply_year_table_to_buf_pure(mock_img, kMockSize, kMockBase, 2026u);
+    if (p26 != 60) { VirtualFree(mock_img, 0, MEM_RELEASE); return 3; }
+    for (int i = 0; i < ERA_EXE_YEAR_SITE_COUNT; ++i) {
+        const auto& s = kEraExeYearSites[i];
+        size_t off = static_cast<size_t>(s.va - kMockBase);
+        uint32_t got = 0u;
+        if (s.size_bytes == 4u) memcpy(&got, mock_img + off, 4u);
+        else { uint16_t v16 = 0u; memcpy(&v16, mock_img + off, 2u); got = v16; }
+        if (got != static_cast<uint32_t>(2026 + s.year_off)) { VirtualFree(mock_img, 0, MEM_RELEASE); return 4; }
+    }
+    for (int k = 0; k < 3; ++k) {
+        uint16_t v = 0u;
+        memcpy(&v, mock_img + (kExclSites[k] - kMockBase), 2u);
+        if (v != 2005u) { VirtualFree(mock_img, 0, MEM_RELEASE); return 5; } // Liverpool 2005 sites MUST stay untouched!
+    }
+    if (era_apply_year_table_to_buf_pure(mock_img, kMockSize, kMockBase, 2005u) != 60) { VirtualFree(mock_img, 0, MEM_RELEASE); return 6; }
+    if (era_apply_year_table_to_buf_pure(mock_img, kMockSize, kMockBase, 2024u) != 60) { VirtualFree(mock_img, 0, MEM_RELEASE); return 7; }
+    VirtualFree(mock_img, 0, MEM_RELEASE);
+
+    // 3. Isolated sandbox: profile discovery, DB redirection, external UEFI/FIFA tables, save-lock round-trip, GfxDirIdx Slot 1
+    wchar_t tmp_base[MAX_PATH] = {};
+    if (GetTempPathW(MAX_PATH - 40, tmp_base) == 0u) return 10;
+    wchar_t sbox[MAX_PATH] = {};
+    _snwprintf(sbox, MAX_PATH - 1, L"%lsfm06_era_t_%lu", tmp_base, static_cast<unsigned long>(GetTickCount()));
+    auto mkd = [](const wchar_t* p) { CreateDirectoryW(p, nullptr); };
+    auto wrf = [](const wchar_t* p, const char* s) -> bool {
+        HANDLE h = CreateFileW(p, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        DWORD wr = 0; WriteFile(h, s, static_cast<DWORD>(strlen(s)), &wr, nullptr); CloseHandle(h); return true;
+    };
+    wchar_t pbuf[MAX_PATH] = {};
+    mkd(sbox);
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data", sbox); mkd(pbuf);
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\db", sbox); mkd(pbuf);
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\db\\server_db.dat", sbox); wrf(pbuf, "DB24");
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\db_profiles", sbox); mkd(pbuf);
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\db_profiles\\2026_27", sbox); mkd(pbuf);
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\db_profiles\\2026_27\\server_db.dat", sbox); wrf(pbuf, "DB26");
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\db_profiles\\2026_27\\db_profile.ini", sbox);
+    wrf(pbuf, "[Profile]\nid=2026_27\ndisplay_name=2026/27\nstart_year=2026\nmodern_formats=1\nmodern_subs_5in3=1\nvar_enabled=1\nvar_2y_start_date=2026-07-01\ncurrency_mult=2.80\ngraphics_overlay=2026_27\n");
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\db_profiles\\2026_27\\uefa_s1_entrants.ini", sbox);
+    wrf(pbuf, "[Meta]\nseason_year=2026\n[UCL]\ndirect=1736,1708,680\n[UEL]\ndirect=696,602\n[NatRank]\norder=765,776,796,771,769\neps=765,796\n[ClubCoeff]\n1736=145500\n");
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\db_profiles\\2026_27\\fifa_ranking_init.ini", sbox);
+    wrf(pbuf, "[FifaPoints]\n796=862\n1649=856\n[NationsLeague]\ntier_a=796,769,765,788,784,776,771,757,761,764,798,755,800,799,797,786\ntier_b=787,773,802,801,794,790,763,793,772,775,768,795,774,779,760,759\ntier_c=758,767,780,782,785,781,762,756,754,752,751,777,770,766,778,783\ntier_d=753,789,792,68002129,62002127,21000001\n");
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\graphics", sbox); mkd(pbuf);
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\graphics\\pictures", sbox); mkd(pbuf);
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\graphics\\pictures\\players", sbox); mkd(pbuf);
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\graphics\\pictures\\players\\1.png", sbox); wrf(pbuf, "PNG24");
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\graphics\\pictures\\players\\config.xml", sbox); wrf(pbuf, "<record/>");
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\graphics_eras", sbox); mkd(pbuf);
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\graphics_eras\\2026_27", sbox); mkd(pbuf);
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\graphics_eras\\2026_27\\pictures", sbox); mkd(pbuf);
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\graphics_eras\\2026_27\\pictures\\players", sbox); mkd(pbuf);
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\graphics_eras\\2026_27\\pictures\\players\\1950000001.png", sbox); wrf(pbuf, "PNG26");
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\data\\graphics_eras\\2026_27\\pictures\\players\\config.xml", sbox); wrf(pbuf, "<record/>");
+    _snwprintf(pbuf, MAX_PATH - 1, L"%ls\\saves", sbox); mkd(pbuf);
+
+    int rc = 0;
+    bool prev_init = g_era_initialized;
+    g_era_initialized = true;
+    era_scan_profiles_in_dir(sbox);
+    if (era_profile_count() != 2) { rc = 11; goto cleanup; }
+    if (!era_select_profile_by_id("2026_27", "unit_test")) { rc = 12; goto cleanup; }
+    if (era_start_year() != 2026u || era_season2_year() != 2027u ||
+        era_list_b_birth_cutoff() != 2005u || era_stale_age_birth_cutoff() != 1983u ||
+        era_is_default_2024() || !g_era.gfx_overlay_present) { rc = 13; goto cleanup; }
+    if (lf_clamp_fixtures_min_year_pure(2026u, 2021u, 2026u, era_start_year()) != 2026u) { rc = 14; goto cleanup; }
+    if (classify_zombie_free_agent(true, true, 0u, 1983u) != ZOMBIE_RETIRE_AGE_43PLUS) { rc = 15; goto cleanup; }
+    if (classify_zombie_free_agent(true, true, 0u, 1984u) != ZOMBIE_KEEP_HAS_CLUB)     { rc = 16; goto cleanup; }
+    if (!g_era_uefa_s1.loaded || era_uefa_s1_lookup_nat_rank(765) != 1 ||
+        era_uefa_s1_lookup_club_coeff_x1000(1736) != 145500 || !era_uefa_s1_has_ucl_uid(1736)) { rc = 17; goto cleanup; }
+    if (!g_era_fifa_init.loaded || era_fifa_lookup_pts(796) != 862 || !g_era_fifa_init.has_nl_tiers) { rc = 18; goto cleanup; }
+
+    // DB redirect test
+    {
+        wchar_t q[MAX_PATH] = {}, redir[MAX_PATH] = {};
+        _snwprintf(q, MAX_PATH - 1, L"%ls\\data\\db\\server_db.dat", sbox);
+        if (!era_try_redirect_db_read_w(q, redir, MAX_PATH)) { rc = 19; goto cleanup; }
+        if (wcsstr(redir, L"\\db_profiles\\2026_27\\server_db.dat") == nullptr) { rc = 20; goto cleanup; }
+    }
+
+    // Phase 3 GfxDirIdx Slot 1 + virtual _era_overlay test
+    {
+        wchar_t q_ov[MAX_PATH] = {}, q_virt[MAX_PATH] = {}, q_base_cfg[MAX_PATH] = {}, q_miss[MAX_PATH] = {}, redir[MAX_PATH] = {};
+        _snwprintf(q_ov,       MAX_PATH - 1, L"%ls\\data\\graphics\\pictures\\players\\1950000001.png", sbox);
+        _snwprintf(q_virt,     MAX_PATH - 1, L"%ls\\data\\graphics\\_era_overlay\\pictures\\players\\config.xml", sbox);
+        _snwprintf(q_base_cfg, MAX_PATH - 1, L"%ls\\data\\graphics\\pictures\\players\\config.xml", sbox);
+        _snwprintf(q_miss,     MAX_PATH - 1, L"%ls\\data\\graphics\\pictures\\players\\999999.png", sbox);
+
+        if (!era_try_redirect_gfx_read_w(q_ov, redir, MAX_PATH) ||
+            wcsstr(redir, L"\\graphics_eras\\2026_27\\pictures\\players\\1950000001.png") == nullptr) { rc = 21; goto cleanup; }
+        if (!era_try_redirect_gfx_read_w(q_virt, redir, MAX_PATH) ||
+            wcsstr(redir, L"\\graphics_eras\\2026_27\\pictures\\players\\config.xml") == nullptr) { rc = 22; goto cleanup; }
+        if (era_try_redirect_gfx_read_w(q_base_cfg, redir, MAX_PATH)) { rc = 23; goto cleanup; } // base config.xml MUST NOT be masked!
+        if (era_try_redirect_gfx_read_w(q_miss, redir, MAX_PATH))     { rc = 24; goto cleanup; } // non-overridden asset falls back to base!
+    }
+
+    // Save-Scoped Era Lock Round-Trip: 2026/27 commit -> load legacy 2024/25 save -> reload 2026/27 save
+    {
+        wchar_t fm26[MAX_PATH] = {}, fm24[MAX_PATH] = {}, qdb[MAX_PATH] = {}, redir[MAX_PATH] = {};
+        _snwprintf(fm26, MAX_PATH - 1, L"%ls\\saves\\career_2627.fm", sbox);
+        _snwprintf(fm24, MAX_PATH - 1, L"%ls\\saves\\legacy_2425.fm", sbox);
+        _snwprintf(qdb,  MAX_PATH - 1, L"%ls\\data\\db\\server_db.dat", sbox);
+        wrf(fm26, "FM26"); wrf(fm24, "FM24");
+
+        era_on_fm_save_committed_w(fm26);
+        // Load legacy 2024/25 save (NO .profile.json!) in the SAME session -> MUST force restore to 2024_25!
+        era_on_fm_save_loaded_w(fm24);
+        if (era_start_year() != 2024u || !era_is_default_2024() ||
+            g_era_applied_exe_year.load(std::memory_order_acquire) != 2024u ||
+            g_era.gfx_overlay_present ||
+            era_try_redirect_db_read_w(qdb, redir, MAX_PATH)) { rc = 25; goto cleanup; }
+
+        // Reload 2026/27 save -> MUST restore 2026_27 cleanly!
+        era_on_fm_save_loaded_w(fm26);
+        if (era_start_year() != 2026u || era_is_default_2024() ||
+            g_era_applied_exe_year.load(std::memory_order_acquire) != 2026u ||
+            !g_era.gfx_overlay_present) { rc = 26; goto cleanup; }
+
+        // Return to Main Menu unlocks era selector
+        era_on_return_to_main_menu();
+        if (era_is_save_locked()) { rc = 27; goto cleanup; }
+    }
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(p26); // 60 sites verified
+        out_m[1] = static_cast<double>(g_era_db_redirects.load(std::memory_order_relaxed));
+        out_m[2] = static_cast<double>(g_era_gfx_redirects.load(std::memory_order_relaxed));
+        out_m[3] = static_cast<double>(g_era_legacy_2024_restores.load(std::memory_order_relaxed));
+    }
+
+cleanup:
+    // Restore clean 2024_25 default state & delete temp sandbox
+    era_select_profile_index(0, "unit_test_restore");
+    g_era_profile_count = 1;
+    g_era_save_locked.store(false, std::memory_order_release);
+    g_era_initialized = prev_init;
+    hdb_gfx_invalidate_overlay_slot();
+    // Clean up temp files (best effort)
+    auto rm = [&](const wchar_t* rel) {
+        wchar_t fp[MAX_PATH] = {}; _snwprintf(fp, MAX_PATH - 1, L"%ls\\%ls", sbox, rel); DeleteFileW(fp);
+    };
+    auto rmd = [&](const wchar_t* rel) {
+        wchar_t fp[MAX_PATH] = {}; _snwprintf(fp, MAX_PATH - 1, L"%ls\\%ls", sbox, rel); RemoveDirectoryW(fp);
+    };
+    rm(L"saves\\career_2627.fm.profile.json"); rm(L"saves\\career_2627.fm"); rm(L"saves\\legacy_2425.fm"); rmd(L"saves");
+    rm(L"data\\graphics_eras\\2026_27\\pictures\\players\\1950000001.png");
+    rm(L"data\\graphics_eras\\2026_27\\pictures\\players\\config.xml");
+    rmd(L"data\\graphics_eras\\2026_27\\pictures\\players"); rmd(L"data\\graphics_eras\\2026_27\\pictures");
+    rmd(L"data\\graphics_eras\\2026_27"); rmd(L"data\\graphics_eras");
+    rm(L"data\\graphics\\pictures\\players\\1.png"); rm(L"data\\graphics\\pictures\\players\\config.xml");
+    rmd(L"data\\graphics\\pictures\\players"); rmd(L"data\\graphics\\pictures"); rmd(L"data\\graphics");
+    rm(L"data\\db_profiles\\2026_27\\server_db.dat"); rm(L"data\\db_profiles\\2026_27\\db_profile.ini");
+    rm(L"data\\db_profiles\\2026_27\\uefa_s1_entrants.ini"); rm(L"data\\db_profiles\\2026_27\\fifa_ranking_init.ini");
+    rmd(L"data\\db_profiles\\2026_27"); rmd(L"data\\db_profiles");
+    rm(L"data\\db\\server_db.dat"); rmd(L"data\\db"); rmd(L"data"); RemoveDirectoryW(sbox);
+    return rc;
+}
+
 // =============================================================================
 // 214. Priority #0 WC IPO NULL Stage 0 Crash Guards (0x00C42120 / 0x00C41DE0 /
 //      0x00C429E0) + HNK Hajduk Split (433) & 55-Nation Zero-Ghost UECL/UEL Audit
@@ -33711,6 +33954,217 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v080_uefa_5season_zero_
         out_m[1] = static_cast<double>(total_quota_drift); // 0
         out_m[2] = static_cast<double>(total_ghost_ph);    // 0
         out_m[3] = static_cast<double>(total_dups);        // 0
+    }
+    return 0;
+}
+
+// =============================================================================
+// 217. Multi-Era DB Redirect (Relative/Absolute/Forward-Slash/ANSI) +
+//      ram_mmap_cache / mr_plhist Cache Invalidation + 6B Skip-Jump Patcher
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v080_era_db_redirect_and_cache_invalidation(double* out_m) {
+    wchar_t tmp_base[MAX_PATH] = {};
+    if (GetTempPathW(MAX_PATH, tmp_base) == 0u) return -1;
+    wchar_t root[MAX_PATH] = {};
+    _snwprintf(root, MAX_PATH - 1, L"%lsfm2006_era_redir_t217_%lu", tmp_base, static_cast<unsigned long>(GetCurrentProcessId()));
+
+    wchar_t d_data[MAX_PATH] = {}, d_db[MAX_PATH] = {}, d_profs[MAX_PATH] = {}, d_p26[MAX_PATH] = {};
+    _snwprintf(d_data,  MAX_PATH - 1, L"%ls\\data", root);
+    _snwprintf(d_db,    MAX_PATH - 1, L"%ls\\data\\db", root);
+    _snwprintf(d_profs, MAX_PATH - 1, L"%ls\\data\\db_profiles", root);
+    _snwprintf(d_p26,   MAX_PATH - 1, L"%ls\\data\\db_profiles\\2026_27", root);
+    CreateDirectoryW(root, nullptr);
+    CreateDirectoryW(d_data, nullptr);
+    CreateDirectoryW(d_db, nullptr);
+    CreateDirectoryW(d_profs, nullptr);
+    CreateDirectoryW(d_p26, nullptr);
+
+    auto write_tiny = [](const wchar_t* path, const char* txt) -> bool {
+        HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        DWORD wr = 0;
+        BOOL ok = WriteFile(h, txt, static_cast<DWORD>(strlen(txt)), &wr, nullptr);
+        CloseHandle(h);
+        return ok != FALSE;
+    };
+
+    wchar_t f_ini[MAX_PATH] = {}, f_srv26[MAX_PATH] = {}, f_ppl26[MAX_PATH] = {}, f_plh26[MAX_PATH] = {}, f_srv24[MAX_PATH] = {};
+    _snwprintf(f_ini,   MAX_PATH - 1, L"%ls\\db_profile.ini", d_p26);
+    _snwprintf(f_srv26, MAX_PATH - 1, L"%ls\\server_db.dat",  d_p26);
+    _snwprintf(f_ppl26, MAX_PATH - 1, L"%ls\\people_db.dat",  d_p26);
+    _snwprintf(f_plh26, MAX_PATH - 1, L"%ls\\pl_hist_dt.dat", d_p26);
+    _snwprintf(f_srv24, MAX_PATH - 1, L"%ls\\server_db.dat",  d_db);
+
+    int rc = 0;
+    uint32_t redir_hits = 0u, zero_hits_2024 = 0u, cache_cleared = 0u, patch_ok = 0u;
+
+    if (!write_tiny(f_ini, "[Profile]\nid=2026_27\ndisplay_name=2026/27\nstart_year=2026\nmodern_formats=1\n") ||
+        !write_tiny(f_srv26, "SRV26_PAYLOAD_1234567890") ||
+        !write_tiny(f_ppl26, "PPL26_PAYLOAD_1234567890") ||
+        !write_tiny(f_plh26, "PLH26_PAYLOAD_1234567890") ||
+        !write_tiny(f_srv24, "SRV24_PAYLOAD_1234567890")) {
+        rc = -2;
+        goto cleanup;
+    }
+
+    era_scan_profiles_in_dir(root);
+    if (era_profile_count() < 2) { rc = -3; goto cleanup; }
+
+    // 1. Default 2024_25 MUST produce 0 redirects across all path shapes!
+    era_select_profile_index(0, "t217_2024");
+    {
+        uint32_t before24 = g_era_db_redirects.load(std::memory_order_relaxed);
+        wchar_t out_w[MAX_PATH] = {};
+        char    out_a[MAX_PATH] = {};
+        if (era_try_redirect_db_read_w(L"data\\db\\server_db.dat", out_w, MAX_PATH, false)) { rc = -4; goto cleanup; }
+        if (era_try_redirect_db_read_w(f_srv24, out_w, MAX_PATH, false))                    { rc = -5; goto cleanup; }
+        if (era_try_redirect_db_read_a("data/db/server_db.dat", out_a, MAX_PATH, false))    { rc = -6; goto cleanup; }
+        zero_hits_2024 = g_era_db_redirects.load(std::memory_order_relaxed) - before24;
+        if (zero_hits_2024 != 0u) { rc = -7; goto cleanup; }
+    }
+
+    // 2. Seed a synthetic persistent mmap entry + test that switching to 2026_27 clears it!
+    ram_ensure_cs();
+    {
+        EnterCriticalSection(&g_ram_cs);
+        if (g_mmap_cache_cnt == 0u) {
+            wcsncpy(g_mmap_cache[0].norm_path, L"c:\\fake\\data\\db\\lang_db.dat", 511);
+            g_mmap_cache[0].view = nullptr;
+            g_mmap_cache[0].file_size = 1234;
+            g_mmap_cache_cnt = 1u;
+        }
+        LeaveCriticalSection(&g_ram_cs);
+    }
+
+    if (!era_select_profile_by_id("2026_27", "t217_2026")) { rc = -8; goto cleanup; }
+    if (g_mmap_cache_cnt != 0u) { rc = -9; goto cleanup; }
+    cache_cleared = 1u;
+
+    // 3. Test ALL path variants under 2026_27: absolute, relative, .\relative, forward slashes, mixed case, \\?\, ANSI!
+    {
+        uint32_t before26 = g_era_db_redirects.load(std::memory_order_relaxed);
+        wchar_t out_w[MAX_PATH * 2] = {};
+        wchar_t ext_q[MAX_PATH * 2] = {};
+        _snwprintf(ext_q, MAX_PATH * 2 - 1, L"\\\\?\\%ls", f_srv24);
+
+        if (!era_try_redirect_db_read_w(f_srv24, out_w, MAX_PATH * 2, false) || _wcsicmp(out_w, f_srv26) != 0) { rc = -10; goto cleanup; }
+        if (!era_try_redirect_db_read_w(L"data\\db\\server_db.dat", out_w, MAX_PATH * 2, false) || _wcsicmp(out_w, f_srv26) != 0) { rc = -11; goto cleanup; }
+        if (!era_try_redirect_db_read_w(L".\\DATA/DB//people_db.dat", out_w, MAX_PATH * 2, false) || _wcsicmp(out_w, f_ppl26) != 0) { rc = -12; goto cleanup; }
+        if (!era_try_redirect_db_read_w(L"data/db/pl_hist_dt.dat", out_w, MAX_PATH * 2, false) || _wcsicmp(out_w, f_plh26) != 0) { rc = -13; goto cleanup; }
+        if (!era_try_redirect_db_read_w(ext_q, out_w, MAX_PATH * 2, false) || _wcsicmp(out_w, f_srv26) != 0) { rc = -14; goto cleanup; }
+
+        char out_a[MAX_PATH * 2] = {};
+        if (!era_try_redirect_db_read_a("data\\db\\server_db.dat", out_a, sizeof(out_a), false) || strstr(out_a, "2026_27") == nullptr) { rc = -15; goto cleanup; }
+
+        // Missing file in profile dir MUST return false (clean fallback to base data\db\)
+        if (era_try_redirect_db_read_w(L"data\\db\\Friendlies.edt", out_w, MAX_PATH * 2, false)) { rc = -16; goto cleanup; }
+        // Path already inside data\db_profiles\ MUST NOT re-redirect
+        if (era_try_redirect_db_read_w(f_srv26, out_w, MAX_PATH * 2, false)) { rc = -17; goto cleanup; }
+
+        redir_hits = g_era_db_redirects.load(std::memory_order_relaxed) - before26;
+        if (redir_hits != 6u) { rc = -18; goto cleanup; }
+    }
+
+    // 4. Verify 6-byte skip-jump temporary NOP/restore helper on RWX test buffer
+    {
+        uint8_t stub[8] = { 0x0F, 0x85, 0x05, 0x02, 0x00, 0x00, 0x90, 0xC3 };
+        static const uint8_t kOrig[6] = { 0x0F, 0x85, 0x05, 0x02, 0x00, 0x00 };
+        static const uint8_t kNops[6] = { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
+        if (!era_patch_skip_jmp_6b(reinterpret_cast<uintptr_t>(stub), kOrig, true))  { rc = -19; goto cleanup; }
+        if (memcmp(stub, kNops, 6) != 0)                                            { rc = -20; goto cleanup; }
+        if (!era_patch_skip_jmp_6b(reinterpret_cast<uintptr_t>(stub), kOrig, false)) { rc = -21; goto cleanup; }
+        if (memcmp(stub, kOrig, 6) != 0)                                            { rc = -22; goto cleanup; }
+        patch_ok = 1u;
+    }
+
+    // 5. Switch back to 2024_25 -> redirects return to 0!
+    era_select_profile_index(0, "t217_restore");
+    {
+        wchar_t out_w[MAX_PATH] = {};
+        if (era_try_redirect_db_read_w(L"data\\db\\server_db.dat", out_w, MAX_PATH, false)) { rc = -23; goto cleanup; }
+    }
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(redir_hits);     // 6
+        out_m[1] = static_cast<double>(zero_hits_2024); // 0
+        out_m[2] = static_cast<double>(cache_cleared);  // 1
+        out_m[3] = static_cast<double>(patch_ok);       // 1
+    }
+
+cleanup:
+    era_select_profile_index(0, "t217_cleanup");
+    DeleteFileW(f_ini);
+    DeleteFileW(f_srv26);
+    DeleteFileW(f_ppl26);
+    DeleteFileW(f_plh26);
+    DeleteFileW(f_srv24);
+    RemoveDirectoryW(d_p26);
+    RemoveDirectoryW(d_profs);
+    RemoveDirectoryW(d_db);
+    RemoveDirectoryW(d_data);
+    RemoveDirectoryW(root);
+    return rc;
+}
+
+// =============================================================================
+// Test 218: 2026/27 UCL Tier-1 last_div Guard, Non-Blank Club Coeffs & WC 2030 Early-Qual Fix
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v080_ucl_tier1_guard_and_wc2030_early_qual_fix(double* out_m) {
+    // 1. Tier-1 last_div guard: newly promoted 2nd/3rd-tier champions (ldiv_lvl >= 1)
+    //    MUST NOT retain last_pos=1..2 for European seeding; returning Tier-1 clubs keep exact last_pos!
+    if (uefa_filter_d1_last_pos_pure(1, 0u) != 1)     return -1; // Arsenal #1 in PL (Tier 1)
+    if (uefa_filter_d1_last_pos_pure(4, 0u) != 4)     return -2; // Aston Villa #4 in PL (Tier 1)
+    if (uefa_filter_d1_last_pos_pure(1, 1u) != 0)     return -3; // Coventry #1 in Championship (Tier 2 -> rejected!)
+    if (uefa_filter_d1_last_pos_pure(2, 1u) != 0)     return -4; // Ipswich #2 in Championship (Tier 2 -> rejected!)
+    if (uefa_filter_d1_last_pos_pure(1, 2u) != 0)     return -5; // Tier-3 champion -> rejected!
+    if (uefa_filter_d1_last_pos_pure(0, 0u) != 0)     return -6;
+    if (uefa_filter_d1_last_pos_pure(25, 0u) != 0)    return -7;
+
+    // 2. Non-blank club coefficient 5-year distribution & UEFA 20% nation floor
+    int32_t yr5[5] = {};
+    uefa_distribute_coeff_5yr_pure(22003, yr5);
+    int32_t sum5 = yr5[0] + yr5[1] + yr5[2] + yr5[3] + yr5[4];
+    if (sum5 != 22003 || yr5[0] != 4400 || yr5[4] != 4403) return -8;
+    if (uefa_nat_20pct_floor_x1000_pure(765) < 15000)      return -9;  // ENG floor >= 15.000
+    if (uefa_nat_20pct_floor_x1000_pure(792) < 2000)       return -10; // SMR floor >= 2.000
+
+    // 3. WC 2030 post-WC-year qualifier init floor (start_year=2026 -> 2026%4==2)
+    //    Floors all 6 WC qualifiers (100100..100105, period=4) with base_yr%4 != 2,
+    //    and leaves 2024/25 (start_year=2024) & WC Finals (1301385) 100% untouched!
+    int floor_6 = 0;
+    for (int32_t q = MF_UID_WC_QUAL_OFC; q <= MF_UID_WC_QUAL_EUR; ++q) {
+        uint16_t by = (q == MF_UID_WC_QUAL_EUR || q == MF_UID_WC_QUAL_NAM || q == MF_UID_WC_QUAL_OFC) ? 2004u : 2003u;
+        if (!wc48_should_floor_qual_init_year_pure(2026u, q, 4u, by)) return -11;
+        if (wc48_should_floor_qual_init_year_pure(2024u, q, 4u, by))  return -12; // 2024/25 unchanged!
+        ++floor_6;
+    }
+    if (wc48_should_floor_qual_init_year_pure(2026u, MF_UID_WORLD_CUP, 4u, 2006u)) return -13; // Never floor Finals!
+    if (wc48_should_floor_qual_init_year_pure(2026u, MF_UID_WC_QUAL_EUR, 4u, 2006u)) return -14; // Never overshoot base%4==2!
+
+    // 4. WC 2030 early-qualification guard on 12 July 2026:
+    //    ONLY official hosts Spain(796), Portugal(788), Morocco(34) are allowed in 2026;
+    //    all 20 previously leaked non-host nations are blocked in 2026 and allowed once cur_yr >= 2027!
+    if (!wc48_should_allow_qual_team_pure(2030u, 2026u, 796)) return -15; // Spain (host)
+    if (!wc48_should_allow_qual_team_pure(2030u, 2026u, 788)) return -16; // Portugal (host)
+    if (!wc48_should_allow_qual_team_pure(2030u, 2026u, 34))  return -17; // Morocco (host)
+
+    static const int32_t kBlocked2026[] = {
+        765, 757, 773, 771, 772, 776, 786, 787, 802, 794,
+        769, 761, 763, 798, 364, 366, 379, 390, 377, 1438
+    };
+    int blocked_cnt = 0;
+    for (int i = 0; i < 20; ++i) {
+        if (wc48_should_allow_qual_team_pure(2030u, 2026u, kBlocked2026[i])) return -18;
+        if (!wc48_should_allow_qual_team_pure(2030u, 2027u, kBlocked2026[i])) return -19; // Real 2027-2029 window open!
+        if (!wc48_should_allow_qual_team_pure(2026u, 2024u, kBlocked2026[i])) return -20; // WC 2026 untouched!
+        ++blocked_cnt;
+    }
+
+    if (out_m) {
+        out_m[0] = 1.0;                                // tier1_guard OK
+        out_m[1] = static_cast<double>(sum5);          // 22003 coeff distribution OK
+        out_m[2] = static_cast<double>(floor_6);       // 6/6 WCQ floored in 2026
+        out_m[3] = static_cast<double>(blocked_cnt);   // 20/20 premature non-hosts blocked in 2026
     }
     return 0;
 }
