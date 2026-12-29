@@ -2742,31 +2742,82 @@ static inline UefaUelAllocPlan uefa36_plan_uel_alloc_pure(const UefaPoolClub* po
         for (int i = 0; i < UEFA_S1_2024_UEL_Q1_CNT;  ++i) add_q1(find_by_uid(kUel2024Q1_Dir[i]));
     }
 
-    // 1. Direct UEL League Phase (13): Top-5 x2 (10) + #6, #7, #8 x1 (3) -> ZERO Top-5 clubs in qualifying!
+    // 1. Real Direct UEL Entrants (45 clubs total = exact UEFA 2024/25+ Access List:
+    //      #1..#12 x2 = 24, #13..#33 x1 = 21, #34..#55 x0 = 0; 24 + 21 = 45!)
+    //    Fill ALL 45 real UEL entrants BEFORE the 20 temporary UCL drop-down placeholders
+    //    (PO[5..10] = 6 placeholders, Q3[3..16] = 14 placeholders) so placeholders NEVER
+    //    steal real UEL slots from #6..#33 or push #7/#8 to 3 clubs!
+    int real_uel_cnt[64] = {};
+    auto bump_real_uel = [&](int idx) {
+        if (idx >= 0 && idx < cap_n) {
+            int rk = pool[idx].nat_rank_1based;
+            if (rk >= 1 && rk < 64) ++real_uel_cnt[rk];
+        }
+    };
+    for (int i = 0; i < plan.n_direct; ++i) bump_real_uel(plan.direct_idx[i]);
+    for (int i = 0; i < plan.n_po;     ++i) bump_real_uel(plan.po_idx[i]);
+    for (int i = 0; i < plan.n_q3;     ++i) bump_real_uel(plan.q3_idx[i]);
+    for (int i = 0; i < plan.n_q2;     ++i) bump_real_uel(plan.q2_idx[i]);
+    for (int i = 0; i < plan.n_q1;     ++i) bump_real_uel(plan.q1_idx[i]);
+
+    auto add_real_po = [&](int r, int cap_r) {
+        if (plan.n_po >= 5 || r < 1 || r >= 64 || real_uel_cnt[r] >= cap_r) return;
+        int idx = pick_best_for_rank(r);
+        if (idx >= 0) { add_po(idx); ++real_uel_cnt[r]; }
+    };
+    auto add_real_q3 = [&](int r, int cap_r) {
+        if (plan.n_q3 >= 3 || r < 1 || r >= 64 || real_uel_cnt[r] >= cap_r) return;
+        int idx = pick_best_for_rank(r);
+        if (idx >= 0) { add_q3(idx); ++real_uel_cnt[r]; }
+    };
+    auto add_real_q2 = [&](int r, int cap_r) {
+        if (plan.n_q2 >= 12 || r < 1 || r >= 64 || real_uel_cnt[r] >= cap_r) return;
+        int idx = pick_best_for_rank(r);
+        if (idx >= 0) { add_q2(idx); ++real_uel_cnt[r]; }
+    };
+    auto add_real_q1 = [&](int r, int cap_r) {
+        if (plan.n_q1 >= 12 || r < 1 || r >= 64 || real_uel_cnt[r] >= cap_r || nat_q1_cnt[r] > 0) return;
+        int idx = pick_best_for_rank(r);
+        if (idx >= 0) { add_q1(idx); ++real_uel_cnt[r]; }
+    };
+
+    // 1a. Direct UEL League Phase (13): #1..#5 x2 (10) + #6, #7, #8 x1 (3) -> ZERO Top-5 in qualifying!
     for (int r = 1; r <= 5 && plan.n_direct < 13; ++r) {
         while (nat_dir_cnt[r] < 2 && plan.n_direct < 13) {
             int idx = pick_best_for_rank(r);
             if (idx < 0) break;
-            add_dir(idx);
+            add_dir(idx); ++real_uel_cnt[r];
         }
     }
     for (int r = 6; r <= 8 && plan.n_direct < 13; ++r) {
-        if (nat_dir_cnt[r] < 1) add_dir(pick_best_for_rank(r));
+        if (nat_dir_cnt[r] < 1) {
+            int idx = pick_best_for_rank(r);
+            if (idx >= 0) { add_dir(idx); ++real_uel_cnt[r]; }
+        }
     }
 
-    // 2. PO (11 initial slots: first 5 are direct PO #6..#12, remaining 6 are placeholders replaced live by UCL Q3 CP losers!)
-    for (int r = 6; r <= 16 && plan.n_po < 11; ++r) add_po(pick_best_for_rank(r));
+    // 1b. Direct PO [0..4] (5 clubs): #9..#12 x1 (4) + #6 2nd club (1)
+    for (int r = 9; r <= 12 && plan.n_po < 5; ++r) add_real_po(r, 2);
+    add_real_po(6, 2);
+    for (int r = 6; r <= 12 && plan.n_po < 5; ++r) add_real_po(r, 2);
 
-    // 3. Q3 (17 initial slots: first 3 are direct Q3 #7..#15, remaining 14 are placeholders replaced live by UCL Q2 losers!)
-    for (int r = 7; r <= 23 && plan.n_q3 < 17; ++r) add_q3(pick_best_for_rank(r));
+    // 1c. Direct Q3 [0..2] (3 clubs): #7, #8, #9 2nd club (3)
+    for (int r = 7; r <= 12 && plan.n_q3 < 3; ++r) add_real_q3(r, 2);
 
-    // 4. Q2 (12 clubs): #10..#21 cup winners / runners-up
-    for (int r = 10; r <= 21 && plan.n_q2 < 12; ++r) add_q2(pick_best_for_rank(r));
+    // 1d. Direct Q2 [0..11] (12 clubs): #10, #11, #12 2nd club (3) + #13..#21 x1 (9)
+    for (int r = 10; r <= 12 && plan.n_q2 < 12; ++r) add_real_q2(r, 2);
+    for (int r = 13; r <= 21 && plan.n_q2 < 12; ++r) add_real_q2(r, 1);
 
-    // 5. Q1 (12 clubs): #22..#33 cup winners (strictly excluding Top-15, LIE, suspended RUS, AND 1 club/nation!)
-    //    v0.6.1 Fix: guard nat_q1_cnt[r] == 0 so a fallback NEVER adds a 2nd Swedish club (e.g. Halmstad alongside Elfsborg)!
-    for (int r = 22; r <= 35 && plan.n_q1 < 12; ++r) if (nat_q1_cnt[r] == 0) add_q1(pick_best_for_rank(r));
-    for (int r = 36; r <= 55 && plan.n_q1 < 12; ++r) if (nat_q1_cnt[r] == 0) add_q1(pick_best_for_rank(r));
+    // 1e. Direct Q1 [0..11] (12 clubs): #22..#33 x1 (12, strictly 1/nat, 0 Top-15, 0 #34..#55 unless small DB!)
+    for (int r = 22; r <= 33 && plan.n_q1 < 12; ++r) add_real_q1(r, 1);
+    for (int r = 34; r <= 55 && plan.n_q1 < 12; ++r) add_real_q1(r, 1);
+
+    // 2. Temporary UCL drop-down placeholders (overwritten live in uel36_slot115_inner before Q3/PO draws!):
+    //    PO[5..10] (6 placeholders -> replaced by UCL Q3 CP losers), Q3[3..16] (14 -> replaced by UCL Q2 losers)
+    for (int r = 13; r <= 33 && plan.n_po < 11; ++r) add_po(pick_best_for_rank(r));
+    for (int r = 6;  r <= 33 && plan.n_po < 11; ++r) add_po(pick_best_for_rank(r));
+    for (int r = 13; r <= 33 && plan.n_q3 < 17; ++r) add_q3(pick_best_for_rank(r));
+    for (int r = 7;  r <= 33 && plan.n_q3 < 17; ++r) add_q3(pick_best_for_rank(r));
 
     // 6. Tier-guarded fallback for smaller DBs (strict rank floors: Q1>=16, Q2>=10, Q3>=7, PO>=6; NEVER Top-5!)
     int nat_cnt[64] = {};

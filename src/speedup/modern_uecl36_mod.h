@@ -44,6 +44,9 @@ static constexpr uintptr_t VA_UEL_WAIT_ITC_JE        = 0x00B64EDAu; // 2B: 74 73
 static constexpr uintptr_t VA_EUR_SET_NATION_SLOTS   = 0x00B5ED50u; // 6B: 83 EC 6C 53 33 DB
 static constexpr uintptr_t VA_EUR_ALLOC_ITC          = 0x00B659A0u; // 6B: 55 8B EC 83 E4 F8
 static constexpr uintptr_t VA_EUR_MATCH_PTS          = 0x00B62270u; // 5B: 83 EC 0C 55 56
+static constexpr uintptr_t VA_EUR_SEEDING_VTBL       = 0x01123CACu; // EUR_SEEDING vtable (slot 4 = 0x00B62270, slot 12 = 0x00B5FC70 load!)
+static constexpr uintptr_t VA_EUR_SEEDING_VT_LOAD    = VA_EUR_SEEDING_VTBL + 12u * 4u; // orig 0x00B5FC70 (__thiscall u8(es, stream))
+static constexpr uintptr_t VA_EUR_SEEDING_LOAD_ORIG  = 0x00B5FC70u;
 static constexpr uintptr_t VA_COMP_RESERVE_STAGES    = 0x00AC24F0u; // __thiscall(comp, u8 n)
 static constexpr uintptr_t VA_TEAM_SET_QUAL_WINNER   = 0x00A1CE70u; // __thiscall(team, comp, int rnd)
 static constexpr uintptr_t VA_FIXTURE_GET_TEAM       = 0x00AD6240u; // __thiscall(fx, u8 side 0=H 1=A)
@@ -315,60 +318,120 @@ static inline UefaUeclAllocPlan uefa36_plan_uecl_alloc_pure(const UefaPoolClub* 
     auto add_q2 = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_q2 < 72) { used[idx] = true; bump(idx, false); plan.q2_idx[plan.n_q2++] = idx; } };
     auto add_q1 = [&](int idx) { if (idx >= 0 && !used[idx] && plan.n_q1 < 48) { used[idx] = true; bump(idx, true);  plan.q1_idx[plan.n_q1++] = idx; } };
 
-    // 1. PO slots 0..4 (global 132..136): EXACT 5 Top-5 x1 (ENG/ITA/ESP/GER/FRA strictly enter ONLY in PO!)
-    for (int r = 1; r <= 5 && plan.n_po < 5; ++r) {
-        add_po(pick_best_for_rank(r, false, 1));
+    // v0.6.3 Fix: Fill ALL 108 direct UECL entrants strictly per UEFA 2024/25+ Access List BEFORE
+    // filling the 42 temporary UCL/UEL drop-down placeholders (Q2[0..17]=18, Q3[0..10]=11, PO[5..17]=13),
+    // so placeholders NEVER steal direct slots and #6..#12 strictly get 1 UECL while #13..#33 get 2!
+    int po_dir[8] = {}, n_po_dir = 0;
+    int q1_dir[52] = {}, n_q1_dir = 0;
+    int q2_dir[60] = {}, n_q2_dir = 0;
+    int q3_dir[4] = {},  n_q3_dir = 0;
+    int q2_ph[20] = {},  n_q2_ph = 0;
+    int q3_ph[14] = {},  n_q3_ph = 0;
+    int po_ph[16] = {},  n_po_ph = 0;
+
+    auto uecl_target_for_rank = [](int r) -> int {
+        if (r <= 12) return 1;
+        if (r <= 33) return 2;
+        if (r <= 50) return 3;
+        return 2;
+    };
+    auto take_direct = [&](int idx, int* dst, int& dst_n, int dst_cap, bool is_q1) -> bool {
+        if (idx < 0 || used[idx] || dst_n >= dst_cap) return false;
+        used[idx] = true;
+        bump(idx, is_q1);
+        dst[dst_n++] = idx;
+        return true;
+    };
+
+    // 1. Direct PO [0..4] (5): EXACT 5 Top-5 x1 (ENG/ITA/ESP/GER/FRA strictly enter ONLY in PO!)
+    for (int r = 1; r <= 5 && n_po_dir < 5; ++r) {
+        take_direct(pick_best_for_rank(r, false, 1), po_dir, n_po_dir, 5, false);
     }
 
-    // 2. Q1 (48 clubs, global 0..47): fill from #55 DOWN to #28 (Pass 0: 1/nat, Pass 1: 2/nat)
-    //    so bottom-tier associations #51..#55 (AND, WAL, MNE, GIB, SMR) ALWAYS get 2 UECL Q1 clubs
-    //    (+ 1 UCL Q1 = full 3 Euro clubs each; STRICT max 2/nat -> 0 floods, 0 Top-15)!
-    for (int pass = 0; pass < 2 && plan.n_q1 < 48; ++pass) {
-        int cap_q1 = pass + 1; // pass 0 => max 1/nat, pass 1 => max 2/nat!
-        for (int r = 55; r >= 28 && plan.n_q1 < 48; --r) {
+    // 2. Direct Q1 [0..47] (48): #55 DOWN to #25 (Pass 0: 1/nat, Pass 1: 2/nat for #55..#25)
+    //    Guarantees #51..#55 get exact 2 Q1 clubs, #34..#50 get 1..2 in Q1, #25..#33 get 1 in Q1; 0 Top-15, 0 LIE!
+    for (int pass = 0; pass < 2 && n_q1_dir < 48; ++pass) {
+        int cap_q1 = pass + 1;
+        for (int r = 55; r >= 25 && n_q1_dir < 48; --r) {
             if (q1_nat_cnt[r] >= cap_q1) continue;
-            add_q1(pick_best_for_rank(r, false, 2));
+            if (nat_cnt[r] >= uecl_target_for_rank(r)) continue;
+            take_direct(pick_best_for_rank(r, false, uecl_target_for_rank(r)), q1_dir, n_q1_dir, 48, true);
         }
     }
-    for (int r = 27; r >= 20 && plan.n_q1 < 48; --r) {
-        if (q1_nat_cnt[r] >= 2) continue;
-        add_q1(pick_best_for_rank(r, false, 2));
+    for (int r = 24; r >= 16 && n_q1_dir < 48; --r) {
+        if (q1_nat_cnt[r] >= 2 || nat_cnt[r] >= uecl_target_for_rank(r)) continue;
+        take_direct(pick_best_for_rank(r, false, uecl_target_for_rank(r)), q1_dir, n_q1_dir, 48, true);
     }
 
-    // 3. Q2 placeholder slice 0..17 (global 48..65): 12 UCL Q1l CP + 6 UEL Q1l MP placeholders from mid-tier #12..#35 (NEVER Top-5, NEVER LIE!)
-    for (int pass = 0; pass < 2 && plan.n_q2 < 18; ++pass) {
-        for (int r = 12; r <= 35 && plan.n_q2 < 18; ++r) {
-            add_q2(pick_best_for_rank(r, false, 3));
+    // 3. Direct Q2 [18..71] (54 = 1 LIE + 53 MP): strictly matches Access List (#6..#12=1, #13..#33=2, #34..#50=up to 3)!
+    take_direct(pick_lie_best(), q2_dir, n_q2_dir, 54, false);
+    for (int r = 6; r <= 12 && n_q2_dir < 54; ++r) {
+        take_direct(pick_best_for_rank(r, false, 1), q2_dir, n_q2_dir, 54, false);
+    }
+    // Pass A & B for #13..#24 (2 each) and #25..#33 (bring every nation up to 2!)
+    for (int pass = 0; pass < 2 && n_q2_dir < 54; ++pass) {
+        for (int r = 13; r <= 33 && n_q2_dir < 54; ++r) {
+            if (nat_cnt[r] >= 2) continue;
+            take_direct(pick_best_for_rank(r, false, 2), q2_dir, n_q2_dir, 54, false);
         }
     }
-
-    // 4. Q2 direct MP slice 18..71 (global 66..119): 1 LIE Cup winner (FC Vaduz!) + 53 direct MP Q2 (#6..#40, 0 Top-5!)
-    add_q2(pick_lie_best());
-    for (int pass = 0; pass < 3 && plan.n_q2 < 72; ++pass) {
-        int cap_m = (pass == 0) ? 2 : ((pass == 1) ? 3 : 4);
-        for (int r = 6; r <= 42 && plan.n_q2 < 72; ++r) {
-            add_q2(pick_best_for_rank(r, false, cap_m));
-        }
-    }
-
-    // 5. Q3 slots 0..10 (global 120..130): 2 UCL Q1l bye + 9 UEL Q2l placeholders from #10..#30; slot 11 (131): 1 direct MP (#6..#15)
-    for (int pass = 0; pass < 2 && plan.n_q3 < 11; ++pass) {
-        for (int r = 10; r <= 30 && plan.n_q3 < 11; ++r) {
-            add_q3(pick_best_for_rank(r, false, 4));
-        }
-    }
-    for (int r = 6; r <= 20 && plan.n_q3 < 12; ++r) {
-        add_q3(pick_best_for_rank(r, false, 4));
-    }
-
-    // 6. PO placeholder slice 5..17 (global 137..149): 6 UEL Q3 CPl + 7 UEL Q3 MPl placeholders from #6..#28 (NEVER Top-5!)
-    for (int pass = 0; pass < 2 && plan.n_po < 18; ++pass) {
-        for (int r = 6; r <= 28 && plan.n_po < 18; ++r) {
-            add_po(pick_best_for_rank(r, false, 5));
+    // Bring #34..#50 up to 2, then up to 3 (and #51..#55 up to 2 if any short)
+    for (int want = 2; want <= 3 && n_q2_dir < 54; ++want) {
+        for (int r = 34; r <= 55 && n_q2_dir < 54; ++r) {
+            int tgt = uecl_target_for_rank(r);
+            int lim = (want < tgt) ? want : tgt;
+            if (nat_cnt[r] >= lim) continue;
+            take_direct(pick_best_for_rank(r, false, lim), q2_dir, n_q2_dir, 54, false);
         }
     }
 
-    // 7. Tier-guarded fallback for smaller test DBs (respects floors: NEVER puts Top-5 in Q1/Q2/Q3 or >1 in PO, LIE <= 1!)
+    // 4. Direct Q3 [11] (1 slot): fill remaining Access List slot (#13..#50, then #34..#55 / #13..#33 before #6..#12)
+    for (int r = 13; r <= 50 && n_q3_dir < 1; ++r) {
+        if (nat_cnt[r] >= uecl_target_for_rank(r)) continue;
+        take_direct(pick_best_for_rank(r, false, uecl_target_for_rank(r)), q3_dir, n_q3_dir, 1, false);
+    }
+    for (int r = 34; r <= 55 && n_q3_dir < 1; ++r) {
+        take_direct(pick_best_for_rank(r, false, 4), q3_dir, n_q3_dir, 1, false);
+    }
+    for (int r = 13; r <= 33 && n_q3_dir < 1; ++r) {
+        take_direct(pick_best_for_rank(r, false, 4), q3_dir, n_q3_dir, 1, false);
+    }
+    for (int r = 6; r <= 12 && n_q3_dir < 1; ++r) {
+        take_direct(pick_best_for_rank(r, false, 4), q3_dir, n_q3_dir, 1, false);
+    }
+
+    // 5. Temporary drop-down placeholders (overwritten live by UCL/UEL losers in hook_uecl36_slot115!):
+    //    Q2[0..17] (18), Q3[0..10] (11), PO[5..17] (13) — NEVER Top-5, NEVER LIE!
+    for (int pass = 0; pass < 3 && n_q2_ph < 18; ++pass) {
+        int lim = 3 + pass * 2;
+        for (int r = 12; r <= 35 && n_q2_ph < 18; ++r) {
+            take_direct(pick_best_for_rank(r, false, lim), q2_ph, n_q2_ph, 18, false);
+        }
+    }
+    for (int pass = 0; pass < 3 && n_q3_ph < 11; ++pass) {
+        int lim = 4 + pass * 2;
+        for (int r = 10; r <= 30 && n_q3_ph < 11; ++r) {
+            take_direct(pick_best_for_rank(r, false, lim), q3_ph, n_q3_ph, 11, false);
+        }
+    }
+    for (int pass = 0; pass < 3 && n_po_ph < 13; ++pass) {
+        int lim = 5 + pass * 2;
+        for (int r = 6; r <= 28 && n_po_ph < 13; ++r) {
+            take_direct(pick_best_for_rank(r, false, lim), po_ph, n_po_ph, 13, false);
+        }
+    }
+
+    // Copy into exact protected output slices:
+    //   Q1[0..47], Q2[0..17 ph | 18..71 direct], Q3[0..10 ph | 11 direct], PO[0..4 Top-5 | 5..17 ph]!
+    for (int i = 0; i < n_q1_dir; ++i) plan.q1_idx[plan.n_q1++] = q1_dir[i];
+    for (int i = 0; i < n_q2_ph;  ++i) plan.q2_idx[plan.n_q2++] = q2_ph[i];
+    for (int i = 0; i < n_q2_dir; ++i) plan.q2_idx[plan.n_q2++] = q2_dir[i];
+    for (int i = 0; i < n_q3_ph;  ++i) plan.q3_idx[plan.n_q3++] = q3_ph[i];
+    for (int i = 0; i < n_q3_dir; ++i) plan.q3_idx[plan.n_q3++] = q3_dir[i];
+    for (int i = 0; i < n_po_dir; ++i) plan.po_idx[plan.n_po++] = po_dir[i];
+    for (int i = 0; i < n_po_ph;  ++i) plan.po_idx[plan.n_po++] = po_ph[i];
+
+    // 6. Tier-guarded fallback for smaller test DBs (respects floors: NEVER puts Top-5 in Q1/Q2/Q3 or >1 in PO, LIE <= 1!)
     auto pick_fb = [&](int min_rank, int max_per_nat) -> int {
         int best = -1;
         double best_sc = -1e18;
@@ -655,17 +718,19 @@ using UeSetupStagesFn = void  (__thiscall*)(void* comp, uint32_t arg);
 using UeStageDoneFn   = void  (__thiscall*)(void* comp, void* stage);
 using UeSlot115Fn     = void  (__thiscall*)(void* comp, void* stage, void* rnd);
 using EurSetSlotsFn   = void  (__thiscall*)(void* es, uint8_t flag);
-using EurAllocItcFn   = void  (__thiscall*)(void* es);
-using EurMatchPtsFn   = void  (__thiscall*)(void* es, void* match, void* arg2);
+using EurAllocItcFn    = void    (__thiscall*)(void* es);
+using EurMatchPtsFn    = void    (__thiscall*)(void* es, void* match, void* arg2);
+using EurSeedingLoadFn = uint8_t (__thiscall*)(void* es, void* stream);
 
-static UeSetupStagesFn g_orig_uecl_setup     = nullptr;
-static UefaSlot71Fn    g_orig_uecl_slot71    = nullptr;
-static UeStageDoneFn   g_orig_uecl_slot72    = nullptr;
-static UefaSlot85Fn    g_orig_uecl_slot85    = nullptr;
-static UeSlot115Fn     g_orig_uecl_slot115   = nullptr;
-static EurSetSlotsFn   g_orig_eur_set_slots  = nullptr;
-static EurAllocItcFn   g_orig_eur_alloc_itc  = nullptr;
-static EurMatchPtsFn   g_orig_eur_match_pts  = nullptr;
+static UeSetupStagesFn  g_orig_uecl_setup       = nullptr;
+static UefaSlot71Fn     g_orig_uecl_slot71      = nullptr;
+static UeStageDoneFn    g_orig_uecl_slot72      = nullptr;
+static UefaSlot85Fn     g_orig_uecl_slot85      = nullptr;
+static UeSlot115Fn      g_orig_uecl_slot115     = nullptr;
+static EurSetSlotsFn    g_orig_eur_set_slots    = nullptr;
+static EurAllocItcFn    g_orig_eur_alloc_itc    = nullptr;
+static EurMatchPtsFn    g_orig_eur_match_pts    = nullptr;
+static EurSeedingLoadFn g_orig_eur_seeding_load = nullptr;
 
 // --- A. INTERTOTO::setup_stages (0x00B66260): reserve 3 stages (Qual + League + KO) ---
 struct UeclSetupCtx { void* comp; bool handled; };
@@ -915,6 +980,24 @@ static void __fastcall hook_uecl36_slot115(void* comp, void* /*edx*/, void* stag
     if (g_orig_uecl_slot115) g_orig_uecl_slot115(comp, stage, rnd);
 }
 
+// Pure binary-verified writer into EUR_SEEDING nation record bytes [+0x04..+0x0D]:
+//   +0x04..+0x07 = UCL (direct, q3, q2, q1)   [summed by 0x00B5E5D0 for UCL UI & league places]
+//   +0x08..+0x0A = UEL (direct, q2, q1)       [summed by 0x00B5E5D0 for UEL UI & league places]
+//   +0x0B..+0x0D = UECL (po, q2, q1)          [summed by 0x00B5E5D0 for UECL UI & league places]
+static inline void uecl36_write_seeding_rec_pure(uint8_t* rec, const UefaNatAlloc& a) {
+    if (!rec) return;
+    rec[0x04] = a.ucl_direct;
+    rec[0x05] = a.ucl_q3;
+    rec[0x06] = a.ucl_q2;
+    rec[0x07] = a.ucl_q1;
+    rec[0x08] = a.uel_direct;
+    rec[0x09] = a.uel_q2;
+    rec[0x0A] = a.uel_q1;
+    rec[0x0B] = a.uecl_po;
+    rec[0x0C] = a.uecl_q2;
+    rec[0x0D] = a.uecl_q1;
+}
+
 // --- F. EUR_SEEDING::set_nation_slots (0x00B5ED50) post-hook: 55-nation 3-tier Access List + EPS ---
 struct EurSlotsCtx { void* es; };
 static void __cdecl uecl36_post_set_nation_slots(void* raw) {
@@ -946,53 +1029,18 @@ static void __cdecl uecl36_post_set_nation_slots(void* raw) {
     }
 
     UefaAccessList55 al = uefa_compute_access_list_55(uids, prev_pts, cnt);
-    // Apply modern 3-tier slot constraints cleanly while preserving stock alloc_ucl/uel/itc bounds!
-    // v0.4.1.5 Fix: Also restore bottom-table nations (#51..#55 & San Marino 792) where vanilla 0x00B5ED50
-    // zeroed out UCL/UEL/UECL slots (`bp >= 50` / `uid == 792`) so the UEFA Coefficients UI table
-    // NEVER shows 0 clubs at the bottom for active UEFA associations!
-    // Liechtenstein (778) strictly 0 UCL / 0 UEL / 1 UECL; suspended Russia (791) strictly 0 / 0 / 0!
-    int ue_po_rem = 8, ue_q2_rem = 11, ue_q1_rem = 48;
+    // v0.6.3 Fix: Write the EXACT 2024/25+ 55-nation 3-tier Access List (UCL | UEL | UECL) into ALL
+    // 10 slot bytes [rec+0x04..0x0D] for EVERY nation (1..55 + Liechtenstein + Russia toggle).
+    // Fixes legacy vanilla 2005/06 UEL (2-3) & Intertoto cap overflow (ue_q2_rem=11 -> 0 UECL for ranks 16-24)!
     for (int i = 0; i < cnt; ++i) {
-        uint8_t* rec = recs[i];
-        if (!is_plausible_ptr(rec)) continue;
-        const auto& a = al.nats[i];
-        if (mf_is_uefa_nat_suspended(a.nat_uid)) {
-            rec[0x04] = 0u; rec[0x05] = 0u; rec[0x06] = 0u; rec[0x07] = 0u;
-            rec[0x08] = 0u; rec[0x09] = 0u; rec[0x0A] = 0u;
-            rec[0x0B] = 0u; rec[0x0C] = 0u; rec[0x0D] = 0u;
-            continue;
-        }
-        if (a.nat_uid == MF_NAT_LIE) {
-            rec[0x04] = 0u; rec[0x05] = 0u; rec[0x06] = 0u; rec[0x07] = 0u;
-            rec[0x08] = 0u; rec[0x09] = 0u; rec[0x0A] = 0u;
-            rec[0x0B] = 0u; rec[0x0C] = 1u; rec[0x0D] = 0u;
-            if (ue_q2_rem > 0) --ue_q2_rem;
-            continue;
-        }
-        // Bottom-table UEFA associations (#51..#55, incl. San Marino 792) get their real 1 UCL Q1 slot
-        // instead of vanilla FM06's hardcoded 0! (Preserves stock top-50 alloc_ucl/uel bounds 100%.)
-        uint8_t cur_ucl_sum = static_cast<uint8_t>(rec[0x04] + rec[0x05] + rec[0x06] + rec[0x07]);
-        if (cur_ucl_sum == 0u && a.ucl_q1 > 0u) {
-            rec[0x07] = a.ucl_q1;
-        }
-        // Assign UECL slots cleanly across ALL active nations (including bottom #51..#55 -> never 0!)
-        uint8_t s_po = 0u, s_q2 = 0u, s_q1 = 0u;
-        if (a.uecl_po > 0u && ue_po_rem > 0) { s_po = 1u; --ue_po_rem; }
-        else if (a.uecl_q2 > 0u && ue_q2_rem > 0) { s_q2 = 1u; --ue_q2_rem; }
-        else if (a.uecl_q1 > 0u && ue_q1_rem > 0) {
-            s_q1 = (a.uecl_q1 >= 2u && ue_q1_rem >= 2 && i >= 48) ? 2u : 1u;
-            ue_q1_rem -= static_cast<int>(s_q1);
-        } else if (a.uecl_q1 > 0u) {
-            s_q1 = 1u;
-        }
-        rec[0x0B] = s_po;
-        rec[0x0C] = s_q2;
-        rec[0x0D] = s_q1;
+        if (!is_plausible_ptr(recs[i])) continue;
+        uecl36_write_seeding_rec_pure(recs[i], al.nats[i]);
     }
     if (g_mf_cfg.log_events) {
-        log_newgame_diag("UECL36_ACCESS_LIST: n=%d eps={%d,%d} ucl_dir=%d uel=%d uecl=%d (LIE=0/0/1)",
+        log_newgame_diag("UECL36_ACCESS_LIST: n=%d eps={%d,%d} ucl_dir=%d ucl=%d uel=%d uecl=%d (LIE=0/0/1, sus_rus=%d)",
                          al.count, al.eps_nat_uids[0], al.eps_nat_uids[1],
-                         al.total_ucl_direct, al.total_uel_all, al.total_uecl_all);
+                         al.total_ucl_direct, al.total_ucl_all, al.total_uel_all, al.total_uecl_all,
+                         g_mf_cfg.suspend_russian_clubs_uefa ? 1 : 0);
     }
 }
 
@@ -1002,6 +1050,17 @@ static void __fastcall hook_eur_set_nation_slots(void* es, void* /*edx*/, uint8_
         EurSlotsCtx ctx{ es };
         run_guarded_call(&uecl36_post_set_nation_slots, &ctx);
     }
+}
+
+// Refresh EUR_SEEDING nation slots on Save Load too so existing .fm saves immediately show
+// the exact 2024/25+ UEFA Coefficients & Quotas table (0 .fm binary format changes!).
+static uint8_t __fastcall hook_eur_seeding_load(void* es, void* /*edx*/, void* stream) {
+    uint8_t ok = g_orig_eur_seeding_load ? g_orig_eur_seeding_load(es, stream) : 0u;
+    if (ok && mf_uecl_36_active() && is_plausible_ptr(es)) {
+        EurSlotsCtx ctx{ es };
+        run_guarded_call(&uecl36_post_set_nation_slots, &ctx);
+    }
+    return ok;
 }
 
 // --- G. EUR_SEEDING::alloc_itc_59A0 (0x00B659A0) post-hook: exact non-double-counted UECL denominator ---
@@ -1045,6 +1104,10 @@ static void __fastcall hook_eur_alloc_itc(void* es, void* /*edx*/) {
     if (g_orig_eur_alloc_itc) g_orig_eur_alloc_itc(es);
     if (mf_uecl_36_active() && is_plausible_ptr(es)) {
         EurSlotsCtx ctx{ es };
+        // v0.6.3 Fix: Vanilla alloc_ucl/alloc_uel/alloc_itc decrement rec[+0x04..+0x0D] in-place when
+        // modern 3-tier sums exceed 2005/06 caps (e.g. Intertoto 8/11/42); immediately restore exact
+        // 2024/25+ UEFA Access List slots so UI table & league places stay 100% accurate after rollover!
+        run_guarded_call(&uecl36_post_set_nation_slots, &ctx);
         run_guarded_call(&uecl36_post_alloc_itc, &ctx);
     }
 }
@@ -1178,7 +1241,7 @@ static void install_modern_uecl36_hooks() {
         VirtualProtect(reinterpret_cast<void*>(slot_va), 4u, old_prot, &tmp);
         return 0;
     };
-    uintptr_t o59 = 0, o69 = 0, o72 = 0, o85 = 0;
+    uintptr_t o59 = 0, o69 = 0, o72 = 0, o85 = 0, o_es_load = 0;
     // v0.4.1.4 Fix: Unlock 'cshi' (History -> Past Winners screen @ 0x008ADB71) for UECL (1301398)!
     // Vanilla EUR_INTERTOTO_CUP slot[59] (+0xEC) = 0x0084E950 (return false) hid Past Winners;
     // replacing with 0x0074EBE0 (return true, identical to UCL & UEL) shows 2022/2023/2024+ winners!
@@ -1186,9 +1249,11 @@ static void install_modern_uecl36_hooks() {
     vt69 = patch_vt(VA_UECL_VT_SLOT69, VA_UECL_SETUP_STAGES, reinterpret_cast<void*>(&hook_uecl36_setup_stages), &o69);
     vt72 = patch_vt(VA_UECL_VT_SLOT72, 0x007560A0u, reinterpret_cast<void*>(&hook_uecl36_slot72), &o72);
     vt85 = patch_vt(VA_UECL_VT_SLOT85, 0x00ACE7E0u, reinterpret_cast<void*>(&hook_uecl36_slot85), &o85);
+    int vt_es_load = patch_vt(VA_EUR_SEEDING_VT_LOAD, VA_EUR_SEEDING_LOAD_ORIG, reinterpret_cast<void*>(&hook_eur_seeding_load), &o_es_load);
     if (vt69) g_orig_uecl_setup  = reinterpret_cast<UeSetupStagesFn>(o69);
     if (vt72) g_orig_uecl_slot72 = reinterpret_cast<UeStageDoneFn>(o72);
     if (vt85) g_orig_uecl_slot85 = reinterpret_cast<UefaSlot85Fn>(o85);
+    if (vt_es_load) g_orig_eur_seeding_load = reinterpret_cast<EurSeedingLoadFn>(o_es_load);
 
     // Critical deadlock prevention: in UEL::slot[115] (0x00B64EDA), bypass the legacy
     // Intertoto season-finish wait (74 73 -> 90 90 in RAM only) so UEL Round 6 never stalls
@@ -1203,9 +1268,9 @@ static void install_modern_uecl36_hooks() {
     // Enable stage-aware VAR sync on UECL (1301398): OFF in Stage 0 Qualifying, ON in League Phase & KO!
     g_var_uecl36_stage_filter.store(true, std::memory_order_release);
 
-    log_newgame_diag("ModernFormats Phase 4 (UECL-36 & 3-Tier UEFA): installed (hist_vt59=%d setup_vt69=%d s71=%d s115=%d vt72=%d vt85=%d | slots=%d itc=%d mpts=%d uel_nowait=%d sn_lang=%d sn_load=%d var_sync=1)",
+    log_newgame_diag("ModernFormats Phase 4 (UECL-36 & 3-Tier UEFA): installed (hist_vt59=%d setup_vt69=%d s71=%d s115=%d vt72=%d vt85=%d | slots=%d es_load=%d itc=%d mpts=%d uel_nowait=%d sn_lang=%d sn_load=%d var_sync=1)",
                      vt59, vt69, g_orig_uecl_slot71 ? 1 : 0, g_orig_uecl_slot115 ? 1 : 0,
-                     vt72, vt85, g_orig_eur_set_slots ? 1 : 0, g_orig_eur_alloc_itc ? 1 : 0,
+                     vt72, vt85, g_orig_eur_set_slots ? 1 : 0, vt_es_load, g_orig_eur_alloc_itc ? 1 : 0,
                      g_orig_eur_match_pts ? 1 : 0, uel_nowait, sn_lang_ok, sn_load_ok);
 }
 

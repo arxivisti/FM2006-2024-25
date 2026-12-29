@@ -3073,6 +3073,30 @@ int main(int argc, char** argv) {
         printf("         Chairman Norm: primary=%.0f | extra_MD=%.0f | extra_Dir=%.0f | people_db=%.2fMB\n",
                m[0], m[1], m[2], m[3]);
     }
+
+    // 206. v0.6.3 Fix #1: UEFA Coefficient Table & 55-Nation 3-Tier Access List (flag=0 & flag=1, UI + Season 2+ Dynamic)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v063_uefa_coeff_table_and_access_list_55"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v063_uefa_coeff_table_and_access_list_55", rc);
+        printf("         UEFA 55 Access List: flag0=%.0f/55 | flag1=%.0f/55 | false_zero_uecl=%.0f | dups=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 207. v0.6.3 Fix #2: National Team Stadiums Full DB Audit & Belgium -> King Baudouin Stadium Check
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v063_national_stadiums_audit"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v063_national_stadiums_audit", rc);
+        printf("         NT Stadiums Audit: BEL_srid=%.0f | live_anchors=%.0f/6 | server_db=%.2fMB | patched=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

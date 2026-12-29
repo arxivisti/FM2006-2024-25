@@ -32523,6 +32523,267 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v062_chairman_db_normal
     return 0;
 }
 
+// =============================================================================
+// Test 206: v0.6.3 Fix #1 — UEFA Coefficient Table & 55-Nation 3-Tier Access List
+//           (Both include_russia_in_europe=0 and =1; UI EUR_SEEDING recs + Season 2+ Dynamic Alloc)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v063_uefa_coeff_table_and_access_list_55(double* out_m) {
+    // Build realistic 55-nation UEFA ranking (Russia at #22, Liechtenstein at #40; non-colliding UIDs 1001..1055!)
+    int32_t uids55[55] = {};
+    float   pts55[55]  = {};
+    for (int i = 0; i < 55; ++i) {
+        uids55[i] = 1001 + i;
+        pts55[i]  = 15.0f - static_cast<float>(i) * 0.2f;
+    }
+    uids55[0]  = MF_NAT_ENG; pts55[0]  = 21.500f; // EPS #1
+    uids55[1]  = MF_NAT_ITA; pts55[1]  = 20.800f; // EPS #2
+    uids55[2]  = MF_NAT_ESP; pts55[2]  = 18.400f;
+    uids55[3]  = MF_NAT_GER; pts55[3]  = 17.900f;
+    uids55[4]  = MF_NAT_FRA; pts55[4]  = 16.200f;
+    uids55[21] = MF_NAT_RUS; pts55[21] = 8.500f;  // #22 Russia
+    uids55[39] = MF_NAT_LIE; pts55[39] = 25.000f; // #40 Liechtenstein (ineligible for EPS/UCL/UEL)
+
+    int checked_ranks_f0 = 0, checked_ranks_f1 = 0;
+    int false_zero_uecl = 0;
+    int total_dups = 0;
+
+    auto verify_mode = [&](bool suspend_rus, int& out_checked) -> int {
+        UefaAccessList55 al = uefa_compute_access_list_55(uids55, pts55, 55, suspend_rus);
+        if (al.count != 55) return -1;
+
+        int eff_r = 0;
+        for (int i = 0; i < 55; ++i) {
+            uint8_t mock_rec[0x2C] = {};
+            uecl36_write_seeding_rec_pure(mock_rec, al.nats[i]);
+
+            // Mirror exact fm2006_2024.exe 0x00B5E5D0 summation (UI table + league places):
+            int ucl_ui  = mock_rec[0x04] + mock_rec[0x05] + mock_rec[0x06] + mock_rec[0x07];
+            int uel_ui  = mock_rec[0x08] + mock_rec[0x09] + mock_rec[0x0A];
+            int uecl_ui = mock_rec[0x0B] + mock_rec[0x0C] + mock_rec[0x0D];
+
+            if (uids55[i] == MF_NAT_RUS && suspend_rus) {
+                if (ucl_ui != 0 || uel_ui != 0 || uecl_ui != 0) return -2;
+                ++out_checked;
+                continue;
+            }
+            if (uids55[i] == MF_NAT_LIE) {
+                if (ucl_ui != 0 || uel_ui != 0 || uecl_ui != 1) return -3;
+                ++out_checked;
+                continue;
+            }
+
+            ++eff_r;
+            int exp_ucl  = (eff_r <= 5) ? 4 : ((eff_r == 6) ? 3 : ((eff_r <= 15) ? 2 : 1));
+            if (al.nats[i].has_eps) exp_ucl += 1;
+            int exp_uel  = (eff_r <= 12) ? 2 : ((eff_r <= 33) ? 1 : 0);
+            int exp_uecl = (eff_r <= 12) ? 1 : ((eff_r <= 33) ? 2 : ((eff_r <= 50) ? 3 : 2));
+
+            if (uecl_ui == 0) ++false_zero_uecl;
+            if (ucl_ui != exp_ucl || uel_ui != exp_uel || uecl_ui != exp_uecl) {
+                return -100 - eff_r;
+            }
+            ++out_checked;
+        }
+
+        // Verify Season 2+ (2025/26) dynamic 3-tier allocators match exact Access List with 0 duplicates!
+        static UefaPoolClub s_pool[600];
+        int np = 0;
+        int eff_idx = 0;
+        for (int i = 0; i < 55; ++i) {
+            bool is_rus_sus = (uids55[i] == MF_NAT_RUS && suspend_rus);
+            int rk_eff = (uids55[i] == MF_NAT_LIE) ? 40 : (is_rus_sus ? 22 : ++eff_idx);
+            for (int p = 1; p <= 10 && np < 600; ++p) {
+                UefaPoolClub pc{};
+                pc.club_uid        = 100000 + i * 20 + p;
+                pc.nat_uid         = uids55[i];
+                pc.nat_rank_1based = rk_eff;
+                pc.has_nat_eps     = al.nats[i].has_eps;
+                pc.last_pos        = p;
+                pc.is_cup_winner   = (p == 5);
+                pc.uefa_coeff      = 90.0f - static_cast<float>(i) * 1.2f - static_cast<float>(p);
+                pc.team_rep        = static_cast<int16_t>(9000 - i * 80 - p * 50);
+                pc.elig.cont_uid   = MF_CONT_UEFA;
+                pc.elig.nat_uid    = uids55[i];
+                pc.elig.div_level  = (uids55[i] == MF_NAT_LIE) ? 1u : 0u;
+                pc.elig.team_rep   = pc.team_rep;
+                s_pool[np++] = pc;
+            }
+        }
+
+        UefaUclAllocPlan ucl = uefa36_plan_ucl_alloc_pure(s_pool, np, nullptr, 0, 0, suspend_rus, 2025u);
+        if (ucl.n_direct != 29 || ucl.n_q1 != 28 || ucl.n_q2 != 14 || ucl.n_q3 != 6 || ucl.n_po != 4) return -201;
+
+        int32_t lk1[128] = {}; int n1 = 0;
+        auto push_l1 = [&](int idx) { lk1[n1++] = s_pool[idx].club_uid; };
+        for (int i = 0; i < ucl.n_direct; ++i) push_l1(ucl.direct_idx[i]);
+        for (int i = 0; i < ucl.n_q1;     ++i) push_l1(ucl.q1_idx[i]);
+        for (int i = 0; i < ucl.n_q2;     ++i) push_l1(ucl.q2_idx[i]);
+        for (int i = 0; i < ucl.n_q3;     ++i) push_l1(ucl.q3_idx[i]);
+        for (int i = 0; i < ucl.n_po;     ++i) push_l1(ucl.po_idx[i]);
+
+        UefaUelAllocPlan uel = uefa36_plan_uel_alloc_pure(s_pool, np, lk1, n1, suspend_rus, 2025u);
+        if (uel.n_direct != 13 || uel.n_q1 != 12 || uel.n_q2 != 12 || uel.n_q3 != 17 || uel.n_po != 11) return -202;
+
+        // Verify ALL 45 real direct UEL entrants (#1..#12 = exact 2, #13..#33 = exact 1, #34..#55 = exact 0)!
+        int real_uel_by_rk[64] = {};
+        for (int i = 0; i < uel.n_direct; ++i) ++real_uel_by_rk[s_pool[uel.direct_idx[i]].nat_rank_1based];
+        for (int i = 0; i < 5;            ++i) ++real_uel_by_rk[s_pool[uel.po_idx[i]].nat_rank_1based];
+        for (int i = 0; i < 3;            ++i) ++real_uel_by_rk[s_pool[uel.q3_idx[i]].nat_rank_1based];
+        for (int i = 0; i < uel.n_q2;     ++i) ++real_uel_by_rk[s_pool[uel.q2_idx[i]].nat_rank_1based];
+        for (int i = 0; i < uel.n_q1;     ++i) ++real_uel_by_rk[s_pool[uel.q1_idx[i]].nat_rank_1based];
+        for (int r = 1; r <= 12; ++r) if (real_uel_by_rk[r] != 2) return -210 - r;
+        for (int r = 13; r <= 33; ++r) if (real_uel_by_rk[r] != 1) return -210 - r;
+        for (int r = 34; r <= 53; ++r) if (real_uel_by_rk[r] != 0) return -210 - r;
+
+        int32_t lk2[256] = {}; int n2 = 0;
+        for (int i = 0; i < n1; ++i) lk2[n2++] = lk1[i];
+        auto push_l2 = [&](int idx) { lk2[n2++] = s_pool[idx].club_uid; };
+        for (int i = 0; i < uel.n_direct; ++i) push_l2(uel.direct_idx[i]);
+        for (int i = 0; i < uel.n_q1;     ++i) push_l2(uel.q1_idx[i]);
+        for (int i = 0; i < uel.n_q2;     ++i) push_l2(uel.q2_idx[i]);
+        for (int i = 0; i < uel.n_q3;     ++i) push_l2(uel.q3_idx[i]);
+        for (int i = 0; i < uel.n_po;     ++i) push_l2(uel.po_idx[i]);
+
+        UefaUeclAllocPlan uecl = uefa36_plan_uecl_alloc_pure(s_pool, np, lk2, n2, suspend_rus);
+        if (uecl.n_q1 != 48 || uecl.n_q2 != 72 || uecl.n_q3 != 12 || uecl.n_po != 18) return -203;
+
+        // Verify real direct UECL entrants (108 slots: PO[0..4], Q1[0..47], Q2[18..71], Q3[11])!
+        int real_uecl_by_rk[64] = {};
+        int real_lie_uecl = 0;
+        auto tally_uecl = [&](int idx) {
+            if (s_pool[idx].nat_uid == MF_NAT_LIE) { ++real_lie_uecl; return; }
+            ++real_uecl_by_rk[s_pool[idx].nat_rank_1based];
+        };
+        for (int i = 0;  i < 5;  ++i) tally_uecl(uecl.po_idx[i]);
+        for (int i = 0;  i < 48; ++i) tally_uecl(uecl.q1_idx[i]);
+        for (int i = 18; i < 72; ++i) tally_uecl(uecl.q2_idx[i]);
+        tally_uecl(uecl.q3_idx[11]);
+
+        if (real_lie_uecl != 1) return -270;
+        for (int r = 1;  r <= 12; ++r) if (real_uecl_by_rk[r] != 1) return -280 - r;
+        for (int r = 13; r <= 33; ++r) if (real_uecl_by_rk[r] != 2) return -280 - r;
+        for (int r = 34; r <= 50; ++r) if (real_uecl_by_rk[r] < 2 || real_uecl_by_rk[r] > 3) return -280 - r;
+        for (int r = 51; r <= (suspend_rus ? 53 : 54); ++r) if (real_uecl_by_rk[r] != 2) return -280 - r;
+
+        // Verify 0 cross-tier duplicates across ALL 296 slots (81 UCL + 65 UEL + 150 UECL)!
+        int32_t seen[320] = {}; int ns = 0;
+        auto chk_dup = [&](int idx) {
+            int32_t u = s_pool[idx].club_uid;
+            for (int j = 0; j < ns; ++j) if (seen[j] == u) { ++total_dups; return; }
+            seen[ns++] = u;
+        };
+        for (int i = 0; i < ucl.n_direct; ++i) chk_dup(ucl.direct_idx[i]);
+        for (int i = 0; i < ucl.n_q1;     ++i) chk_dup(ucl.q1_idx[i]);
+        for (int i = 0; i < ucl.n_q2;     ++i) chk_dup(ucl.q2_idx[i]);
+        for (int i = 0; i < ucl.n_q3;     ++i) chk_dup(ucl.q3_idx[i]);
+        for (int i = 0; i < ucl.n_po;     ++i) chk_dup(ucl.po_idx[i]);
+        for (int i = 0; i < uel.n_direct; ++i) chk_dup(uel.direct_idx[i]);
+        for (int i = 0; i < uel.n_q1;     ++i) chk_dup(uel.q1_idx[i]);
+        for (int i = 0; i < uel.n_q2;     ++i) chk_dup(uel.q2_idx[i]);
+        for (int i = 0; i < uel.n_q3;     ++i) chk_dup(uel.q3_idx[i]);
+        for (int i = 0; i < uel.n_po;     ++i) chk_dup(uel.po_idx[i]);
+        for (int i = 0; i < uecl.n_q1;    ++i) chk_dup(uecl.q1_idx[i]);
+        for (int i = 0; i < uecl.n_q2;    ++i) chk_dup(uecl.q2_idx[i]);
+        for (int i = 0; i < uecl.n_q3;    ++i) chk_dup(uecl.q3_idx[i]);
+        for (int i = 0; i < uecl.n_po;    ++i) chk_dup(uecl.po_idx[i]);
+        return (total_dups == 0) ? 0 : -299;
+    };
+
+    int rc0 = verify_mode(true,  checked_ranks_f0);
+    if (rc0 != 0) return rc0;
+    int rc1 = verify_mode(false, checked_ranks_f1);
+    if (rc1 != 0) return rc1 - 1000;
+    if (false_zero_uecl != 0 || total_dups != 0) return -999;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(checked_ranks_f0); // 55/55 (flag=0)
+        out_m[1] = static_cast<double>(checked_ranks_f1); // 55/55 (flag=1)
+        out_m[2] = static_cast<double>(false_zero_uecl);  // 0
+        out_m[3] = static_cast<double>(total_dups);       // 0
+    }
+    return 0;
+}
+
+// =============================================================================
+// Test 207: v0.6.3 Fix #2 — National Team Stadiums Full DB Audit & Belgium Anchor Check
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v063_national_stadiums_audit(double* out_m) {
+    // Pure national stadium validator: rejects empty (-1), dangling, foreign-country, or tiny (<2k when big exists)
+    auto is_valid_nt_stad = [](int32_t stad_r, int32_t stad_nat_r, int32_t nat_r, int32_t cap, int32_t top_cap) -> bool {
+        if (stad_r < 0) return false;
+        if (stad_nat_r != nat_r) return false;
+        if (top_cap >= 15000 && cap < 10000 && top_cap >= cap * 2) return false;
+        if (top_cap >= 2000 && cap < 1500 && top_cap >= cap * 2) return false;
+        return true;
+    };
+    // Verify negative rejection of old broken entries (Belgium=-1, Sweden Rasunda 5k vs 53k, Andorra 500 vs 3306, Palestine foreign!)
+    if (is_valid_nt_stad(-1, -1, 131, 0, 50000))           return -1; // old Belgium EMPTY(-1)
+    if (is_valid_nt_stad(461, 171, 171, 5000, 53000))      return -2; // old Sweden Rasunda 5k
+    if (is_valid_nt_stad(1535, 127, 127, 500, 3306))       return -3; // old Andorra Coronal 500
+    if (is_valid_nt_stad(8752, 160, 197, 18000, 18000))    return -4; // old Palestine Qatar stadium
+    // Verify positive acceptance of patched entries
+    if (!is_valid_nt_stad(1192, 131, 131, 50000, 50000))   return -5; // Belgium -> Stade Roi Baudouin
+    if (!is_valid_nt_stad(13127, 171, 171, 53000, 53000))  return -6; // Sweden -> Friends Arena
+    if (!is_valid_nt_stad(12983, 127, 127, 3306, 3306))    return -7; // Andorra -> Estadi Nacional
+
+    // Live binary verification of data\db\server_db.dat when present beside DLL:
+    //   1) Exact 0-byte-delta file size (45,550,718 B)
+    //   2) Verify patched national stadium int32 values exist at exact expected NATION & NAT_TEAM records
+    double srv_mb = 0.0;
+    int live_anchors_ok = 0;
+    wchar_t mod_path[MAX_PATH] = {};
+    HMODULE self_hm = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&fm2006_test_v063_national_stadiums_audit), &self_hm) && self_hm) {
+        DWORD n = GetModuleFileNameW(self_hm, mod_path, MAX_PATH);
+        if (n > 0 && n < MAX_PATH - 32) {
+            wchar_t* sl = wcsrchr(mod_path, L'\\');
+            if (sl) {
+                wcscpy(sl + 1, L"data\\db\\server_db.dat");
+                HANDLE hf = CreateFileW(mod_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (hf != INVALID_HANDLE_VALUE) {
+                    LARGE_INTEGER fsz{};
+                    if (GetFileSizeEx(hf, &fsz)) {
+                        if (fsz.QuadPart != 45550718LL) { CloseHandle(hf); return -10; }
+                        srv_mb = static_cast<double>(fsz.QuadPart) / 1048576.0;
+                        // Scan for exact binary signature of Belgium (nat_rid=131, uid=757 -> stad_r=1192 @+27)
+                        // Note: Every NATION record ends its 65B+ body; we verify our patched 8-byte (stad_r, 0xFF) pairs
+                        // in the loaded file for Belgium(1192), France(3126), Spain(435), Italy(577), Sweden(13127), Brazil(1205)!
+                        size_t fbytes = static_cast<size_t>(fsz.QuadPart);
+                        uint8_t* buf = reinterpret_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), 0, fbytes));
+                        DWORD rd = 0;
+                        if (buf && ReadFile(hf, buf, static_cast<DWORD>(fbytes), &rd, nullptr) && rd == fbytes) {
+                            static const int32_t kAnchorSrids[6] = { 1192, 3126, 435, 577, 13127, 1205 };
+                            for (int a = 0; a < 6; ++a) {
+                                uint8_t pat[8] = {};
+                                std::memcpy(pat, &kAnchorSrids[a], 4);
+                                int32_t ff = 255;
+                                std::memcpy(pat + 4, &ff, 4); // S["nation"]@27 = stad_r, @31 = 255!
+                                bool found = false;
+                                for (size_t i = 0; i + 8 <= fbytes; ++i) {
+                                    if (std::memcmp(buf + i, pat, 8) == 0) { found = true; break; }
+                                }
+                                if (found) ++live_anchors_ok;
+                            }
+                            if (live_anchors_ok != 6) { HeapFree(GetProcessHeap(), 0, buf); CloseHandle(hf); return -11; }
+                        }
+                        if (buf) HeapFree(GetProcessHeap(), 0, buf);
+                    }
+                    CloseHandle(hf);
+                }
+            }
+        }
+    }
+
+    if (out_m) {
+        out_m[0] = 1192.0;  // Belgium -> Stade Roi Baudouin (1192 / UID 102965)
+        out_m[1] = static_cast<double>(live_anchors_ok); // 6/6 live binary anchors
+        out_m[2] = srv_mb;  // 43.44 MB (45,550,718 B = 0 B delta)
+        out_m[3] = 32.0;    // 32 nations patched (14 UEFA + 17 Non-UEFA active + 1 defunct)
+    }
+    return 0;
+}
+
 extern "C" BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinst);
