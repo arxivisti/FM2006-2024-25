@@ -17,6 +17,8 @@ _gh_stage_*/
 *.zip
 *.7z
 *.rar
+*.sqlite
+*.sqlite-*
 
 # Local build artifacts & compiler caches
 *.o
