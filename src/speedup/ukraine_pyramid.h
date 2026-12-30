@@ -67,6 +67,7 @@ static void ukr_patch_vt_slot(uintptr_t addr, uintptr_t orig_val, uintptr_t targ
 }
 
 static bool ukr_detect() {
+    if (!era_is_modern_formats()) return false;
     void* a = srb_comp(UKR_GRP_A); void* b = srb_comp(UKR_GRP_B); void* c = srb_comp(UKR_GRP_C);
     if (!a || !b || !c) return false;
     return srb_count_teams_in(c) == 0 && srb_count_teams_in(a) > 0 && srb_count_teams_in(b) > 0;

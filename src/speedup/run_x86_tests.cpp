@@ -3158,6 +3158,18 @@ int main(int argc, char** argv) {
                m[0], m[1], m[2], m[3]);
     }
 
+    // 213. Module 47 (Phases 0+1+3): EraConfig 2024/25 Parity, 60-Site Switcher, Save-Lock Round-Trip & GfxDirIdx Slot 1
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v080_era_profile_and_gfx_overlay"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v080_era_profile_and_gfx_overlay", rc);
+        printf("         Era+GfxOverlay: sites=%.0f/60 | db_redir=%.0f | gfx_redir=%.0f | legacy24_restores=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
     // 214. Priority #0 WC IPO NULL Stage 0 Crash Guards (0x00C42120 / 0x00C41DE0) + Hajduk Split & 55-Nation Zero-Ghost UECL/UEL
     {
         ++total;
@@ -3170,7 +3182,7 @@ int main(int argc, char** argv) {
                m[0], m[1], m[2], m[3]);
     }
 
-    // 215. 5-Season UEFA 3-Tier Dynamic Parity Harness (2024/25, rus=0 & rus=1, 55/55 Nations, 0 Ghosts/Drift/Dupes)
+    // 215. 5-Season UEFA 3-Tier Dynamic Parity Harness (2024/25 + 2026/27, rus=0 & rus=1, 55/55 Nations, 0 Ghosts/Drift/Dupes)
     {
         ++total;
         auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v080_uefa_5season_zero_ghost_parity"));
@@ -3182,7 +3194,31 @@ int main(int argc, char** argv) {
                m[0], m[1], m[2], m[3]);
     }
 
-    // 216. v0.7.2 / v0.4.7: 2024/25 UECL 5-Nation Authentic Entrants, Gornik Coeff Lazy-Create & Weak-NT Grey Cap
+    // 217. Multi-Era DB Redirect (Relative/Absolute/Forward-Slash/ANSI) + Cache Invalidation + Skip-Jump Reload
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v080_era_db_redirect_and_cache_invalidation"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v080_era_db_redirect_and_cache_invalidation", rc);
+        printf("         Era DB Redirect: hits=%.0f/6 | zero_2024=%.0f | cache_cleared=%.0f | skip_patch=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 218. 2026/27 UCL Tier-1 last_div Guard, Non-Blank Club Coeffs & WC 2030 Early-Qualification Fix
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v080_ucl_tier1_guard_and_wc2030_early_qual_fix"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v080_ucl_tier1_guard_and_wc2030_early_qual_fix", rc);
+        printf("         UCL-T1+WC30 Fix: t1_guard=%.0f | coeff_sum=%.0f | wcq_floor=%.0f/6 | early_blocked=%.0f/20\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 219. v0.7.2 / era-0.1.1: 2024/25 UECL 5-Nation Authentic Entrants, Gornik Coeff Lazy-Create & Weak-NT Grey Cap
     {
         ++total;
         auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v072_uecl5_gornik_coeff_and_weak_nt_grey_cap"));
@@ -3242,62 +3278,266 @@ int main(int argc, char** argv) {
                m[0], m[1], m[2], m[3]);
     }
 
-    // 224. v0.7.4 / v0.4.9: Active-League CLUB+0xDC NULL Auto-Heal & 0x0089651E Guard
+    // 224. exp/multi-era Phase 1: 2005/06 Profile Discovery, Gating & Save Sidecar Isolation
     {
         ++total;
-        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v074_club_nation_null_heal_and_guard"));
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v081_multiera_2005_06_profile_isolation"));
         double m[4] = {};
         int rc = fn ? fn(m) : -99;
         if (rc == 0) ++pass;
-        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v074_club_nation_null_heal_and_guard", rc);
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v081_multiera_2005_06_profile_isolation", rc);
+        printf("         Multi-Era 2005/06: profiles=%.0f | start_yr=%.0f | modern_bleed=%.0f | sidecar_iso=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 225. exp/multi-era Phase 1: Timeline Rules, Intertoto/Confed Retirements, Renames & Phase 2 Stubs
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v081_era_timeline_rules_and_renames"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v081_era_timeline_rules_and_renames", rc);
+        printf("         Timeline Rules: intertoto_end=%.0f | confed_end=%.0f | phase2_stubs=%.0f | renames=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 226. exp/multi-era Phase 1: All 9 Real Historical & Confirmed Tournament Hosts + Co-Host Safety
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v081_historical_hosts_all9_and_cohost_safety"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v081_historical_hosts_all9_and_cohost_safety", rc);
+        printf("         Hist Hosts: comps=%.0f | table_entries=%.0f | verified=%.0f | native_fallbacks=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 227. exp/multi-era Phase 1: SCG -> SRB + MNE Heritage Map & TEAM_NAT+0x4C/+0x50 Shield
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v081_scg_split_mne_uids_and_team_nat_guard"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v081_scg_split_mne_uids_and_team_nat_guard", rc);
+        printf("         SCG->SRB+MNE: mne_uids=%.0f | sorted=%.0f | team_nat_4c50_shield=%.0f | split_yr=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 228. exp/multi-era Phase 1: Historical Youth Regens Binary Loader, Scheduler & Position Shaper
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v081_historical_regens_scheduler_and_shaper"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v081_historical_regens_scheduler_and_shaper", rc);
+        printf("         Hist Regens: records=%.0f | span=%.0f-%.0f | stars_PA165+=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 229. v0.8.1 Crash Regression: Match Engine Dangling RELATIONSHIP Guard (0x0063567D) & Pre-Free Scrub
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v081_match_rel_dangling_guard_and_prune_scrub"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v081_match_rel_dangling_guard_and_prune_scrub", rc);
+        printf("         Match Rel Guard: sites=%.0f | scrubbed=%.0f | kept=%.0f | live_uid=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 230. v0.8.1 Chronological Main Menu Season Profile Sorting (2005/06 -> 2024/25 -> 2026/27) & 2024 Default
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v081_chronological_profile_sort_and_2024_default"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v081_chronological_profile_sort_and_2024_default", rc);
+        printf("         Profile Sort: count=%.0f | slot0_yr=%.0f | default_yr=%.0f (idx=%.0f)\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 231. exp/multi-era Phase 2: Dynamic Multi-Era Economy & Inflation Engine (Curve, Cap, Clamp & Idempotency)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v081_dynamic_multi_era_economy_engine"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v081_dynamic_multi_era_economy_engine", rc);
+        printf("         Dynamic Economy: E(2005)=%.2fx | E(2019)=%.2fx | E(2025)=%.2fx | E(2035)=%.2fx\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 232. exp/multi-era Bugfix #1: SCG -> SRB + MNE Migration, Mirko Vucinic & PERSON::set_nation
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v082_scg_mne_migration_and_vucinic"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v082_scg_mne_migration_and_vucinic", rc);
+        printf("         SCG->MNE Fix: uids=%.0f | vucinic_uid=%.0f | core_stars=%.0f/10 | set_nat_vtbl=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 233. exp/multi-era Bugfix #2: Dormant Nations Guard & Exact Historical Activation Dates
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v082_dormant_nations_guard_and_dates"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v082_dormant_nations_guard_and_dates", rc);
+        printf("         Dormant Guard: MNE=%.0f | GIB=%.0f | KOS=%.0f | modern_bleed=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 234. exp/multi-era Bugfix #3: HREG Small-DB Star Fallback & Atomic <save>.fm.regens.json Sidecar
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v082_hreg_star_fallback_and_regens_sidecar"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v082_hreg_star_fallback_and_regens_sidecar", rc);
+        printf("         HREG v1 Fix: stars2006_PA155+=%.0f | ita_stars=%.0f | sidecar_uids=%.0f | atomic_io=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 235. exp/multi-era Phase 3: 4-Era Chronological Sort, Save Sidecar Isolation & E(2008) Economy
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v083_four_era_sort_isolation_and_e2008"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v083_four_era_sort_isolation_and_e2008", rc);
+        printf("         4-Era & E(2008): profiles=%.0f | E(2008)=%.2fx | E(2025)=%.2fx | E(2035)=%.2fx\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 236. exp/multi-era Phase 3: 2008/09 Timeline Rules & SRB+MNE Active Day 1
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v083_2008_09_timeline_and_srb_mne_day1"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v083_2008_09_timeline_and_srb_mne_day1", rc);
+        printf("         2008/09 Timeline: SRB+MNE_day1=%.0f | UEL=%.0f | GIB=%.0f | KOS=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 237. exp/multi-era Phase 3: regens_2008_09.bin & 4-Era 2005/06 PA Calibration
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v083_regens_2008_09_and_4era_pa_calibration"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v083_regens_2008_09_and_4era_pa_calibration", rc);
+        printf("         4-Era Regens: regens_08=%.0f (PA170+=%.0f) | 2005_06 Kroos_PA=%.0f | Suarez_PA=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 238. exp/multi-era Part B: Historical Competition Names (EN+RU Latin) & LNC Isolation Guard
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v083_hist_comp_names_and_lnc_isolation"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v083_hist_comp_names_and_lnc_isolation", rc);
+        printf("         Comp Names & LNC: comps=%.0f | EN+RU_checks=%.0f | cyr_bytes=%.0f | lnc_iso=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 239. exp/multi-era Retro Facepack Overlay Priority (2005_06 + 2008_09 Junction) & 2024/26 Isolation
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v084_retro_facepack_overlay_priority_and_isolation"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v084_retro_facepack_overlay_priority_and_isolation", rc);
+        printf("         Retro FaceOverlay: indexed=%.0f | spot05=%.0f/10 | spot08=%.0f/10 | idx_ms=%.0fms | modern_leaks=0\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 240. Crash Regression (0x0089651E): Active-League CLUB+0xDC Heal & Direct NULL Guard
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v084_club_nation_null_heal_and_89651e_guard"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v084_club_nation_null_heal_and_89651e_guard", rc);
         printf("         Club+0xDC Fix: div_heal_paths=%.0f | zero_team_safe=%.0f | sig_89651E=%.0f | crashes=%.0f\n",
                m[0], m[1], m[2], m[3]);
     }
 
-    // 225. v0.7.4 / v0.4.9: Even-Year Late-June OOB Guard (0x00B5A2E0) + slot[108] Exact 48/24 Sums
+    // 241. exp/multi-era Year-Gated Scalar Match Rules (3->5 Subs >= 2020-05-01 & UEFA Away Goals < 2021-07-01)
     {
         ++total;
-        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v074_oob_best_placed_and_slot108"));
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v085_era_scalar_match_rules"));
         double m[4] = {};
         int rc = fn ? fn(m) : -99;
         if (rc == 0) ++pass;
-        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v074_oob_best_placed_and_slot108", rc);
-        printf("         OOB & slot[108]: WC=%.0f/48 | EURO=%.0f/24 | prologues=%.0f/2 | re-entry_oob=%.0f\n",
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v085_era_scalar_match_rules", rc);
+        printf("         Era Scalar Rules: subs_sites=%.0f (2020-05-01) | uefa_ag_sites=%.0f (2021-07-01) | 2024/2026 unchanged\n",
+               m[0], m[1]);
+    }
+
+    // 242. Even-Year Late-June OOB Guard (0x00B5A2E0) + slot[108] Exact 48/24 Sums + Forensic SIOS::warning
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v085_oob_best_placed_and_slot108"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v085_oob_best_placed_and_slot108", rc);
+        printf("         OOB & slot[108]: WC=%.0f/48 | EURO=%.0f/24 | prologues=%.0f/3 | re-entry_oob=%.0f\n",
                m[0], m[1], m[2], m[3]);
     }
 
-    // 226. v0.7.4 / v0.4.9: EL Q3/PO -> UECL Drop-Down Zero-Loss
+    // 243. EL Q3/PO -> UECL Drop-Down Zero-Loss (CP/MP Slots, D2 Cup-Winner Bypass, Stage 1 Deferral)
     {
         ++total;
-        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v074_uel_uecl_dropdown_zero_loss"));
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v085_uel_uecl_dropdown_zero_loss"));
         double m[4] = {};
         int rc = fn ? fn(m) : -99;
         if (rc == 0) ++pass;
-        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v074_uel_uecl_dropdown_zero_loss", rc);
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v085_uel_uecl_dropdown_zero_loss", rc);
         printf("         EL->UECL Drops: UEL52 CP=%.0f MP=%.0f | D2_dropdown_bypass=%.0f | Stage1_defer=%.0f\n",
                m[0], m[1], m[2], m[3]);
     }
 
-    // 227. v0.7.4 / v0.4.9: WC 2026 & EURO 2028 Venues + EURO KO Multi-Day Spread
+    // 244. WC 2026 & EURO 2028 Venues (fx+0x3C/0x3E/0x5C, Cap Floors) + EURO KO Multi-Day Spread
     {
         ++total;
-        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v074_wc26_euro28_venues_and_ko_spread"));
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v085_wc26_euro28_venues_and_ko_spread"));
         double m[4] = {};
         int rc = fn ? fn(m) : -99;
         if (rc == 0) ++pass;
-        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v074_wc26_euro28_venues_and_ko_spread", rc);
-        printf("         WC26+EURO28 Venues: WC26_Final_uid=%.0f | USA_GS=%.0f/80 | EURO28_SF_minCap=%.0f | EURO_KO_slots=%.0f\n",
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v085_wc26_euro28_venues_and_ko_spread", rc);
+        printf("         WC26+EURO28 Venues: WC26_Final_uid=%.0f | USA_GS=%.0f/80 (75%%) | EURO28_SF_minCap=%.0f | EURO_KO_slots=%.0f\n",
                m[0], m[1], m[2], m[3]);
     }
 
-    // 228. v0.7.4 / v0.4.9: Residual Role-Less (JOB_NONE) NT Staff Sanitizer
+    // 245. Residual Role-Less (JOB_NONE) National Team Staff Sanitizer
     {
         ++total;
-        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v074_roleless_nt_staff_sanitizer"));
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v085_roleless_nt_staff_sanitizer"));
         double m[4] = {};
         int rc = fn ? fn(m) : -99;
         if (rc == 0) ++pass;
-        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v074_roleless_nt_staff_sanitizer", rc);
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v085_roleless_nt_staff_sanitizer", rc);
         printf("         NT Staff Sanitizer: roleless_detect=%.0f | job14_keep=%.0f | nt_team=+0x%X | nt_job=+0x%X\n",
                m[0], m[1], static_cast<unsigned>(m[2]), static_cast<unsigned>(m[3]));
     }

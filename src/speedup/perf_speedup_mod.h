@@ -742,6 +742,15 @@ static bool ram_stream_attach_ex(void* fs, const wchar_t* wpath, int32_t header_
                                  int32_t raw_pos, bool big_endian,
                                  uint32_t full_preload_max, uint32_t window_bytes) {
     if (!fs || !wpath || !wpath[0] || raw_pos < 0 || header_base < 0) return false;
+    // Module 47 defense-in-depth: never let direct CreateFileW inside ram_stream_attach_ex
+    // bypass active season profile DB redirection!
+    wchar_t era_redir[MAX_PATH * 2] = {};
+    if (era_should_block_legacy_lnc_w(wpath)) {
+        return false;
+    }
+    if (era_try_redirect_db_read_w(wpath, era_redir, MAX_PATH * 2, true)) {
+        wpath = era_redir;
+    }
     ram_ensure_cs();
 
     uint8_t* buf = nullptr;
@@ -4303,10 +4312,26 @@ static bool perf_install_ai_loop_bridge_v52(uintptr_t entry_va, const uint8_t* e
 // --- 3d.1 Fast FindFirstFileExW (0x00C5D3E1) + list_dir pre-filter (0x00C5D482) + DATE_TIME::set_date (0x00C58620) ---
 static HANDLE WINAPI hook_fast_find_first_file_w(LPCWSTR lpFileName, LPWIN32_FIND_DATAW lpFindFileData) {
     ++g_stat_fast_find_ex_calls;
-    HANDLE h = FindFirstFileExW(lpFileName, FindExInfoBasic, lpFindFileData,
+    LPCWSTR eff_pat = lpFileName;
+    wchar_t era_dir_redir[MAX_PATH * 2] = {};
+    bool track_gfx_virt = false;
+    if (lpFileName && era_try_redirect_db_dir_scan_w(lpFileName, era_dir_redir, MAX_PATH * 2)) {
+        eff_pat = era_dir_redir;
+    } else if (lpFileName && g_era.gfx_overlay_present) {
+        if (era_remap_virtual_wildcard_w(lpFileName, era_dir_redir, MAX_PATH * 2)) {
+            g_era_gfx_virtual_scans.fetch_add(1u, std::memory_order_relaxed);
+            eff_pat = era_dir_redir;
+        } else if (era_is_base_gfx_root_wildcard_w(lpFileName)) {
+            track_gfx_virt = true;
+        }
+    }
+    HANDLE h = FindFirstFileExW(eff_pat, FindExInfoBasic, lpFindFileData,
                                 FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
     if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_INVALID_PARAMETER) {
-        h = FindFirstFileW(lpFileName, lpFindFileData);
+        h = FindFirstFileW(eff_pat, lpFindFileData);
+    }
+    if (track_gfx_virt && h != INVALID_HANDLE_VALUE) {
+        era_track_gfx_root_find_handle(h);
     }
     return h;
 }
@@ -8275,10 +8300,15 @@ static uint32_t __fastcall hook_prof_load_srv_cli(void* db, void*, void* a1, uin
     uint64_t t0 = perf_phase_enter(PHASE_SRV_CLI_DB);
     uint32_t r = g_orig_db_load_srv_cli ? g_orig_db_load_srv_cli(db, a1, a2, a3, a4, a5) : 0;
     perf_phase_leave(PHASE_SRV_CLI_DB, t0);
-    // a3 == 0 is the real load pass (a3 == 1 is the progress-count dry-run)
+    // a3 == 0 is the real load pass (a3 == 1 is the progress-count dry-run); record loaded profile!
     if (a3 == 0u && (r & 0xFFu) != 0u) {
         if (a2 == 0u) comp_reset_uefa55_retention_counters();
+        era_note_db_loaded(a2 != 0u, g_era.profile_id);
         nl_apply_early_branding_if_active(a2 ? "load_client_db" : "load_server_db");
+        log_newgame_diag("ERA_DB_LOADED: kind=%s profile=%s start_year=%u db_redirects=%u",
+                         a2 ? "client_db" : "server_db", g_era.profile_id,
+                         static_cast<unsigned>(g_era.start_year),
+                         static_cast<unsigned>(g_era_db_redirects.load(std::memory_order_relaxed)));
     }
     return r;
 }
@@ -8305,6 +8335,11 @@ static uint32_t __fastcall hook_prof_load_pl_hist(void* db, void*, void* a1, voi
 static uint32_t __fastcall hook_prof_prune_clubs(void* db, void*, void* a1) {
     uint64_t t0 = perf_phase_enter(PHASE_PRUNE_CLUBS);
     uint32_t r = g_orig_db_prune_clubs ? g_orig_db_prune_clubs(db, a1) : 0;
+    // Invalidate UID hash caches immediately after prune_unused_clubs frees old_clubs / old_teams
+    // so find_by_uid can NEVER return a freed CLUB* or TEAM* pointer!
+    EnterCriticalSection(&g_cache_cs);
+    free_all_caches_locked();
+    LeaveCriticalSection(&g_cache_cs);
     perf_phase_leave(PHASE_PRUNE_CLUBS, t0);
     return r;
 }
@@ -8325,6 +8360,11 @@ static uint32_t __fastcall hook_prof_create_new_game(void* game, void*, uint32_t
     huge_db_perf_invalidate_all("new_game");
     cmt_ramdisk_clear_all(true);
     perf_ai_bucket_index_invalidate(true);
+    log_newgame_diag("ERA_NEW_GAME_BEGIN: active=%s loaded_srv=%s start_year=%u db_redirects=%u",
+                     g_era.profile_id,
+                     g_era_loaded_srv_profile[0] ? g_era_loaded_srv_profile : "none",
+                     static_cast<unsigned>(g_era.start_year),
+                     static_cast<unsigned>(g_era_db_redirects.load(std::memory_order_relaxed)));
     if (g_startup_flushed) perf_reset_startup_stats();
     uint64_t t0 = perf_phase_enter(PHASE_NEW_GAME_TOT);
     uint32_t r = g_orig_game_new_game ? g_orig_game_new_game(game, a1) : 0;
@@ -8430,7 +8470,7 @@ static void install_perf_speedup_v32() {
         fast_rd_ok = (g_orig_read_u8 && g_orig_read_u16 && g_orig_read_i16 && g_orig_read_i32 && g_orig_read_exact) ? 1 : 0;
     }
     // Always hook DATABASE::load_srv_cli (0x00A12120) & DATABASE::load_lang_one (0x009E1DD0)
-    // so Module 46 applies Day-1 branding immediately after lang_db load and resets UEFA-55 retention!
+    // so Module 47 tracks loaded profiles and Module 46 applies Day-1 branding immediately after lang_db load!
     {
         static const uint8_t b_sc[7] = { 0x6A, 0xFF, 0x68, 0xBA, 0x26, 0xDE, 0x00 };
         static const uint8_t b_lo[7] = { 0x6A, 0xFF, 0x68, 0x7B, 0xE8, 0xDD, 0x00 };

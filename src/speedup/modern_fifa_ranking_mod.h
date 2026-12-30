@@ -201,6 +201,8 @@ static const FifaNationEntry kFifaRanking2024Table[] = {
 // Pure unit-testable FIFA 2024/25 points mapper (returns 0 for non-FIFA territories)
 static inline int16_t fifa24_compute_nation_points(int32_t nat_uid, int16_t db_rep, bool is_fifa) {
     if (!is_fifa) return 0;
+    int16_t era_pts = era_fifa_lookup_pts(nat_uid);
+    if (era_pts > 0) return era_pts;
     const int n = static_cast<int>(sizeof(kFifaRanking2024Table) / sizeof(kFifaRanking2024Table[0]));
     for (int i = 0; i < n; ++i) {
         if (kFifaRanking2024Table[i].nat_uid == nat_uid) {
@@ -258,7 +260,7 @@ static void __cdecl fifa_rank_presync_inner(void* /*arg*/) {
 }
 
 static void __fastcall hook_fifa_rankings_init_ng(void* fifa_mgr, void* /*edx*/) {
-    if (g_fifa_rank_cfg.enabled) {
+    if (g_fifa_rank_cfg.enabled && era_is_modern_formats()) {
         run_guarded_call(&fifa_rank_presync_inner, nullptr);
     }
     if (g_orig_fifa_init_ng) g_orig_fifa_init_ng(fifa_mgr);

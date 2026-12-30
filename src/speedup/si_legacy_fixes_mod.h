@@ -441,14 +441,14 @@ static void __cdecl lf_fixtures_fxyr_pre_inner(void* raw) {
     auto* c = reinterpret_cast<FixturesFxyrCtx*>(raw);
     c->yinfo = nullptr;
     c->clamped = false;
-    if (!is_plausible_ptr(c->panel)) return;
+    if (era_start_year() < 2024u || !is_plausible_ptr(c->panel)) return;
     using GetYInfoFn = uint16_t* (__thiscall*)(void*);
     uint16_t* yi = reinterpret_cast<GetYInfoFn>(VA_SI_FIXTURES_GET_YINFO)(c->panel);
     if (!is_plausible_ptr(yi)) return;
     uint16_t cur_yr = yi[0];
     uint16_t min_yr = yi[1];
     uint16_t max_yr = yi[2];
-    uint16_t new_min = lf_clamp_fixtures_min_year_pure(cur_yr, min_yr, max_yr, LF_FIXTURES_MIN_YEAR);
+    uint16_t new_min = lf_clamp_fixtures_min_year_pure(cur_yr, min_yr, max_yr, era_start_year());
     if (new_min != min_yr) {
         c->yinfo   = yi;
         c->old_min = min_yr;

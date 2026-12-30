@@ -229,11 +229,11 @@ static void mf_load_ini_config() {
     if (mf_env_disabled("FM2006_NO_UECL_36"))    g_mf_cfg.uecl_36    = false;
 }
 
-static inline bool mf_multihost_active()  { return g_mf_cfg.enabled && g_mf_cfg.multihost; }
-static inline bool mf_euro24_active()     { return g_mf_cfg.enabled && g_mf_cfg.euro24; }
-static inline bool mf_wc48_active()       { return g_mf_cfg.enabled && g_mf_cfg.wc48; }
-static inline bool mf_ucl_uel_36_active() { return g_mf_cfg.enabled && g_mf_cfg.ucl_uel_36; }
-static inline bool mf_uecl_36_active()    { return g_mf_cfg.enabled && g_mf_cfg.uecl_36; }
+static inline bool mf_multihost_active()  { return era_is_modern_formats() && g_mf_cfg.enabled && g_mf_cfg.multihost; }
+static inline bool mf_euro24_active()     { return era_is_modern_formats() && g_mf_cfg.enabled && g_mf_cfg.euro24; }
+static inline bool mf_wc48_active()       { return era_is_modern_formats() && g_mf_cfg.enabled && g_mf_cfg.wc48; }
+static inline bool mf_ucl_uel_36_active() { return era_is_modern_formats() && g_mf_cfg.enabled && g_mf_cfg.ucl_uel_36; }
+static inline bool mf_uecl_36_active()    { return era_is_modern_formats() && g_mf_cfg.enabled && g_mf_cfg.uecl_36; }
 
 // Pure UEFA club suspension filter (Russian clubs suspended by default under 2024/25+ UEFA regulation)
 static inline bool mf_is_uefa_nat_suspended(int32_t nat_uid, bool suspend_rus = g_mf_cfg.suspend_russian_clubs_uefa) {

@@ -1170,7 +1170,7 @@ static inline void o2_parse_owner2_json_pure(const char* json, Owner2SaveState& 
             d.equity_pct  = static_cast<uint8_t>(rd_i64(o0, o1, "eq", 100));
             d.amount_gbp  = rd_i64(o0, o1, "amt", 0);
             d.profit_gbp  = rd_i64(o0, o1, "prf", 0);
-            d.year        = static_cast<int16_t>(rd_i64(o0, o1, "yr", 2024));
+            d.year        = static_cast<int16_t>(rd_i64(o0, o1, "yr", static_cast<int64_t>(era_start_year())));
             cur = o1 + 1;
         }
     }

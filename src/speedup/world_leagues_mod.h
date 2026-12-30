@@ -4,6 +4,26 @@
 //   - Module 12: Continental Cup Expansion (AFC, CAF, CONCACAF, OFC, UEFA, CONMEBOL)
 // Included inside fm2006_speedup.cpp after helper & Module 10 definitions.
 
+static inline void wl_doy_to_md(uint16_t year, uint16_t doy0, uint8_t* out_m, uint8_t* out_d) {
+    const bool leap = ((year % 4u) == 0u && ((year % 100u) != 0u || (year % 400u) == 0u));
+    const uint8_t md[12] = { 31u, static_cast<uint8_t>(leap ? 29u : 28u), 31u, 30u, 31u, 30u, 31u, 31u, 30u, 31u, 30u, 31u };
+    uint16_t r = doy0;
+    for (uint8_t m = 0; m < 12u; ++m) {
+        if (r < md[m]) { if (out_m) *out_m = static_cast<uint8_t>(m + 1u); if (out_d) *out_d = static_cast<uint8_t>(r + 1u); return; }
+        r = static_cast<uint16_t>(r - md[m]);
+    }
+    if (out_m) *out_m = 12u;
+    if (out_d) *out_d = 31u;
+}
+
+static inline uint8_t wl_doy_to_month1(uint16_t doy0) {
+    static const uint16_t kCum[12] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
+    for (int m = 11; m >= 0; --m) {
+        if (doy0 >= kCum[m]) return static_cast<uint8_t>(m + 1);
+    }
+    return 1u;
+}
+
 static const WorldLeagueEntry* find_wl_by_nat(uint32_t nat_uid) {
     for (uint32_t i = 0; i < WORLD_LEAGUE_COUNT; ++i) {
         if (g_world_leagues[i].nat_uid == nat_uid) return &g_world_leagues[i];
@@ -261,6 +281,86 @@ struct NonStock3LetCacheItem {
 static NonStock3LetCacheItem g_nonstock_3let[WORLD_LEAGUE_COUNT];
 static uint32_t g_nonstock_3let_cnt        = 0;
 static bool     g_nonstock_3let_init       = false;
+static uint8_t  g_wl_classic_flags[WORLD_LEAGUE_COUNT] = {};
+static bool     g_wl_classic_flags_init    = false;
+
+static void wl_reset_nonstock_3let_cache() {
+    g_nonstock_3let_init    = false;
+    g_wl_classic_flags_init = false;
+}
+
+static void wl_ensure_classic_db_flags() {
+    if (g_wl_classic_flags_init || era_is_modern_formats()) return;
+    memset(g_wl_classic_flags, 0, sizeof(g_wl_classic_flags));
+    DbTable* comp_db = *reinterpret_cast<DbTable**>(VA_COMP_DB_PTR);
+    DbTable* team_db = *reinterpret_cast<DbTable**>(VA_TEAM_DB_PTR);
+    if (!is_plausible_ptr(comp_db) || !is_plausible_ptr(team_db) ||
+        !is_plausible_ptr(team_db->arr) || !is_plausible_ptr(team_db->arr->data)) {
+        return;
+    }
+    uint16_t d1_cnt[WORLD_LEAGUE_COUNT] = {};
+    uint16_t d2_cnt[WORLD_LEAGUE_COUNT] = {};
+    uint16_t d3_cnt[WORLD_LEAGUE_COUNT] = {};
+    StepArray* tarr = team_db->arr;
+    int32_t t_cnt = tarr->count;
+    for (int32_t i = 0; i < t_cnt && t_cnt <= 500000; ++i) {
+        uint8_t* tb = reinterpret_cast<uint8_t*>(get_array_elem(tarr, i));
+        if (!is_plausible_ptr(tb) || tb[0x40] != 0 || *reinterpret_cast<int32_t*>(tb + 0x3C) != 0) continue;
+        void* div_ptr = *reinterpret_cast<void**>(tb + 0x54);
+        if (!is_plausible_ptr(div_ptr)) continue;
+        uint32_t duid = static_cast<uint32_t>(call_get_uid(div_ptr));
+        if (duid == 0u) continue;
+        for (uint32_t k = 0; k < WORLD_LEAGUE_COUNT; ++k) {
+            const WorldLeagueEntry& e = g_world_leagues[k];
+            if (e.is_stock != 0) continue;
+            if (e.d1_uid == duid)      { ++d1_cnt[k]; break; }
+            else if (e.d2_uid == duid) { ++d2_cnt[k]; break; }
+            else if (e.d3_uid == duid) { ++d3_cnt[k]; break; }
+        }
+    }
+    uint32_t ready_n = 0u;
+    for (uint32_t k = 0; k < WORLD_LEAGUE_COUNT; ++k) {
+        const WorldLeagueEntry& e = g_world_leagues[k];
+        if (e.is_stock != 0 || e.d1_uid == 0u) continue;
+        // Skip dormant post-2006 nations in 2005/06 DB (MNE 68002127, KOS 68002128, GIB 68002129)
+        if (e.nat_uid == 68002127u || e.nat_uid == 68002128u || e.nat_uid == 68002129u) continue;
+        uint8_t fl = 0u;
+        if (d1_cnt[k] >= 6u && is_plausible_ptr(hook_find_by_uid(comp_db, nullptr, static_cast<int32_t>(e.d1_uid)))) {
+            fl |= 0x01u;
+            ++ready_n;
+            if (e.d2_uid != 0u && d2_cnt[k] >= 6u &&
+                is_plausible_ptr(hook_find_by_uid(comp_db, nullptr, static_cast<int32_t>(e.d2_uid)))) {
+                fl |= 0x02u;
+                if (e.d3_uid != 0u && d3_cnt[k] >= 6u &&
+                    is_plausible_ptr(hook_find_by_uid(comp_db, nullptr, static_cast<int32_t>(e.d3_uid)))) {
+                    fl |= 0x04u;
+                }
+            }
+            if (e.cup_uid != 0u &&
+                is_plausible_ptr(hook_find_by_uid(comp_db, nullptr, static_cast<int32_t>(e.cup_uid)))) {
+                fl |= 0x08u;
+            }
+        }
+        g_wl_classic_flags[k] = fl;
+    }
+    g_wl_classic_flags_init = true;
+    log_newgame_diag("WL_CLASSIC_DB_AUDIT: unlocked %u verified non-stock nations for classic era (%s)",
+                     ready_n, g_era.profile_id);
+}
+
+static inline uint8_t wl_get_classic_flags_for(const WorldLeagueEntry* e) {
+    if (!e) return 0u;
+    if (era_is_modern_formats()) return 0x0Fu;
+    wl_ensure_classic_db_flags();
+    uint32_t idx = static_cast<uint32_t>(e - g_world_leagues);
+    return (idx < WORLD_LEAGUE_COUNT) ? g_wl_classic_flags[idx] : 0u;
+}
+
+static inline bool wl_entry_is_supported_in_current_db(const WorldLeagueEntry* e) {
+    if (!e || e->is_stock != 0 || e->d1_uid == 0u) return false;
+    if (era_is_modern_formats()) return true;
+    return (wl_get_classic_flags_for(e) & 0x01u) != 0u;
+}
 static uint32_t g_rg_u8_patches_applied    = 0;
 static uint32_t g_cfee_nonstock_hits       = 0;
 static uint32_t g_has_prefix_nonstock_hits = 0;
@@ -299,8 +399,9 @@ static void* __cdecl wl_get_settings() {
 
     reinterpret_cast<RgsSetDateFn>(VA_RGS_SET_START_DATE)(rgs, 20, 5);
     reinterpret_cast<RgsAddDivFn>(VA_RGS_ADD_DIV)(rgs, e->d1_uid, 0, 0);
-    bool has_d2 = (e->d2_uid != 0 && e->d2_cnt >= 6);
-    bool has_d3 = (has_d2 && e->d3_uid != 0 && e->d3_cnt >= 6);
+    uint8_t cfl = wl_get_classic_flags_for(e);
+    bool has_d2 = (e->d2_uid != 0 && e->d2_cnt >= 6 && (cfl & 0x02u) != 0u);
+    bool has_d3 = (has_d2 && e->d3_uid != 0 && e->d3_cnt >= 6 && (cfl & 0x04u) != 0u);
     if (has_d2) {
         reinterpret_cast<RgsAddDivFn>(VA_RGS_ADD_DIV)(rgs, e->d2_uid, 1, 0);
     }
@@ -341,11 +442,13 @@ static void __cdecl wl_get_min_div_teams(uint32_t /*max_lvl*/, void* validator) 
     const WorldLeagueEntry* e = g_cur_wl_entry;
     if (!is_plausible_ptr(validator) || !e) return;
     auto check = reinterpret_cast<ValCheckMinFn>(VA_VAL_CHECK_MIN);
+    uint8_t cfl = wl_get_classic_flags_for(e);
     check(validator, e->d1_uid, 0, (e->d1_cnt >= 6) ? 6u : 4u, -1, 0);
-    if (e->d2_uid != 0 && e->d2_cnt >= 6) {
+    if (e->d2_uid != 0 && e->d2_cnt >= 6 && (cfl & 0x02u) != 0u) {
         check(validator, e->d2_uid, 0, 6u, -1, 0);
     }
-    if (e->d2_uid != 0 && e->d2_cnt >= 6 && e->d3_uid != 0 && e->d3_cnt >= 6) {
+    if (e->d2_uid != 0 && e->d2_cnt >= 6 && (cfl & 0x02u) != 0u &&
+        e->d3_uid != 0 && e->d3_cnt >= 6 && (cfl & 0x04u) != 0u) {
         check(validator, e->d3_uid, 0, 6u, -1, 0);
     }
     // Note: Do NOT check e->cup_uid via VA_VAL_CHECK_MIN! Domestic cups have 0 clubs assigned
@@ -864,17 +967,18 @@ static void __cdecl wl_setup_comps_inner(void* raw_arg) {
     static const uint32_t d2_sub[4]  = { 0x011260D8u, 0x011260B0u, 0x011260A4u, 0x01126090u };
     static const uint32_t cup_sub[4] = { 0x01132478u, 0x01132450u, 0x01132444u, 0x01132430u };
 
-    if (e->d1_uid != 0) {
+    uint8_t cfl = wl_get_classic_flags_for(e);
+    if (e->d1_uid != 0 && (cfl & 0x01u) != 0u) {
         void* d1 = spawn_world_comp(e->d1_uid, 0, 0, g_comp_d1_vt_wrap.funcs, d1_sub, 1, 0, 7, 4, 1);
         if (d1) add_comp(a->rg, d1);
     }
-    if (e->d2_uid != 0 && e->d2_cnt >= 6) {
+    if (e->d2_uid != 0 && e->d2_cnt >= 6 && (cfl & 0x02u) != 0u) {
         void* d2 = spawn_world_comp(e->d2_uid, 1, 1, g_comp_d2_vt_wrap.funcs, d2_sub, 0, 0, 6, 5, 1);
         if (d2) {
             reinterpret_cast<CompInitFlagsFn>(VA_COMP_INIT_FLAGS)(d2, 1);
             add_comp(a->rg, d2);
         }
-        if (e->d3_uid != 0 && e->d3_cnt >= 6) {
+        if (e->d3_uid != 0 && e->d3_cnt >= 6 && (cfl & 0x04u) != 0u) {
             void* d3 = spawn_world_comp(e->d3_uid, 2, 2, g_comp_d3_vt_wrap.funcs, d2_sub, 0, 0, 6, 5, 1);
             if (d3) {
                 reinterpret_cast<CompInitFlagsFn>(VA_COMP_INIT_FLAGS)(d3, 1);
@@ -882,7 +986,7 @@ static void __cdecl wl_setup_comps_inner(void* raw_arg) {
             }
         }
     }
-    if (e->cup_uid != 0 && e->cup_size > 0) {
+    if (e->cup_uid != 0 && e->cup_size > 0 && (cfl & 0x08u) != 0u) {
         void* cup = spawn_world_comp(e->cup_uid, 4, -1, g_comp_cup_vt_wrap.funcs, cup_sub, 0, 0, 8, 4, 1);
         if (cup) add_comp(a->rg, cup);
     }
@@ -939,7 +1043,7 @@ static void ensure_nonstock_3let_cache() {
         if (!is_plausible_ptr(nat)) continue;
         uint32_t uid = static_cast<uint32_t>(call_get_uid(nat));
         const WorldLeagueEntry* e = find_wl_by_nat(uid);
-        if (!e || e->is_stock != 0 || e->d1_uid == 0) continue;
+        if (!wl_entry_is_supported_in_current_db(e)) continue;
         void* fm_s = get_3let(nat, 1);
         uint16_t slen = 0;
         const wchar_t* wbuf = nullptr;
@@ -1016,7 +1120,7 @@ static bool __fastcall hook_si_reg_has_prefix(void* this_p18, void* /*edx*/, voi
 
     uint32_t nat_uid = static_cast<uint32_t>(call_get_uid(nat));
     const WorldLeagueEntry* e = find_wl_by_nat(nat_uid);
-    if (!e || e->is_stock != 0 || e->d1_uid == 0) return false;
+    if (!wl_entry_is_supported_in_current_db(e)) return false;
 
     ++g_has_prefix_nonstock_hits;
     if (nat_uid == 68002129u) g_gib_pref = 1;
@@ -1037,7 +1141,7 @@ static void* __fastcall hook_rg_lookup_fn(void* rg, void* /*edx*/, const char* s
         if (reg_handle == nullptr && is_plausible_ptr(nat)) {
             uint32_t nat_uid = static_cast<uint32_t>(call_get_uid(nat));
             const WorldLeagueEntry* e = find_wl_by_nat(nat_uid);
-            if (e && e->is_stock == 0 && e->d1_uid != 0) {
+            if (wl_entry_is_supported_in_current_db(e)) {
                 g_cur_wl_entry = e;
                 static uint32_t s_lkp_cnt = 0;
                 ++s_lkp_cnt;
@@ -1100,7 +1204,7 @@ static uint32_t count_dup_u32_list(const uint32_t* arr, uint32_t cnt) {
 }
 
 static bool __fastcall hook_rgm_build_list(void* rgm, void* /*edx*/, uint8_t reload) {
-    g_nonstock_3let_init = false;
+    wl_reset_nonstock_3let_cache();
     g_cfee_nonstock_hits = 0;
     g_has_prefix_nonstock_hits = 0;
     g_rg_lookup_settings_hits = 0;
@@ -1170,7 +1274,7 @@ static bool __fastcall hook_rgm_load(void* rgm, void* /*edx*/, void* file_stream
     huge_db_perf_invalidate_all("rgm_load");
     cmt_ramdisk_clear_all(true);
     perf_ai_bucket_index_invalidate(true);
-    g_nonstock_3let_init = false;
+    wl_reset_nonstock_3let_cache();
     reset_on_rgm_load_enter();
     log_newgame_diag("RGM_load(0x00AEEEC0) enter: rgm=%p stream=%p rg_u8_patches=%u",
                      rgm, file_stream, g_rg_u8_patches_applied);
@@ -3483,7 +3587,7 @@ static float compute_team_top14_avg_ca(void* team) {
 static void __cdecl simulate_inactive_confed_inner(void* raw_cont) {
     int target_cont = static_cast<int>(reinterpret_cast<intptr_t>(raw_cont));
     uint16_t year = *reinterpret_cast<const uint16_t*>(VA_GAME_YEAR_U16);
-    if (year < 2025u) return; // Season 1 (2024/25) preserves real db_2024 qualifiers
+    if (year < era_season2_year()) return; // Season 1 preserves authentic starting qualifiers
     if (year < g_vsim_last_seen_year) {
         reset_virtual_league_state();
     }
@@ -3628,7 +3732,7 @@ static int16_t __cdecl hook_pick_nat_teams(int32_t neg1, void* vec, int32_t cnt,
 
     if (!g_no_inactive_rot && nat_uid != 0) {
         uint16_t year = *reinterpret_cast<const uint16_t*>(VA_GAME_YEAR_U16);
-        if (year >= 2025u) {
+        if (year >= era_season2_year()) {
             const WorldLeagueEntry* e = find_wl_by_nat(nat_uid);
             if (e && e->d1_uid != 0) {
                 void* nat = find_nation_by_uid(nat_uid);
@@ -3834,7 +3938,7 @@ static int classify_zombie_free_agent(bool is_pure_player, bool has_club,
                                       uint16_t max_hist_start_yr, uint16_t birth_year) {
     if (!is_pure_player) return ZOMBIE_KEEP_NON_PLAYER;
     // Universal age 43+ retirement cutoff on summer 2024 (birth_year <= 1981), regardless of club contract!
-    if (birth_year > 0u && birth_year <= 1981u) {
+    if (birth_year > 0u && birth_year <= era_stale_age_birth_cutoff()) {
         return ZOMBIE_RETIRE_AGE_43PLUS;
     }
     if (has_club)        return ZOMBIE_KEEP_HAS_CLUB;
@@ -4100,7 +4204,7 @@ struct PlHistMaxYearReader {
             int32_t nxt = -1;
             memcpy(&yr,  f_dt.ptr + dt_off,      2);
             memcpy(&nxt, f_dt.ptr + dt_off + 13, 4);
-            if (yr >= 1940u && yr <= 2026u && yr > max_yr) {
+            if (yr >= 1940u && yr <= static_cast<uint16_t>(era_start_year() + 2u) && yr > max_yr) {
                 max_yr = yr;
             }
             if (cur == e_off) break;
@@ -4157,6 +4261,13 @@ static LoadPeopleDbFileFn g_orig_load_people_db_file = nullptr;
 
 static void __cdecl retire_zombies_after_db_load_inner(void* raw_db) {
     if (!is_plausible_ptr(raw_db)) return;
+    // Classic historical profiles (e.g. 2005/06) come directly from stock FM 2006 DB and have
+    // ZERO 20-year-old leftover 2024/25 zombies — never retire authentic 2005 players/managers!
+    if (era_start_year() < 2024u) {
+        log_newgame_diag("zombie_retire: SKIPPED (classic era start_year=%u; authentic players/staff preserved)",
+                         static_cast<unsigned>(era_start_year()));
+        return;
+    }
     uint8_t* db = reinterpret_cast<uint8_t*>(raw_db);
     DbTable* person_db = *reinterpret_cast<DbTable**>(db + 0x34);
     if (!is_plausible_ptr(person_db) || !is_plausible_ptr(person_db->arr)) return;
@@ -4174,7 +4285,13 @@ static void __cdecl retire_zombies_after_db_load_inner(void* raw_db) {
     char gm_dir[MAX_PATH * 2] = {0};
     extract_fm_str_utf8(reinterpret_cast<const void*>(VA_DB_DIR_FM_STR), gm_dir, sizeof(gm_dir));
     init_exe_dir_only();
-    if (gm_dir[0] && hist.open(gm_dir)) {
+    // Module 47: Always prefer active season profile DB folder first when non-default profile is active!
+    char era_db_a[MAX_PATH] = {0};
+    if (era_get_active_db_dir_a(era_db_a, sizeof(era_db_a)) && hist.open(era_db_a)) {
+        snprintf(used_db_dir, sizeof(used_db_dir), "%s", era_db_a);
+        hist_ok = true;
+    }
+    if (!hist_ok && gm_dir[0] && hist.open(gm_dir)) {
         snprintf(used_db_dir, sizeof(used_db_dir), "%s", gm_dir);
         hist_ok = true;
     }
@@ -4317,7 +4434,7 @@ static void __cdecl retire_zombies_after_db_load_inner(void* raw_db) {
             dob_yr = *reinterpret_cast<const uint16_t*>(dob_obj + 6);
         }
 
-        bool force_43plus = (dob_yr > 0u && dob_yr <= 1981u);
+        bool force_43plus = (dob_yr > 0u && dob_yr <= era_stale_age_birth_cutoff());
         if (has_club && !force_43plus) {
             ++cnt_with_club;
             continue;
@@ -5590,7 +5707,7 @@ static void maybe_swap_lowest_div_with_inactive(void* comp, const WorldLeagueEnt
 
     // Trigger ONLY on summer rollovers starting year >= 2025 (never alter Season 1 2024/25)
     uint16_t cur_year = *reinterpret_cast<const uint16_t*>(VA_GAME_YEAR_U16);
-    if (cur_year < 2025u || cur_year > 2500u) return;
+    if (cur_year < era_season2_year() || cur_year > 2500u) return;
 
     uint32_t wl_idx = static_cast<uint32_t>(e - g_world_leagues);
     if (wl_idx >= WORLD_LEAGUE_COUNT) return;
@@ -5977,11 +6094,113 @@ static void install_asi_null_div_guard() {
 //   2) Clear dangling [FAKE_PLAYER + 0x0C] TEAM* on any FAKE_PLAYER in [db + 0x34] if [tm+0x18] < 0.
 static constexpr uintptr_t VA_PVT_FAKE_PLAYER_PERSON = 0x010F7524u;
 static constexpr uintptr_t VA_VT_FAKE_PLAYER_BASE    = 0x010F77E4u;
+static constexpr uintptr_t VA_PVT_ACTUAL_PERSON      = 0x010E4D6Cu;
+static constexpr uintptr_t VA_PVT_YOUTH_PLAYER       = 0x010E526Cu;
+static constexpr uintptr_t VA_PVT_OFFICIAL           = 0x010F8FBCu;
+static constexpr uintptr_t VA_FM06_VTBL_MIN          = 0x00E30000u;
+static constexpr uintptr_t VA_FM06_VTBL_MAX          = 0x01250000u;
+static constexpr uintptr_t VA_FM06_TEXT_MIN          = 0x00401000u;
+static constexpr uintptr_t VA_FM06_TEXT_MAX          = 0x00E2FFFFu;
+
+// Pure order-preserving scrubber for FM 2006 8-byte RELATIONSHIP arrays:
+//   [+0..+3] void* target, [+4] u8 kind (1=CLUB, 4=TEAM), [+5] u8 rtype, [+6] u8 rating, [+7] u8 flags.
+// Removes any slot whose target is NULL, non-plausible, lacks a valid FM 2006 .rdata vtable
+// (e.g. freed CLUB pool marker 0x00000001), or is a pruned CLUB/TEAM ([target+0x18] < 0).
+static inline uint32_t prune_scrub_rel_array_pure(uint8_t* data, int32_t* io_count,
+                                                  int32_t max_count, bool check_fm06_vtbl) {
+    if (!data || !io_count) return 0u;
+    int32_t cnt = *io_count;
+    if (cnt <= 0 || cnt > max_count) return 0u;
+    int32_t w = 0;
+    uint32_t removed = 0u;
+    for (int32_t i = 0; i < cnt; ++i) {
+        const uint8_t* rec = data + static_cast<size_t>(i) * 8u;
+        const void* target = *reinterpret_cast<const void* const*>(rec);
+        uint8_t kind = rec[4];
+        bool drop = false;
+        if (!target || !is_plausible_ptr(target)) {
+            drop = true;
+        } else {
+            uintptr_t vt = *reinterpret_cast<const uintptr_t*>(target);
+            if (check_fm06_vtbl && (vt < VA_FM06_VTBL_MIN || vt > VA_FM06_VTBL_MAX)) {
+                drop = true;
+            } else if (!check_fm06_vtbl && vt < 0x10000u) {
+                drop = true;
+            } else if (kind == 1u || kind == 4u) {
+                int32_t rid = *reinterpret_cast<const int32_t*>(
+                    reinterpret_cast<const uint8_t*>(target) + 0x18u);
+                if (rid < 0) drop = true;
+            }
+        }
+        if (drop) {
+            ++removed;
+            continue;
+        }
+        if (w != i) {
+            memcpy(data + static_cast<size_t>(w) * 8u, rec, 8u);
+        }
+        ++w;
+    }
+    *io_count = w;
+    return removed;
+}
+
+static inline uint8_t* prune_resolve_person_rel_obj(void* person) {
+    if (!g_in_fm2006_host || !is_plausible_ptr(person)) return nullptr;
+    uintptr_t pvt = *reinterpret_cast<const uintptr_t*>(person);
+    int32_t adj = 0;
+    if (pvt == VA_PVT_ACTUAL_PLAYER || pvt == VA_PVT_ACTUAL_NON_PLAYER ||
+        pvt == VA_PVT_ACTUAL_PLAYER_AND_NP || pvt == VA_PVT_HUMAN_NON_PLAYER) {
+        adj = 0x100;
+    } else if (pvt == VA_PVT_ACTUAL_PERSON) {
+        adj = 0;
+    } else if (pvt == VA_PVT_YOUTH_PLAYER) {
+        adj = -0x1C;
+    } else if (pvt == VA_PVT_OFFICIAL) {
+        adj = -0x2C;
+    } else {
+        return nullptr;
+    }
+    const uint8_t* pb = reinterpret_cast<const uint8_t*>(person);
+    int32_t vtordisp = *reinterpret_cast<const int32_t*>(pb - 4u);
+    if (vtordisp < -0x400 || vtordisp > 0x400) return nullptr;
+    const uint8_t* esi = pb - vtordisp + adj;
+    if (!is_plausible_ptr(esi - 0x34u)) return nullptr;
+    uint8_t* rel_obj = *reinterpret_cast<uint8_t* const*>(esi - 0x34u);
+    if (!is_plausible_ptr(rel_obj)) return nullptr;
+    // Binary-verified RELATIONSHIPS primary vtable (0x00A9DC14: mov [eax], 0x10dee58)
+    if (*reinterpret_cast<const uintptr_t*>(rel_obj) != 0x010DEE58u) return nullptr;
+    return rel_obj;
+}
+
+static inline uint32_t prune_scrub_person_relationships(void* person) {
+    uint8_t* rel_obj = prune_resolve_person_rel_obj(person);
+    if (!rel_obj) return 0u;
+    uint32_t removed = 0u;
+    // Array 1: TINY_ARRAY<RELATIONSHIP> at rel_obj + 0x00 (+0x04 data, +0x08 int8 count)
+    uint8_t* d1 = *reinterpret_cast<uint8_t**>(rel_obj + 0x04u);
+    int32_t c1 = static_cast<int32_t>(*reinterpret_cast<int8_t*>(rel_obj + 0x08u));
+    if (is_plausible_ptr(d1) && c1 > 0 && c1 <= 125) {
+        int32_t new_c1 = c1;
+        removed += prune_scrub_rel_array_pure(d1, &new_c1, 125, true);
+        if (new_c1 != c1) *reinterpret_cast<int8_t*>(rel_obj + 0x08u) = static_cast<int8_t>(new_c1);
+    }
+    // Array 2: STEP_ARRAY<RELATIONSHIP> at rel_obj + 0x0C (+0x10 data, +0x14 int32 count)
+    uint8_t* d2 = *reinterpret_cast<uint8_t**>(rel_obj + 0x10u);
+    int32_t c2 = *reinterpret_cast<int32_t*>(rel_obj + 0x14u);
+    if (is_plausible_ptr(d2) && c2 > 0 && c2 <= 512) {
+        int32_t new_c2 = c2;
+        removed += prune_scrub_rel_array_pure(d2, &new_c2, 512, true);
+        if (new_c2 != c2) *reinterpret_cast<int32_t*>(rel_obj + 0x14u) = new_c2;
+    }
+    return removed;
+}
 
 struct PruneVpCleanupResult {
     void*    raw_db;
     uint32_t vp_cleaned;
     uint32_t fp_cleared;
+    uint32_t rels_scrubbed;
 };
 
 static void __cdecl prune_clubs_clean_virtual_players_inner(void* raw_arg) {
@@ -6008,12 +6227,13 @@ static void __cdecl prune_clubs_clean_virtual_players_inner(void* raw_arg) {
                 void* fn_a4 = pvt[0xA4u / 4u];
                 if (!is_plausible_ptr(fn_a4)) continue;
                 reinterpret_cast<void(__thiscall*)(void*)>(fn_a4)(person);
+                res->rels_scrubbed += prune_scrub_person_relationships(person);
                 ++res->vp_cleaned;
             }
         }
     }
 
-    // Pass 2: [DATABASE + 0x34] FAKE_PLAYER proxies (vt=0x010F7524, base=person-0x2C vt=0x010F77E4)
+    // Pass 2 & Pass 3: [DATABASE + 0x34] FAKE_PLAYER proxies + exhaustive RELATIONSHIP scrub across ALL PERSONs
     DbTable* pers_db = *reinterpret_cast<DbTable**>(db + 0x34);
     if (is_plausible_ptr(pers_db) && is_plausible_ptr(pers_db->arr) && is_plausible_ptr(pers_db->arr->data)) {
         StepArray* parr = pers_db->arr;
@@ -6022,15 +6242,38 @@ static void __cdecl prune_clubs_clean_virtual_players_inner(void* raw_arg) {
             for (int32_t i = 0; i < p_cnt; ++i) {
                 void* person = get_array_elem(parr, i);
                 if (!is_plausible_ptr(person)) continue;
-                if (*reinterpret_cast<const uintptr_t*>(person) != VA_PVT_FAKE_PLAYER_PERSON) continue;
-                uint8_t* fp = reinterpret_cast<uint8_t*>(person) - 0x2Cu;
-                if (!is_plausible_ptr(fp)) continue;
-                if (*reinterpret_cast<const uintptr_t*>(fp) != VA_VT_FAKE_PLAYER_BASE) continue;
-                void** tm_slot = reinterpret_cast<void**>(fp + 0x0Cu);
-                void* tm = *tm_slot;
-                if (is_plausible_ptr(tm) && *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(tm) + 0x18u) < 0) {
-                    *tm_slot = nullptr;
-                    ++res->fp_cleared;
+                if (*reinterpret_cast<const uintptr_t*>(person) == VA_PVT_FAKE_PLAYER_PERSON) {
+                    uint8_t* fp = reinterpret_cast<uint8_t*>(person) - 0x2Cu;
+                    if (is_plausible_ptr(fp) && *reinterpret_cast<const uintptr_t*>(fp) == VA_VT_FAKE_PLAYER_BASE) {
+                        void** tm_slot = reinterpret_cast<void**>(fp + 0x0Cu);
+                        void* tm = *tm_slot;
+                        if (is_plausible_ptr(tm) && *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(tm) + 0x18u) < 0) {
+                            *tm_slot = nullptr;
+                            ++res->fp_cleared;
+                        }
+                    }
+                    continue;
+                }
+                res->rels_scrubbed += prune_scrub_person_relationships(person);
+            }
+        }
+    }
+
+    // Pass 4: [DATABASE + 0x10] kept CLUB::relationships ([club+0x70] TINY_ARRAY) scrub before freeing pruned clubs
+    DbTable* club_db = g_in_fm2006_host ? *reinterpret_cast<DbTable**>(db + 0x10) : nullptr;
+    if (is_plausible_ptr(club_db) && is_plausible_ptr(club_db->arr) && is_plausible_ptr(club_db->arr->data)) {
+        StepArray* carr = club_db->arr;
+        int32_t c_cnt = carr->count;
+        if (c_cnt > 0 && c_cnt <= 500000) {
+            for (int32_t i = 0; i < c_cnt; ++i) {
+                uint8_t* cb = reinterpret_cast<uint8_t*>(get_array_elem(carr, i));
+                if (!is_plausible_ptr(cb)) continue;
+                uint8_t* cd = *reinterpret_cast<uint8_t**>(cb + 0x74u);
+                int32_t cc = static_cast<int32_t>(*reinterpret_cast<int8_t*>(cb + 0x78u));
+                if (is_plausible_ptr(cd) && cc > 0 && cc <= 125) {
+                    int32_t new_cc = cc;
+                    res->rels_scrubbed += prune_scrub_rel_array_pure(cd, &new_cc, 125, true);
+                    if (new_cc != cc) *reinterpret_cast<int8_t*>(cb + 0x78u) = static_cast<int8_t>(new_cc);
                 }
             }
         }
@@ -6039,14 +6282,16 @@ static void __cdecl prune_clubs_clean_virtual_players_inner(void* raw_arg) {
 
 extern "C" {
 void __cdecl prune_clubs_clean_virtual_players(void* raw_db) {
-    PruneVpCleanupResult res{ raw_db, 0u, 0u };
+    PruneVpCleanupResult res{ raw_db, 0u, 0u, 0u };
     bool ok = run_guarded_call(&prune_clubs_clean_virtual_players_inner, &res);
     if (!ok) {
-        log_newgame_diag("prune_clubs_vp_guard (0x009FC9E8): VEH caught fault (vp=%u fp=%u)",
-                         static_cast<unsigned>(res.vp_cleaned), static_cast<unsigned>(res.fp_cleared));
-    } else if (res.vp_cleaned > 0u || res.fp_cleared > 0u) {
-        log_newgame_diag("prune_clubs_vp_guard (0x009FC9E8): cleaned %u virtual_players (db+0x84) and %u fake_players (db+0x34) before freeing pruned clubs/teams",
-                         static_cast<unsigned>(res.vp_cleaned), static_cast<unsigned>(res.fp_cleared));
+        log_newgame_diag("prune_clubs_vp_guard (0x009FC9E8): VEH caught fault (vp=%u fp=%u rels=%u)",
+                         static_cast<unsigned>(res.vp_cleaned), static_cast<unsigned>(res.fp_cleared),
+                         static_cast<unsigned>(res.rels_scrubbed));
+    } else if (res.vp_cleaned > 0u || res.fp_cleared > 0u || res.rels_scrubbed > 0u) {
+        log_newgame_diag("prune_clubs_vp_guard (0x009FC9E8): cleaned %u virtual_players (db+0x84), %u fake_players (db+0x34), scrubbed %u dangling relationships before freeing pruned clubs/teams",
+                         static_cast<unsigned>(res.vp_cleaned), static_cast<unsigned>(res.fp_cleared),
+                         static_cast<unsigned>(res.rels_scrubbed));
     }
 }
 __attribute__((naked)) void prune_clubs_vp_stub(void) {
@@ -6885,6 +7130,158 @@ __attribute__((naked)) void match_player_real_nat_guard_stub(void) {
         "ret\n\t");
 }
 
+// ============================================================================
+// v0.8.1 Fix (2026-12-30 live crash @ EIP=0x0063567D, info1=0x00000011):
+// Match Engine Relationship Vtable/Target Safety Guard for ALL 3 sites that
+// dereference RELATIONSHIP::target->get_uid() ([ecx]->vtbl[+0x10]):
+//   - 0x00635678 (MATCH_PLAYER/MANAGER::init Loop 1 — exact crash site 0x0063567D)
+//   - 0x00635759 (MATCH_PLAYER/MANAGER::init Loop 2)
+//   - 0x00638485 (MATCH_TEAM::init club relationships)
+// If target is NULL, unmapped, or freed back to FM06's SI pool allocator
+// (where [target+0x00] == 0x00000001 instead of a valid .rdata vtable),
+// self-heals the dangling relationship slot and cleanly skips the entry!
+// ============================================================================
+static volatile uint32_t g_match_rel_dangling_guard_hits = 0u;
+
+static inline bool match_rel_validate_and_get_uid_pure(void* rel_entry, int32_t* out_uid, bool allow_test_vtbl) {
+    if (out_uid) *out_uid = -1;
+    if (!rel_entry || !is_plausible_ptr(rel_entry)) return false;
+    uint8_t* rb = reinterpret_cast<uint8_t*>(rel_entry);
+    void* target = *reinterpret_cast<void**>(rb);
+    if (!target || !is_plausible_ptr(target)) {
+        *reinterpret_cast<void**>(rb) = nullptr;
+        rb[4] = 0u;
+        return false;
+    }
+    uintptr_t vt = *reinterpret_cast<const uintptr_t*>(target);
+    bool vt_ok = allow_test_vtbl
+        ? (vt >= 0x10000u && is_plausible_ptr(reinterpret_cast<const void*>(vt)))
+        : (vt >= VA_FM06_VTBL_MIN && vt <= VA_FM06_VTBL_MAX);
+    if (!vt_ok) {
+        *reinterpret_cast<void**>(rb) = nullptr;
+        rb[4] = 0u;
+        return false;
+    }
+    uintptr_t fn10 = *reinterpret_cast<const uintptr_t*>(vt + 0x10u);
+    bool fn_ok = allow_test_vtbl
+        ? (fn10 >= 0x10000u && is_plausible_ptr(reinterpret_cast<const void*>(fn10)))
+        : (fn10 >= VA_FM06_TEXT_MIN && fn10 <= VA_FM06_TEXT_MAX);
+    if (!fn_ok) {
+        *reinterpret_cast<void**>(rb) = nullptr;
+        rb[4] = 0u;
+        return false;
+    }
+    using GetUidFn = int32_t (__thiscall*)(void*);
+    int32_t uid = reinterpret_cast<GetUidFn>(fn10)(target);
+    if (out_uid) *out_uid = uid;
+    return true;
+}
+
+struct MatchRelGuardCtx {
+    void*    rel_entry;
+    uint32_t site_va;
+    int32_t  out_uid;
+    bool     valid;
+    void*    bad_target;
+    uintptr_t bad_vt;
+    uint8_t  kind;
+    uint8_t  rtype;
+    uint8_t  rating;
+};
+
+static void __cdecl match_rel_guard_inner(void* raw_arg) {
+    auto* ctx = reinterpret_cast<MatchRelGuardCtx*>(raw_arg);
+    ctx->valid = false;
+    ctx->out_uid = -1;
+    if (!is_plausible_ptr(ctx->rel_entry)) return;
+    const uint8_t* rb = reinterpret_cast<const uint8_t*>(ctx->rel_entry);
+    ctx->bad_target = *reinterpret_cast<void* const*>(rb);
+    ctx->kind       = rb[4];
+    ctx->rtype      = rb[5];
+    ctx->rating     = rb[6];
+    ctx->bad_vt     = is_plausible_ptr(ctx->bad_target)
+                        ? *reinterpret_cast<const uintptr_t*>(ctx->bad_target) : 0u;
+    ctx->valid = match_rel_validate_and_get_uid_pure(ctx->rel_entry, &ctx->out_uid, false);
+}
+
+extern "C" {
+int32_t __cdecl match_rel_safe_get_uid_c(void* rel_entry, uint32_t site_va, int32_t* out_valid) {
+    MatchRelGuardCtx ctx{ rel_entry, site_va, -1, false, nullptr, 0u, 0u, 0u, 0u };
+    bool no_veh = run_guarded_call(&match_rel_guard_inner, &ctx);
+    if (no_veh && ctx.valid) {
+        if (out_valid) *out_valid = 1;
+        return ctx.out_uid;
+    }
+    if (out_valid) *out_valid = 0;
+    uint32_t n = ++g_match_rel_dangling_guard_hits;
+    if (n <= 32u) {
+        log_newgame_diag("MATCH_REL_DANGLING_GUARD #%u (site=0x%08X): prevented AV on freed/corrupt RELATIONSHIP target=%p vt=0x%08X kind=%u rtype=%u rating=%u veh=%d (self-healed)",
+                         static_cast<unsigned>(n), static_cast<unsigned>(site_va),
+                         ctx.bad_target, static_cast<unsigned>(ctx.bad_vt),
+                         static_cast<unsigned>(ctx.kind), static_cast<unsigned>(ctx.rtype),
+                         static_cast<unsigned>(ctx.rating), no_veh ? 0 : 1);
+    }
+    return -1;
+}
+
+__attribute__((naked)) void match_rel_guard_635678_stub(void) {
+    __asm__ volatile(
+        "subl $4, %esp\n\t"
+        "movl %esp, %eax\n\t"
+        "pushl %eax\n\t"
+        "pushl $0x00635678\n\t"
+        "pushl %ebp\n\t"
+        "calll _match_rel_safe_get_uid_c\n\t"
+        "addl $12, %esp\n\t"
+        "popl %edx\n\t"
+        "testl %edx, %edx\n\t"
+        "jz 1f\n\t"
+        "pushl $0x00635680\n\t"
+        "ret\n"
+        "1:\n\t"
+        "pushl $0x00635698\n\t"
+        "ret\n\t");
+}
+
+__attribute__((naked)) void match_rel_guard_635759_stub(void) {
+    __asm__ volatile(
+        "subl $4, %esp\n\t"
+        "movl %esp, %eax\n\t"
+        "pushl %eax\n\t"
+        "pushl $0x00635759\n\t"
+        "pushl %ebp\n\t"
+        "calll _match_rel_safe_get_uid_c\n\t"
+        "addl $12, %esp\n\t"
+        "popl %edx\n\t"
+        "testl %edx, %edx\n\t"
+        "jz 1f\n\t"
+        "pushl $0x00635761\n\t"
+        "ret\n"
+        "1:\n\t"
+        "pushl $0x00635779\n\t"
+        "ret\n\t");
+}
+
+__attribute__((naked)) void match_rel_guard_638485_stub(void) {
+    __asm__ volatile(
+        "subl $4, %esp\n\t"
+        "movl %esp, %eax\n\t"
+        "pushl %eax\n\t"
+        "pushl $0x00638485\n\t"
+        "pushl %ebp\n\t"
+        "calll _match_rel_safe_get_uid_c\n\t"
+        "addl $12, %esp\n\t"
+        "popl %edx\n\t"
+        "testl %edx, %edx\n\t"
+        "jz 1f\n\t"
+        "pushl $0x0063848D\n\t"
+        "ret\n"
+        "1:\n\t"
+        "pushl $0x0063849C\n\t"
+        "ret\n\t");
+}
+}
+
 __attribute__((naked)) void match_player_virt_nat_guard_stub(void) {
     __asm__ volatile(
         "pushl %esi\n\t"
@@ -6976,13 +7373,28 @@ static void install_extinct_club_and_match_nation_guards() {
     int ok_cnt = (g_orig_retain_club_uid ? 1 : 0) + (ire_ok ? 1 : 0) + (wal_ok ? 1 : 0) + (bra_ok ? 1 : 0) +
                  (bra_sec_ok ? 1 : 0) + (bra_null_ok ? 1 : 0) +
                  (mt_ok ? 1 : 0) + (mp1_ok ? 1 : 0) + (mp2_ok ? 1 : 0);
-    if (ok_cnt == 9) {
-        log_newgame_diag("Extinct-club & Match Engine nation guards v46 installed (9/9: retain=0x00AA7C90 ire=0x00BAFB1A wal=0x00B98F8F bra=0x00BBA0B8 sec=0x00AC6F70 santa_null=0x00BB748D mt=0x00637E89 mp1=0x0063538A mp2=0x00635546)");
+
+    // Layer 2D: Match Engine Relationship Dangling-Target Guards (0x00635678, 0x00635759, 0x00638485)
+    static const uint8_t exp_rel1[8] = { 0x8B, 0x4D, 0x00, 0x8B, 0x01, 0xFF, 0x50, 0x10 };
+    static const uint8_t exp_rel2[8] = { 0x8B, 0x4D, 0x00, 0x8B, 0x11, 0xFF, 0x52, 0x10 };
+    static const uint8_t exp_rel3[8] = { 0x8B, 0x4D, 0x00, 0x8B, 0x01, 0xFF, 0x50, 0x10 };
+    auto patch_jmp8 = [](uintptr_t site, const uint8_t exp[8], void* stub) -> bool {
+        if (!verify_bytes(site, exp, 8u)) return false;
+        uint8_t pat[8] = { 0xE9, 0, 0, 0, 0, 0x90, 0x90, 0x90 };
+        int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(stub) - (site + 5u));
+        memcpy(pat + 1, &rel, 4);
+        return patch_code_bytes(site, pat, 8u);
+    };
+    bool rel1_ok = patch_jmp8(0x00635678u, exp_rel1, reinterpret_cast<void*>(&match_rel_guard_635678_stub));
+    bool rel2_ok = patch_jmp8(0x00635759u, exp_rel2, reinterpret_cast<void*>(&match_rel_guard_635759_stub));
+    bool rel3_ok = patch_jmp8(0x00638485u, exp_rel3, reinterpret_cast<void*>(&match_rel_guard_638485_stub));
+    int rel_ok_cnt = (rel1_ok ? 1 : 0) + (rel2_ok ? 1 : 0) + (rel3_ok ? 1 : 0);
+
+    if (ok_cnt == 9 && rel_ok_cnt == 3) {
+        log_newgame_diag("Extinct-club & Match Engine nation+rel guards v47 installed (12/12: retain=0x00AA7C90 ire=0x00BAFB1A wal=0x00B98F8F bra=0x00BBA0B8 sec=0x00AC6F70 santa_null=0x00BB748D mt=0x00637E89 mp1=0x0063538A mp2=0x00635546 rel=0x00635678/0x00635759/0x00638485)");
     } else {
-        log_gfx_error("Extinct-club & Match Engine nation guards v46 partial (%d/9: retain=%d ire=%d wal=%d bra=%d sec=%d santa_null=%d mt=%d mp1=%d mp2=%d)",
-                      ok_cnt, g_orig_retain_club_uid != nullptr ? 1 : 0, ire_ok ? 1 : 0, wal_ok ? 1 : 0,
-                      bra_ok ? 1 : 0, bra_sec_ok ? 1 : 0, bra_null_ok ? 1 : 0,
-                      mt_ok ? 1 : 0, mp1_ok ? 1 : 0, mp2_ok ? 1 : 0);
+        log_gfx_error("Extinct-club & Match Engine guards v47 partial (%d/9 nat, %d/3 rel: rel1=%d rel2=%d rel3=%d)",
+                      ok_cnt, rel_ok_cnt, rel1_ok ? 1 : 0, rel2_ok ? 1 : 0, rel3_ok ? 1 : 0);
     }
 }
 
@@ -7092,9 +7504,10 @@ static void __cdecl scan_and_clean_stale_clubs_inner(void* raw_db) {
         if (st.tot == 0u) ++census_teams_populated;
         if (st.tot < 500u) {
             st.tot     += 1u;
-            st.sum_age += static_cast<uint32_t>(2024u - dob_yr);
-            if (dob_yr <= 1981u) st.le81 += 1u;
-            if (dob_yr <= 1982u) st.le82 += 1u;
+            const uint16_t sy = era_start_year();
+            st.sum_age += static_cast<uint32_t>((sy > dob_yr) ? (sy - dob_yr) : 0u);
+            if (dob_yr <= static_cast<uint16_t>(sy - 43u)) st.le81 += 1u;
+            if (dob_yr <= static_cast<uint16_t>(sy - 42u)) st.le82 += 1u;
             if (dob_yr >= 1985u) st.ge85 += 1u;
             ++census_players_mapped;
         }
@@ -8289,7 +8702,7 @@ static void __cdecl generate_season_audit_inner(void* raw_arg) {
     // ------------------------------------------------------------------------
     // 5. [STALE_CLUB_AUDIT] -- 206-league old-roster scan & protected 1-for-1 swaps
     // ------------------------------------------------------------------------
-    if (g_stale_scan_divs_checked > 0u && a->year <= 2024u) {
+    if (g_stale_scan_divs_checked > 0u && a->year <= era_start_year()) {
         log.appendf("[STALE_CLUB_AUDIT]\r\n");
         log.appendf("  Scanned %u playable divisions across 206 countries | divs_with_old_clubs(avg>=33 or >40%% <=1982)=%u | total_clubs_flagged=%u | auto_swaps=%u (EXT + Ukraine Persha Liha; Germany untouched)\r\n",
                     g_stale_scan_divs_checked, g_stale_scan_divs_flagged,
@@ -8404,6 +8817,8 @@ static void __cdecl generate_season_audit_inner(void* raw_arg) {
                      static_cast<unsigned long>(dt_ms));
 }
 
+static void era_maybe_dump_live_verification_snapshot(uint16_t cur_year, uint16_t cur_doy, const char* trigger);
+
 static void run_season_audit_guarded(uint16_t yr, uint16_t doy, const char* trigger) {
     if (g_no_season_audit) return;
     SeasonAuditArg arg{ yr, doy, trigger };
@@ -8411,19 +8826,20 @@ static void run_season_audit_guarded(uint16_t yr, uint16_t doy, const char* trig
         log_newgame_diag("season_audit: VEH caught fault during %s (year=%u doy=%u)",
                          trigger ? trigger : "?", static_cast<unsigned>(yr), static_cast<unsigned>(doy));
     }
+    era_maybe_dump_live_verification_snapshot(yr, doy, trigger);
 }
 
 static void maybe_flush_annual_season_audit_on_save() {
     if (g_no_season_audit || !g_in_fm2006_host) return;
     uint16_t cur_year = *reinterpret_cast<const uint16_t*>(VA_GAME_YEAR_U16);
     uint16_t cur_doy  = *reinterpret_cast<const uint16_t*>(VA_GAME_DAY_OF_YEAR_U16);
-    if (g_audit_newgame_pending && cur_year >= 2024u && cur_year <= 2500u) {
+    if (g_audit_newgame_pending && cur_year >= era_start_year() && cur_year <= 2500u) {
         g_audit_newgame_pending = false;
         g_audit_last_year = cur_year;
         run_season_audit_guarded(cur_year, cur_doy, "NEW_GAME_START_SAVE");
         return;
     }
-    if (cur_year >= 2025u && cur_year <= 2500u && cur_year > g_audit_last_year && cur_doy >= 182u) {
+    if (cur_year >= era_season2_year() && cur_year <= 2500u && cur_year > g_audit_last_year && cur_doy >= 182u) {
         g_audit_last_year = cur_year;
         run_season_audit_guarded(cur_year, cur_doy, "ANNUAL_ROLLOVER_SAVE");
     }
@@ -8443,13 +8859,18 @@ static bool __fastcall hook_rgm_setup_new_game(void* rgm, void* /*edx*/, void* a
         reset_season_audit_state();
         uint16_t cur_year = *reinterpret_cast<const uint16_t*>(VA_GAME_YEAR_U16);
         uint16_t cur_doy  = *reinterpret_cast<const uint16_t*>(VA_GAME_DAY_OF_YEAR_U16);
-        if (cur_year >= 2024u && cur_year <= 2500u) {
+        if (cur_year >= era_start_year() && cur_year <= 2500u) {
+            uint8_t cur_m = 1u, cur_d = 1u;
+            wl_doy_to_md(cur_year, cur_doy, &cur_m, &cur_d);
+            era_timeline_on_date_tick_live(cur_year, cur_m, cur_d, cur_doy);
+            era_economy_on_year_tick_live(cur_year);
             g_audit_last_year = cur_year;
             run_season_audit_guarded(cur_year, cur_doy, "NEW_GAME_START");
         } else {
-            // During pre-start 2022/2023 international sim, defer baseline audit until New Game reaches 2024
+            // During pre-start international sim, defer baseline audit until New Game reaches start year
             g_audit_newgame_pending = true;
-            log_newgame_diag("season_audit: deferring NEW_GAME_START baseline until game reaches 2024 (current=%u doy=%u)",
+            log_newgame_diag("season_audit: deferring NEW_GAME_START baseline until game reaches %u (current=%u doy=%u)",
+                             static_cast<unsigned>(era_start_year()),
                              static_cast<unsigned>(cur_year), static_cast<unsigned>(cur_doy));
         }
     }
@@ -8488,7 +8909,11 @@ static uint8_t __fastcall hook_comp_attach_stage(void* comp, void* /*edx*/, void
     if (res && !g_no_season_audit) {
         uint16_t cur_year = *reinterpret_cast<const uint16_t*>(VA_GAME_YEAR_U16);
         uint16_t cur_doy  = *reinterpret_cast<const uint16_t*>(VA_GAME_DAY_OF_YEAR_U16);
-        if (cur_year >= 2024u && cur_year <= 2500u) {
+        if (cur_year >= era_start_year() && cur_year <= 2500u) {
+            uint8_t cur_m = 1u, cur_d = 1u;
+            wl_doy_to_md(cur_year, cur_doy, &cur_m, &cur_d);
+            era_timeline_on_date_tick_live(cur_year, cur_m, cur_d, cur_doy);
+            era_economy_on_year_tick_live(cur_year);
             AttachStageAuditArg arg{ comp, stage, cur_year };
             run_guarded_call(&audit_record_attached_stage_inner, &arg);
 
@@ -8499,7 +8924,7 @@ static uint8_t __fastcall hook_comp_attach_stage(void* comp, void* /*edx*/, void
                 run_season_audit_guarded(cur_year, cur_doy, "NEW_GAME_START");
             }
             // Annual June-July rollover flush (July 21+, after domestic swaps & continental draws finish)
-            else if (!g_audit_newgame_pending && cur_year >= 2025u && cur_year > g_audit_last_year && cur_doy >= 202u) {
+            else if (!g_audit_newgame_pending && cur_year >= era_season2_year() && cur_year > g_audit_last_year && cur_doy >= 202u) {
                 g_audit_last_year = cur_year;
                 run_season_audit_guarded(cur_year, cur_doy, "ANNUAL_ROLLOVER");
             }
@@ -8535,7 +8960,12 @@ static void reset_on_rgm_load_enter() {
 
 static void on_rgm_load_success() {
     uint16_t cur_year = *reinterpret_cast<const uint16_t*>(VA_GAME_YEAR_U16);
-    if (cur_year >= 2024u && cur_year <= 2500u) {
+    uint16_t cur_doy  = *reinterpret_cast<const uint16_t*>(VA_GAME_DAY_OF_YEAR_U16);
+    if (cur_year >= era_start_year() && cur_year <= 2500u) {
+        uint8_t cur_m = 1u, cur_d = 1u;
+        wl_doy_to_md(cur_year, cur_doy, &cur_m, &cur_d);
+        era_timeline_on_date_tick_live(cur_year, cur_m, cur_d, cur_doy);
+        era_economy_on_year_tick_live(cur_year);
         g_audit_last_year = cur_year;
     }
     // Sanitize older saves created before the 0-team shell-club fix & 4-nation board colors

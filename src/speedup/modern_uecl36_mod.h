@@ -287,7 +287,7 @@ static inline UefaUeclAllocPlan uefa36_plan_uecl_alloc_pure(const UefaPoolClub* 
     auto dom_score = [&](int idx) -> double {
         const auto& c = pool[idx];
         double sc = 0.0;
-        int s1_ov = (season_yr == 2024u && suspend_rus)
+        int s1_ov = (season_yr == 2024u && era_start_year() == 2024u && suspend_rus)
                   ? uefa_s1_2024_uecl_override_pure(c.club_uid) : 0;
         if (s1_ov > 0)                       sc += 450000.0; // Authentic Season 1 (2024/25) UECL club priority
         if (c.has_db_uecl_tag && s1_ov >= 0) sc += 300000.0; // Strict S1 DB-tag priority across all 55 UEFA nations
@@ -663,9 +663,21 @@ static inline bool uecl36_launch_stage0_qual(void* comp, bool create_stage = tru
     for (int i = 0; i < g_uefa_qual_reg.n_uel_dir; ++i) push_lk(g_uefa_qual_reg.uel_dir_uids[i]);
     for (int i = 0; i < g_uefa_qual_reg.n_uel_q;   ++i) push_lk(g_uefa_qual_reg.uel_q_uids[i]);
     for (int i = 0; i < g_uefa_qual_reg.n_uel_ph;  ++i) push_lk(g_uefa_qual_reg.uel_ph_uids[i]);
-    if (yr == 2024u && g_mf_cfg.suspend_russian_clubs_uefa) {
+    if (yr == 2024u && era_start_year() == 2024u && g_mf_cfg.suspend_russian_clubs_uefa) {
         uefa_collect_s1_2024_ucl_uids_pure(locked, n_locked, 320);
         uefa_collect_s1_2024_uel_uids_pure(locked, n_locked, 320);
+    } else if (yr == era_start_year() && g_era_uefa_s1.loaded && g_mf_cfg.suspend_russian_clubs_uefa) {
+        for (int i = 0; i < g_era_uefa_s1.n_ucl_direct; ++i) push_lk(g_era_uefa_s1.ucl_direct[i]);
+        for (int i = 0; i < g_era_uefa_s1.n_ucl_po_cp;  ++i) push_lk(g_era_uefa_s1.ucl_po_cp[i]);
+        for (int i = 0; i < g_era_uefa_s1.n_ucl_q3_lp;  ++i) push_lk(g_era_uefa_s1.ucl_q3_lp[i]);
+        for (int i = 0; i < g_era_uefa_s1.n_ucl_q2_cp;  ++i) push_lk(g_era_uefa_s1.ucl_q2_cp[i]);
+        for (int i = 0; i < g_era_uefa_s1.n_ucl_q2_lp;  ++i) push_lk(g_era_uefa_s1.ucl_q2_lp[i]);
+        for (int i = 0; i < g_era_uefa_s1.n_ucl_q1_cp;  ++i) push_lk(g_era_uefa_s1.ucl_q1_cp[i]);
+        for (int i = 0; i < g_era_uefa_s1.n_uel_direct; ++i) push_lk(g_era_uefa_s1.uel_direct[i]);
+        for (int i = 0; i < g_era_uefa_s1.n_uel_po_dir; ++i) push_lk(g_era_uefa_s1.uel_po_dir[i]);
+        for (int i = 0; i < g_era_uefa_s1.n_uel_q3_dir; ++i) push_lk(g_era_uefa_s1.uel_q3_dir[i]);
+        for (int i = 0; i < g_era_uefa_s1.n_uel_q2_dir; ++i) push_lk(g_era_uefa_s1.uel_q2_dir[i]);
+        for (int i = 0; i < g_era_uefa_s1.n_uel_q1_dir; ++i) push_lk(g_era_uefa_s1.uel_q1_dir[i]);
     }
 
     static UefaPoolClub s_cpool[2048];
@@ -702,10 +714,10 @@ static inline bool uecl36_launch_stage0_qual(void* comp, bool create_stage = tru
         pc.is_cup_winner   = is_ils_cup_w;
         pc.uefa_coeff      = uefa36_get_club_coeff(tm);
         pc.team_rep        = pc.elig.team_rep;
-        bool s1_2024_uecl  = (yr == 2024u && g_mf_cfg.suspend_russian_clubs_uefa);
+        bool s1_2024_uecl  = (yr == 2024u && era_start_year() == 2024u && g_mf_cfg.suspend_russian_clubs_uefa);
         int  s1_uecl_ov    = s1_2024_uecl ? uefa_s1_2024_uecl_override_pure(cuid) : 0;
         pc.has_db_uecl_tag = (s1_uecl_ov > 0) ||
-                             ((s1_uecl_ov == 0) && (yr == 2024u && cur_c == comp));
+                             ((s1_uecl_ov == 0) && (yr == era_start_year() && cur_c == comp));
         s_cpool[n_pool++]  = pc;
     }
 
@@ -823,6 +835,12 @@ static void __fastcall hook_uecl36_setup_stages(void* comp, void* /*edx*/, uint3
     if (mf_uecl_36_active() && is_plausible_ptr(comp)) {
         UeclSetupCtx ctx{ comp, false };
         if (run_guarded_call(&uecl36_setup_inner, &ctx) && ctx.handled) return;
+    }
+    // Timeline retirement rule (era_timeline_rules.h): classic Intertoto Cup stops spawning after 2008
+    // while keeping all past trophy history and .fm save compatibility 100% intact.
+    if (!mf_uecl_36_active() && era_start_year() < 2024u && is_plausible_ptr(comp)) {
+        uint16_t cy = mf_comp_year(comp);
+        if (cy > 2008u) return;
     }
     if (g_orig_uecl_setup) g_orig_uecl_setup(comp, arg);
 }

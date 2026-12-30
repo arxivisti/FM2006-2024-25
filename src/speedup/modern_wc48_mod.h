@@ -1818,7 +1818,7 @@ static void __cdecl wc48_pick_teams_inner(void* raw) {
     void* wc = c->wc;
     if (!is_plausible_ptr(wc) || safe_get_uid(wc) != MF_UID_WORLD_CUP) return;
     uint16_t yr = mf_comp_year(wc);
-    if (yr < 2026u) return;
+    if (!era_is_modern_formats() || yr < 2026u) return;
 
     uint8_t* wb = reinterpret_cast<uint8_t*>(wc);
     MultiHostCycle cyc = mh_resolve_cycle(MF_UID_WORLD_CUP, yr);
@@ -2171,7 +2171,7 @@ static void __cdecl wc48_defer_stage1_inner(void* raw) {
     auto* c = reinterpret_cast<Wc48Stg1DeferCtx*>(raw);
     c->handled = false;
     if (!is_plausible_ptr(c->wc) || safe_get_uid(c->wc) != MF_UID_WORLD_CUP) return;
-    if (mf_comp_year(c->wc) < 2026u) return;
+    if (!era_is_modern_formats() || mf_comp_year(c->wc) < 2026u) return;
     reinterpret_cast<void (__thiscall*)(void*)>(VA_MF_COMP_POST_STAGE1_C)(c->wc);
     c->handled = true;
 }
@@ -2278,7 +2278,7 @@ static void __cdecl wc48_slot71_inner(void* raw) {
     void* wc = c->wc;
     if (!is_plausible_ptr(wc) || safe_get_uid(wc) != MF_UID_WORLD_CUP) return;
     uint16_t yr = mf_comp_year(wc);
-    if (yr < 2026u) return;
+    if (!era_is_modern_formats() || yr < 2026u) return;
 
     Wc48CycleCalendar cal{};
     wc48_build_cycle_calendar_pure(yr, &cal);
@@ -3272,6 +3272,107 @@ static void* __fastcall hook_wc48_caf_slot71(void* comp, void* /*edx*/, uint8_t 
 }
 
 // =============================================================================
+// 3z. WC 2030 Post-World-Cup-Year Qualifier Floor & Early-Qualification Guard
+// =============================================================================
+// Root cause in 2026/27 (start_year % 4 == 2, immediately after WC 2026):
+//   COMP::init_new_game_dates (0x00AC2C50) sets comp->year = start_year - 2 = 2024
+//   for 4-year competitions without COMP_HISTORY (all 6 WC Qualifiers 100100..100105).
+//   For UEFA (100105), CONCACAF (100101), and OFC (100100) whose base_year % 4 == 0,
+//   year=2024 already satisfies (year - base_year) % 4 == 0, so FM 2006 simulates a
+//   phantom 2024-2025 qualifying campaign during New Game setup and pushes 14 UEFA +
+//   5 CONCACAF + 1 OFC teams into WC 2030 on 12 July 2026!
+// Fix:
+//   1. Pre-floor comp->year (+0x9C) to start_year (2026) before 0x00AC2C50 runs so
+//      all 6 WC qualifiers advance cleanly to the real 2030 WC cycle (2027/2028).
+//   2. Belt-and-suspenders guard on COMP::add_qualified_team (0x00AC4D20): for any
+//      future World Cup (wc_yr >= 2030) while cur_yr <= wc_yr - 4, allow ONLY
+//      official auto-qualified hosts (e.g. Spain, Portugal, Morocco for WC 2030).
+static constexpr uintptr_t VA_WC48_COMP_INIT_NG_DATES = 0x00AC2C50u;
+
+using Wc48CompInitNgDatesFn = void (__thiscall*)(void* comp, uint32_t a1, uint32_t a2, uint32_t a3);
+using Wc48CompAddQualTeamFn = void (__thiscall*)(void* comp, void* team, uint8_t seed, uint8_t flag, uint8_t force_dup);
+
+static Wc48CompInitNgDatesFn g_orig_wc48_comp_init_ng_dates = nullptr;
+static Wc48CompAddQualTeamFn g_orig_wc48_comp_add_qual_team = nullptr;
+static std::atomic<uint32_t> g_wc48_init_floor_hits{ 0u };
+static std::atomic<uint32_t> g_wc48_early_qual_blocked{ 0u };
+
+static inline bool wc48_should_floor_qual_init_year_pure(uint16_t start_yr,
+                                                         int32_t  comp_uid,
+                                                         uint8_t  period,
+                                                         uint16_t base_yr) {
+    if ((start_yr % 4u) != 2u) return false; // Only post-World-Cup start years (2026, 2030, ...)
+    if (comp_uid < MF_UID_WC_QUAL_OFC || comp_uid > MF_UID_WC_QUAL_EUR) return false;
+    if (period != 4u) return false;
+    // Never overshoot if a qualifier's real cycle already starts in start_yr (base_yr % 4 == 2)
+    if ((base_yr % 4u) == (start_yr % 4u)) return false;
+    return true;
+}
+
+static inline bool wc48_should_allow_qual_team_pure(uint16_t wc_yr,
+                                                    uint16_t cur_yr,
+                                                    int32_t  team_nat_uid) {
+    if (wc_yr < 2030u || cur_yr == 0u) return true;
+    if (cur_yr > static_cast<uint16_t>(wc_yr - 4u)) return true; // Real qualifying window (2027..2030 for WC 2030)
+    MultiHostCycle cyc = mh_resolve_cycle(MF_UID_WORLD_CUP, wc_yr);
+    return mh_is_auto_host_uid(cyc, team_nat_uid);
+}
+
+static void __fastcall hook_wc48_comp_init_ng_dates(void* comp, void* /*edx*/,
+                                                    uint32_t a1, uint32_t a2, uint32_t a3) {
+    bool floored = false;
+    int32_t uid = 0;
+    uint16_t sy = 0u;
+    if (mf_wc48_active() && era_is_modern_formats() && is_plausible_ptr(comp)) {
+        uid = safe_get_uid(comp);
+        if (uid >= MF_UID_WC_QUAL_OFC && uid <= MF_UID_WC_QUAL_EUR) {
+            uint8_t* cb = reinterpret_cast<uint8_t*>(comp);
+            uint8_t  per     = cb[0xA9];
+            uint16_t base_yr = *reinterpret_cast<const uint16_t*>(cb + 0xAA);
+            sy = era_start_year();
+            if (wc48_should_floor_qual_init_year_pure(sy, uid, per, base_yr)) {
+                uint16_t* p_yr = reinterpret_cast<uint16_t*>(cb + 0x9C);
+                if (*p_yr < sy) {
+                    *p_yr = sy;
+                    floored = true;
+                    g_wc48_init_floor_hits.fetch_add(1u, std::memory_order_relaxed);
+                }
+            }
+        }
+    }
+    if (g_orig_wc48_comp_init_ng_dates) {
+        g_orig_wc48_comp_init_ng_dates(comp, a1, a2, a3);
+    }
+    if (floored && g_mf_cfg.log_events) {
+        uint16_t post_yr = mf_comp_year(comp);
+        log_newgame_diag("WC48_INIT_NG_DATES_FLOOR: comp=%d start_yr=%u -> post_yr=%u (skipped phantom pre-start WCQ)",
+                         uid, static_cast<unsigned>(sy), static_cast<unsigned>(post_yr));
+    }
+}
+
+static void __fastcall hook_wc48_comp_add_qual_team(void* comp, void* /*edx*/,
+                                                    void* team, uint8_t seed, uint8_t flag, uint8_t force_dup) {
+    if (mf_wc48_active() && era_is_modern_formats() && is_plausible_ptr(comp) && is_plausible_ptr(team)) {
+        if (safe_get_uid(comp) == MF_UID_WORLD_CUP) {
+            uint16_t wc_yr  = mf_comp_year(comp);
+            uint16_t cur_yr = *reinterpret_cast<const uint16_t*>(0x014EAB3Au);
+            int32_t  nuid   = mf_get_team_nation_uid(team);
+            if (!wc48_should_allow_qual_team_pure(wc_yr, cur_yr, nuid)) {
+                uint32_t blk = g_wc48_early_qual_blocked.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                if (g_mf_cfg.log_events && blk <= 24u) {
+                    log_newgame_diag("WC48_EARLY_QUAL_BLOCKED: wc_yr=%u cur_yr=%u nat_uid=%d (non-host rejected before cycle window)",
+                                     static_cast<unsigned>(wc_yr), static_cast<unsigned>(cur_yr), nuid);
+                }
+                return;
+            }
+        }
+    }
+    if (g_orig_wc48_comp_add_qual_team) {
+        g_orig_wc48_comp_add_qual_team(comp, team, seed, flag, force_dup);
+    }
+}
+
+// =============================================================================
 // 4. Phase 2 Installation
 // =============================================================================
 static void install_modern_wc48_hooks() {
@@ -3359,6 +3460,17 @@ static void install_modern_wc48_hooks() {
         install_hook(VA_WC48_CAF_SLOT71, exp_caf_s71, sizeof(exp_caf_s71),
                      reinterpret_cast<void*>(&hook_wc48_caf_slot71), true));
 
+    // v0.8.0: Hook COMP::init_new_game_dates (0x00AC2C50) & COMP::add_qualified_team (0x00AC4D20)
+    // to prevent phantom 2024-25 WCQ campaigns from pushing non-host teams into WC 2030 on 2026/27 New Game!
+    static const uint8_t exp_init_ng[7] = { 0x6A, 0xFF, 0x68, 0x49, 0x83, 0xDE, 0x00 };
+    static const uint8_t exp_add_qt[8]  = { 0x53, 0x8B, 0x5C, 0x24, 0x08, 0x55, 0x56, 0x57 };
+    g_orig_wc48_comp_init_ng_dates = reinterpret_cast<Wc48CompInitNgDatesFn>(
+        install_hook(VA_WC48_COMP_INIT_NG_DATES, exp_init_ng, sizeof(exp_init_ng),
+                     reinterpret_cast<void*>(&hook_wc48_comp_init_ng_dates), true));
+    g_orig_wc48_comp_add_qual_team = reinterpret_cast<Wc48CompAddQualTeamFn>(
+        install_hook(VA_COMP_ADD_QUAL_TEAM, exp_add_qt, sizeof(exp_add_qt),
+                     reinterpret_cast<void*>(&hook_wc48_comp_add_qual_team), true));
+
     // Patch WC_WORLD_CUP vtable slot[72] (0x0115F85C + 0x120, orig 0x007560A0 stub)
     bool vt72_ok = false;
     uint32_t cur_s72 = *reinterpret_cast<const uint32_t*>(VA_WC48_VT_SLOT72);
@@ -3369,7 +3481,7 @@ static void install_modern_wc48_hooks() {
         vt72_ok = true;
     }
 
-    log_newgame_diag("ModernFormats Phase 2 (WC-48 v0.7.1): installed (pick=%d stg1=%d s71=%d s72_vt=%d s108=%d sa=%d cc=%d/%d/%d ofc=%d asi=%d/%d caf=%d ipo_guard=%d/%d)",
+    log_newgame_diag("ModernFormats Phase 2 (WC-48 v0.8.0): installed (pick=%d stg1=%d s71=%d s72_vt=%d s108=%d sa=%d cc=%d/%d/%d ofc=%d asi=%d/%d caf=%d ipo_guard=%d/%d wc30_guard=%d/%d)",
                      g_orig_wc48_pick ? 1 : 0, g_orig_wc48_stg1_ph ? 1 : 0,
                      g_orig_wc48_slot71 ? 1 : 0, vt72_ok ? 1 : 0,
                      g_orig_wc48_slot108 ? 1 : 0, g_orig_wc48_sa_s71 ? 1 : 0,
@@ -3377,5 +3489,6 @@ static void install_modern_wc48_hooks() {
                      g_orig_wc48_cc_get_po ? 1 : 0, g_orig_wc48_ofc_slot71 ? 1 : 0,
                      g_orig_wc48_asia_slot71 ? 1 : 0, g_orig_wc48_asia_interconf ? 1 : 0,
                      g_orig_wc48_caf_slot71 ? 1 : 0, g_orig_wc48_sam_ipo ? 1 : 0,
-                     g_orig_wc48_ofc_ipo ? 1 : 0);
+                     g_orig_wc48_ofc_ipo ? 1 : 0, g_orig_wc48_comp_init_ng_dates ? 1 : 0,
+                     g_orig_wc48_comp_add_qual_team ? 1 : 0);
 }

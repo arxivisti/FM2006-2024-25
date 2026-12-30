@@ -122,7 +122,7 @@ static inline bool nl_resolve_enabled_pure(bool ini_enabled, bool env_enable, bo
 }
 
 static inline bool nl_is_active_runtime() {
-    return g_nl_cfg.active_in_save || g_nl_cfg.ini_enabled;
+    return era_is_nations_league_enabled() && (g_nl_cfg.active_in_save || g_nl_cfg.ini_enabled);
 }
 
 static void nl_load_ini_config() {
@@ -348,7 +348,7 @@ static inline bool nl_parse_sidecar_json(const char* buf, NlSidecarState& out) {
     tmp.locked                    = read_bool("locked", false);
     tmp.deferred_until_next_cycle = read_bool("deferred", false);
     tmp.defer_target_year         = static_cast<uint16_t>(read_int("defer_target_year", 0));
-    tmp.cycle_year                = static_cast<uint16_t>(read_int("cycle_year", 2024));
+    tmp.cycle_year                = static_cast<uint16_t>(read_int("cycle_year", static_cast<int>(era_start_year())));
     tmp.include_russia            = read_bool("include_russia", false);
     tmp.stage_done_mask           = static_cast<uint8_t>(read_int("stage_done_mask", 0) & 0x0F);
     tmp.stage4_spawned            = read_bool("stage4_spawned", false);
@@ -386,7 +386,7 @@ static inline bool nl_parse_sidecar_json(const char* buf, NlSidecarState& out) {
             if (pw && pw < obj_end) he.champion_uid  = static_cast<int32_t>(strtol(pw + 4, nullptr, 10));
             if (pr && pr < obj_end) he.runner_up_uid = static_cast<int32_t>(strtol(pr + 4, nullptr, 10));
             if (pt && pt < obj_end) he.third_uid     = static_cast<int32_t>(strtol(pt + 4, nullptr, 10));
-            if (he.cycle_year >= 2024u && he.champion_uid > 0) {
+            if (he.cycle_year >= era_start_year() && he.champion_uid > 0) {
                 tmp.history[tmp.history_count++] = he;
             }
             cur = obj_end + 1;
@@ -1754,6 +1754,9 @@ static void nl_apply_early_branding_if_active(const char* trigger) {
 
 static void __fastcall hook_nl_build_cmps_menu(void* menu_ui, void* /*edx*/) {
     nl_apply_early_branding_if_active("build_cmps_menu");
+    if (era_start_year() < 2024u) {
+        era_timeline_maybe_apply_renames_live();
+    }
     if (g_orig_nl_build_cmps_menu) g_orig_nl_build_cmps_menu(menu_ui);
 }
 
@@ -1808,6 +1811,13 @@ static void __fastcall hook_nl_confed_s73(void* comp, void* /*edx*/) {
         run_guarded_call(&nl_confed_s73_inner, comp);
         return;
     }
+    if (!nl_is_active_runtime() && g_nl_cfg.ini_enabled && is_plausible_ptr(comp)) {
+        // Restore vanilla 4-year Confed Cup defaults when classic era (e.g. 2005/06) runs under NL-enabled INI!
+        uint8_t* cb = reinterpret_cast<uint8_t*>(comp);
+        cb[0xA9] = 4u;
+        *reinterpret_cast<uint16_t*>(cb + 0xAA) = 2001u;
+        *reinterpret_cast<uint16_t*>(cb + 0xB4) = mf_gregorian_doy0(2000, 12, 12);
+    }
     if (g_orig_nl_confed_s73) g_orig_nl_confed_s73(comp);
 }
 
@@ -1858,12 +1868,23 @@ static void __cdecl nl_confed_s69_inner(void* raw) {
     bool inc_rus = g_mf_cfg.include_russia_in_europe;
     // Seed Cycle 1 if tiers are not yet populated from a previous cycle's Pro/Rel
     if (g_nl_state.tier_a[0] <= 0 || g_nl_state.tier_b[0] <= 0 || g_nl_state.tier_c[0] <= 0) {
-        NlTierPartition init_p = nl_seed_initial_tiers_pure(inc_rus);
-        memcpy(g_nl_state.tier_a, init_p.tier_a, sizeof(g_nl_state.tier_a));
-        memcpy(g_nl_state.tier_b, init_p.tier_b, sizeof(g_nl_state.tier_b));
-        memcpy(g_nl_state.tier_c, init_p.tier_c, sizeof(g_nl_state.tier_c));
-        memcpy(g_nl_state.tier_d, init_p.tier_d, sizeof(g_nl_state.tier_d));
-        g_nl_state.tier_d_count = init_p.tier_d_count;
+        if (g_era_fifa_init.has_nl_tiers && !inc_rus) {
+            memcpy(g_nl_state.tier_a, g_era_fifa_init.nl_tier_a, sizeof(g_nl_state.tier_a));
+            memcpy(g_nl_state.tier_b, g_era_fifa_init.nl_tier_b, sizeof(g_nl_state.tier_b));
+            memcpy(g_nl_state.tier_c, g_era_fifa_init.nl_tier_c, sizeof(g_nl_state.tier_c));
+            memset(g_nl_state.tier_d, 0, sizeof(g_nl_state.tier_d));
+            int dn = g_era_fifa_init.n_nl_d;
+            if (dn > 7) dn = 7;
+            for (int i = 0; i < dn; ++i) g_nl_state.tier_d[i] = g_era_fifa_init.nl_tier_d[i];
+            g_nl_state.tier_d_count = static_cast<uint8_t>(dn);
+        } else {
+            NlTierPartition init_p = nl_seed_initial_tiers_pure(inc_rus);
+            memcpy(g_nl_state.tier_a, init_p.tier_a, sizeof(g_nl_state.tier_a));
+            memcpy(g_nl_state.tier_b, init_p.tier_b, sizeof(g_nl_state.tier_b));
+            memcpy(g_nl_state.tier_c, init_p.tier_c, sizeof(g_nl_state.tier_c));
+            memcpy(g_nl_state.tier_d, init_p.tier_d, sizeof(g_nl_state.tier_d));
+            g_nl_state.tier_d_count = init_p.tier_d_count;
+        }
     }
 
     g_nl_state.enabled        = true;
@@ -1947,6 +1968,14 @@ static void __fastcall hook_nl_confed_s69(void* comp, void* /*edx*/, uint32_t ar
     if (nl_is_active_runtime() && is_plausible_ptr(comp)) {
         NlSlot69Ctx ctx{ comp, false };
         if (run_guarded_call(&nl_confed_s69_inner, &ctx) && ctx.handled) return;
+    }
+    if (!nl_is_active_runtime() && era_start_year() < 2024u && is_plausible_ptr(comp)) {
+        uint16_t yr = mf_comp_year(comp);
+        if (yr > 2017u) {
+            log_newgame_diag("ERA_TIMELINE_CONFED_RETIRED: classic era Confederations Cup retired for yr=%u (> 2017)",
+                             static_cast<unsigned>(yr));
+            return;
+        }
     }
     if (g_orig_nl_confed_s69) g_orig_nl_confed_s69(comp, arg);
 }
@@ -2452,7 +2481,12 @@ static void nl_on_fm_save_loaded_w(const wchar_t* fm_path) {
             g_nl_state.enabled = true;
             g_nl_state.locked  = true;
             g_nl_state.deferred_until_next_cycle = true;
-            g_nl_state.defer_target_year = 2026u; // Will be refined on live game-date check
+            uint16_t cur_yr = era_start_year();
+            if (g_in_fm2006_host) {
+                uint16_t live_yr = *reinterpret_cast<const volatile uint16_t*>(0x014EAB3Au);
+                if (live_yr >= 1990u && live_yr <= 2150u) cur_yr = live_yr;
+            }
+            g_nl_state.defer_target_year = static_cast<uint16_t>((cur_yr + 2u) & ~1u);
         }
     }
 }

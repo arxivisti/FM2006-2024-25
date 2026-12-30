@@ -450,7 +450,7 @@ static void __cdecl u21q_get_senior_qual_inner(void* raw) {
 }
 
 static void* __fastcall hook_u21q_get_senior_qual(void* u21q_comp, void* /*edx*/) {
-    if (g_youth_cfg.youth_intl && g_youth_u21_odd_patched && is_plausible_ptr(u21q_comp)) {
+    if (era_is_modern_formats() && g_youth_cfg.youth_intl && g_youth_u21_odd_patched && is_plausible_ptr(u21q_comp)) {
         U21QSeniorCtx ctx{ u21q_comp, nullptr };
         if (run_guarded_call(&u21q_get_senior_qual_inner, &ctx) && ctx.out_senior) {
             return ctx.out_senior;
@@ -469,7 +469,7 @@ static void __cdecl u21_euro_slot69_inner(void* raw) {
     c->handled = false;
     if (!is_plausible_ptr(c->comp) || safe_get_uid(c->comp) != MF_UID_U21_EURO) return;
     uint16_t yr = mf_comp_year(c->comp);
-    if (yr <= 2004u) return;
+    if (!era_is_modern_formats() || yr <= 2004u) return;
 
     // 1. Native Stage 0 creation (collects qualifiers -> COMP::fill_teams -> 16 teams -> 4x4 GROUP_STAGE)
     using SetupStg0Fn = void (__thiscall*)(void* comp);
@@ -562,7 +562,7 @@ static void __cdecl u21_euro_slot72_inner(void* raw) {
 }
 
 static void __fastcall hook_u21_euro_slot72(void* comp, void* /*edx*/, void* stage) {
-    if (g_youth_cfg.youth_intl && is_plausible_ptr(comp) && is_plausible_ptr(stage)) {
+    if (era_is_modern_formats() && g_youth_cfg.youth_intl && is_plausible_ptr(comp) && is_plausible_ptr(stage)) {
         U21Slot72Ctx ctx{ comp, stage, false };
         if (run_guarded_call(&u21_euro_slot72_inner, &ctx) && ctx.handled) return;
     }
@@ -584,7 +584,7 @@ static void __cdecl u21_euro_slot71_inner(void* raw) {
 }
 
 static void* __fastcall hook_u21_euro_slot71(void* comp, void* /*edx*/, uint8_t stg, uint16_t* p_cnt) {
-    if (g_youth_cfg.youth_intl && (stg == 0u || stg == 1u) && is_plausible_ptr(comp)) {
+    if (era_is_modern_formats() && g_youth_cfg.youth_intl && (stg == 0u || stg == 1u) && is_plausible_ptr(comp)) {
         U21Slot71Ctx ctx{ comp, stg, p_cnt, nullptr };
         if (run_guarded_call(&u21_euro_slot71_inner, &ctx) && ctx.out) return ctx.out;
     }
@@ -911,6 +911,18 @@ static void __cdecl youth_enforce_u21_odd_years_inner(void* /*arg*/) {
     auto find_comp = reinterpret_cast<FindCompFn>(0x00582440u);
 
     uint16_t cur_yr = *reinterpret_cast<const uint16_t*>(0x014EAB3Au);
+    if (!era_is_modern_formats()) {
+        // Restore stock FM 2006 even-year U21 base for classic 2005/06 saves!
+        if (void* u21 = find_comp(comp_mgr, MF_UID_U21_EURO); is_plausible_ptr(u21)) {
+            uint8_t* b = reinterpret_cast<uint8_t*>(u21);
+            *reinterpret_cast<uint16_t*>(b + 0xAA) = 2000u;
+        }
+        if (void* u21q = find_comp(comp_mgr, MF_UID_U21_EURO_QUAL); is_plausible_ptr(u21q)) {
+            uint8_t* b = reinterpret_cast<uint8_t*>(u21q);
+            *reinterpret_cast<uint16_t*>(b + 0xAA) = 2002u;
+        }
+        return;
+    }
     if (void* u21 = find_comp(comp_mgr, MF_UID_U21_EURO); is_plausible_ptr(u21)) {
         uint8_t* b = reinterpret_cast<uint8_t*>(u21);
         *reinterpret_cast<uint16_t*>(b + 0xAA) = MF_U21_ODD_BASE_YEAR; // 2001 (odd!)
@@ -919,7 +931,7 @@ static void __cdecl youth_enforce_u21_odd_years_inner(void* /*arg*/) {
         b[0x85] = 5u; // June start month (0-based)
         b[0x87] = 6u; // July season end/rollover month (0-based; safely after Jun 28 Final!)
         uint16_t syr = *reinterpret_cast<uint16_t*>(b + 0x9C);
-        if (b[0x98] == 0u && syr >= 2024u && (syr % 2u) == 0u) {
+        if (era_is_modern_formats() && b[0x98] == 0u && syr >= era_start_year() && (syr % 2u) == 0u) {
             uint16_t ny = (cur_yr > 0u && syr > cur_yr + 1u) ? static_cast<uint16_t>(syr - 1u)
                                                              : static_cast<uint16_t>(syr + 1u);
             *reinterpret_cast<uint16_t*>(b + 0x9C) = ny;
@@ -934,7 +946,7 @@ static void __cdecl youth_enforce_u21_odd_years_inner(void* /*arg*/) {
         *reinterpret_cast<uint16_t*>(b + 0xAA) = MF_U21_ODD_BASE_YEAR; // 2001 (odd!)
         b[0xA9] = 2u;
         uint16_t syr = *reinterpret_cast<uint16_t*>(b + 0x9C);
-        if (b[0x98] == 0u && syr >= 2024u && (syr % 2u) == 0u) {
+        if (era_is_modern_formats() && b[0x98] == 0u && syr >= era_start_year() && (syr % 2u) == 0u) {
             uint16_t ny = static_cast<uint16_t>(syr + 1u);
             *reinterpret_cast<uint16_t*>(b + 0x9C) = ny;
             if (g_youth_cfg.log_events) {
@@ -947,9 +959,11 @@ static void __cdecl youth_enforce_u21_odd_years_inner(void* /*arg*/) {
 
 static void youth_on_db_ready() {
     if (!g_in_fm2006_host) return;
-    mf_v02_apply_runtime_ui_strings();
-    if (g_youth_cfg.youth_intl || g_youth_cfg.youth_club_balance) {
-        run_guarded_call(&youth_apply_runtime_names_inner, nullptr);
+    if (era_is_modern_formats()) {
+        mf_v02_apply_runtime_ui_strings();
+        if (g_youth_cfg.youth_intl || g_youth_cfg.youth_club_balance) {
+            run_guarded_call(&youth_apply_runtime_names_inner, nullptr);
+        }
     }
     if (g_youth_cfg.youth_intl && g_youth_u21_odd_patched) {
         run_guarded_call(&youth_enforce_u21_odd_years_inner, nullptr);

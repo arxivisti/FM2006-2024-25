@@ -208,6 +208,7 @@ static inline bool rus_is_modern_db_counts(int rpl_cnt, int fnl_cnt) {
 }
 
 static bool rus_detect() {
+    if (!era_is_modern_formats()) return false;
     void* rpl = srb_comp(RUS_RPL);
     void* fnl = srb_comp(RUS_FNL);
     if (!rpl || !fnl) return false;

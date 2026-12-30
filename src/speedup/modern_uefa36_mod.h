@@ -1084,8 +1084,12 @@ static inline float uefa36_get_club_coeff(void* team) {
         }
     }
 
-    // 2. Fallback to static 2024/25 UEFA 323-club coefficient table
+    // 2. Fallback to active era profile club coefficients (if loaded), then 2024/25 table
     int32_t cuid = safe_get_uid(club);
+    int32_t era_cc = era_uefa_s1_lookup_club_coeff_x1000(cuid);
+    if (era_cc >= 0) {
+        return static_cast<float>(era_cc) * 0.001f + static_cast<float>(rep) * 0.0001f;
+    }
     const UefaClubCoeff2024Entry* e = lookup_uefa_club_coeff_2024(cuid);
     if (e) {
         uint64_t milli = 0;
@@ -2523,13 +2527,20 @@ static inline UefaUclAllocPlan uefa36_plan_ucl_alloc_pure(const UefaPoolClub* po
     //    Active ONLY when Russian clubs are suspended (default 54-association 2024/25 real list);
     //    when [Speedup] include_russia_in_europe=1 (suspend_rus=false), runs the full 55-association
     //    dynamic allocator so Russian clubs cleanly enter UCL/UEL/UECL from Season 1 onward!
-    if (season_yr == 2024u && suspend_rus) {
+    if (season_yr == 2024u && era_start_year() == 2024u && suspend_rus) {
         for (int i = 0; i < UEFA_S1_2024_UCL_DIR_CNT;  ++i) add_direct(find_by_uid(kUcl2024Direct[i]));
         for (int i = 0; i < UEFA_S1_2024_UCL_PO_CNT;   ++i) add_po(find_by_uid(kUcl2024PO_CP[i]), true);
         for (int i = 0; i < UEFA_S1_2024_UCL_Q3_CNT;   ++i) add_q3(find_by_uid(kUcl2024Q3_LP[i]), false);
         for (int i = 0; i < UEFA_S1_2024_UCL_Q2CP_CNT; ++i) add_q2(find_by_uid(kUcl2024Q2_CP[i]), true);
         for (int i = 0; i < UEFA_S1_2024_UCL_Q2LP_CNT; ++i) add_q2(find_by_uid(kUcl2024Q2_LP[i]), false);
         for (int i = 0; i < UEFA_S1_2024_UCL_Q1_CNT;   ++i) add_q1(find_by_uid(kUcl2024Q1_CP[i]));
+    } else if (season_yr == era_start_year() && g_era_uefa_s1.loaded && suspend_rus) {
+        for (int i = 0; i < g_era_uefa_s1.n_ucl_direct; ++i) add_direct(find_by_uid(g_era_uefa_s1.ucl_direct[i]));
+        for (int i = 0; i < g_era_uefa_s1.n_ucl_po_cp;  ++i) add_po(find_by_uid(g_era_uefa_s1.ucl_po_cp[i]), true);
+        for (int i = 0; i < g_era_uefa_s1.n_ucl_q3_lp;  ++i) add_q3(find_by_uid(g_era_uefa_s1.ucl_q3_lp[i]), false);
+        for (int i = 0; i < g_era_uefa_s1.n_ucl_q2_cp;  ++i) add_q2(find_by_uid(g_era_uefa_s1.ucl_q2_cp[i]), true);
+        for (int i = 0; i < g_era_uefa_s1.n_ucl_q2_lp;  ++i) add_q2(find_by_uid(g_era_uefa_s1.ucl_q2_lp[i]), false);
+        for (int i = 0; i < g_era_uefa_s1.n_ucl_q1_cp;  ++i) add_q1(find_by_uid(g_era_uefa_s1.ucl_q1_cp[i]));
     }
 
     // 1. Direct spots for Top-10 nations + 2 EPS nations (4/4/4/4/3/2/1/1/1/1 + 2 EPS = 27 direct!)
@@ -2854,7 +2865,9 @@ static inline UefaUelAllocPlan uefa36_plan_uel_alloc_pure(const UefaPoolClub* po
         if (c.nat_uid == MF_NAT_LIE) return false; // Liechtenstein: strictly 0 UEL!
         if (is_locked(c.club_uid)) return false;
         // Fix Bug B + v0.6.1 Sheriff fix: allow domestic D2 cup winners (Wisla Krakow, Corvinul) and S1 whitelisted clubs (Sheriff 478105)!
-        bool s1_wl = (season_yr == 2024u && suspend_rus && uefa_is_s1_2024_uel_club_pure(c.club_uid));
+        bool s1_wl = (suspend_rus &&
+                      ((season_yr == 2024u && era_start_year() == 2024u && uefa_is_s1_2024_uel_club_pure(c.club_uid)) ||
+                       (season_yr == era_start_year() && era_uefa_s1_has_uel_uid(c.club_uid))));
         return uefa_is_valid_euro_team_pure(c.elig, 1, c.is_cup_winner, suspend_rus, s1_wl);
     };
     auto find_by_uid = [&](int32_t cuid) -> int {
@@ -2905,12 +2918,18 @@ static inline UefaUelAllocPlan uefa36_plan_uel_alloc_pure(const UefaPoolClub* po
     // 0. Season 1 (2024/25) Authentic UEFA Europa League Entrants (13 Direct + 32 Direct Qualifiers)
     //    Active when suspend_rus=true (default 54-assoc 2024/25 list); when include_russia_in_europe=1,
     //    runs the full 55-association dynamic UEL allocator cleanly!
-    if (season_yr == 2024u && suspend_rus) {
+    if (season_yr == 2024u && era_start_year() == 2024u && suspend_rus) {
         for (int i = 0; i < UEFA_S1_2024_UEL_DIR_CNT; ++i) add_dir(find_by_uid(kUel2024Direct[i]));
         for (int i = 0; i < UEFA_S1_2024_UEL_PO_CNT;  ++i) add_po(find_by_uid(kUel2024PO_Dir[i]));
         for (int i = 0; i < UEFA_S1_2024_UEL_Q3_CNT;  ++i) add_q3(find_by_uid(kUel2024Q3_Dir[i]));
         for (int i = 0; i < UEFA_S1_2024_UEL_Q2_CNT;  ++i) add_q2(find_by_uid(kUel2024Q2_Dir[i]));
         for (int i = 0; i < UEFA_S1_2024_UEL_Q1_CNT;  ++i) add_q1(find_by_uid(kUel2024Q1_Dir[i]));
+    } else if (season_yr == era_start_year() && g_era_uefa_s1.loaded && suspend_rus) {
+        for (int i = 0; i < g_era_uefa_s1.n_uel_direct; ++i) add_dir(find_by_uid(g_era_uefa_s1.uel_direct[i]));
+        for (int i = 0; i < g_era_uefa_s1.n_uel_po_dir; ++i) add_po(find_by_uid(g_era_uefa_s1.uel_po_dir[i]));
+        for (int i = 0; i < g_era_uefa_s1.n_uel_q3_dir; ++i) add_q3(find_by_uid(g_era_uefa_s1.uel_q3_dir[i]));
+        for (int i = 0; i < g_era_uefa_s1.n_uel_q2_dir; ++i) add_q2(find_by_uid(g_era_uefa_s1.uel_q2_dir[i]));
+        for (int i = 0; i < g_era_uefa_s1.n_uel_q1_dir; ++i) add_q1(find_by_uid(g_era_uefa_s1.uel_q1_dir[i]));
     }
 
     // 1. Real Direct UEL Entrants (45 clubs total = exact UEFA 2024/25+ Access List:
@@ -3245,6 +3264,8 @@ static inline int uefa36_effective_nat_rank_pure(int32_t nat_uid,
 }
 
 static inline int uefa36_default_nat_rank_2024(int32_t nat_uid) {
+    int era_rk = era_uefa_s1_lookup_nat_rank(nat_uid);
+    if (era_rk > 0) return era_rk;
     return uefa36_effective_nat_rank_pure(nat_uid, g_mf_cfg.suspend_russian_clubs_uefa);
 }
 
@@ -3300,8 +3321,25 @@ static inline void uefa36_read_eur_seeding_ranks(void* es_opt, void* comp, uint1
                                                  int32_t out_nat_uids[64], int& out_n,
                                                  int32_t out_eps[2]) {
     out_n = 0;
-    out_eps[0] = MF_NAT_ITA;
-    out_eps[1] = MF_NAT_GER;
+    if (yr == era_start_year() && g_era_uefa_s1.loaded &&
+        g_era_uefa_s1.eps_uids[0] > 0 && g_era_uefa_s1.eps_uids[1] > 0) {
+        out_eps[0] = g_era_uefa_s1.eps_uids[0];
+        out_eps[1] = g_era_uefa_s1.eps_uids[1];
+    } else if (era_start_year() >= 2026u && yr == era_start_year()) {
+        out_eps[0] = 765; // ENG (2026/27 EPS #1)
+        out_eps[1] = 796; // ESP (2026/27 EPS #2)
+    } else {
+        out_eps[0] = MF_NAT_ITA;
+        out_eps[1] = MF_NAT_GER;
+    }
+    if (yr == era_start_year() && g_era_uefa_s1.loaded && g_era_uefa_s1.n_nat_ranks >= 50) {
+        for (int i = 0; i < g_era_uefa_s1.n_nat_ranks && out_n < 60; ++i) {
+            int32_t nuid = g_era_uefa_s1.nat_rank_uids[i];
+            if (mf_is_uefa_nat_suspended(nuid)) continue;
+            out_nat_uids[out_n++] = nuid;
+        }
+        return;
+    }
     void* es = es_opt;
     if (!is_plausible_ptr(es) && is_plausible_ptr(comp)) {
         using GetCtxFn = void* (__thiscall*)(void*);
@@ -3333,7 +3371,7 @@ static inline void uefa36_read_eur_seeding_ranks(void* es_opt, void* comp, uint1
         prev_pts[out_n] = (p14 > 0 && den > 0u) ? (static_cast<float>(p14) * 0.5f / static_cast<float>(den)) : 0.0f;
         ++out_n;
     }
-    if (yr > 2024u && out_n >= 10) {
+    if (yr > era_start_year() && out_n >= 10) {
         int best0 = -1, best1 = -1;
         for (int i = 0; i < out_n; ++i) {
             if (out_nat_uids[i] == MF_NAT_LIE || mf_is_uefa_nat_suspended(out_nat_uids[i])) continue;
@@ -3605,7 +3643,9 @@ static inline int uefa36_rebalance_ucl_alloc(void* es_opt, void* ucl_comp, FmTea
         int32_t cuid = is_plausible_ptr(cl) ? safe_get_uid(cl) : safe_get_uid(tm);
         UefaPoolClub pc{};
         if (!uefa_extract_live_eligibility(tm, pc.elig)) continue;
-        bool is_s1_ucl_wl = (yr == 2024u && g_mf_cfg.suspend_russian_clubs_uefa && uefa_is_s1_2024_ucl_club_pure(cuid));
+        bool is_s1_ucl_wl = (g_mf_cfg.suspend_russian_clubs_uefa &&
+                             ((yr == 2024u && era_start_year() == 2024u && uefa_is_s1_2024_ucl_club_pure(cuid)) ||
+                              (yr == era_start_year() && era_uefa_s1_has_ucl_uid(cuid))));
         if (!uefa_is_valid_euro_team_pure(pc.elig, 0, false, g_mf_cfg.suspend_russian_clubs_uefa, is_s1_ucl_wl)) continue;
         pc.team_ptr        = tm;
         pc.club_uid        = cuid;
@@ -3745,8 +3785,15 @@ static inline bool uefa36_launch_uel_stage0_qual(void* uel_comp, bool create_sta
     };
     for (int i = 0; i < g_uefa_qual_reg.n_ucl_dir; ++i) push_lk(g_uefa_qual_reg.ucl_dir_uids[i]);
     for (int i = 0; i < g_uefa_qual_reg.n_ucl_q;   ++i) push_lk(g_uefa_qual_reg.ucl_q_uids[i]);
-    if (yr == 2024u && g_mf_cfg.suspend_russian_clubs_uefa) {
+    if (yr == 2024u && era_start_year() == 2024u && g_mf_cfg.suspend_russian_clubs_uefa) {
         uefa_collect_s1_2024_ucl_uids_pure(locked, n_locked, 256);
+    } else if (yr == era_start_year() && g_era_uefa_s1.loaded && g_mf_cfg.suspend_russian_clubs_uefa) {
+        for (int i = 0; i < g_era_uefa_s1.n_ucl_direct; ++i) push_lk(g_era_uefa_s1.ucl_direct[i]);
+        for (int i = 0; i < g_era_uefa_s1.n_ucl_po_cp;  ++i) push_lk(g_era_uefa_s1.ucl_po_cp[i]);
+        for (int i = 0; i < g_era_uefa_s1.n_ucl_q3_lp;  ++i) push_lk(g_era_uefa_s1.ucl_q3_lp[i]);
+        for (int i = 0; i < g_era_uefa_s1.n_ucl_q2_cp;  ++i) push_lk(g_era_uefa_s1.ucl_q2_cp[i]);
+        for (int i = 0; i < g_era_uefa_s1.n_ucl_q2_lp;  ++i) push_lk(g_era_uefa_s1.ucl_q2_lp[i]);
+        for (int i = 0; i < g_era_uefa_s1.n_ucl_q1_cp;  ++i) push_lk(g_era_uefa_s1.ucl_q1_cp[i]);
     }
 
     void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
@@ -3781,7 +3828,9 @@ static inline bool uefa36_launch_uel_stage0_qual(void* uel_comp, bool create_sta
         if (!uefa_extract_live_eligibility(tm, pc.elig)) continue;
         int32_t ils_cup_w = ils_get_inactive_cup_winner_uid(pc.elig.nat_uid, yr);
         bool is_ils_cup_w = (ils_cup_w > 0 && ils_cup_w == cuid);
-        bool is_s1_uel_w  = (yr == 2024u && g_mf_cfg.suspend_russian_clubs_uefa && uefa_is_s1_2024_uel_club_pure(cuid));
+        bool is_s1_uel_w  = (g_mf_cfg.suspend_russian_clubs_uefa &&
+                             ((yr == 2024u && era_start_year() == 2024u && uefa_is_s1_2024_uel_club_pure(cuid)) ||
+                              (yr == era_start_year() && era_uefa_s1_has_uel_uid(cuid))));
         bool allow_d2_cw  = is_ils_cup_w || is_s1_uel_w;
         if (!uefa_is_valid_euro_team_pure(pc.elig, 1, allow_d2_cw, g_mf_cfg.suspend_russian_clubs_uefa, is_s1_uel_w)) continue;
         pc.team_ptr        = tm;
@@ -3792,10 +3841,10 @@ static inline bool uefa36_launch_uel_stage0_qual(void* uel_comp, bool create_sta
         pc.is_cup_winner   = allow_d2_cw;
         pc.uefa_coeff      = uefa36_get_club_coeff(tm);
         pc.team_rep        = pc.elig.team_rep;
-        bool s1_2024_uecl = (yr == 2024u && g_mf_cfg.suspend_russian_clubs_uefa);
+        bool s1_2024_uecl = (yr == 2024u && era_start_year() == 2024u && g_mf_cfg.suspend_russian_clubs_uefa);
         int  s1_uecl_ov   = s1_2024_uecl ? uefa_s1_2024_uecl_override_pure(cuid) : 0;
         pc.has_db_uecl_tag = (s1_uecl_ov > 0) ||
-                             ((s1_uecl_ov == 0) && yr == 2024u && is_plausible_ptr(uecl_comp) && cur_c == uecl_comp);
+                             ((s1_uecl_ov == 0) && yr == era_start_year() && is_plausible_ptr(uecl_comp) && cur_c == uecl_comp);
         s_epool[n_pool++]  = pc;
     }
 
@@ -3902,7 +3951,9 @@ static inline void uefa36_fill_to_36(void* comp, int tier, FmTeamVec* vec) {
         out.nat_rank_1based = get_nat_rank(out.nat_uid);
         out.last_pos        = uefa_read_d1_last_pos_live(tb);
         int32_t ils_cup_w   = ils_get_inactive_cup_winner_uid(out.nat_uid, yr);
-        bool is_s1_uel_cw   = (yr == 2024u && tier == 1 && uefa_is_s1_2024_uel_club_pure(out.club_uid));
+        bool is_s1_uel_cw   = (tier == 1 &&
+                               ((yr == 2024u && era_start_year() == 2024u && uefa_is_s1_2024_uel_club_pure(out.club_uid)) ||
+                                (yr == era_start_year() && era_uefa_s1_has_uel_uid(out.club_uid))));
         out.is_cup_winner   = (ils_cup_w > 0 && ils_cup_w == out.club_uid) || is_s1_uel_cw;
         out.uefa_coeff      = uefa36_get_club_coeff(tm);
         out.team_rep        = out.elig.team_rep;

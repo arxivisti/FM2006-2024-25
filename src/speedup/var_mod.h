@@ -1202,7 +1202,7 @@ static void __fastcall hook_var_mc_master_step(void* mc, void* edx) {
         ir_on_mc_master_step(mc, edx, g_orig_mc_master_step);
         return;
     }
-    if (!g_var_cfg.enabled || g_var_fault_disabled.load(std::memory_order_relaxed) || !mc) {
+    if (!g_var_cfg.enabled || !era_is_var_enabled() || g_var_fault_disabled.load(std::memory_order_relaxed) || !mc) {
         ir_on_mc_master_step(mc, edx, g_orig_mc_master_step);
         if (mc && !ir_is_simulating()) hd2d_on_mc_master_step_post(mc);
         return;
@@ -1474,7 +1474,7 @@ static inline VarRefErrorBenchResult var_run_500_match_ref_error_benchmark(bool 
 
 static void __fastcall hook_var_ref_setup(void* ref, void* edx, void* mi, void* official) {
     if (g_orig_ref_setup) g_orig_ref_setup(ref, edx, mi, official);
-    if (!g_var_cfg.enabled || (!g_var_cfg.referee_accuracy_boost && !g_var_cfg.reduce_ref_errors) ||
+    if (!g_var_cfg.enabled || !era_is_var_enabled() || (!g_var_cfg.referee_accuracy_boost && !g_var_cfg.reduce_ref_errors) ||
         g_var_fault_disabled.load(std::memory_order_relaxed)) return;
     VarRefBoostArgs args{ ref, mi, 0x894u, false };
     if (run_guarded_call(&var_apply_ref_boost_inner, &args) && args.boosted) g_var_rt.total_ref_boosts++;
@@ -1482,7 +1482,7 @@ static void __fastcall hook_var_ref_setup(void* ref, void* edx, void* mi, void* 
 
 static void __fastcall hook_var_linesman_setup(void* lm, void* edx, void* mi) {
     if (g_orig_linesman_setup) g_orig_linesman_setup(lm, edx, mi);
-    if (!g_var_cfg.enabled || (!g_var_cfg.referee_accuracy_boost && !g_var_cfg.reduce_ref_errors) ||
+    if (!g_var_cfg.enabled || !era_is_var_enabled() || (!g_var_cfg.referee_accuracy_boost && !g_var_cfg.reduce_ref_errors) ||
         g_var_fault_disabled.load(std::memory_order_relaxed)) return;
     VarRefBoostArgs args{ lm, mi, 0x895u, false };
     if (run_guarded_call(&var_apply_ref_boost_inner, &args) && args.boosted) g_var_rt.total_ref_boosts++;

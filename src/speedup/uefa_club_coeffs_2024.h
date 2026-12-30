@@ -405,14 +405,23 @@ static void __cdecl apply_uefa_club_coeff_2024_inner(void* raw_arg) {
     int32_t target_yr[5] = {};
     bool have_target = false;
 
-    // 1. Static 2024/25 UEFA club coefficient table
-    const UefaClubCoeff2024Entry* e = lookup_uefa_club_coeff_2024(club_uid);
-    if (e) {
-        for (int i = 0; i < 5; ++i) target_yr[i] = static_cast<int32_t>(e->yr_milli[i]);
+    // 1. Active era profile [ClubCoeff] (e.g. 2026/27 uefa_s1_entrants.ini) takes priority!
+    int32_t era_cc = era_uefa_s1_lookup_club_coeff_x1000(club_uid);
+    if (era_cc > 0) {
+        uefa_distribute_coeff_5yr_pure(era_cc, target_yr);
         have_target = true;
     }
 
-    // 2. Final UEFA 20% association-coefficient floor so NO European entrant ever renders a blank cell!
+    // 2. Fallback to static 2024/25 UEFA club coefficient table
+    if (!have_target) {
+        const UefaClubCoeff2024Entry* e = lookup_uefa_club_coeff_2024(club_uid);
+        if (e) {
+            for (int i = 0; i < 5; ++i) target_yr[i] = static_cast<int32_t>(e->yr_milli[i]);
+            have_target = true;
+        }
+    }
+
+    // 3. Final UEFA 20% association-coefficient floor so NO European entrant ever renders a blank cell!
     if (!have_target) {
         const uint8_t* cb = reinterpret_cast<const uint8_t*>(ctx->club);
         void* nat = *reinterpret_cast<void* const*>(cb + 0xDC);
@@ -448,6 +457,10 @@ static void __cdecl apply_uefa_club_coeff_2024_inner(void* raw_arg) {
     }
 }
 
+// Pure predicate: decide whether a club with club+0x190 == NULL should lazily materialize
+// its native UEFA_COEFF object when queried with create_flag==0 (e.g. Seeded Teams screen @ 0x00B5E78A).
+// Prevents blank coefficient cells (e.g. Gornik Zabrze 1452 in 2026/27 UCL) while leaving all ~31k
+// non-European clubs completely untouched (0 allocations, 0 pollution of UEFA Club Coeff rankings!).
 static inline bool uefa_club_should_materialize_coeff_pure(int32_t era_cc_x1000,
                                                            bool in_2024_table,
                                                            int32_t cont_comp_uid) {
@@ -467,10 +480,12 @@ static void __cdecl check_club_should_materialize_uefa_coeff_inner(void* raw_arg
     if (!is_plausible_ptr(ctx->club)) return;
 
     int32_t cuid = safe_get_uid(ctx->club);
+    int32_t era_cc = era_uefa_s1_lookup_club_coeff_x1000(cuid);
     bool in_2024 = (lookup_uefa_club_coeff_2024(cuid) != nullptr);
     int32_t cont_uid = 0;
 
-    if (!in_2024) {
+    if (era_cc <= 0 && !in_2024) {
+        // Check first team's current/next continental competition (CLUB::get_team(club, 0) @ 0x009DDEE0)
         using ClubGetTeamFn = void* (__thiscall*)(void*, int32_t);
         void* ft = reinterpret_cast<ClubGetTeamFn>(0x009DDEE0u)(ctx->club, 0);
         if (is_plausible_ptr(ft)) {
@@ -484,7 +499,7 @@ static void __cdecl check_club_should_materialize_uefa_coeff_inner(void* raw_arg
             }
         }
     }
-    ctx->should_create = uefa_club_should_materialize_coeff_pure(-1, in_2024, cont_uid);
+    ctx->should_create = uefa_club_should_materialize_coeff_pure(era_cc, in_2024, cont_uid);
 }
 
 static thread_local bool g_in_club_get_uefa_coeff_hook = false;
@@ -500,6 +515,10 @@ static void* __fastcall hook_club_get_uefa_coeff(void* club, void* /*edx*/,
         ? g_orig_club_get_uefa_coeff(club, create_flag, shift_flag)
         : nullptr;
 
+    if (!era_is_modern_formats()) return res;
+
+    // Lazy materialization on create_flag==0 for real UEFA entrants / tabled clubs (fixes blank cells
+    // on Seeded Teams UI @ 0x00B5E78A when club+0x190 was not pre-allocated in server_db.dat!)
     if (!res && create_flag == 0u && was_null && !g_in_club_get_uefa_coeff_hook && is_plausible_ptr(club)) {
         g_in_club_get_uefa_coeff_hook = true;
         ClubMaterializeCheckCtx chk{ club, false };

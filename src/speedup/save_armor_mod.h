@@ -391,9 +391,21 @@ static FnPackFolderToFile_t g_orig_sa_pack_folder    = nullptr;
 static HANDLE WINAPI hook_sa_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
                                          LPSECURITY_ATTRIBUTES lpSec, DWORD dwCreationDisposition,
                                          DWORD dwFlags, HANDLE hTemplate) {
+    LPCWSTR eff_path = lpFileName;
+    wchar_t era_redir[MAX_PATH] = {};
+    if (lpFileName && (dwDesiredAccess & GENERIC_WRITE) == 0u && dwCreationDisposition == OPEN_EXISTING) {
+        if (era_should_block_legacy_lnc_w(lpFileName)) {
+            SetLastError(ERROR_FILE_NOT_FOUND);
+            return INVALID_HANDLE_VALUE;
+        }
+        if (era_try_redirect_db_read_w(lpFileName, era_redir, MAX_PATH) ||
+            era_try_redirect_gfx_read_w(lpFileName, era_redir, MAX_PATH)) {
+            eff_path = era_redir;
+        }
+    }
     HANDLE h = g_orig_sa_CreateFileW
-        ? g_orig_sa_CreateFileW(lpFileName, dwDesiredAccess, dwShareMode, lpSec, dwCreationDisposition, dwFlags, hTemplate)
-        : CreateFileW(lpFileName, dwDesiredAccess, dwShareMode, lpSec, dwCreationDisposition, dwFlags, hTemplate);
+        ? g_orig_sa_CreateFileW(eff_path, dwDesiredAccess, dwShareMode, lpSec, dwCreationDisposition, dwFlags, hTemplate)
+        : CreateFileW(eff_path, dwDesiredAccess, dwShareMode, lpSec, dwCreationDisposition, dwFlags, hTemplate);
     if (h != INVALID_HANDLE_VALUE && lpFileName) {
         if ((dwDesiredAccess & GENERIC_WRITE) != 0u ||
             dwCreationDisposition == CREATE_ALWAYS ||
