@@ -206,6 +206,11 @@ static inline int32_t weak_nt_compute_live_fifa_rank(const void* nat) {
     if (!is_fifa) {
         return (my_rep <= 1500) ? 205 : 0;
     }
+    // Defensive guard: never falsely grey-cap mid/top nations (e.g. MNE rep=4550, KOS rep=3700)
+    // if FIFA points have not yet been initialized (my_pts <= 0).
+    if (my_pts <= 0 && my_rep >= 2000) {
+        return 0;
+    }
 
     // Read current in-game date stamp (year + day-of-year at 0x014EAB38..0x014EAB3A)
     uint32_t stamp = *reinterpret_cast<const uint32_t*>(0x014EAB38u);

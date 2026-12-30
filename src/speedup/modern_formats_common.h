@@ -1457,16 +1457,20 @@ static inline MfCupPodium mf_extract_cup_podium_pure(const MfCupTeamRow* rows, i
     return p;
 }
 
+static bool g_nl_modern_history_active = false;
+
 static inline bool mf_comp_uses_modern_history(int32_t uid) {
     if (uid == MF_UID_UCL || uid == MF_UID_UEL) return mf_ucl_uel_36_active();
     if (uid == MF_UID_UECL)                     return mf_uecl_36_active();
     if (uid == MF_UID_WORLD_CUP)                return mf_wc48_active();
     if (uid == MF_UID_EURO_CHAMP)               return mf_euro24_active();
+    if (uid == 131306)                          return g_nl_modern_history_active;
     return false;
 }
 
 static inline uint8_t mf_comp_final_ko_stage_idx(int32_t uid) {
     if (uid == MF_UID_UCL || uid == MF_UID_UEL || uid == MF_UID_UECL) return 2u;
+    if (uid == 131306)                                                return 5u; // UEFA Nations League Stage 5 Finals!
     return 1u; // World Cup 48 & Euro 24: Stage 0 = Groups, Stage 1 = Knockout!
 }
 
@@ -1526,8 +1530,9 @@ static inline bool mf_record_cup_stage_winner_once(void* comp, void* cup_stage) 
                 if (hi >= 0 && hi < num_entries) fin_h = *reinterpret_cast<void* const*>(entries + static_cast<size_t>(hi) * 8u);
                 if (ai >= 0 && ai < num_entries) fin_a = *reinterpret_cast<void* const*>(entries + static_cast<size_t>(ai) * 8u);
             }
-            // If this tournament has a 3rd-place playoff (e.g. WC-48: 6 rounds, round 4 == 1 match 0x13), read its pair too!
-            if (nrnds >= 2 && safe_get_uid(comp) == MF_UID_WORLD_CUP) {
+            // If this tournament has a 3rd-place playoff (WC-48: 6 rounds, r4=0x13; Nations League Stage 5: 3 rounds, r1=0x13), read its pair too!
+            int32_t cuid_p3 = safe_get_uid(comp);
+            if (nrnds >= 2 && (cuid_p3 == MF_UID_WORLD_CUP || cuid_p3 == 131306)) {
                 const uint8_t* p3_m = reinterpret_cast<const uint8_t*>(rnd_arr[nrnds - 2]);
                 if (is_plausible_ptr(p3_m)) {
                     int16_t hi3 = *reinterpret_cast<const int16_t*>(p3_m + 0);
