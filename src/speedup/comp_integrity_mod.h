@@ -56,6 +56,16 @@ static constexpr uintptr_t VA_PERSON_GET_NT_TEAM_THK = 0x00A46F00u; // PERSON vt
 static constexpr uintptr_t VA_PERSON_GET_NT_JOB_THK  = 0x00A46F10u; // PERSON vt[+0xE4]: get_nt_job()  -> uint8_t
 static constexpr uintptr_t VA_NT_SMALL_POOL_FILTER   = 0x00B1A360u; // 5B: 57 8B 7C 24 0C (__thiscall u8(nt_mgr*, player*, nat*) ret 8)
 static constexpr uintptr_t VA_NT_MGR_INIT_SQUADS     = 0x00B21B50u; // 6B: 55 8B EC 83 E4 F8 (__thiscall void(nt_mgr*))
+static constexpr uintptr_t VA_CUP_STAGE_BUILD_ROUNDS = 0x00B41AF0u; // 7B: 6A FF 68 48 ED DE 00 (__thiscall void(CUP_STAGE*))
+static constexpr uintptr_t VA_CUP_STAGE_DO_DRAW      = 0x00B49C10u; // 6B: 64 A1 00 00 00 00 (__thiscall void(CUP_STAGE*, round*) ret 4)
+static constexpr uintptr_t VA_MATCH_INFO_GET_TEAM_A  = 0x00B3BCE0u; // 6B: 8A 44 24 04 3C 02 (__thiscall void*(MATCH_INFO*, u8 side, stage*) ret 8)
+static constexpr uintptr_t VA_MATCH_INFO_GET_TEAM_B  = 0x00B3BDB0u; // 6B: 8A 44 24 04 3C 02 (__thiscall void*(MATCH_INFO*, u8 side, stage*) ret 8)
+static constexpr uintptr_t VA_COMP_GAME_NEW          = 0x00C4E070u; // __cdecl void*(size_t)
+static constexpr uintptr_t VA_COMP_GAME_DELETE       = 0x00D7E088u; // __cdecl void(void*)
+static constexpr uintptr_t VA_COMP_CLUB_DB_PTR       = 0x014EAA30u; // DB_TABLE<CLUB*>*
+static constexpr uintptr_t VA_COMP_GAME_DATE_NOW     = 0x014EAB34u; // SI_DATE* current date
+static constexpr uintptr_t VA_COMP_DATE_IS_LATER     = 0x00451F80u; // __thiscall u8(DATE* now, DATE* target) ret 4
+static constexpr uintptr_t VA_COMP_NOOP_VT1CC        = 0x00CC10D0u; // default ACTUAL_COMP vt[0x1CC] (ret 8)
 
 static constexpr int32_t FM_TEAM_TYPE_SENIOR = 0;
 static constexpr int32_t FM_TEAM_TYPE_U23    = 9;
@@ -149,6 +159,10 @@ static bool g_comp_holders_hook_ok   = false;
 static bool g_comp_nt_staff_hook_ok  = false;
 static bool g_comp_nt_pool_hook_ok   = false;
 static bool g_comp_nt_init_hook_ok   = false;
+static bool g_comp_cup_build_hook_ok = false;
+static bool g_comp_cup_draw_hook_ok  = false;
+static bool g_comp_mi_get_a_hook_ok  = false;
+static bool g_comp_mi_get_b_hook_ok  = false;
 
 // Early DB-ready branding callback wired by Module 46 (uefa_nations_league_mod.h)
 static void (*g_comp_db_ready_nl_branding_cb)(const char* trigger) = nullptr;
@@ -195,6 +209,10 @@ struct CompIntegrityStats {
     uint32_t uefa55_pool_filter_bypasses;
     uint32_t uefa55_nt_flags_repaired;
     uint32_t uefa55_nt_stadiums_repaired;
+    uint32_t cup_underflow_prepend_fixes;
+    uint32_t cup_underflow_append_rescues;
+    uint32_t cup_underflow_teams_added;
+    uint32_t cup_slot_oob_guards;
     uint32_t suppressed_unique_cnt;
     CompSuppressedHolderRec suppressed_list[48];
 };
@@ -1439,14 +1457,400 @@ static bool install_client_comp_holders_hook() {
     return true;
 }
 
+// ============================================================================
+// 21E: Universal Domestic Cup Stage Underflow & OOB Crash Guard
+//      (Fixes 0x00B3BD9C / 0x00B3BE7A NULL deref when a domestic cup such as
+//       Cupa Romaniei collects fewer unique clubs than sum(round.new_teams)
+//       due to reserve/B-team dedup or extinct clubs: e.g. Romania 78 < 80.)
+//   Layer 1 (0x00B41AF0 CUP_STAGE::build_rounds): prepend deficit lower-div
+//       domestic clubs before Round 0 so top-flight later-round byes stay at
+//       their intended tail slots (e.g. Romania Liga I at slots 64..79).
+//   Layer 2 (0x00B49C10 CUP_STAGE::do_draw): save-compatible rescue for
+//       already-created saves by appending deficit clubs at [actual_n..req-1]
+//       without shifting already-played Round 0/1 slot indices.
+//   Layer 3 (0x00B3BCE0 & 0x00B3BDB0 MATCH_INFO::get_team): defensive OOB
+//       NULL guard returning nullptr instead of dereferencing NULL slot ptr.
+// ============================================================================
+#pragma pack(push, 1)
+struct CupStageTeamSlot {
+    void*   team;
+    uint8_t seed_a;
+    uint8_t seed_b;
+    uint8_t status;
+    uint8_t pad;
+};
+#pragma pack(pop)
+static_assert(sizeof(CupStageTeamSlot) == 8, "CupStageTeamSlot must be 8 bytes");
+
+static inline int32_t comp_cup_stage_required_teams_pure(const int16_t* round_new_teams, int round_count) {
+    if (!round_new_teams || round_count <= 0) return 0;
+    if (round_count > 64) round_count = 64;
+    int32_t total = 0;
+    for (int i = 0; i < round_count; ++i) {
+        if (round_new_teams[i] > 0) total += static_cast<int32_t>(round_new_teams[i]);
+    }
+    return total;
+}
+
+static inline bool comp_cup_stage_match_slot_oob_pure(
+    uint8_t side, int16_t slot_idx, int16_t stage_num_teams, bool has_teams_ptr) {
+    if (side != 0u && side != 1u) return false;
+    if (slot_idx < 0) return false; // negative = reference to earlier-round match winner
+    if (!has_teams_ptr || stage_num_teams <= 0) return true;
+    return slot_idx >= stage_num_teams;
+}
+
+static inline int comp_cup_stage_plan_topup_pure(
+    const CupStageTeamSlot* old_slots, int actual_n,
+    void* const* extra_teams, int extra_n,
+    int target_n, bool prepend_mode,
+    CupStageTeamSlot* out_slots, int out_cap) {
+    if (!old_slots || !out_slots || actual_n <= 0 || out_cap < actual_n) return 0;
+    int deficit = target_n - actual_n;
+    if (deficit <= 0 || !extra_teams || extra_n <= 0) {
+        memcpy(out_slots, old_slots, static_cast<size_t>(actual_n) * sizeof(CupStageTeamSlot));
+        return actual_n;
+    }
+    int add_n = (deficit < extra_n) ? deficit : extra_n;
+    if (actual_n + add_n > out_cap) add_n = out_cap - actual_n;
+    if (add_n <= 0) {
+        memcpy(out_slots, old_slots, static_cast<size_t>(actual_n) * sizeof(CupStageTeamSlot));
+        return actual_n;
+    }
+    if (prepend_mode) {
+        const uint8_t sa = old_slots[0].seed_a;
+        const uint8_t sb = old_slots[0].seed_b;
+        for (int i = 0; i < add_n; ++i) {
+            out_slots[i].team   = extra_teams[i];
+            out_slots[i].seed_a = sa;
+            out_slots[i].seed_b = sb;
+            out_slots[i].status = 0xFFu;
+            out_slots[i].pad    = 0x00u;
+        }
+        memcpy(out_slots + add_n, old_slots, static_cast<size_t>(actual_n) * sizeof(CupStageTeamSlot));
+    } else {
+        const uint8_t sa = old_slots[actual_n - 1].seed_a;
+        const uint8_t sb = old_slots[actual_n - 1].seed_b;
+        memcpy(out_slots, old_slots, static_cast<size_t>(actual_n) * sizeof(CupStageTeamSlot));
+        for (int i = 0; i < add_n; ++i) {
+            out_slots[actual_n + i].team   = extra_teams[i];
+            out_slots[actual_n + i].seed_a = sa;
+            out_slots[actual_n + i].seed_b = sb;
+            out_slots[actual_n + i].status = 0xFFu;
+            out_slots[actual_n + i].pad    = 0x00u;
+        }
+    }
+    return actual_n + add_n;
+}
+
+static int32_t comp_cup_stage_sum_css_rounds(void* css) {
+    if (!is_plausible_ptr(css)) return 0;
+    uint8_t* cb = reinterpret_cast<uint8_t*>(css);
+    int8_t rc = *reinterpret_cast<const int8_t*>(cb + 0x14);
+    if (rc <= 0 || rc > 64) return 0;
+    void* list_obj = cb + 0x0C;
+    void** list_vt = *reinterpret_cast<void***>(list_obj);
+    if (!is_plausible_ptr(list_vt) || !is_plausible_ptr(list_vt[0x28 / 4])) return 0;
+    using GetRoundFn = void* (__thiscall*)(void*, int32_t);
+    auto get_rnd = reinterpret_cast<GetRoundFn>(list_vt[0x28 / 4]);
+    int16_t r_new[64] = {};
+    for (int i = 0; i < static_cast<int>(rc); ++i) {
+        void* rnd = get_rnd(list_obj, i);
+        if (!is_plausible_ptr(rnd)) return 0;
+        r_new[i] = *reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(rnd) + 0x2A);
+    }
+    return comp_cup_stage_required_teams_pure(r_new, static_cast<int>(rc));
+}
+
+struct CupTopupCand {
+    void*   team;
+    uint8_t has_div;
+    int16_t rep;
+    int32_t club_uid;
+};
+
+static int comp_cup_stage_apply_topup(void* stage, int32_t target_n, bool prepend_mode, const char* trigger) {
+    if (!is_plausible_ptr(stage) || target_n <= 0 || target_n > 512) return 0;
+    uint8_t* sb = reinterpret_cast<uint8_t*>(stage);
+    void* comp = *reinterpret_cast<void**>(sb + 0x18);
+    CupStageTeamSlot* old_slots = *reinterpret_cast<CupStageTeamSlot**>(sb + 0x20);
+    int16_t actual_n = *reinterpret_cast<const int16_t*>(sb + 0x24);
+    if (!is_plausible_ptr(comp) || !is_plausible_ptr(old_slots)) return 0;
+    if (actual_n < 4 || actual_n >= target_n) return 0;
+
+    // Strictly domestic non-league cups only
+    const uint8_t* comp_b = reinterpret_cast<const uint8_t*>(comp);
+    void* comp_nat = *reinterpret_cast<void* const*>(comp_b + 0x58);
+    if (!is_plausible_ptr(comp_nat)) return 0;
+    if (comp_b[0x73] == 0u) return 0; // never touch domestic league stages
+
+    // Collect existing clubs to guarantee zero duplicate clubs (and verify club cup)
+    void* used_clubs[512] = {};
+    int used_cnt = 0;
+    bool has_club_team = false;
+    for (int i = 0; i < static_cast<int>(actual_n) && i < 512; ++i) {
+        void* tm = old_slots[i].team;
+        if (!is_plausible_ptr(tm)) continue;
+        const uint8_t* tb = reinterpret_cast<const uint8_t*>(tm);
+        if (tb[0x40] != 0u) return 0; // national team stage -> never touch
+        void* cl = *reinterpret_cast<void* const*>(tb + 0x38);
+        if (is_plausible_ptr(cl)) {
+            has_club_team = true;
+            if (used_cnt < 512) used_clubs[used_cnt++] = cl;
+        }
+    }
+    if (!has_club_team) return 0;
+
+    DbTable* club_tbl = *reinterpret_cast<DbTable**>(VA_COMP_CLUB_DB_PTR);
+    if (!is_plausible_ptr(club_tbl) || !is_plausible_ptr(club_tbl->arr)) return 0;
+    StepArray* ca = club_tbl->arr;
+    if (!is_plausible_ptr(ca->data) || ca->count <= 0 || ca->count > 200000) return 0;
+
+    auto tc_get_team = reinterpret_cast<TcGetTeamFn>(VA_TC_GET_TEAM);
+    using GetParentTmFn = void* (__thiscall*)(void*);
+    auto get_parent_tm = reinterpret_cast<GetParentTmFn>(0x00A1E0B0u);
+
+    CupTopupCand cands[256];
+    int cand_cnt = 0;
+    for (int32_t i = 0; i < ca->count && cand_cnt < 256; ++i) {
+        void* cl = ca->data[i];
+        if (!is_plausible_ptr(cl)) continue;
+        const uint8_t* clb = reinterpret_cast<const uint8_t*>(cl);
+        if (*reinterpret_cast<void* const*>(clb + 0xDC) != comp_nat) continue;
+        if ((clb[0xEC] & 0x20u) != 0u) continue; // skip extinct clubs
+        bool dup = false;
+        for (int j = 0; j < used_cnt; ++j) {
+            if (used_clubs[j] == cl) { dup = true; break; }
+        }
+        if (dup) continue;
+
+        void* tm = tc_get_team(cl, FM_TEAM_TYPE_SENIOR);
+        if (!is_plausible_ptr(tm)) continue;
+        const uint8_t* tb = reinterpret_cast<const uint8_t*>(tm);
+        if (tb[0x40] != 0u) continue;
+        if (*reinterpret_cast<const int32_t*>(tb + 0x3C) != 0) continue;
+        if (*reinterpret_cast<void* const*>(tb + 0x38) != cl) continue;
+        if (is_plausible_ptr(get_parent_tm(tm))) continue; // skip B/reserve teams
+
+        void* div = *reinterpret_cast<void* const*>(tb + 0x54);
+        cands[cand_cnt].team     = tm;
+        cands[cand_cnt].has_div  = is_plausible_ptr(div) ? 1u : 0u;
+        cands[cand_cnt].rep      = *reinterpret_cast<const int16_t*>(tb + 0x6C);
+        cands[cand_cnt].club_uid = call_get_uid(cl);
+        ++cand_cnt;
+    }
+    if (cand_cnt <= 0) return 0;
+
+    // Sort deterministically: active-division clubs first, then reputation DESC, UID ASC
+    for (int i = 1; i < cand_cnt; ++i) {
+        CupTopupCand key = cands[i];
+        int j = i - 1;
+        while (j >= 0 && (cands[j].has_div < key.has_div ||
+                          (cands[j].has_div == key.has_div &&
+                           (cands[j].rep < key.rep ||
+                            (cands[j].rep == key.rep && cands[j].club_uid > key.club_uid))))) {
+            cands[j + 1] = cands[j];
+            --j;
+        }
+        cands[j + 1] = key;
+    }
+
+    const int deficit = static_cast<int>(target_n) - static_cast<int>(actual_n);
+    const int add_n   = (deficit < cand_cnt) ? deficit : cand_cnt;
+    const int new_n   = static_cast<int>(actual_n) + add_n;
+    void* extra_tms[256] = {};
+    for (int i = 0; i < add_n; ++i) extra_tms[i] = cands[i].team;
+
+    using GameNewFn    = void* (__cdecl*)(size_t);
+    using GameDeleteFn = void  (__cdecl*)(void*);
+    auto* new_slots = reinterpret_cast<CupStageTeamSlot*>(
+        reinterpret_cast<GameNewFn>(VA_COMP_GAME_NEW)(static_cast<size_t>(new_n) * sizeof(CupStageTeamSlot)));
+    if (!new_slots) return 0;
+
+    int filled = comp_cup_stage_plan_topup_pure(
+        old_slots, static_cast<int>(actual_n), extra_tms, add_n, target_n, prepend_mode, new_slots, new_n);
+    if (filled != new_n) {
+        reinterpret_cast<GameDeleteFn>(VA_COMP_GAME_DELETE)(new_slots);
+        return 0;
+    }
+
+    *reinterpret_cast<CupStageTeamSlot**>(sb + 0x20) = new_slots;
+    *reinterpret_cast<int16_t*>(sb + 0x24)           = static_cast<int16_t>(new_n);
+    reinterpret_cast<GameDeleteFn>(VA_COMP_GAME_DELETE)(old_slots);
+
+    if (prepend_mode) ++g_comp_stats.cup_underflow_prepend_fixes;
+    else              ++g_comp_stats.cup_underflow_append_rescues;
+    g_comp_stats.cup_underflow_teams_added += static_cast<uint32_t>(add_n);
+
+    log_newgame_diag(
+        "CUP_STAGE_UNDERFLOW_TOPUP [%s]: comp_uid=%d stage=%d mode=%s old=%d req=%d new=%d added=%d (cands=%d)",
+        trigger ? trigger : "?", call_get_uid(comp), static_cast<int>(*reinterpret_cast<const int8_t*>(sb + 0x08)),
+        prepend_mode ? "prepend" : "append", static_cast<int>(actual_n), static_cast<int>(target_n),
+        new_n, add_n, cand_cnt);
+    return add_n;
+}
+
+using CupStageBuildRoundsFn = void  (__thiscall*)(void* stage);
+using CupStageDoDrawFn      = void  (__thiscall*)(void* stage, void* round_settings);
+using MatchInfoGetTeamFn    = void* (__thiscall*)(void* match_info, uint32_t side_arg, void* stage);
+
+static CupStageBuildRoundsFn g_orig_cup_stage_build_rounds = nullptr;
+static CupStageDoDrawFn      g_orig_cup_stage_do_draw      = nullptr;
+static MatchInfoGetTeamFn    g_orig_match_info_get_team_a  = nullptr;
+static MatchInfoGetTeamFn    g_orig_match_info_get_team_b  = nullptr;
+
+static void __cdecl comp_cup_build_rounds_inner(void* raw) {
+    void* stage = raw;
+    if (!is_plausible_ptr(stage)) return;
+    uint8_t* sb = reinterpret_cast<uint8_t*>(stage);
+    if (*reinterpret_cast<const int8_t*>(sb + 0x08) != 0) return; // Stage 0 only
+    void* comp = *reinterpret_cast<void**>(sb + 0x18);
+    void* css  = *reinterpret_cast<void**>(sb + 0x1C);
+    int16_t actual_n = *reinterpret_cast<const int16_t*>(sb + 0x24);
+    if (!is_plausible_ptr(comp) || !is_plausible_ptr(css) || actual_n < 4) return;
+    void** comp_vt = *reinterpret_cast<void***>(comp);
+    if (!is_plausible_ptr(comp_vt) || reinterpret_cast<uintptr_t>(comp_vt[0x1CC / 4]) != VA_COMP_NOOP_VT1CC) return;
+    int32_t total_req = comp_cup_stage_sum_css_rounds(css);
+    if (total_req <= actual_n || total_req > 512) return;
+    if (static_cast<int32_t>(actual_n) * 2 < total_req) return; // require near-full cup (not dynamic multi-phase)
+    comp_cup_stage_apply_topup(stage, total_req, true, "build_rounds");
+}
+
+static void __fastcall hook_cup_stage_build_rounds(void* stage, void* /*edx*/) {
+    if (is_plausible_ptr(stage)) {
+        run_guarded_call(&comp_cup_build_rounds_inner, stage);
+    }
+    if (g_orig_cup_stage_build_rounds) g_orig_cup_stage_build_rounds(stage);
+}
+
+struct CupDoDrawGuardCtx {
+    void* stage;
+    void* round_settings;
+};
+
+static void __cdecl comp_cup_do_draw_inner(void* raw) {
+    auto* c = reinterpret_cast<CupDoDrawGuardCtx*>(raw);
+    if (!is_plausible_ptr(c->stage) || !is_plausible_ptr(c->round_settings)) return;
+    const uint8_t* rb = reinterpret_cast<const uint8_t*>(c->round_settings);
+    const uint8_t flg = rb[0x4C];
+    if ((flg & 0x01u) == 0u) return; // draw inactive / already completed
+    const int16_t new_teams = *reinterpret_cast<const int16_t*>(rb + 0x2A);
+    if (new_teams <= 0) return;
+    const int16_t first_slot = *reinterpret_cast<const int16_t*>(rb + 0x2C);
+    const int32_t needed_end = static_cast<int32_t>(first_slot) + static_cast<int32_t>(new_teams);
+    uint8_t* sb = reinterpret_cast<uint8_t*>(c->stage);
+    const int16_t actual_n = *reinterpret_cast<const int16_t*>(sb + 0x24);
+    if (actual_n < 4 || actual_n >= needed_end || needed_end > 512) return;
+
+    // Verify draw date is actually due right now
+    using DateIsLaterFn = uint8_t (__thiscall*)(const void* now_date, const void* target_date);
+    bool draw_due = ((flg & 0x08u) != 0u) ||
+                    (reinterpret_cast<DateIsLaterFn>(VA_COMP_DATE_IS_LATER)(
+                        reinterpret_cast<const void*>(VA_COMP_GAME_DATE_NOW), rb + 4) == 0u);
+    if (!draw_due) return;
+
+    void* comp = *reinterpret_cast<void**>(sb + 0x18);
+    if (!is_plausible_ptr(comp)) return;
+    void** comp_vt = *reinterpret_cast<void***>(comp);
+    if (!is_plausible_ptr(comp_vt)) return;
+    if (reinterpret_cast<uintptr_t>(comp_vt[0x1CC / 4]) != VA_COMP_NOOP_VT1CC && (flg & 0x08u) == 0u) return;
+
+    int32_t target_n = needed_end;
+    int32_t total_req = comp_cup_stage_sum_css_rounds(*reinterpret_cast<void**>(sb + 0x1C));
+    if (total_req > target_n && total_req <= 512) target_n = total_req;
+    comp_cup_stage_apply_topup(c->stage, target_n, false, "do_draw_save_rescue");
+}
+
+static void __fastcall hook_cup_stage_do_draw(void* stage, void* /*edx*/, void* round_settings) {
+    if (is_plausible_ptr(stage) && is_plausible_ptr(round_settings)) {
+        const uint8_t* rb = reinterpret_cast<const uint8_t*>(round_settings);
+        if ((rb[0x4C] & 0x01u) != 0u && *reinterpret_cast<const int16_t*>(rb + 0x2A) > 0) {
+            const int32_t needed_end = static_cast<int32_t>(*reinterpret_cast<const int16_t*>(rb + 0x2C))
+                                     + static_cast<int32_t>(*reinterpret_cast<const int16_t*>(rb + 0x2A));
+            const int16_t actual_n = *reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(stage) + 0x24);
+            if (actual_n > 0 && actual_n < needed_end) {
+                CupDoDrawGuardCtx ctx{ stage, round_settings };
+                run_guarded_call(&comp_cup_do_draw_inner, &ctx);
+            }
+        }
+    }
+    if (g_orig_cup_stage_do_draw) g_orig_cup_stage_do_draw(stage, round_settings);
+}
+
+static inline bool comp_match_info_check_oob_live(void* match_info, uint32_t side_arg, void* stage, const char* tag) {
+    const uint8_t side = static_cast<uint8_t>(side_arg & 0xFFu);
+    if ((side != 0u && side != 1u) || !is_plausible_ptr(match_info)) return false;
+    const int16_t idx = *reinterpret_cast<const int16_t*>(
+        reinterpret_cast<const uint8_t*>(match_info) + static_cast<size_t>(side) * 8u);
+    if (idx < 0) return false;
+    bool has_ptr = false;
+    int16_t n_teams = 0;
+    if (is_plausible_ptr(stage)) {
+        const uint8_t* sb = reinterpret_cast<const uint8_t*>(stage);
+        has_ptr = is_plausible_ptr(*reinterpret_cast<void* const*>(sb + 0x20));
+        n_teams = *reinterpret_cast<const int16_t*>(sb + 0x24);
+    }
+    if (comp_cup_stage_match_slot_oob_pure(side, idx, n_teams, has_ptr)) {
+        uint32_t hits = ++g_comp_stats.cup_slot_oob_guards;
+        if (hits <= 16u) {
+            log_newgame_diag(
+                "CUP_MATCH_SLOT_OOB_GUARD #%u (%s): side=%u slot=%d >= num_teams=%d (has_ptr=%d) -> returning NULL",
+                hits, tag, static_cast<unsigned>(side),
+                static_cast<int>(idx), static_cast<int>(n_teams), has_ptr ? 1 : 0);
+        }
+        return true;
+    }
+    return false;
+}
+
+static void* __fastcall hook_match_info_get_team_a(void* match_info, void* /*edx*/, uint32_t side_arg, void* stage) {
+    if (comp_match_info_check_oob_live(match_info, side_arg, stage, "0x00B3BCE0")) return nullptr;
+    return g_orig_match_info_get_team_a ? g_orig_match_info_get_team_a(match_info, side_arg, stage) : nullptr;
+}
+
+static void* __fastcall hook_match_info_get_team_b(void* match_info, void* /*edx*/, uint32_t side_arg, void* stage) {
+    if (comp_match_info_check_oob_live(match_info, side_arg, stage, "0x00B3BDB0")) return nullptr;
+    return g_orig_match_info_get_team_b ? g_orig_match_info_get_team_b(match_info, side_arg, stage) : nullptr;
+}
+
+static void install_comp_cup_underflow_crash_guards() {
+    static const uint8_t exp_build[7] = { 0x6A, 0xFF, 0x68, 0x48, 0xED, 0xDE, 0x00 };
+    g_orig_cup_stage_build_rounds = reinterpret_cast<CupStageBuildRoundsFn>(
+        install_hook(VA_CUP_STAGE_BUILD_ROUNDS, exp_build, sizeof(exp_build),
+                     reinterpret_cast<void*>(&hook_cup_stage_build_rounds), true));
+    g_comp_cup_build_hook_ok = (g_orig_cup_stage_build_rounds != nullptr);
+
+    static const uint8_t exp_draw[6] = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00 };
+    g_orig_cup_stage_do_draw = reinterpret_cast<CupStageDoDrawFn>(
+        install_hook(VA_CUP_STAGE_DO_DRAW, exp_draw, sizeof(exp_draw),
+                     reinterpret_cast<void*>(&hook_cup_stage_do_draw), true));
+    g_comp_cup_draw_hook_ok = (g_orig_cup_stage_do_draw != nullptr);
+
+    static const uint8_t exp_mi[6] = { 0x8A, 0x44, 0x24, 0x04, 0x3C, 0x02 };
+    g_orig_match_info_get_team_a = reinterpret_cast<MatchInfoGetTeamFn>(
+        install_hook(VA_MATCH_INFO_GET_TEAM_A, exp_mi, sizeof(exp_mi),
+                     reinterpret_cast<void*>(&hook_match_info_get_team_a), true));
+    g_comp_mi_get_a_hook_ok = (g_orig_match_info_get_team_a != nullptr);
+
+    g_orig_match_info_get_team_b = reinterpret_cast<MatchInfoGetTeamFn>(
+        install_hook(VA_MATCH_INFO_GET_TEAM_B, exp_mi, sizeof(exp_mi),
+                     reinterpret_cast<void*>(&hook_match_info_get_team_b), true));
+    g_comp_mi_get_b_hook_ok = (g_orig_match_info_get_team_b != nullptr);
+}
+
 static void install_comp_integrity_hooks() {
     if (g_comp_hooks_installed) return;
     g_comp_hooks_installed = true;
     comp_integrity_load_config();
     g_comp_stats.lnc_v42_entries_found = count_v42_lnc_rules_on_disk();
 
+    // Always install universal domestic cup underflow & OOB crash guards (crash bugfix, never opt-in)
+    install_comp_cup_underflow_crash_guards();
+
     if (!g_comp_cfg.enabled) {
-        log_newgame_diag("CompAudit (v42): disabled via [CompAudit] enabled=0 / env");
+        log_newgame_diag("CompAudit (v42): disabled via [CompAudit] enabled=0 / env (cup_guard=%d/%d/%d/%d active)",
+                         g_comp_cup_build_hook_ok ? 1 : 0, g_comp_cup_draw_hook_ok ? 1 : 0,
+                         g_comp_mi_get_a_hook_ok ? 1 : 0, g_comp_mi_get_b_hook_ok ? 1 : 0);
         return;
     }
 
@@ -1490,12 +1894,16 @@ static void install_comp_integrity_hooks() {
     }
 
     log_newgame_diag(
-        "CompAudit (Module 21 v42+v073) installed: youth_fill=%d stale_holders=%d keep_nt_staff=%d nt_pool=%d nt_init=%d nat_ru=%d audit=%d lnc_v42=%u",
+        "CompAudit (Module 21 v42+v073) installed: youth_fill=%d stale_holders=%d keep_nt_staff=%d nt_pool=%d nt_init=%d cup_guard=%d/%d/%d/%d nat_ru=%d audit=%d lnc_v42=%u",
         g_comp_fill_hook_ok ? 1 : 0,
         g_comp_holders_hook_ok ? 1 : 0,
         g_comp_nt_staff_hook_ok ? 1 : 0,
         g_comp_nt_pool_hook_ok ? 1 : 0,
         g_comp_nt_init_hook_ok ? 1 : 0,
+        g_comp_cup_build_hook_ok ? 1 : 0,
+        g_comp_cup_draw_hook_ok ? 1 : 0,
+        g_comp_mi_get_a_hook_ok ? 1 : 0,
+        g_comp_mi_get_b_hook_ok ? 1 : 0,
         g_comp_cfg.fix_nation_ru_names ? 1 : 0,
         g_comp_cfg.comp_audit_log ? 1 : 0,
         g_comp_stats.lnc_v42_entries_found);
