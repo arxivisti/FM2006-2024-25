@@ -11,7 +11,8 @@
 //
 // One thing is added for the eye. After a goal the game lets its men stand where
 // they are until the next highlight begins. In a live match the scorer runs to the
-// corner instead, slides on his knees, and those nearest to him run after him. As
+// corner instead, slides on his knees, spreads his arms or pumps his fist, and those
+// nearest to him run after him; now and then they put their heads together in a ring. As
 // soon as the game cuts to the next passage every man is where it says he is.
 // CC0-1.0.
 // =============================================================================
@@ -49,7 +50,7 @@ public:
     struct Flag { uint32_t who = 0; bool offside = false; float t = 99.0f, aim = 0.0f; } flag;
     int      cards_shown = 0, offsides = 0, throws = 0, corners = 0, penalties = 0, slides = 0, parties = 0; // since the start: the tests look here
     int      told = 0, saves = 0, told_restarts = 0; // how much of it came from the game
-    int      punches = 0, planes = 0, fists = 0;
+    int      punches = 0, planes = 0, fists = 0, wides = 0, pumps = 0, huddles = 0, strikes = 0;
     struct Knock { float t = 99.0f, y = 0.0f, z = 0.0f, power = 0.0f; int goal = 0; bool bar = false; } knock; // the ball against post or bar, and how long ago
     int      knocks = 0, sighs = 0, falls = 0;
     float    save_in = -1.0f;       // seconds until the keeper acts, as the game says; negative when there is nothing
@@ -90,13 +91,17 @@ private:
     static float speed_of(const Man& m) { return std::hypot(m.vx, m.vy); }
 
     // ---- the game's own words ------------------------------------------------------------
-    void listen(float dt, const World& w, const DramaCues& c) {
+    void listen(float dt, World& w, const DramaCues& c) {
         word_age_ += dt; rooted_ -= dt; rooted = rooted_ > 0.0f; woodwork = false; save_in = -1.0f; taken_in_ = 99.0f; kicked_off_ = false;
         punch_t_ += dt; fouled_ += dt;
         for (int i = 0; i < c.event_count; ++i) {
             const GameEvent& e = c.events[i];
             const float in = static_cast<float>(e.at - w.time);
             if (in < -1.6f || in > 3.0f) continue;
+            // How somebody strikes it. The DLL of today keeps these to itself; one that passes them on is understood.
+            const Strike how = e.id == 81 || e.id == 105 || e.id == 119 || e.id == 839 || e.id == 840 ? STRIKE_OVERHEAD : (e.id == 92 || e.id == 110 || e.id == 124 ? STRIKE_DIVING : STRIKE_ANY);
+            if (how != STRIKE_ANY && in > -0.35f && (w.strike == STRIKE_ANY || std::fabs(in) < std::fabs(static_cast<float>(w.strike_at - w.time)))) { w.strike = how; w.strike_at = e.at; }
+            if (e.id == 167 && in > -0.10f && in < 0.45f) w.spread = true; // EVENT_GOALKEEPER_BLOCK
             const bool taken = (e.id >= 59 && e.id <= 64) || e.id == 141 || e.id == 496 || e.id == 497;
             const bool save  = (e.id >= 163 && e.id <= 167) || e.id == 404 || e.id == 406 || (e.id >= 463 && e.id <= 466) || e.id == 482 || (e.id >= 488 && e.id <= 491) || (e.id >= 512 && e.id <= 514) || e.id == 595 || e.id == 597 || e.id == 598;
             if (taken && in > -0.05f) taken_in_ = std::min(taken_in_, in);
@@ -109,7 +114,7 @@ private:
             if (heard) continue;
             heard_[heard_n_++ % 48] = key;
             if (since_cut_ < 0.10f && in < -0.5f) continue; // of the passage before
-            ++told; saves += save;
+            ++told; saves += save; strikes += how != STRIKE_ANY;
             if (e.id == 405) rooted_ = 0.8f;
             if (e.id == 52) kicked_off_ = true;
             if (e.id >= 136 && e.id <= 139) woodwork = true;
@@ -479,10 +484,19 @@ private:
 
     // ---- joy ------------------------------------------------------------------------------------------
     struct Puppet { uint32_t uid = 0; Vec2 p, v; float wait = 0.0f, angle = 0.0f; };
-    void end_party() { party_ = false; cast_n_ = 0; knees_t_ = -1.0f; fists_t_ = -1.0f; }
-    // Half of them slide on their knees, some spread their wings, some stop before the stand with both fists up.
-    enum Way : uint8_t { Knees, Plane, Fists };
-    static Way way_of(uint32_t uid) { const uint32_t r = mix32(uid ^ 0x60A1u) % 100u; return r < 48u ? Knees : (r < 76u ? Plane : Fists); }
+    void end_party() { party_ = false; cast_n_ = 0; knees_t_ = -1.0f; fists_t_ = -1.0f; huddle_t_ = -1.0f; }
+    // Four in ten slide on their knees, some spread their wings, some stop before the stand: with both
+    // fists up, with their arms wide open, or with one fist that is pulled down again and again.
+public:
+    enum Way : uint8_t { Knees, Plane, Fists, Wide, Pump };
+    static Way way_of(uint32_t uid) { const uint32_t r = mix32(uid ^ 0x60A1u) % 100u; return r < 40u ? Knees : (r < 60u ? Plane : (r < 74u ? Fists : (r < 89u ? Wide : Pump))); }
+    // A ring with arms on shoulders instead of a crowd round the scorer: for every third goal or so.
+    static bool ring_for(uint32_t uid, int goal) { return mix32(uid * 31u + static_cast<uint32_t>(goal) * 7919u) % 100u < 38u; }
+private:
+    void stop_before_the_stand(float y) { // whatever he does there
+        fists_t_ = 0.0f; knees_aim_ = y > 0.0f ? kPi * 0.5f : -kPi * 0.5f;
+        planes += way_ == Plane; fists += way_ == Fists; wides += way_ == Wide; pumps += way_ == Pump;
+    }
 
     void celebrate(float dt, World& w, const DramaCues& c) {
         const bool on = c.goal_age > 0.0f && c.goal_age < 12.0f && c.scorer != 0;
@@ -499,20 +513,21 @@ private:
             way_ = way_of(star->uid);
             const bool tired = !sliding_ && c.goal_age > 1.0f && top_speed_ > 5.0f && v < 0.80f * top_speed_;
             if (way_ == Knees && tired && knees_t_ < 0.0f && v > 2.2f) { knees_t_ = 0.0f; sliding_ = true; knees_aim_ = std::atan2(star->vy, star->vx); ++slides; }
-            if (way_ != Knees && tired && fists_t_ < 0.0f && v < 1.6f) { fists_t_ = 0.0f; sliding_ = true; knees_aim_ = star->y > 0.0f ? kPi * 0.5f : -kPi * 0.5f; planes += way_ == Plane; fists += way_ == Fists; }
+            if (way_ != Knees && tired && fists_t_ < 0.0f && v < 1.6f) { sliding_ = true; stop_before_the_stand(star->y); }
         }
         if (knees_t_ >= 0.0f) {
             knees_t_ += dt;
             if (knees_t_ < kKneesTime) give(*star, ACT_KNEES, knees_t_, knees_aim_);
             else knees_t_ = 1.0e6f; // once is enough
         }
-        if (fists_t_ >= 0.0f) { fists_t_ += dt; if (fists_t_ < 3.4f) give(*star, ACT_FISTS, fists_t_, knees_aim_); }
+        if (fists_t_ >= 0.0f) { fists_t_ += dt; if (fists_t_ < 3.4f && huddle_t_ < 0.0f) give(*star, way_ == Wide ? ACT_WIDE : (way_ == Pump ? ACT_PUMP : ACT_FISTS), fists_t_, knees_aim_); }
         else if ((party_ || c.goal_age > 0.9f) && way_ == Plane && !sliding_ && speed_of(*star) > 2.0f) give(*star, ACT_PLANE, party_t_, std::atan2(star->vy, star->vx));
         const bool stands = (knees_t_ < 0.0f && fists_t_ < 0.0f) || knees_t_ > 1.5f || fists_t_ > 1.3f;
         for (int i = 0; i < w.count; ++i) { // those who have reached him
             Man& m = w.men[i];
             if (&m == star || m.side != star->side || m.keeper() || !m.footballer()) continue;
             const Vec2 d{ star->x - m.x, star->y - m.y };
+            if (m.act == ACT_HUDDLE) continue; // the ring has its own middle
             if (stands && c.goal_age > 1.2f && speed_of(m) < 1.0f && d.len() < 2.5f) give(m, ACT_HUG, c.goal_age + static_cast<float>(m.uid % 7u) * 0.13f, std::atan2(d.y, d.x));
         }
     }
@@ -525,6 +540,8 @@ private:
         target_ = far_ > 27.0f ? from + way * (27.0f / far_) : corner;
         party_ = true; party_t_ = 0.0f; ++parties;
         way_ = way_of(star.uid);
+        ring_ = ring_for(star.uid, w.score_home + w.score_away);
+        huddle_t_ = -1.0f;
         cast_n_ = 0;
         cast_[cast_n_++] = { star.uid, from, { star.vx, star.vy }, 0.0f, 0.0f };
         // Five of his own side, the nearest first.
@@ -555,7 +572,7 @@ private:
     }
     void lead(float dt, World& w, Man& star) {
         party_t_ += dt;
-        for (int n = 0; n < cast_n_; ++n) {
+        for (int n = 0; n < cast_n_ && huddle_t_ < 0.0f; ++n) {
             Puppet& q = cast_[n];
             Man*    m = nullptr;
             for (int i = 0; i < w.count; ++i) if (w.men[i].uid == q.uid) m = &w.men[i];
@@ -568,7 +585,7 @@ private:
                     steer(q, (way_ == Plane ? q.p + way : target_) + way * (4.0f / std::max(way.len(), 0.5f)), way_ == Plane ? 6.6f : 7.4f, dt); // at full pace until he drops
                     if (left < 3.1f || party_t_ > (way_ == Plane ? 6.0f : 5.2f)) {
                         if (way_ == Knees) { knees_t_ = 0.0f; sliding_ = true; knees_aim_ = std::atan2(q.v.y, q.v.x); ++slides; }
-                        else { fists_t_ = 0.0f; knees_aim_ = q.p.y > 0.0f ? kPi * 0.5f : -kPi * 0.5f; planes += way_ == Plane; fists += way_ == Fists; } // toward the stand
+                        else stop_before_the_stand(q.p.y);
                     }
                 } else { // friction
                     const float v = q.v.len(), next = std::max(0.0f, v - (fists_t_ >= 0.0f ? 12.0f : 7.5f) * dt);
@@ -584,8 +601,45 @@ private:
             m->x = q.p.x; m->y = q.p.y; m->vx = q.v.x; m->vy = q.v.y;
             m->hint = FM3D_ANIM_CELEBRATE; // the game forgets after four seconds, he does not
         }
+        gather(dt, w);
         (void)star;
     }
+    // As soon as three have reached him and he is on his feet, they make a ring: arms on the
+    // shoulders left and right, heads together, and all of it sways.
+    static constexpr float kRing = 1.62f;
+    void gather(float dt, World& w) {
+        if (!ring_ || cast_n_ < 4) return;
+        if (huddle_t_ < 0.0f) {
+            int here = 0;
+            for (int n = 1; n < cast_n_; ++n) here += (cast_[n].p - cast_[0].p).len() < 3.0f;
+            if (here < 3 || !(knees_t_ > 1.9f || fists_t_ > 1.7f)) return;
+            huddle_t_ = 0.0f; ++huddles;
+            const Vec2 s = cast_[0].p, back = s * (-1.0f / std::max(s.len(), 1.0f)); // the ring lies on the pitch side of him
+            ring_at_ = s + back * kRing;
+            // Everybody takes the free place nearest to him, the scorer his own first.
+            bool taken[6] = {};
+            for (int n = 0; n < cast_n_; ++n) {
+                int   best = 0;
+                float bd = 1.0e9f;
+                for (int k = 0; k < cast_n_; ++k) if (!taken[k]) { const float d = (ring_place(k) - cast_[n].p).len(); if (d < bd) { bd = d; best = k; } }
+                taken[best] = true; slot_[n] = best;
+            }
+            return; // everybody has made his step already
+        }
+        huddle_t_ += dt;
+        for (int n = 0; n < cast_n_; ++n) {
+            Puppet& q = cast_[n];
+            Man*    m = nullptr;
+            for (int i = 0; i < w.count; ++i) if (w.men[i].uid == q.uid) m = &w.men[i];
+            if (!m) continue;
+            const Vec2 to = ring_place(slot_[n]);
+            steer(q, to, 4.6f, dt);
+            m->x = q.p.x; m->y = q.p.y; m->vx = q.v.x; m->vy = q.v.y;
+            m->hint = FM3D_ANIM_CELEBRATE;
+            if ((to - q.p).len() < 0.45f && q.v.len() < 1.6f) give(*m, ACT_HUDDLE, huddle_t_, std::atan2(ring_at_.y - q.p.y, ring_at_.x - q.p.x));
+        }
+    }
+    Vec2 ring_place(int k) const { const float a = kTau * (static_cast<float>(k) + 0.5f) / static_cast<float>(cast_n_); return { ring_at_.x + kRing * std::cos(a), ring_at_.y + kRing * std::sin(a) }; }
 
     struct Shot { uint32_t uid = 0; int side = 0; float t = 99.0f, way = 1.0f; } shot_;        // the last one, and toward which goal
     struct Sigh { uint32_t uid = 0; float t = 0.0f, wait = 0.0f, late = 0.0f, way = 1.0f; } sigh_[3];
@@ -617,6 +671,10 @@ private:
     bool     party_ = false, sliding_ = false;
     float    party_t_ = 0.0f, knees_t_ = -1.0f, knees_aim_ = 0.0f, top_speed_ = 0.0f, fists_t_ = -1.0f;
     Way      way_ = Knees;
+    bool     ring_ = false;
+    float    huddle_t_ = -1.0f;
+    Vec2     ring_at_;
+    int      slot_[6] = {};
     bool     kicked_off_ = false;
     float    punch_t_ = 99.0f, loose_ = 9.0f;
     double   hand_touch_ = -1.0, fist_touch_ = -1.0;

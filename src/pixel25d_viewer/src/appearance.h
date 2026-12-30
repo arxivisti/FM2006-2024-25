@@ -10,6 +10,9 @@
 // his countrymen: every nation has a deck of real looks, and his id says which card is
 // his, so he is the same man in every match. Without the file the older cache of the mod
 // (player_appearance.bin, FMAP v1) and its odds by region still give everybody a face.
+//
+// For matches up to 2012 there is a second file of the same kind, made from pictures and
+// databases of that time. Whoever is not in it looks as he does today; see look_of.
 // CC0-1.0.
 // =============================================================================
 #pragma once
@@ -76,9 +79,10 @@ struct Traits { // 32 bits
     int     cm() const { const int h = static_cast<int>((v >> 18) & 63u); return h ? 149 + h : 0; } // 0 not known
     int     kg() const { const int w = static_cast<int>((v >> 24) & 63u); return w ? 45 + w : 0; }
     bool    seen() const { return ((v >> 30) & 1u) != 0u; } // the face is known, not only height and weight
-    static constexpr uint32_t pack(uint32_t skin, uint32_t color, uint32_t style, uint32_t beard, uint32_t beard_color, int cm, int kg, bool face) {
+    bool    band() const { return (v >> 31) != 0u; }        // he wears a headband
+    static constexpr uint32_t pack(uint32_t skin, uint32_t color, uint32_t style, uint32_t beard, uint32_t beard_color, int cm, int kg, bool face, bool band = false) {
         const uint32_t h = cm ? static_cast<uint32_t>(clampv(cm - 149, 1, 63)) : 0u, w = kg ? static_cast<uint32_t>(clampv(kg - 45, 1, 63)) : 0u;
-        return skin | color << 3 | style << 7 | beard << 11 | beard_color << 14 | h << 18 | w << 24 | (face ? 1u << 30 : 0u);
+        return skin | color << 3 | style << 7 | beard << 11 | beard_color << 14 | h << 18 | w << 24 | (face ? 1u << 30 : 0u) | (band ? 1u << 31 : 0u);
     }
 };
 
@@ -275,26 +279,39 @@ inline uint8_t build_of(int cm, int kg, uint32_t uid, bool keeper) {
 
 struct WhoIs { uint32_t uid = 0, nation = 0, nation2 = 0; int cm = 0, kg = 0; bool keeper = false; };
 
-// The one way to a look, for the men on the pitch and on the bench alike.
-inline Look look_of(const WhoIs& w, const TraitTable* traits, const AppearanceCache* cache) {
+// The one way to a look, for the men on the pitch and on the bench alike. `then` is the table of
+// 2005 to 2012 and only given for matches of those years: who is in it looks as he did then, who is
+// not as he does today, and whom neither knows gets the look of a countryman of that time. `kept` is
+// the same table in the later years of a career that began then: it is asked last.
+inline Look look_of(const WhoIs& w, const TraitTable* traits, const AppearanceCache* cache, const TraitTable* then = nullptr, const TraitTable* kept = nullptr) {
     const Traits* t = traits ? traits->find(w.uid) : nullptr;
+    const Traits* o = then ? then->find(w.uid) : (kept ? kept->find(w.uid) : nullptr);
     Look          l;
-    const Traits* face = t && t->seen() ? t : nullptr;
-    if (!face && traits && !(cache && cache->find(w.uid))) {
+    const Traits* own = t && t->seen() ? t : nullptr;
+    const Traits* old = o && o->seen() ? o : nullptr;
+    const Traits* face = then ? (old ? old : own) : (own ? own : old);
+    if (!face && !(cache && cache->find(w.uid))) {
         const uint32_t h = mix32(w.uid ^ 0x9E3779B9u);
         const bool     other = w.nation2 != 0u && w.nation2 != w.nation && h % 100u < 40u;
-        face = traits->deal(other ? w.nation2 : w.nation, h >> 8);
-        if (!face) face = traits->deal(w.nation, h >> 8);
+        for (const TraitTable* deck : { then, traits }) {
+            if (!deck || face) continue;
+            face = deck->deal(other ? w.nation2 : w.nation, h >> 8);
+            if (!face) face = deck->deal(w.nation, h >> 8);
+        }
     }
     if (face) {
-        l.skin = face->skin(); l.hair_color = face->hair_color(); l.hair_style = face->hair_style(); l.beard = face->beard(); l.beard_color = face->beard_color();
+        l.skin = face->skin(); l.hair_color = face->hair_color(); l.hair_style = face->hair_style(); l.beard = face->beard(); l.beard_color = face->beard_color(); l.band = face->band();
         l.nudge = hash01(w.uid) * 2.0f - 1.0f;
     } else {
         l = to_look(resolve_raw_look(w.uid, w.nation, w.nation2, cache), w.uid);
     }
     // What the game itself says comes first; 180 cm and 76 kg is what is sent when it knows nothing.
     int cm = w.cm, kg = w.kg;
-    if (t && t->cm() && (cm < 150 || (cm == 180 && kg >= 74 && kg <= 76))) { cm = t->cm(); kg = t->kg(); }
+    if (cm < 150 || (cm == 180 && kg >= 74 && kg <= 76)) {
+        const Traits* first = then ? o : t; const Traits* next = then ? t : o;
+        if (first && first->cm()) { cm = first->cm(); kg = first->kg(); }
+        else if (next && next->cm()) { cm = next->cm(); kg = next->kg(); }
+    } else if (then && kg == 75 && (cm >= 185 || cm < 175)) kg = o && o->kg() && std::abs(o->cm() - cm) <= 5 ? o->kg() : 0; // the databases of those years write 75 kg when they know the height alone
     l.build = build_of(cm, kg, w.uid, w.keeper);
     return l;
 }

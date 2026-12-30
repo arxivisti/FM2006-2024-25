@@ -25,10 +25,10 @@ struct AppOptions {
     bool         demo = false, attach = false, bench = false, warp = false, claim = true, hidden = false, behind = false, bad = false;
     int          russian = -1; // -1: whatever the game says
     std::wstring self_test, anchors;
-    std::wstring capture, shm = FM3D_SHM_NAME, extra = PX25_NAME, appearance, traits, db, report, sequence, waiting, shots;
+    std::wstring capture, shm = FM3D_SHM_NAME, extra = PX25_NAME, appearance, traits, traits_then, leaders, db, report, sequence, waiting, shots;
     std::string  home = "HOME", away = "AWAY";
     std::wstring home_as, away_as; // the same as they were typed
-    int          frames = 0, weather = -1, zoom = 0, mode = 0;
+    int          frames = 0, weather = -1, zoom = 0, mode = 0, year = 0;
     double       from = 0.0, to = 0.0;
     int          width = 0, height = 0;
 };
@@ -57,6 +57,9 @@ inline AppOptions parse_options(const wchar_t* line) {
         else if (a == L"--anchors") o.anchors = next();
         else if (a == L"--appearance") o.appearance = next();
         else if (a == L"--traits") o.traits = next();
+        else if (a == L"--traits-retro") o.traits_then = next();
+        else if (a == L"--leaders") o.leaders = next();
+        else if (a == L"--year") { o.year = _wtoi(next()); o.bad = o.bad || o.year < 1990 || o.year > 2150; } // whatever the game says
         else if (a == L"--db") o.db = next(); // the folder with server_db.dat and lang_db.dat
         else if (a == L"--no-claim") o.claim = false;
         else if (a == L"--zoom") o.zoom = clampv(_wtoi(next()), 2, 4);
@@ -83,6 +86,7 @@ inline AppOptions parse_options(const wchar_t* line) {
         if (GetEnvironmentVariableW(L"PIXEL25D_REPORT", v, MAX_PATH)) o.report = v;
         if (GetEnvironmentVariableW(L"PIXEL25D_SHOTS", v, MAX_PATH)) o.shots = v;
         if (GetEnvironmentVariableW(L"PIXEL25D_DB", v, MAX_PATH)) o.db = v;
+        if (GetEnvironmentVariableW(L"PIXEL25D_YEAR", v, MAX_PATH)) o.year = _wtoi(v);
     }
     return o;
 }
@@ -95,6 +99,9 @@ inline std::wstring exe_dir() {
 }
 
 inline void load_looks(Scene& scene, const AppOptions& o) {
+    if (!o.traits_then.empty()) scene.traits_then.load(o.traits_then);
+    else scene.traits_then.load(exe_dir() + L"assets\\pixel25d_player_traits_retro.bin");
+    scene.leaders.load(o.leaders.empty() ? exe_dir() + L"assets\\pixel25d_leaders.bin" : o.leaders);
     if (!o.traits.empty()) scene.traits.load(o.traits);
     else if (!scene.traits.load(exe_dir() + L"assets\\pixel25d_player_traits.bin")) scene.traits.load(exe_dir() + L"pixel25d_player_traits.bin");
     if (!o.appearance.empty()) { scene.looks.load(o.appearance); return; }
@@ -105,7 +112,7 @@ inline void load_looks(Scene& scene, const AppOptions& o) {
 // beside the drawing of the sprites and over before the first picture.
 class ClubLoader {
 public:
-    ClubLoader(ClubBook& book, const AppOptions& o) : thread_([&book, folder = (o.db.empty() ? exe_dir() + L"..\\data\\db" : o.db) + L"\\"] { try { book.open(folder); } catch (...) {} }) {} // no memory, no book: the banners do without it
+    ClubLoader(ClubBook& book, const AppOptions& o, const Calendar& c) : thread_([&book, folder = (o.db.empty() ? c.databases() : o.db) + L"\\"] { try { book.open(folder); } catch (...) {} }) {} // no memory, no book: the banners do without it
     ~ClubLoader() { thread_.join(); }
     ClubLoader(const ClubLoader&) = delete;
     ClubLoader& operator=(const ClubLoader&) = delete;
@@ -167,6 +174,7 @@ inline int run_capture(const AppOptions& o) {
     if (!gpu.init(o.warp, false) || !gpu.offscreen(W, H)) { std::printf("Direct3D failed: 0x%08lX\n%s\n", static_cast<unsigned long>(gpu.last_error()), gpu.compile_log().c_str()); return 2; }
     scene->build_art();
     dress_demo(*scene);
+    if (o.year) scene->season = { o.year, Season::Asked };
     scene->finish_art();
     scene->options.snap = true;
     if (scene->atlas.overflow || scene->people.overflow() || !scene->upload(gpu)) return 3;
@@ -184,6 +192,8 @@ inline int run_capture(const AppOptions& o) {
     save(L"shot5_who_is_who.png");
     draw_sprite_sheet(gpu, *scene, W, H, 3, 2);
     save(L"shot6_saves_and_misses.png");
+    draw_sprite_sheet(gpu, *scene, W, H, 3, 3);
+    save(L"shot7_then_and_now.png");
     if (!scene->upload(gpu)) return 3;
 
     DemoRunner run;
@@ -313,11 +323,13 @@ public:
     int run(HINSTANCE inst, const AppOptions& o) {
         opt_ = o;
         const ViewerFlag flag(!o.demo && o.claim && o.shm == FM3D_SHM_NAME);
-        if (!o.demo || !o.db.empty()) { const ClubLoader reading(clubs_, o); scene_->build_art(); } else scene_->build_art();
+        calendar_.open(o.year, exe_dir() + L"..\\");
+        if (!o.demo || !o.db.empty()) { const ClubLoader reading(clubs_, o, calendar_); scene_->build_art(); } else scene_->build_art();
         scene_->clubs = &clubs_;
         scene_->options.russian = o.russian == 1;
         if (o.demo) { // the statistics are there, but folded away: Tab brings them
             dress_demo(*scene_);
+            if (o.year) scene_->season = { o.year, Season::Asked };
             *numbers_ = sample_extra(sample_ground(52000, 3, 7, 2, 11), o.russian == 1);
             scene_->extra = numbers_.get();
             scene_->options.stats = false;
@@ -341,7 +353,8 @@ public:
         const bool       real = o.shm == FM3D_SHM_NAME;
         const ViewerFlag flag(o.claim && real);
         if (o.claim && real && !flag.held()) return 0; // somebody shows this match already
-        { const ClubLoader reading(clubs_, o); scene_->build_art(); }
+        calendar_.open(o.year, exe_dir() + L"..\\");
+        { const ClubLoader reading(clubs_, o, calendar_); scene_->build_art(); }
         scene_->clubs = &clubs_;
         scene_->options.in_game = true;
         load_looks(*scene_, o);
@@ -422,7 +435,7 @@ private:
                 }
                 const bool live = shm.status() == ShmClient::Status::Live && !buffer.empty();
                 if (live) {
-                    if (!playing) { scene_->reset(); playing = true; }
+                    if (!playing) { scene_->reset(); playing = true; scene_->season = calendar_.look(shm.game_pid(), frame.month); }
                     buffer.sample(now, dt, world);
                     cuts += world.cut;
                     scene_->update(static_cast<float>(dt), world, w, h);
@@ -481,7 +494,7 @@ private:
             const double now = now_seconds(), dt = clampv(now - last, 0.0, 0.1);
             last = now;
             if (shm.poll(now, frame)) {
-                if (stale) { count_drama(); buffer.reset(); scene_->reset(); side.reset(); stale = false; told = false; begun = now; } // another highlight, maybe another match
+                if (stale) { count_drama(); buffer.reset(); scene_->reset(); side.reset(); stale = false; told = false; begun = now; scene_->season = calendar_.look(shm.game_pid(), frame.month); } // another highlight, maybe another match
                 to_metres(frame);
                 buffer.push(frame, now);
                 ++received;
@@ -547,9 +560,9 @@ private:
         count_drama();
         numbers = { shown, shows, folds_, scene_->stadium_builds() };
         if (!opt_.report.empty()) {
-            char text[700];
-            std::snprintf(text, sizeof(text), "{\"frames\": %d, \"shows\": %d, \"folds\": %d, \"camera\": %d, \"zoom\": %d, \"shown_zoom\": %d, \"revived\": %d, \"received\": %d, \"extras\": %d, \"stadiums\": %d, \"told\": %d, \"told_restarts\": %d, \"penalties\": %d, \"throws\": %d, \"corners\": %d, \"offsides\": %d, \"clubs\": %zu, \"founded_home\": %d, \"founded_away\": %d, \"width\": %d, \"height\": %d, \"seconds\": %.2f}\n",
-                          shown, shows, folds_, static_cast<int>(scene_->camera.mode), scene_->camera.base_zoom, scene_->camera.zoom(scene_->stadium, gpu_.width(), gpu_.height()), revived, received, extras, scene_->stadium_builds(), told_, told_restarts_, penalties_, throws_, corners_, offsides_, clubs_.size(), scene_->cloth(0).year, scene_->cloth(1).year, gpu_.width(), gpu_.height(), now_seconds() - first);
+            char text[900];
+            std::snprintf(text, sizeof(text), "{\"frames\": %d, \"shows\": %d, \"folds\": %d, \"camera\": %d, \"zoom\": %d, \"shown_zoom\": %d, \"revived\": %d, \"received\": %d, \"extras\": %d, \"stadiums\": %d, \"told\": %d, \"told_restarts\": %d, \"penalties\": %d, \"throws\": %d, \"corners\": %d, \"offsides\": %d, \"clubs\": %zu, \"founded_home\": %d, \"founded_away\": %d, \"width\": %d, \"height\": %d, \"year\": %d, \"year_from\": \"%s\", \"retro\": %d, \"looks_then\": %zu, \"leaders\": %zu, \"seconds\": %.2f}\n",
+                          shown, shows, folds_, static_cast<int>(scene_->camera.mode), scene_->camera.base_zoom, scene_->camera.zoom(scene_->stadium, gpu_.width(), gpu_.height()), revived, received, extras, scene_->stadium_builds(), told_, told_restarts_, penalties_, throws_, corners_, offsides_, clubs_.size(), scene_->cloth(0).year, scene_->cloth(1).year, gpu_.width(), gpu_.height(), scene_->season.year, scene_->season.source(), scene_->then() ? 1 : 0, scene_->traits_then.size(), scene_->leaders.size(), now_seconds() - first);
             write_file(opt_.report, text, std::strlen(text));
         }
     }
@@ -718,6 +731,7 @@ private:
     AppOptions             opt_;
     Gpu                    gpu_;
     ClubBook               clubs_;
+    Calendar               calendar_; // in which season the game was started, and what day it is there
     std::unique_ptr<Scene> scene_ = std::make_unique<Scene>();
     std::unique_ptr<Px25Extra> numbers_ = std::make_unique<Px25Extra>(); // made up, for the demo
     Show                   demo_;

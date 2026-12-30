@@ -12,7 +12,7 @@ enum PropIx : uint8_t { // slots of the shared props palette
     PX_NONE, PX_OUTLINE,
     PX_POST, PX_POST_D, PX_NET, PX_NET_D,
     PX_SHADE, PX_SHADE_SOFT,
-    PX_BALL_L, PX_BALL, PX_BALL_D, PX_BALL_K,
+    PX_BALL_L, PX_BALL, PX_BALL_D, PX_BALL_K, PX_BALL_G, // the last one: gold, on the ball of those years
     PX_FLAG_L, PX_FLAG, PX_FLAG_D, PX_POLE, PX_POLE_D,
     PX_RAIN, PX_RAIN_SOFT, PX_SNOW, PX_SNOW_D, PX_SPLASH,
     PX_MAST_L, PX_MAST, PX_MAST_D, PX_LAMP, PX_LAMP_RIM, PX_GLOW1, PX_GLOW2, PX_GLOW3,
@@ -36,8 +36,8 @@ inline Palette make_props_palette(const Grade& g, bool snow, bool night) {
     if (snow) { put(PX_NET, hex(0x7C8C9C), 0.62f); put(PX_NET_D, hex(0x8595A4), 0.44f); } // white on white would vanish
     else      { put(PX_NET, hex(0xF2EEE4), 0.62f); put(PX_NET_D, hex(0xCFCBC8), 0.40f); }
     put(PX_SHADE, hex(0x1B2A1E), 1.0f); put(PX_SHADE_SOFT, hex(0x1B2A1E), 0.52f);
-    if (snow) { put(PX_BALL_L, hex(0xF9A24E)); put(PX_BALL, hex(0xE77E2E)); put(PX_BALL_D, hex(0xB4552A)); put(PX_BALL_K, hex(0x5A2B25)); }
-    else      { put(PX_BALL_L, hex(0xFFFDF5)); put(PX_BALL, hex(0xEDE8DE)); put(PX_BALL_D, hex(0xB9B3B4)); put(PX_BALL_K, hex(0x3A3440)); }
+    if (snow) { put(PX_BALL_L, hex(0xF9A24E)); put(PX_BALL, hex(0xE77E2E)); put(PX_BALL_D, hex(0xB4552A)); put(PX_BALL_K, hex(0x5A2B25)); put(PX_BALL_G, hex(0xFFD49A)); }
+    else      { put(PX_BALL_L, hex(0xFFFDF5)); put(PX_BALL, hex(0xEDE8DE)); put(PX_BALL_D, hex(0xB9B3B4)); put(PX_BALL_K, hex(0x3A3440)); put(PX_BALL_G, hex(0xCF9B36)); }
     put(PX_FLAG_L, hex(0xF2C255)); put(PX_FLAG, hex(0xDE9F3A)); put(PX_FLAG_D, hex(0xAE7030));
     put(PX_POLE, hex(0xEDE6D8)); put(PX_POLE_D, hex(0xA9A2A2));
     put(PX_RAIN, hex(0xDCE9F2), night ? 0.60f : 0.52f); put(PX_RAIN_SOFT, hex(0xC9DBE8), night ? 0.34f : 0.30f);
@@ -67,11 +67,13 @@ inline Palette make_props_palette(const Grade& g, bool snow, bool night) {
 
 // -----------------------------------------------------------------------------
 // The ball: a real sphere with the twelve dark panels of a football, turned
-// about the axis it rolls on and sampled at 5x5 pixels inside a contour.
+// about the axis it rolls on and sampled at 5x5 pixels inside a contour. The one of
+// 2005 to 2012 has six long dark blades with a golden edge instead: our own design in
+// the taste of that time, nobody's match ball.
 // -----------------------------------------------------------------------------
 inline constexpr int kBallCell = 7, kBallPhases = 12;
 
-inline Image8 make_ball(int dir, int phase) {
+inline Image8 make_ball(int dir, int phase, bool then = false) {
     const float a    = static_cast<float>(dir) * kPi / 4.0f;
     const Vec3  axis = { -std::sin(a), std::cos(a), 0.0f };           // level, square to the direction of travel
     const float t    = -static_cast<float>(phase) * kTau / static_cast<float>(kBallPhases);
@@ -98,7 +100,16 @@ inline Image8 make_ball(int dir, int phase) {
             float      best = -1.0f;
             for (const Vec3& p : panel) best = std::max(best, dot(p, v));
             const float light = -nx * 0.5f - ny * 0.65f + nz * 0.35f;
-            img.set(x, y, best > 0.915f ? PX_BALL_K : (light > 0.55f ? PX_BALL_L : (light < -0.12f ? PX_BALL_D : PX_BALL)));
+            const uint8_t white = light > 0.55f ? PX_BALL_L : (light < -0.12f ? PX_BALL_D : PX_BALL);
+            if (then) {
+                const float c[3] = { v.x, v.y, v.z };
+                int a3 = 0;
+                for (int k = 1; k < 3; ++k) if (std::fabs(c[k]) > std::fabs(c[a3])) a3 = k; // the side of the cube he looks at
+                const float along = c[(a3 + 1) % 3] / 0.72f, across = c[(a3 + 2) % 3] / 0.33f, e = along * along + across * across;
+                img.set(x, y, e < 1.0f ? PX_BALL_K : (e < 2.0f && std::fabs(along) < 0.90f ? PX_BALL_G : white));
+                continue;
+            }
+            img.set(x, y, best > 0.915f ? uint8_t{ PX_BALL_K } : white);
         }
     return img;
 }
@@ -253,7 +264,7 @@ inline Image8 make_penny(int pose, int frame) {
 }
 
 struct PropBank {
-    AtlasRect ball[kDirs][kBallPhases];
+    AtlasRect ball[2][kDirs][kBallPhases]; // today's, and that of 2005 to 2012
     AtlasRect card[2], penny[3][4], beam, shadow_cast[2]; // the shadow falls down the picture or up it
     AtlasRect dust[3], spark[3], ghost[4];
     AtlasRect bit[3][3], ripple[3], mark[2][2]; // [grass, water, snow][size]; [knee, body][dry, wet]
@@ -265,7 +276,7 @@ struct PropBank {
     AtlasRect goal[2][2]; // [left, right][behind, in front]: redrawn while the net moves
 
     void build(Atlas& a) {
-        for (int d = 0; d < kDirs; ++d) for (int p = 0; p < kBallPhases; ++p) ball[d][p] = a.add(make_ball(d, p));
+        for (int d = 0; d < kDirs; ++d) for (int p = 0; p < kBallPhases; ++p) for (int then = 0; then < 2; ++then) ball[then][d][p] = a.add(make_ball(d, p, then != 0));
         shadow_man  = a.add(make_shadow(8.0f, 3.2f));
         shadow_long = a.add(make_shadow(13.0f, 3.6f));
         for (int i = 0; i < 4; ++i) shadow_ball[i] = a.add(make_shadow(4.0f - static_cast<float>(i) * 0.72f, 2.2f - static_cast<float>(i) * 0.38f));

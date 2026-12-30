@@ -75,7 +75,25 @@ struct Kit {
     bool       keeper           = false; // long sleeves and gloves
     int        strip            = -1;    // 0..33: the pattern Football Manager keeps for every shirt, see kStrips
     Rgb        third{};                  // its third colour: collar, cuffs, the second band
+    Rgb        boot_trim{};              // sole and stripe of a boot in two colours
+    bool       two_tone         = false;
+    Rgb        armband{};                // the captain's, on his left arm
+    bool       captain          = false;
 };
+
+// Yellow if it stands out from the cloth, else the first that does.
+inline Rgb armband_on(const Kit& k) {
+    static constexpr uint32_t kCloth[4] = { 0xF6D22F, 0xF6F3EA, 0xD8362F, 0x3F93D8 };
+    Rgb   best = hex(kCloth[0]);
+    float far_ = -1.0f;
+    for (uint32_t c : kCloth) {
+        const Rgb   q = hex(c);
+        const float d = std::min({ color_distance(q, k.shirt), color_distance(q, k.trim) * 1.15f, k.strip >= 0 ? color_distance(q, k.third) * 1.15f : 9.0f });
+        if (d > 0.80f) return q;
+        if (d > far_) { far_ = d; best = q; }
+    }
+    return best;
+}
 
 // Telemetry sends raw UI colours such as FF0000. Bring them into the warm, muted
 // range of the picture and keep room for a highlight above and a shade below.
@@ -178,7 +196,7 @@ inline Rgb number_on(const Kit& k) {
 // -----------------------------------------------------------------------------
 // People
 // -----------------------------------------------------------------------------
-enum HairStyleId : uint8_t { HS_BALD, HS_SHORT, HS_MEDIUM, HS_LONG, HS_AFRO, HS_BAND, HS_BUZZ, HS_RECEDING, HS_QUIFF, HS_CURLY, HS_BUN, HS_DREADS, HS_MOHAWK, HS_COUNT };
+enum HairStyleId : uint8_t { HS_BALD, HS_SHORT, HS_MEDIUM, HS_LONG, HS_AFRO, HS_BAND, HS_BUZZ, HS_RECEDING, HS_QUIFF, HS_CURLY, HS_BUN, HS_DREADS, HS_MOHAWK, HS_SPIKY, HS_LONGCURL, HS_CURTAIN, HS_COUNT };
 enum HairColorId : uint8_t { HC_BLOND, HC_LIGHT, HC_BROWN, HC_BLACK, HC_RED, HC_GREY, HC_DARK, HC_PLATINUM, HC_WHITE, HC_COUNT };
 enum BeardId : uint8_t { BD_NONE, BD_STUBBLE, BD_MOUSTACHE, BD_GOATEE, BD_FULL, BD_LONG, BD_COUNT };
 inline constexpr int kSkinTones = 8;
@@ -197,6 +215,7 @@ struct Look {
     uint8_t beard      = BD_NONE;  // BeardId
     uint8_t beard_color = HC_BROWN;
     uint8_t build      = kNormalBuild;
+    bool    band       = false;    // a headband over whatever hair he has
 };
 
 inline Ramp skin_ramp(int tone) {
@@ -270,7 +289,7 @@ inline Palette make_player_palette(const Kit& kit, const Look& look, const Grade
     put(IX_SOCK_D, socks.shade);
     put(IX_SOCK_TRIM, trim.base);
     put(IX_BOOT, boots.base);
-    put(IX_BOOT_D, boots.shade);
+    put(IX_BOOT_D, kit.two_tone ? kit.boot_trim : boots.shade);
     put(IX_COLLAR, trim.base);
     put(IX_COLLAR_D, trim.shade);
     const bool  odd_sleeve = kit.contrast_sleeves;
@@ -288,11 +307,13 @@ inline Palette make_player_palette(const Kit& kit, const Look& look, const Grade
         put(arm ? IX_CUFF : IX_RCUFF, cuff);
     }
     if (striped) { put(IX_COLLAR, third.base); put(IX_COLLAR_D, third.shade); }
+    if (kit.captain) put(IX_CUFF, kit.armband);
     put(IX_FOREARM, kit.keeper ? sleeve.base : nud(skin.base));
     put(IX_FOREARM_D, kit.keeper ? sleeve.shade : nud(skin.shade));
     put(IX_HAND, kit.keeper ? gloves.light : nud(skin.base));
     put(IX_HAND_D, kit.keeper ? gloves.shade : nud(skin.shade));
-    put(IX_BAND, trim.base);
+    const bool fair = look.hair_color == HC_BLOND || look.hair_color == HC_PLATINUM || look.hair_color == HC_WHITE || look.hair_color == HC_LIGHT || look.hair_color == HC_GREY;
+    put(IX_BAND, look.band && look.hair_style != HS_BAND ? hex(fair ? 0x2A2630 : 0xEFEBE1) : trim.base); // one that can be seen on his hair
     put(IX_NUMBER, kit.number);
 
     for (int v = 0; v < kJerseyV; ++v)

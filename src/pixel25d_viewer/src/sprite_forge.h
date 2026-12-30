@@ -44,7 +44,7 @@ inline Basis twisted(const Basis& b, float a) { return { b.f * std::cos(a) + b.r
 inline Vec2  project(Vec3 p) { return { p.x, p.y * kGround - p.z }; }
 
 enum Group : uint8_t { G_NONE, G_TRUNK, G_HIPS, G_LEG_L, G_LEG_R, G_ARM_L, G_ARM_R };
-enum Mat : uint8_t { M_SHORTS, M_SKIN, M_SOCK, M_SOCK_TOP, M_BOOT, M_SLEEVE, M_CUFF, M_RSLEEVE, M_RCUFF, M_FOREARM, M_HAND };
+enum Mat : uint8_t { M_SHORTS, M_SKIN, M_SOCK, M_SOCK_TOP, M_BOOT, M_SLEEVE, M_CUFF, M_RSLEEVE, M_RCUFF, M_FOREARM, M_HAND, M_TAIL };
 
 inline uint8_t slot_of(Mat m, int tone) {
     tone = clampv(tone, 0, 2);
@@ -60,6 +60,7 @@ inline uint8_t slot_of(Mat m, int tone) {
         case M_RCUFF:    return IX_RCUFF;
         case M_FOREARM:  return tone == 2 ? IX_FOREARM_D : IX_FOREARM;
         case M_HAND:     return tone == 2 ? IX_HAND_D : IX_HAND;
+        case M_TAIL:     return jersey_ix(tone, 0, 0); // the lowest cell of the shirt's back
     }
     return IX_OUTLINE;
 }
@@ -175,7 +176,7 @@ inline Figure figure_of(int build) {
 }
 
 struct Skeleton {
-    std::array<Capsule, 20> caps;
+    std::array<Capsule, 21> caps;
     std::array<Cone, 2>     cones;
     int                     n_caps = 0;
     Vec3                 neck, hand_l, hand_r, toe_l, toe_r, back;
@@ -237,6 +238,10 @@ inline Skeleton assemble(const Pose& p, float yaw, const Figure& fig) {
     k.cones[0] = { pelvis - body.u * 1.5f, body.u, body.r, body.f, 2.4f, fig.hip, fig.seat, 1.0f, false, G_HIPS };
     // The shirt itself does not twist with the shoulders: stripes stay put while he runs.
     k.cones[1] = { pelvis + trunk.u * 0.3f, trunk.u, trunk.r, trunk.f, kTrunk - 0.3f, fig.chest, fig.depth, 1.13f, true, G_TRUNK };
+    if (p.tail > 0.3f) { // the shirt hangs out behind and catches the air
+        const Vec3 hem = pelvis + trunk.u * 0.6f - trunk.f * (fig.depth - 1.3f);
+        cap(hem, hem - trunk.f * (0.9f + p.tail) + Vec3{ 0, 0, p.tail_up - 0.7f }, 1.25f, 0.85f, M_TAIL, G_TRUNK);
+    }
     k.front = trunk.f;
     k.back  = pelvis + trunk.u * (kTrunk * 0.60f) - trunk.f * (fig.depth - 0.2f);
     k.neck  = pelvis + trunk.u * (kTrunk + 0.2f) + trunk.f * (0.5f + p.head_fwd) + Vec3{ 0, 0, p.head_up };
@@ -428,7 +433,7 @@ struct Atlas {
 // neither a kick-off nor a substitution makes any work.
 class SpriteBank {
 public:
-    AtlasRect heads[HS_COUNT][2][kDirs]; // [cut][with a long beard][direction]
+    AtlasRect heads[HS_COUNT][2][2][2][kDirs]; // [cut][with a long beard][with a headband][its ends in the air][direction]
 
     SpriteBank() = default;
     SpriteBank(const SpriteBank&) = delete;
@@ -440,15 +445,17 @@ public:
         const Set& s = sets_[build & 15].state.load(std::memory_order_acquire) == kReady ? sets_[build & 15] : sets_[kNormalBuild];
         return s.frames[key(anim, frame, dir)];
     }
-    const AtlasRect& head(const Look& l, int dir) const { return heads[l.hair_style][l.beard == BD_LONG][dir]; }
+    const AtlasRect& head(const Look& l, int dir, bool flying = false) const { return heads[l.hair_style][l.beard == BD_LONG][l.band][flying][dir]; }
     bool ready(int build) const { return sets_[build & 15].state.load(std::memory_order_acquire) == kReady; }
     int  fullest() const { int h = 0; for (const Set& s : sets_) h = std::max(h, s.used); return h; } // rows of the fullest page
     bool overflow() const { for (const Set& s : sets_) if (s.overflow) return true; return false; }
 
     void build(Atlas& atlas) {
         for (int h = 0; h < HS_COUNT; ++h)
-            for (int l = 0; l < 2; ++l)
-                for (int d = 0; d < kDirs; ++d) heads[h][l][d] = atlas.add(make_head(h, d, l != 0));
+            for (int k = 0; k < 8; ++k) {
+                const bool beard = (k & 1) != 0, band = (k & 2) != 0, flying = (k & 4) != 0;
+                for (int d = 0; d < kDirs; ++d) heads[h][beard][band][flying][d] = flying && sway_of(h) < 0 ? heads[h][beard][band][0][d] : atlas.add(make_head(h, d, beard, band, flying));
+            }
         jobs_.clear();
         for (int a = 0; a < A_COUNT; ++a) for (int f = 0; f < kFrameCount[a]; ++f) for (int d = 0; d < kDirs; ++d) jobs_.push_back({ a, f, d });
         for (Set& s : sets_) { s.frames.assign(key(A_COUNT, 0, 0), {}); s.next = 0; s.done = 0; s.state = kEmpty; }

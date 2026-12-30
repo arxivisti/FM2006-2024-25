@@ -10,6 +10,7 @@
 #include "clubs.h"
 #include "crowd.h"
 #include "drama.h"
+#include "era.h"
 #include "extra.h"
 #include "fx.h"
 #include "goal.h"
@@ -52,6 +53,9 @@ public:
     SceneOptions    options;
     const Px25Extra* extra = nullptr; // what HD 2D++ knows, when the game shares it
     TraitTable      traits;           // everybody the facepack and the database know, read once at the start
+    TraitTable      traits_then;      // the same as things were in 2005 to 2012
+    Leaders         leaders;          // whom the others listen to: there is nobody else to say who is captain
+    Season          season;           // the year of this match, as far as somebody knows it
     AppearanceCache looks;            // the older cache of the mod, for a viewer without that file
     ClubBook*       clubs = nullptr;  // years and nicknames out of the player's own database, if there is one
     Camera          camera;
@@ -255,6 +259,9 @@ public:
     size_t sprites() const { return list_.size(); }
     const std::vector<Inst>& instances() const { return list_; }
     int    looks_made() const { return looks_made_; }
+    bool   then() const { return season.retro(); }              // a match of 2005 to 2012
+    uint32_t captain(int side) const { return captain_[side & 1]; }
+    const Look& look(int i) const { return man_look_[i]; }
     const GoalNet& net(int side) const { return net_[side]; }
     float mood() const { return std::max(mood_[0], mood_[1]); } // of the louder side
     float mood(int side) const { return mood_[side & 1]; }
@@ -298,8 +305,8 @@ public:
         p.at(props.shadow_man, gx - (props.shadow_man.w / 2) * big, gy - (props.shadow_man.h / 2) * big, big, ROW_PROPS, shade(ambience.shadow));
         p.at(props.shadow_ball[clampv(static_cast<int>(h / 9.0f), 0, 3)], gx + 5 * big, gy + 1 * big, big, ROW_PROPS, shade(ambience.shadow));
         p.at({ f.atlas_x, f.atlas_y, f.img.w, f.img.h }, gx + f.ox * big, gy + f.oy * big, big, ROW_MEN, 0xFFFFFFFFu);
-        p.at(people.heads[HS_MEDIUM][0][1], gx + f.head_x * big, gy + f.head_y * big, big, ROW_MEN, 0xFFFFFFFFu);
-        p.at(props.ball[1][static_cast<int>(t * 9.0f) % kBallPhases], gx + 6 * big, gy + (-6 - iround(h)) * big, big, ROW_PROPS, 0xFFFFFFFFu);
+        p.at(people.heads[HS_MEDIUM][0][0][0][1], gx + f.head_x * big, gy + f.head_y * big, big, ROW_MEN, 0xFFFFFFFFu);
+        p.at(props.ball[0][1][static_cast<int>(t * 9.0f) % kBallPhases], gx + 6 * big, gy + (-6 - iround(h)) * big, big, ROW_PROPS, 0xFFFFFFFFu);
 
         const int w = std::max(text_width(title), text_width(hint)) + 28, x = view_w / 2 - w * z / 2, y = gy + 20 * z;
         p.fill(x - z, y, (w + 2) * z, 34 * z, rgba8(hex(0x15101A)));
@@ -454,7 +461,14 @@ private:
         }
         static constexpr uint32_t kBoots[5] = { 0x2C2830, 0x2C2830, 0xE9E3D6, 0xC9553C, 0x3B5C86 };
         k.boots = hex(kBoots[mix32(m.uid) % 5u]);
+        if (then() && m.footballer()) { // leather: black for most, and what counted as daring in those years
+            static constexpr uint32_t kThen[10][2] = { { 0x2A262C, 0xDCD7CB }, { 0x2A262C, 0xDCD7CB }, { 0x2A262C, 0xDCD7CB }, { 0x2A262C, 0x17141A }, { 0x2A262C, 0x17141A }, // black with white, all black
+                                                       { 0xECE8DE, 0x2F2B33 }, { 0xBFC4CC, 0xB8322E }, { 0xBFC4CC, 0xB8322E }, { 0xE9E4D9, 0xC79A3C }, { 0x2A262C, 0xC79A3C } }; // white, silver and red, white and gold, black and gold
+            const uint32_t* pair = kThen[mix32(m.uid ^ 0xB007u) % 10u];
+            k.boots = hex(pair[0]); k.boot_trim = hex(pair[1]); k.two_tone = true;
+        }
         k.gloves = hex(0xF1EADB);
+        if (m.footballer() && m.uid && m.uid == captain_[m.side & 1]) { k.captain = true; k.armband = armband_on(k); }
         return k;
     }
 
@@ -493,7 +507,12 @@ private:
                 const SpriteFrame& f   = people.get(a.clip()->anim, at, dir, fig);
                 const float up   = std::max(0.0f, -people.get(a.clip()->anim, at, 0, fig).boot_r.y - 0.8f); // seen in profile, height is all there is
                 const float dc   = std::cos(static_cast<float>(dir) * kPi / 4.0f), ds = std::sin(static_cast<float>(dir) * kPi / 4.0f);
-                const Vec3  meet = { hit.man.x + (f.boot_r.x + dc * 3.0f) / kPxX, hit.man.y + (f.boot_r.y + up + 0.6f + ds * 1.8f) / kPxY, up / kPxZ };
+                const float fly  = a.clip()->anim == A_BICYCLE || a.clip()->anim == A_DIVE_HEAD ? a.jump() : 0.0f, brow = -static_cast<float>(people.get(a.clip()->anim, at, 0, fig).crown + 8);
+                const Vec3  meet = a.clip()->anim == A_DIVE_HEAD // his forehead, not his boot
+                                       ? Vec3{ hit.man.x + (static_cast<float>(f.head_x + kHeadMidX) + dc * 6.0f) / kPxX, hit.man.y + (static_cast<float>(f.crown + 8) + brow + 0.6f + ds * 3.0f) / kPxY, (brow + fly) / kPxZ }
+                                 : a.clip()->anim == A_BICYCLE // the instep, above him
+                                       ? Vec3{ hit.man.x + (f.boot_r.x - dc * 1.0f) / kPxX, hit.man.y + (f.boot_r.y + up + 0.6f - ds * 0.6f) / kPxY, (up + 2.5f + fly) / kPxZ }
+                                       : Vec3{ hit.man.x + (f.boot_r.x + dc * 3.0f) / kPxX, hit.man.y + (f.boot_r.y + up + 0.6f + ds * 1.8f) / kPxY, up / kPxZ };
                 tied_ = tied_ + (meet - hit.ball - tied_) * clampv(dt / std::max(dt - tc, 1.0e-4f), 0.0f, 1.0f);
                 ball.holder = i;
                 striking    = true;
@@ -505,6 +524,14 @@ private:
                 firm = true; rate = 40.0f; ball.holder = i;
                 break;
             }
+            if (m.keeper() && a.out().anim == A_GK_SCOOP && d < 3.0f) { // off the grass and up to his chest
+                if (a.out().frame == 0) { if (a.in_hands()) ball.holder = i; break; }
+                const SpriteFrame& f = people.get(A_GK_SCOOP, a.out().frame, a.out().dir, man_look_[i].build);
+                want = { m.x + f.hands.x / kPxX, m.y + 0.05f, std::max(0.05f, (-people.get(A_GK_SCOOP, a.out().frame, 0, man_look_[i].build).hands.y - 2.5f) / kPxZ) };
+                firm = true; rate = 34.0f; ball.holder = i;
+                break;
+            }
+            if (m.keeper() && a.out().anim == A_GK_CATCH && a.out().frame == 0 && a.busy()) { ball.holder = i; break; } // still on its way into his hands
             if (m.keeper() && (a.in_hands() || a.out().anim == A_GK_CATCH) && d < 3.0f && a.out().anim != A_GK_CLAIM) { // in his arms, wherever the game thinks it lies
                 want = { m.x + c * 0.42f, m.y + s * 0.42f + 0.05f, 0.92f };
                 pull = 1.0f; ball.holder = i;
@@ -598,8 +625,8 @@ private:
         for (int i = 0; i < w.count; ++i) {
             const Man& m = w.men[i];
             const AnimId a = actors_[i].out().anim;
-            const bool bound = i == ball.holder || w.ball.owner == i || m.uid == drama.restart.taker || (m.keeper() && w.length * 0.5f - std::fabs(m.x) < 6.5f) || m.act == ACT_KNEES || m.act == ACT_HUG ||
-                               a == A_PASS || a == A_KICK || a == A_VOLLEY || a == A_SLIDE || a == A_THROW || is_dive(a);
+            const bool bound = i == ball.holder || w.ball.owner == i || m.uid == drama.restart.taker || (m.keeper() && w.length * 0.5f - std::fabs(m.x) < 6.5f) || m.act == ACT_KNEES || m.act == ACT_HUG || m.act == ACT_HUDDLE ||
+                               a == A_PASS || a == A_KICK || a == A_VOLLEY || a == A_SLIDE || a == A_THROW || a == A_DIVE_HEAD || a == A_BICYCLE || a == A_GK_STAR || a == A_GK_SCOOP || is_dive(a);
             at[i] = to_art(m.x, m.y); free_[i] = bound ? 0.0f : 1.0f;
             if (aside_[i].uid != m.uid) aside_[i] = { m.uid, {}, {} };
         }
@@ -709,8 +736,27 @@ private:
         }
     }
 
+    // The armband goes to the man on the pitch the others listen to most. Looked up when somebody comes
+    // on or goes off: then it goes to the next one.
+    void choose_captains() {
+        uint64_t key = 0xCA97ull ^ static_cast<uint64_t>(season.year);
+        for (int i = 0; i < world_.count; ++i) if (world_.men[i].footballer()) key = (key ^ world_.men[i].uid ^ static_cast<uint64_t>(world_.men[i].side) << 40) * 1099511628211ull;
+        if (key == captain_key_) return;
+        captain_key_ = key;
+        int best[2] = { 0, 0 };
+        captain_[0] = captain_[1] = 0;
+        for (int i = 0; i < world_.count; ++i) {
+            const Man& m = world_.men[i];
+            if (!m.footballer()) continue;
+            // Somebody nobody knows leads only where nobody is known: an outfield player, always the same one.
+            const int lead = options.cast ? (i == 3 || i == 14 ? 2 : 0) : (leaders.size() ? leaders.of(m.uid, season) * 1000 + (m.keeper() ? 0 : 1 + static_cast<int>(mix32(m.uid) % 997u)) : 0);
+            if (lead > best[m.side]) { best[m.side] = lead; captain_[m.side] = m.uid; }
+        }
+    }
+
     // ---- uploads ---------------------------------------------------------------------
     void sync(Gpu& gpu) {
+        choose_captains();
         const uint64_t look = static_cast<uint64_t>(ambience.time) | (static_cast<uint64_t>(ambience.rain) << 4) | (static_cast<uint64_t>(ambience.flakes) << 8) |
                               (static_cast<uint64_t>(ambience.hail) << 12) | (ambience.fog ? 1ull << 16 : 0ull) | (static_cast<uint64_t>(turf_) << 20);
         uint64_t ground_id = (look << 32) ^ 0x1ull; // everything after the attendance decides about colours
@@ -741,13 +787,13 @@ private:
         for (int i = 0; i < world_.count; ++i) {
             const Man& m = world_.men[i];
             uint64_t   key = look * 0x9E3779B97F4A7C15ull;
-            for (uint32_t v : { m.uid, m.kit_shirt, m.kit_trim, m.kit_shorts, m.kit_socks, m.kit_number, static_cast<uint32_t>(m.role & FM3D_ROLE_GK), m.nation, static_cast<uint32_t>(m.cm) << 8 | m.kg }) key = (key ^ v) * 0x100000001B3ull;
+            for (uint32_t v : { m.uid, m.kit_shirt, m.kit_trim, m.kit_shorts, m.kit_socks, m.kit_number, static_cast<uint32_t>(m.role & FM3D_ROLE_GK), m.nation, static_cast<uint32_t>(m.cm) << 8 | m.kg, (then() ? 2u : (season.grown() ? 4u : 0u)) | (m.footballer() && m.uid == captain_[m.side & 1] ? 1u : 0u) }) key = (key ^ v) * 0x100000001B3ull;
             if (const Px25Kit* g = strip_of(m)) for (uint32_t v : { g->second, g->third, static_cast<uint32_t>(g->pattern) + 1u }) key = (key ^ v) * 0x100000001B3ull;
             key |= 1u;
             if (key == man_key_[i]) continue;
             man_key_[i]  = key;
             ++looks_made_; // once per man, and again when another one comes on
-            man_look_[i] = options.cast ? demo_look(i) : look_of({ m.uid, m.nation, m.nation2, m.footballer() ? m.cm : 0, m.footballer() ? m.kg : 0, m.keeper() }, traits.size() ? &traits : nullptr, &looks);
+            man_look_[i] = options.cast ? demo_look(i) : look_of({ m.uid, m.nation, m.nation2, m.footballer() ? m.cm : 0, m.footballer() ? m.kg : 0, m.keeper() }, traits.size() ? &traits : nullptr, &looks, then_table(), kept_table());
             gpu.update_palette(ROW_MEN + i, make_player_palette(kit_of(m), man_look_[i], ambience.grade));
         }
         if (!options.in_game || !extra) return;
@@ -759,11 +805,11 @@ private:
             if (s.kind != PX25_SUBSTITUTE) continue;
             const int ix = slot++;
             uint64_t  key = look * 0x9E3779B97F4A7C15ull;
-            for (uint32_t v : { s.uid, s.nation, s.shirt, s.trim }) key = (key ^ v) * 0x100000001B3ull;
+            for (uint32_t v : { s.uid, s.nation, s.shirt, s.trim, then() ? 2u : (season.grown() ? 4u : 0u) }) key = (key ^ v) * 0x100000001B3ull;
             key |= 1u;
             if (key == sub_key_[ix]) continue;
             sub_key_[ix]  = key;
-            sub_look_[ix] = look_of({ s.uid, s.nation, s.nation2, 0, 0, false }, traits.size() ? &traits : nullptr, &looks);
+            sub_look_[ix] = look_of({ s.uid, s.nation, s.nation2, 0, 0, false }, traits.size() ? &traits : nullptr, &looks, then_table(), kept_table());
             Kit k;
             k.shirt = mix(tame(from_contract(s.shirt)), hex(0x7D7573), 0.18f); k.trim = mix(tame(from_contract(s.trim)), hex(0x7D7573), 0.18f); k.shorts = k.shirt; k.socks = k.shirt;
             Palette p = make_player_palette(k, sub_look_[ix], ambience.grade);
@@ -771,6 +817,9 @@ private:
             gpu.update_palette(ROW_BENCH + ix, p);
         }
     }
+
+    const TraitTable* then_table() const { return then() && traits_then.size() ? &traits_then : nullptr; }
+    const TraitTable* kept_table() const { return season.grown() && traits_then.size() ? &traits_then : nullptr; }
 
     // ---- layers -----------------------------------------------------------------------
     // Who sits where. HD 2D++'s rule: ten steps of attendance, fuller towards the middle and
@@ -889,7 +938,7 @@ private:
                 const Px25Person& q = extra->people[i];
                 if (q.kind != PX25_SUBSTITUTE) continue;
                 const Look& l = sub_look_[n];
-                subs[n] = { mix32(q.uid), q.side & 1, static_cast<uint16_t>(ROW_BENCH + n), l.hair_style == HS_LONG || l.hair_style == HS_MEDIUM || l.hair_style == HS_DREADS || l.hair_style == HS_AFRO };
+                subs[n] = { mix32(q.uid), q.side & 1, static_cast<uint16_t>(ROW_BENCH + n), l.hair_style == HS_LONG || l.hair_style == HS_MEDIUM || l.hair_style == HS_DREADS || l.hair_style == HS_AFRO || l.hair_style == HS_LONGCURL || l.hair_style == HS_CURTAIN };
                 ++count[q.side & 1]; ++n;
             }
         } else for (int i = 0; i < 14; ++i) { // nobody has told their names: training tops
@@ -997,7 +1046,7 @@ private:
                 p.world(props.digits[m.number % 10], g.x, g.y, bx + 1, by, row, tint);
             }
         }
-        p.world(people.head(man_look_[i], o.dir), g.x, g.y, f.head_x, f.head_y - up + o.droop, row, tint);
+        p.world(people.head(man_look_[i], o.dir, hair_flies(o.anim, o.frame)), g.x, g.y, f.head_x, f.head_y - up + o.droop, row, tint);
         const int hx = iround(f.hand_r.x), hy = iround(f.hand_r.y) - up; // what he holds in his right hand
         if (m.side == FM3D_SIDE_LINESMAN) {
             const int pose = m.act == ACT_FLAG_UP && m.act_t > 0.13f ? 1 : (m.act == ACT_FLAG_OUT ? 2 : 0), frame = static_cast<int>(clock_ * (pose ? 9.0f : 5.0f + std::hypot(m.vx, m.vy))) & 3;
@@ -1054,7 +1103,7 @@ private:
                 draw_trail(p);
                 const Vec2 g = to_art(ball.x, ball.y);
                 const Vec2 a = to_art(ball.x, ball.y, ball.z);
-                p.world(props.ball[ball.dir][static_cast<int>(ball.roll * static_cast<float>(kBallPhases)) % kBallPhases], a.x, a.y, -kBallCell / 2, -kBallCell + 2, ROW_PROPS, lit(g.x, g.y));
+                p.world(props.ball[then()][ball.dir][static_cast<int>(ball.roll * static_cast<float>(kBallPhases)) % kBallPhases], a.x, a.y, -kBallCell / 2, -kBallCell + 2, ROW_PROPS, lit(g.x, g.y));
             } else if (it.kind == 2) {
                 const float x = (it.index & 1 ? 1.0f : -1.0f) * static_cast<float>(stadium.hl);
                 const int   f = static_cast<int>(clock_ * (5.0f + 3.0f * static_cast<float>(world_.wind)) + static_cast<float>(it.index) * 2.3f) % kFlagFrames;
@@ -1337,6 +1386,8 @@ private:
     float                ball_fall_ = 0.0f, ball_run_ = 0.0f, coaches_y_ = 0.0f;
     Coach                coach_[2];
     int                  looks_made_ = 0;
+    uint64_t             captain_key_ = 0;              // whoever stood on the pitch when the captains were chosen
+    uint32_t             captain_[2] = {};
     Image8               net_back_{ GoalNet::kW, GoalNet::kH }, net_front_{ GoalNet::kW, GoalNet::kH };
     Look                 coach_look_[2];
     Caption              caption_;

@@ -1,5 +1,5 @@
 // =============================================================================
-// heads.h - hand-drawn heads, 16x18, thirteen haircuts x five views, and beards.
+// heads.h - hand-drawn heads, 16x18, sixteen haircuts x five views, and beards.
 //
 // The head is what tells 22 small men apart, so it is the one part of the body
 // that is drawn by hand rather than built by the sprite forge.
@@ -245,7 +245,93 @@ inline constexpr const char* kHeadArt[HS_COUNT][kHeadViews][kHeadH] = {
   "..offfHhhjfffo..","..offfhhhjfffo..","..offfhhhjfffo..","..offfhhjjfffo..","..offfjhjjfffo..","..offffjjffffo..",
   "..offffffffddo..","...offffffddo...","....odsssddo....",".....oooooo.....","................","................"},
 },
+{ // stiff with gel, in points
+ {"................","................","....o..oo..o....","...oHooHhooho...","..ooHHoHHhhhjo..","..oHHHhHhhhhjo..",
+  "..ohHhhhhhhhjo..","..ohhjhhjhhhjo..","..ohjsjjsjjhjo..","..ojssssssssjo..","..ojsessssesjo..","..ossessssesdo..",
+  "..osssssssssdo..","...ossssssddo...","....ossssddo....",".....oooooo.....","................","................"},
+ {"................","................","....o..oo..oo...","...oHooHhoohho..","..ooHHoHHhhhhjo.","..oHHHhHhhhhhjo.",
+  "..ohHhhhhhhhhjo.","..ohhhhjhhjhjo..","..ohhhjjsjjsjo..","..ohhhjsssssso..","..ohhjsessseso..","..ohjdsessseso..",
+  "..ojjdssssssso..","...ojdsssssso...","....oddsssso....",".....oooooo.....","................","................"},
+ {"................","................","......o..o..o...",".....oHooHooho..","...ooHHoHHhhhjo.","..oHHHhHhhhhhjo.",
+  "..ohHhhhhhhhhjo.","..ohHhhhhhhjjo..","..ohhhhhhhjjso..","..ohhhhhhjjsso..","..ohhhhjssseso..","..ohhhhdsssesso.",
+  "..ojhhjdssssso..","...ojjjdssddo...","....ojddssso....",".....oooooo.....","................","................"},
+ {"................","................","....o..oo..o....","...oHooHhooho...","..ooHHoHHhhhjo..","..oHHHhHhhhhho..",
+  "..ohHhhhhhhhho..","..ohhhjhhhjhjo..","..ohhhhhhhhhho..","..ohhhhhhhhhjo..","..ohhhhhhhhjso..","..ohhhhhhhjdso..",
+  "..ojhhhhhhjsso..","...ojjhhhjjso...","....ojjjdddo....",".....oooooo.....","................","................"},
+ {"................","................","....o..oo..o....","...oHooHhooho...","..ooHHoHHhhhjo..","..oHHHhHhhhhjo..",
+  "..ohHhhhhhhhjo..","..ohhhjhhjhhjo..","..ohhhhhhhhhjo..","..ohhhhhhhhhjo..","..ohhhhhhhhhjo..","..odhhhhhhhjdo..",
+  "..ojhhhhhhjjjo..","...ojjhhhjjjo...","....odsssddo....",".....oooooo.....","................","................"},
+},
+{ // curls down to the shoulders
+ {"................","................","....oooooooo....","..oohHhhHhhhoo..",".ohHhjhHhjhHhjo.",".oHhjhHhhjhhhjo.",
+  "ohhjhHhjhhHhjhjo","oHhhjhhhjhhhhjho",".ojhhjjsjjsjhho.","oHhjhjssssjjhhjo","ohhjsessssesjhjo",".ojhsessssesjho.",
+  "ohhjssssssssjhho","ohjhjssssddjhjjo","ojhhjossddojhjjo",".ojhjoooooojhjo.","..ojjo....ojjo..","...oo......oo..."},
+ {"................","................","....oooooooo....","..oohHhhHhhhoo..",".ohHhjhHhjhHhjo.",".oHhjhHhhjhhhjo.",
+  "ohhjhHhjhhHhjhjo","oHhhjhhhjhhhjhjo",".ojhhjhhjjsjjso.","oHhjhhjhjssssso.","ohhjhhsessseso..",".ojhhjsessseso..",
+  "ohhjhjssssssso..","ohjhhjjssssso...","ojhhjhjdssso....",".ojhjhjoooo.....","..ojjjo.........","...ooo.........."},
+ {"................","................","....oooooooo....","..oohHhhHhhhoo..",".ohHhjhHhjhHhjo.",".oHhjhHhhjhhhjo.",
+  "ohhjhHhjhhHhjhjo","oHhhjhhhjhhhjhjo",".ojhhjhhjhhjjso.","oHhjhhjhhjhjsso.","ohhjhhjhssseso..",".ojhhjhjsssesso.",
+  "ohhjhhjjssssso..","ohjhhjhjssddo...","ojhhjhjjddso....",".ojhjhjhoooo....","..ojjjjo........","...oooo........."},
+ {"................","................","....oooooooo....","..oohHhhHhhhoo..",".ohHhjhHhjhHhjo.",".oHhjhHhhjhhhjo.",
+  "ohhjhHhjhhHhjhjo","oHhhjhhhjhhhjhjo",".ojhhjhhjhhjhho.","oHhjhhjhhjhhjhjo","ohhjhhjhhjhhjso.",".ojhhjhhjhhjhso.",
+  "ohhjhhjhhjhhjso.","ohjhhjhhjhhjho..","ojhhjhhjhhjhjo..",".ojhjhhjhhjjo...","..ojjhjjhjjo....","...oooooooo....."},
+ {"................","................","....oooooooo....","..oohHhhHhhhoo..",".ohHhjhHhjhHhjo.",".oHhjhHhhjhhhjo.",
+  "ohhjhHhjhhHhjhjo","oHhhjhhhjhhhjhjo",".ojhhjhhjhhjhho.","oHhjhhjhhjhhjhjo","ohhjhhjhhjhhjhjo",".ojhhjhhjhhjhho.",
+  "ohhjhhjhhjhhjhjo","ohjhhjhhjhhjhjjo","ojhhjhhjhhjhhjjo",".ojhjhhjhhjhjjo.","..ojjhjjhjjhjo..","...oooooooooo..."},
+},
+{ // parted in the middle, falling to both sides
+ {"................","................","................","................","....oooooooo....","...ohHHjjHHho...",
+  "..ohHHhjjhHHho..",".ohHHhjssjhHHho.",".ohHhjssssjhHho.",".ohHjssssssjhjo.",".ohhsessssesjjo.",".ohjsessssesjjo.",
+  ".ojjssssssssjjo.","..oossssssddoo..","....ossssddo....",".....oooooo.....","................","................"},
+ {"................","................","................","................","....oooooooo....","...ohHHHhjHho...",
+  "..ohHHHhhjjHho..",".ohHHhhhhjsjhho.",".ohHhhhhjsssjho.",".ohhhhhjssssjjo.",".ohhhjsessseso..",".ohhhjsessseso..",
+  ".ojhhjssssssso..","..ojjjsssssso...","...ooodsssso....",".....oooooo.....","................","................"},
+ {"................","................","................","................","....oooooooo....","...ohHHHHhhho...",
+  "..ohHHHHhhhhho..",".ohHHhhhhhhhhjo.",".ohHhhhhhhjjhjo.",".ohhhhhhhjssjo..",".ohhhhhhjsseso..",".ohhhhhhjssesso.",
+  ".ojhhhhjjsssso..","..ojjhhjjsddo...","...oojjjdsso....",".....oooooo.....","................","................"},
+ {"................","................","................","................","....oooooooo....","...ohHHjHhhho...",
+  "..ohHHhjhhhhho..",".ohHHhhjhhhhhjo.",".ohHhhhhhhhhhjo.",".ohhhhhhhhhhhjo.",".ohhhhhhhhhhjjo.",".ohhhhhhhhhjjso.",
+  ".ojhhhhhhhhjjo..","..ojjhhhhhjjo...","...oojjjjjoo....",".....oooooo.....","................","................"},
+ {"................","................","................","................","....oooooooo....","...ohHHjHHhho...",
+  "..ohHHhjhHhhho..",".ohHHhjhhhhhhjo.",".ohHhhhjhhhhhjo.",".ohhhhhhhhhhhjo.",".ohhhhhhhhhhhjo.",".ohhhhhhhhhhjjo.",
+  ".ojhhhhhhhhjjjo.","..ojjhhhhhjjjo..","...oojjjjjjoo...",".....oooooo.....","................","................"},
+},
 };
+
+// Hair with some length does not run as fast as its owner: with every step its ends fly up, half a
+// beat behind him. The lower part of these cuts once more, one pixel higher and further out.
+inline constexpr int kSwayFrom = 11, kSwayRows = kHeadH - kSwayFrom;
+inline constexpr const char* kSwayArt[4][kHeadViews][kSwayRows] = {
+{ // medium, and parted in the middle
+ {"ohjjsessssesjjjo",".oojssssssssjoo.","...ossssssddo...","....ossssddo....",".....oooooo.....","................","................"},
+ {"ohhhhjsessseso..","ojjhjjssssssso..",".ooojdsssssso...","....oddsssso....",".....oooooo.....","................","................"},
+ {"ohhhhhhhjssesso.","ojjhhhhjjsssso..",".ooojhjjjsddo...","....ojjddsso....",".....oooooo.....","................","................"},
+ {"ohhhhhhhhhhjjso.","ojjhhhhhhhjjjo..",".oojjjhhjjjoo...","....ojjjdddo....",".....oooooo.....","................","................"},
+ {"ohhhhhhhhhhhjjjo","ojjhhhhhhhhjjjjo",".oojjhhhhjjjjoo.","....oojjjjoo....",".....oooooo.....","................","................"},
+},
+{ // long
+ {"..ohsessssesjo..",".ohhjssssssjhjo.","ohhjjssssddjjhjo","ohjo.ossddo.ojjo",".oo..oooooo..oo.","................","................"},
+ {".ohhhjsessseso..","ohhhjjssssssso..","ohhhjjsssssso...","ohhjo.odssso....",".ooo...oooo.....","................","................"},
+ {".ohhhhhhjssesso.","ohhhhhhjssssso..","ohhhhhjjssddo...","ohhhjo.odsso....",".oooo...oooo....","................","................"},
+ {".ohhhhhhhhhjso..","ohhhhhhhhhhjso..","ohhhhhhhhhjdo...","ojhhhhhhhjo.....",".oooooooooo.....","................","................"},
+ {".ohhhhhhhhhhhjo.",".ohhhhhhhhhhjjo.",".ojhhhhhhhhjjjo.","..ojjhhhhjjjjo..","...oooooooooo...","................","................"},
+},
+{ // dreadlocks and braids
+ {".ohjsessssesjho.","ohjjssssssssjjho","ojo.ossssddo.ojo",".o...ossddo...o.","......oooo......","................","................"},
+ {"ohjhjjsessseso..","ohjhjjssssssso..","ojojojsssssso...",".o.o.odsssso....","......ooooo.....","................","................"},
+ {"ohjhjhjdsssesso.","ohjhjhjdssssso..","ojojojodssddo...",".o.o.o.odsso....","........ooo.....","................","................"},
+ {"ohjhjhjhjhjhsjo.","ohjhjhjhjhjhdo..","ojojojojojojo...",".o.o.o.o.o.o....","................","................","................"},
+ {".ohjhjhjhjhjhjo.","ohjhjhjhjhjhjhjo","ojojojojojojojo.",".o.o.o.o.o.o.o..","................","................","................"},
+},
+{ // long curls
+ {"ohhjsessssesjhjo",".ojhssssssssjho.","ohhjjssssddjhhjo","ojhjoossddoojhjo",".ojjo.oooo.ojjo.","..oo........oo..","................"},
+ {"ohhjhjsessseso..",".ojhhjssssssso..","ohhjhjjssssso...","ojjhjjodssso....",".ojjjo.oooo.....","..ooo...........","................"},
+ {"ohhjhhjjsssesso.",".ojhhjhjssssso..","ohhjhhjjssddo...","ojjhjjjodsso....",".ojjjjo.oooo....","..oooo..........","................"},
+ {"ohhjhhjhhjhhjso.",".ojhhjhhjhhjhso.","ohhjhhjhhjhhjo..","ojjhjhhjhhjjjo..",".ojjjhjjhjjjo...","..oooooooooo....","................"},
+ {"ohhjhhjhhjhhjhjo",".ojhhjhhjhhjhho.","ohhjhhjhhjhhjhjo","ojjhjhhjhhjhjjjo",".ojjjhjjhjjhjjo.","..oooooooooooo..","................"},
+},
+};
+constexpr int sway_of(int style) { return style == HS_MEDIUM || style == HS_CURTAIN ? 0 : (style == HS_LONG ? 1 : (style == HS_DREADS ? 2 : (style == HS_LONGCURL ? 3 : -1))); }
 
 // Where a beard grows, on skin only: J jaw and sideburns, M moustache, C chin, L lips. From row 11 to row 14.
 inline constexpr const char* kBeardZones[kHeadViews][4] = {
@@ -280,6 +366,7 @@ constexpr bool heads_are_well_formed() {
     for (const auto& style : kHeadArt)
         for (const auto& view : style)
             for (const char* row : view) if (!art_is(row, ".oSsdHhjgfeb")) return false;
+    for (const auto& cut : kSwayArt) for (const auto& view : cut) for (const char* row : view) if (!art_is(row, ".oSsdHhjgfeb")) return false;
     for (const auto& view : kBeardZones) for (const char* row : view) if (!art_is(row, ".JMCL")) return false;
     for (const auto& view : kLongBeard) for (const char* row : view) if (!art_is(row, ".oCcj")) return false;
     return true;
@@ -319,15 +406,18 @@ inline uint8_t bearded(uint8_t skin, char zone) {
 
 // Direction 0 looks right, then clockwise as seen on screen: 1 down-right, 2 down
 // (toward the camera), 3 down-left, 4 left, 5 up-left, 6 up (away), 7 up-right.
-inline Image8 make_head(int style, int dir, bool long_beard = false) {
+inline constexpr int kBandRow = 8; // across the forehead, just under the hairline
+inline Image8 make_head(int style, int dir, bool long_beard = false, bool band = false, bool sway = false) {
     static constexpr int kView[8] = { 2, 1, 0, 1, 2, 3, 4, 3 };
     const int            view     = kView[dir & 7];
     const bool           left     = dir == 3 || dir == 4 || dir == 5;
     const auto&          art      = kHeadArt[clampv(style, 0, HS_COUNT - 1)][view];
+    const int            flying   = sway ? sway_of(clampv(style, 0, HS_COUNT - 1)) : -1;
     Image8               img(kHeadW, kHeadH);
     for (int y = 0; y < kHeadH; ++y)
         for (int x = 0; x < kHeadW; ++x) {
-            uint8_t v = head_slot(art[y][x]);
+            uint8_t v = head_slot(flying >= 0 && y >= kSwayFrom ? kSwayArt[flying][view][y - kSwayFrom][x] : art[y][x]);
+            if (band && y == kBandRow && x >= 3 && x <= 12 && v != IX_NONE && v != IX_OUTLINE) v = IX_BAND; // what hangs down at the sides falls over it
             if (y >= 11 && y < 15) v = bearded(v, kBeardZones[view][y - 11][x]);
             if (long_beard && y >= 14 && kLongBeard[view][y - 14][x] != '.') v = head_slot(kLongBeard[view][y - 14][x]);
             img.set(x, y, v);

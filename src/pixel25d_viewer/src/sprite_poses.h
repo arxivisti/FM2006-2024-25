@@ -38,23 +38,45 @@ enum AnimId : uint8_t {
     A_LEAN_L, A_LEAN_R, // a sharp turn: the body lies into it
     A_HEADHOLD, // so close: both hands to the head
     A_FALL,     // brought down: trips, goes to the ground, pushes himself up, is on his feet again
+    A_DIVE_HEAD, // full length through the air at a ball too low for a jump, down on the chest, up again
+    A_BICYCLE,  // his back to the goal: up, legs like scissors, the ball struck over his own head, down on his shoulders, up again
+    A_WIDE,     // stands before the stand with his arms wide open, and calls for more
+    A_PUMP,     // one knee up, the fist pulled down
+    A_HUDDLE,   // arms on the shoulders left and right, heads together
+    A_GK_STAR,  // a shot from close by: arms and legs as wide as they go
+    A_GK_SCOOP, // a ball along the ground straight at him: down on one knee behind it, up to the chest with it
     A_COUNT
 };
-inline constexpr int kFrameCount[A_COUNT] = { 6, 8, 8, 8, 8, 6, 7, 6, 5, 6, 4, 6, 6, 4, 8, 4, 5, 5, 4, 2, 3, 2, 4, 4, 8, 6, 4, 4, 4, 8, 4, 5, 5, 8, 8, 5, 3, 2, 2, 3, 7 };
+inline constexpr int kFrameCount[A_COUNT] = { 6, 8, 8, 8, 8, 6, 7, 6, 5, 6, 4, 6, 6, 4, 8, 4, 5, 5, 4, 2, 3, 2, 4, 4, 8, 6, 4, 4, 4, 8, 4, 5, 5, 8, 8, 5, 3, 2, 2, 3, 7, 8, 8, 4, 4, 3, 4, 5 };
 inline constexpr int kMaxFrames = 8, kDirs = 8;
 
 inline const char* anim_name(int a) {
     static const char* const n[A_COUNT] = { "IDLE", "WALK", "RUN", "SPRINT", "DRIBBLE", "PASS", "KICK", "VOLLEY", "SLIDE", "HEADER",
                                             "GK READY", "GK DIVE L", "GK DIVE R", "GK CATCH", "CELEBRATE", "GOAL JUMP", "THROW IN", "DOWNCAST", "KNEE SLIDE", "HUG", "SIGNAL", "POINT", "GK LEAP",
                                             "GK PUNCH", "GK CARRY", "GK PUNT", "GK THROW", "TIRED", "OUT OF BREATH", "AEROPLANE", "FISTS UP",
-                                            "GK LOW L", "GK LOW R", "GK HIGH L", "GK HIGH R", "GK CLAIM", "BRAKE", "LEAN L", "LEAN R", "HANDS TO HEAD", "FALL" };
+                                            "GK LOW L", "GK LOW R", "GK HIGH L", "GK HIGH R", "GK CLAIM", "BRAKE", "LEAN L", "LEAN R", "HANDS TO HEAD", "FALL",
+                                            "DIVING HEADER", "OVERHEAD KICK", "ARMS WIDE", "FIST PUMP", "HUDDLE", "GK STAR", "GK SCOOP" };
     return (a >= 0 && a < A_COUNT) ? n[a] : "?";
 }
 
 inline constexpr bool is_dive(int a) { return a == A_GK_DIVE_L || a == A_GK_DIVE_R || (a >= A_GK_LOW_L && a <= A_GK_HIGH_R); }
 // Stretched out on the ground, or about to be: his shadow is long then.
 inline constexpr bool is_lying(int a, int f) {
-    return a == A_SLIDE || ((a == A_GK_DIVE_L || a == A_GK_DIVE_R) && f > 0) || ((a == A_GK_LOW_L || a == A_GK_LOW_R) && f > 0 && f < 4) || ((a == A_GK_HIGH_L || a == A_GK_HIGH_R) && f > 2 && f < 7) || (a == A_FALL && f > 0 && f < 5);
+    return a == A_SLIDE || ((a == A_GK_DIVE_L || a == A_GK_DIVE_R) && f > 0) || ((a == A_GK_LOW_L || a == A_GK_LOW_R) && f > 0 && f < 4) || ((a == A_GK_HIGH_L || a == A_GK_HIGH_R) && f > 2 && f < 7) || (a == A_FALL && f > 0 && f < 5) || (a == A_DIVE_HEAD && f > 0 && f < 7) || (a == A_BICYCLE && f > 4 && f < 7);
+}
+// Hair with some length flies up while the body comes down: twice in a full turn of the legs, and after every jump.
+inline constexpr bool hair_flies(int a, int f) {
+    switch (a) {
+        case A_RUN: case A_SPRINT: case A_DRIBBLE: case A_CELEB_RUN: case A_PLANE: case A_GK_CARRY: return (f & 3) == 1 || (f & 3) == 2;
+        case A_HEADER: return f == 3 || f == 4;
+        case A_CELEB_JUMP: case A_FISTS: case A_GK_LEAP: case A_GK_PUNCH: case A_GK_CLAIM: return f == 3;
+        case A_BRAKE: case A_LEAN_L: case A_LEAN_R: return f == 0;
+        case A_FALL: return f == 1;
+        case A_DIVE_HEAD: return f > 0 && f < 4;
+        case A_BICYCLE: return f > 1 && f < 5;
+        case A_KNEES: return f == 1;
+        default: return is_dive(a) && f > 0 && f < 4;
+    }
 }
 
 struct LegPose { float swing = 0, spread = 4, knee = 4; };
@@ -73,6 +95,7 @@ struct Pose {
     float   head_fwd = 0.0f, head_up = 0.0f;     // extra head travel in pixels
     float   open = 0.0f;                         // turn the shoulders toward the camera in side views
     float   reach = 1.0f;                        // longer arms, or the big head would hide them
+    float   tail = 0.0f, tail_up = 0.0f;         // the hem of the shirt behind him: how far it stands out, and how high, pixels
 };
 
 namespace pose_detail {
@@ -106,6 +129,10 @@ inline Pose gait(float phase, const Gait& g) {
     p.lean   = g.lean;
     p.twist  = -7.0f * c * (g.arm / 45.0f);
     p.lift   = g.flight * std::fabs(c);
+    // The shirt fills with air at every push and falls back while he is in the air; at a walk it hangs.
+    const float s = std::sin(2.0f * kTau * phase + 0.6f);
+    p.tail    = g.flight > 1.0f ? (g.flight > 1.6f ? 1.55f : 0.75f) + 0.75f * s : 0.0f;
+    p.tail_up = g.flight > 1.6f ? 0.9f + 0.9f * s : 0.35f;
     return p;
 }
 
@@ -218,23 +245,24 @@ inline Pose make_pose(int anim, int frame) {
             p.pelvis    = pelvis[frame];
             p.body_roll = s * roll[frame];
             p.body_yaw  = s * (frame == 0 ? -0.35f : -1.0f); // scaled by the forge: side views turn further
-            p.reach     = frame == 0 ? 1.1f : 1.42f;
-            LegPose push  = { frame == 0 ? 20.0f : -12.0f, 6.0f, frame == 0 ? 54.0f : 14.0f };
-            LegPose trail = { frame == 0 ? 34.0f : 26.0f, 10.0f, frame == 0 ? 60.0f : 52.0f };
-            ArmPose top   = { reach[frame], 10.0f, 10.0f, 6.0f };
-            ArmPose low   = { reach[frame] - 14.0f, 14.0f, 14.0f, 10.0f };
+            p.reach     = frame == 0 ? 1.1f : (frame == 3 ? 1.64f : 1.42f); // on the tips of his fingers
+            const bool flying = frame == 2 || frame == 3;                    // the upper knee pulled up, the other leg one line with the body
+            LegPose push  = { frame == 0 ? 20.0f : (flying ? -18.0f : -12.0f), 6.0f, frame == 0 ? 54.0f : (flying ? 5.0f : 14.0f) };
+            LegPose trail = { frame == 0 ? 34.0f : (flying ? 44.0f : 26.0f), 10.0f, frame == 0 ? 60.0f : (flying ? 84.0f : 52.0f) };
+            ArmPose top   = { reach[frame], 10.0f, frame == 3 ? 4.0f : 10.0f, 6.0f };
+            ArmPose low   = { reach[frame] - (frame == 3 ? 27.0f : 14.0f), 14.0f, 14.0f, 10.0f };
             if (s > 0) { p.right = push; p.left = trail; p.arm_r = low; p.arm_l = top; }
             else       { p.left = push; p.right = trail; p.arm_l = low; p.arm_r = top; }
             break;
         }
-        case A_GK_CATCH: { // reach for it, take it at the chest, smother it, stand with it
-            static constexpr float arm[4] = { 80, 68, 56, 48 };
-            static constexpr float elb[4] = { 12, 36, 66, 76 };
-            p.left  = { 14.0f, 10.0f, 26.0f };
-            p.right = { 10.0f, 10.0f, 22.0f };
-            p.arm_l = { arm[frame], -4.0f, elb[frame], -16.0f };
-            p.arm_r = { arm[frame], -4.0f, elb[frame], -16.0f };
-            p.lean  = frame == 2 ? 16.0f : (frame == 1 ? 11.0f : 7.0f);
+        case A_GK_CATCH: { // hands out to it, gives with it, curls up round it, stands with it
+            static constexpr float arm[4] = { 92, 66, 56, 48 }, elb[4] = { 4, 44, 72, 76 }, lean[4] = { 11, 9, 25, 7 }, knee[4] = { 44, 34, 48, 26 }, swing[4] = { 25, 18, 30, 14 };
+            p.left  = { swing[frame], 10.0f, knee[frame] };
+            p.right = { swing[frame] - 5.0f, 10.0f, knee[frame] - 4.0f };
+            p.arm_l = p.arm_r = { arm[frame], frame == 0 ? 3.0f : -4.0f, elb[frame], frame == 0 ? -4.0f : -16.0f };
+            p.lean    = lean[frame];
+            p.head_up = frame == 2 ? -1.0f : 0.0f; // his chin on the ball
+            p.reach   = frame == 0 ? 1.42f : 1.0f;
             break;
         }
         case A_CELEB_RUN: { // aeroplane run, chin up
@@ -334,14 +362,14 @@ inline Pose make_pose(int anim, int frame) {
             p.lift  = lift[frame];
             break;
         }
-        case A_GK_PUNCH: { // gather, fists to the shoulders, both through the ball, fall
-            static constexpr float knee[4] = { 64, 26, 46, 34 }, swing[4] = { 36, 6, 22, 14 }, arm[4] = { 44, 84, 142, 70 }, elb[4] = { 70, 104, 4, 40 }, lift[4] = { 0, 1.6f, 3.4f, 1.0f };
+        case A_GK_PUNCH: { // gather, one knee up and the fists to the shoulders, both through the ball, fall
+            static constexpr float knee[4] = { 64, 14, 10, 34 }, swing[4] = { 36, -4, -14, 14 }, arm[4] = { 44, 84, 126, 70 }, elb[4] = { 70, 112, 2, 40 }, lift[4] = { 0, 1.6f, 3.4f, 1.0f };
             p.left  = { swing[frame], 9.0f, knee[frame] };
-            p.right = { swing[frame] - 22.0f, 9.0f, knee[frame] * 0.6f };
-            p.arm_l = { arm[frame], 10.0f, elb[frame], -4.0f };
-            p.arm_r = { arm[frame] + 5.0f, 10.0f, elb[frame], -4.0f };
-            p.lean  = frame == 0 ? 15.0f : (frame == 2 ? 11.0f : 3.0f);
-            p.reach = frame == 2 ? 1.55f : 1.15f;
+            p.right = { frame == 0 ? 14.0f : (frame == 1 ? 66.0f : (frame == 2 ? 54.0f : 4.0f)), 9.0f, frame == 0 ? 40.0f : (frame == 1 ? 100.0f : (frame == 2 ? 88.0f : 26.0f)) };
+            p.arm_l = { arm[frame], frame == 2 ? 15.0f : 10.0f, elb[frame], frame == 2 ? 6.0f : -4.0f };
+            p.arm_r = { arm[frame] + 5.0f, frame == 2 ? 15.0f : 10.0f, elb[frame], frame == 2 ? 6.0f : -4.0f };
+            p.lean  = frame == 0 ? 15.0f : (frame == 2 ? 14.0f : 1.0f);
+            p.reach = frame == 2 ? 1.92f : 1.15f;
             p.lift  = lift[frame];
             break;
         }
@@ -510,6 +538,88 @@ inline Pose make_pose(int anim, int frame) {
             static constexpr ArmPose arm[7] = { { 64, 34, 20, 30 }, { 116, 22, 18, 18 }, { 140, 28, 22, 22 }, { 122, 40, 62, 30 }, { 86, 20, 10, 16 }, { 42, 18, 26, 12 }, { 14, 20, 30, 12 } };
             p.arm_l = p.arm_r = arm[frame];
             p.reach = frame > 0 && frame < 5 ? 1.25f : 1.05f;
+            break;
+        }
+        case A_DIVE_HEAD: { // drives off one leg, launched, at full stretch when he meets it, down, on the chest, slides, up on his hands, one knee
+            static constexpr float pitch[8] = { 0, 50, 80, 92, 92, 88, 52, 0 }, pelvis[8] = { -1, 8.0f, 8.6f, 6.0f, 2.8f, 2.6f, 4.8f, 5.6f }, lean[8] = { 42, 8, 2, -6, -12, -8, 0, 24 };
+            static constexpr LegPose a[8] = { { 38, 6, 74 }, { -12, 7, 14 }, { -10, 9, 8 }, { -14, 8, 30 }, { -6, 9, 16 }, { 4, 9, 62 }, { 40, 8, 96 }, { 60, 8, 78 } };
+            static constexpr LegPose b[8] = { { -34, 6, 34 }, { -30, 7, 40 }, { -20, 8, 34 }, { -8, 8, 56 }, { 0, 8, 38 }, { -2, 8, 40 }, { 30, 7, 100 }, { 6, 8, 100 } };
+            static constexpr ArmPose arm[8] = { { -52, 30, 26, 24 }, { 34, 50, 20, 44 }, { 22, 72, 14, 70 }, { 112, 40, 20, 32 }, { 142, 32, 26, 26 }, { 122, 40, 66, 28 }, { 86, 20, 10, 16 }, { 42, 18, 26, 12 } };
+            p.body_pitch = pitch[frame]; p.pelvis = pelvis[frame]; p.lean = lean[frame];
+            p.left = a[frame]; p.right = b[frame];
+            p.arm_l = p.arm_r = arm[frame];
+            p.head_fwd = frame == 2 ? 1.4f : 0.0f;
+            p.head_up  = frame == 2 || frame == 3 ? -1.0f : 0.0f;
+            p.reach = frame > 0 && frame < 7 ? 1.24f : 1.05f;
+            break;
+        }
+        case A_BICYCLE: { // sits into it, the first knee goes up, scissors, the boot above his head, swings on, down on his shoulders, rolls, one knee
+            static constexpr float pitch[8] = { -8, -38, -74, -100, -108, -90, -46, 0 }, pelvis[8] = { -1, 9.4f, 12.0f, 13.0f, 9.6f, 3.0f, 3.6f, 5.6f };
+            static constexpr LegPose lead[8] = { { 12, 8, 54 }, { 18, 8, 30 }, { 74, 7, 66 }, { 124, 5, 4 }, { 134, 5, 26 }, { 92, 8, 52 }, { 54, 7, 74 }, { 60, 8, 78 } }; // the one that strikes
+            static constexpr LegPose help[8] = { { 26, 8, 60 }, { 94, 8, 46 }, { 92, 9, 34 }, { 48, 10, 74 }, { 58, 10, 88 }, { 68, 10, 70 }, { 34, 12, 100 }, { 6, 8, 100 } };
+            static constexpr ArmPose arm[8] = { { -34, 42, 30, 34 }, { 26, 74, 16, 70 }, { 8, 82, 12, 80 }, { -14, 80, 10, 78 }, { -52, 62, 12, 56 }, { -30, 78, 14, 74 }, { -44, 36, 12, 30 }, { 42, 18, 26, 12 } };
+            p.body_pitch = pitch[frame]; p.pelvis = pelvis[frame];
+            p.lean  = frame == 7 ? 24.0f : 0.0f;
+            p.right = lead[frame]; p.left = help[frame];
+            p.arm_l = p.arm_r = arm[frame];
+            p.head_up = frame == 3 || frame == 4 ? -6.0f : (frame == 2 ? -3.0f : (frame == 5 ? -1.0f : 0.0f)); // the head is drawn upright: down with it when he hangs in the air upside down
+            p.reach = frame > 0 && frame < 6 ? 1.22f : 1.05f;
+            break;
+        }
+        case A_WIDE: { // opens them, wide, wider with the chin up, both hands wave: louder
+            static constexpr float up[4] = { 62, 98, 108, 84 }, fore[4] = { 66, 106, 120, 134 };
+            p.left  = { 6.0f, 14.0f, 7.0f };
+            p.right = { -5.0f, 14.0f, 8.0f };
+            p.arm_l = p.arm_r = { frame == 3 ? 12.0f : -12.0f, up[frame], frame == 3 ? 30.0f : 4.0f, fore[frame] };
+            p.lean     = frame == 0 ? 0.0f : (frame == 2 ? -14.0f : -9.0f);
+            p.head_up  = frame == 2 ? 0.8f : 0.0f;
+            p.head_fwd = frame == 2 ? -0.6f : 0.0f;
+            p.open  = 66.0f;
+            p.reach = 1.24f;
+            break;
+        }
+        case A_PUMP: { // the fist beside his ear, pulled down with the knee coming up, clenched, on its way up again
+            static constexpr ArmPose arm[4] = { { 92, 30, 104, 24 }, { 34, 26, 118, 14 }, { 8, 26, 108, 14 }, { 58, 28, 112, 18 } };
+            static constexpr float   knee[4] = { 30, 96, 54, 14 }, swing[4] = { 14, 68, 30, 6 }, lean[4] = { -9, 9, 15, -2 };
+            p.right = { swing[frame], 7.0f, knee[frame] };
+            p.left  = { frame == 1 ? -4.0f : 4.0f, 7.0f, frame == 2 ? 30.0f : 10.0f };
+            p.arm_r = arm[frame];
+            p.arm_l = { 14.0f, 24.0f, 72.0f, 10.0f };
+            p.lean    = lean[frame];
+            p.head_up = frame == 2 ? -1.0f : 0.0f;
+            p.open    = 46.0f;
+            p.reach   = 1.12f;
+            break;
+        }
+        case A_HUDDLE: { // leaning in, up on the toes, down again
+            p.left  = { frame == 1 ? 16.0f : 10.0f, 9.0f, frame == 1 ? 26.0f : 14.0f };
+            p.right = { frame == 1 ? 2.0f : -4.0f, 9.0f, frame == 1 ? 24.0f : 12.0f };
+            p.arm_l = p.arm_r = { 44.0f, 84.0f, 6.0f, 78.0f };
+            p.lean     = frame == 1 ? 31.0f : 25.0f;
+            p.head_fwd = 0.7f;
+            p.head_up  = frame == 2 ? -0.6f : -1.4f;
+            p.lift     = frame == 2 ? 1.0f : 0.0f;
+            p.reach    = 1.10f;
+            break;
+        }
+        case A_GK_STAR: { // drops his weight, throws everything out, holds it, gathers himself
+            p.left  = p.right = frame == 0 ? LegPose{ 32.0f, 26.0f, 66.0f } : (frame == 3 ? LegPose{ 34.0f, 20.0f, 66.0f } : LegPose{ 16.0f, frame == 1 ? 52.0f : 58.0f, 12.0f });
+            if (frame == 1 || frame == 2) { p.left.swing = 20.0f; p.right.swing = 6.0f; p.right.knee = 24.0f; }
+            p.arm_l = p.arm_r = frame == 0 ? ArmPose{ 30.0f, 58.0f, 30.0f, 56.0f } : (frame == 3 ? ArmPose{ 32.0f, 40.0f, 40.0f, 36.0f } : ArmPose{ 8.0f, frame == 1 ? 92.0f : 102.0f, 4.0f, frame == 1 ? 96.0f : 110.0f });
+            p.lean  = frame == 1 || frame == 2 ? 4.0f : 15.0f;
+            p.open  = frame == 1 || frame == 2 ? 60.0f : 0.0f;
+            p.reach = frame == 1 || frame == 2 ? 1.36f : 1.08f;
+            break;
+        }
+        case A_GK_SCOOP: { // a step, down on one knee with the gloves on the grass, rolls it in, holds it there, stands
+            static constexpr float lean[5] = { 30, 50, 38, 20, 7 }, pelvis[5] = { -1, 5.4f, 5.0f, 5.2f, -1 };
+            static constexpr ArmPose arm[5] = { { 40, 4, 12, -4 }, { 52, 2, 6, -6 }, { 50, -2, 62, -14 }, { 50, -4, 80, -18 }, { 48, -4, 76, -16 } };
+            p.lean = lean[frame]; p.pelvis = pelvis[frame];
+            p.left  = frame == 0 ? LegPose{ 38.0f, 7.0f, 62.0f } : (frame == 4 ? LegPose{ 14.0f, 10.0f, 26.0f } : LegPose{ 66.0f, 9.0f, 88.0f });
+            p.right = frame == 0 ? LegPose{ 2.0f, 7.0f, 60.0f } : (frame == 4 ? LegPose{ 8.0f, 10.0f, 22.0f } : LegPose{ 6.0f, 8.0f, 98.0f });
+            p.arm_l = p.arm_r = arm[frame];
+            p.head_up  = frame == 1 ? -1.2f : (frame == 2 ? -0.6f : 0.0f);
+            p.reach = frame == 1 ? 1.34f : 1.08f;
             break;
         }
         default: break;

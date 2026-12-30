@@ -74,7 +74,7 @@ inline FrameIssues sanitize(Fm3dMatchFrame& f) {
 // What the view works with at one instant.
 // -----------------------------------------------------------------------------
 // What the view lets somebody do besides running and kicking, see drama.h.
-enum Act : uint8_t { ACT_NONE, ACT_KNEES, ACT_HUG, ACT_CARD, ACT_POINT, ACT_FLAG_UP, ACT_FLAG_OUT, ACT_HOLD, ACT_RAISE, ACT_PLANE, ACT_FISTS, ACT_PUNCH, ACT_HEAD, ACT_FALL };
+enum Act : uint8_t { ACT_NONE, ACT_KNEES, ACT_HUG, ACT_CARD, ACT_POINT, ACT_FLAG_UP, ACT_FLAG_OUT, ACT_HOLD, ACT_RAISE, ACT_PLANE, ACT_FISTS, ACT_PUNCH, ACT_HEAD, ACT_FALL, ACT_WIDE, ACT_PUMP, ACT_HUDDLE };
 
 struct Man {
     uint32_t uid = 0;
@@ -103,6 +103,9 @@ struct Touch { // a boot, a head or a glove changing the ball's flight
     Vec2     man;
 };
 
+// How a ball is struck, if the game has a word for it: see Drama::listen.
+enum Strike : uint8_t { STRIKE_ANY, STRIKE_OVERHEAD, STRIKE_DIVING };
+
 // What the game itself says has happened or is about to, see Px25Event.
 struct GameEvent { double at = 0.0; int index = 0; uint16_t id = 0; uint8_t side = 0xFF, slot = 0; }; // `at` on the clock of World::time
 
@@ -114,6 +117,9 @@ struct World {
     BallState ball;
     Touch     next_touch; // the closest one still ahead, or time < 0
     Touch     next_catch; // the same for a ball that ends in a keeper's gloves
+    Strike    strike = STRIKE_ANY; // how the touch at strike_at comes about, in the game's own words
+    double    strike_at = -1.0;
+    bool      spread = false;      // the game says: he blocks it with whatever is in its way
     uint8_t   phase = 0, score_home = 0, score_away = 0;
     bool      score_valid = false;
     uint32_t  clock = 0, events = 0;
@@ -210,6 +216,7 @@ public:
         blend(a, b, k, w);
         w.time = t;
         w.cut  = crossed;
+        w.strike = STRIKE_ANY; w.strike_at = -1.0; w.spread = false;
         shown_ = t;
         w.next_touch = {};
         for (size_t n = 0; n < touches_.size(); ++n) if (touches_[n].time >= t - 1.0e-6) { w.next_touch = touches_[n]; break; }
@@ -290,7 +297,9 @@ private:
                              { p1.ball.x, p1.ball.y, p1.ball.z }, { p1.players[best].x, p1.players[best].y } });
     }
 
-    // Step n is the first one in which a keeper has the ball: it reached his gloves at step n-1.
+    // Step n is the first one in which a keeper has the ball. When it has slowed down by then, it reached
+    // his gloves at step n-1. Far more often the game gives it to him while it is still two metres away:
+    // then it will be there as soon as it has flown on to where he is.
     void find_catch(const Fm3dMatchFrame& now, float dt, double t) {
         const size_t n = steps_.size();
         const int    k = now.ball.owner_slot;
@@ -302,7 +311,17 @@ private:
         if (was >= 0 && was < p1.player_count && p1.players[was].uid == now.players[k].uid) return;
         const float before = Vec3{ p1.ball.x - p0.ball.x, p1.ball.y - p0.ball.y, p1.ball.z - p0.ball.z }.len() / d0, after = std::hypot(now.ball.x - p1.ball.x, now.ball.y - p1.ball.y) / dt;
         const Fm3dPlayer* m = find(p1, now.players[k].uid, k);
-        if (before < 4.0f || after > 0.7f * before || !m || std::hypot(m->x - p1.ball.x, m->y - p1.ball.y) > 2.6f) return;
+        if (before < 4.0f || !m || after > 45.0f) return;
+        if (after > 0.7f * before) {
+            const Fm3dPlayer& q = now.players[k];
+            const float tx = q.x - now.ball.x, ty = q.y - now.ball.y, vx = (now.ball.x - p1.ball.x) / dt, vy = (now.ball.y - p1.ball.y) / dt, vz = (now.ball.z - p1.ball.z) / dt, v = std::max(after, 1.0f);
+            const float in = (tx * vx + ty * vy) / (v * v), beside = std::fabs(tx * vy - ty * vx) / v;
+            if (in < 0.0f || in > 0.45f || beside > 1.3f) return;
+            const float z = std::max(0.0f, now.ball.z + vz * in - (now.ball.z > 0.12f ? 4.9f * in * in : 0.0f));
+            catches_.push_back({ t + static_cast<double>(in), q.uid, z, after, 0.0f, 0.0f, before, { now.ball.x + vx * in, now.ball.y + vy * in, z }, { q.x, q.y } });
+            return;
+        }
+        if (std::hypot(m->x - p1.ball.x, m->y - p1.ball.y) > 2.6f) return;
         catches_.push_back({ t - static_cast<double>(dt), m->uid, std::max(p1.ball.z, now.ball.z), after, 0.0f, 0.0f, before, { p1.ball.x, p1.ball.y, p1.ball.z }, { m->x, m->y } });
     }
 

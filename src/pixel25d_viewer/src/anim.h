@@ -13,7 +13,7 @@
 
 namespace px {
 
-struct ActionClip { AnimId anim; float hold[kMaxFrames]; float contact; bool boot; }; // seconds per frame; when the ball is struck, and whether by foot
+struct ActionClip { AnimId anim; float hold[kMaxFrames]; float contact; bool boot; }; // seconds per frame; when the ball is struck, and whether it is led to the boot that does it (to his forehead in a diving header)
 inline constexpr ActionClip kClipPass   = { A_PASS, { 0.035f, 0.045f, 0.035f, 0.060f, 0.080f, 0.070f }, 0.115f, true };
 inline constexpr ActionClip kClipKick   = { A_KICK, { 0.045f, 0.060f, 0.040f, 0.050f, 0.070f, 0.110f, 0.090f }, 0.145f, true };
 inline constexpr ActionClip kClipVolley = { A_VOLLEY, { 0.060f, 0.045f, 0.035f, 0.060f, 0.110f, 0.090f }, 0.140f, true };
@@ -35,6 +35,12 @@ inline constexpr ActionClip kClipBrake  = { A_BRAKE, { 0.050f, 0.100f, 0.070f },
 inline constexpr ActionClip kClipLeanL  = { A_LEAN_L, { 0.070f, 0.080f }, 0.0f, false };
 inline constexpr ActionClip kClipLeanR  = { A_LEAN_R, { 0.070f, 0.080f }, 0.0f, false };
 inline constexpr ActionClip kClipThrow  = { A_THROW, { 0.100f, 0.140f, 0.070f, 0.090f, 0.180f }, 0.310f, false };
+
+// Down on his chest or on his shoulders he stays for a moment; see hurry().
+inline constexpr ActionClip kClipDiveHead = { A_DIVE_HEAD, { 0.060f, 0.055f, 0.085f, 0.110f, 0.100f, 0.170f, 0.140f, 0.120f }, 0.150f, true };
+inline constexpr ActionClip kClipOverhead = { A_BICYCLE, { 0.080f, 0.070f, 0.055f, 0.075f, 0.090f, 0.180f, 0.150f, 0.120f }, 0.230f, true };
+inline constexpr ActionClip kClipStar     = { A_GK_STAR, { 0.045f, 0.110f, 0.290f, 0.160f }, 0.0f, false };
+inline constexpr ActionClip kClipScoop    = { A_GK_SCOOP, { 0.075f, 0.120f, 0.130f, 0.300f, 0.220f }, 0.130f, false };
 
 inline float clip_length(const ActionClip& c) { float s = 0.0f; for (int i = 0; i < kFrameCount[c.anim]; ++i) s += c.hold[i]; return s; }
 inline int   clip_frame(const ActionClip& c, float t) {
@@ -81,10 +87,12 @@ public:
         carrying_ = m.footballer() && !m.keeper() && ball_far < 1.9f && w.ball.z < 0.45f && speed_ > 0.7f && apart < (carrying_ ? 7.5f : 5.0f) && carries(m, w);
 
         notice_turns(dt, m);
-        if (m.act == ACT_KNEES || m.act == ACT_HUG || m.act == ACT_PLANE || m.act == ACT_FISTS || m.act == ACT_FALL || m.act == ACT_HEAD) clip_ = nullptr;
+        if (m.act == ACT_KNEES || m.act == ACT_HUG || m.act == ACT_PLANE || m.act == ACT_FISTS || m.act == ACT_FALL || m.act == ACT_HEAD || m.act == ACT_WIDE || m.act == ACT_PUMP || m.act == ACT_HUDDLE) clip_ = nullptr;
         else start_actions(m, w, ball_far, by);
+        // He had it, and it is gone again: parried after all. He does not go on hugging nothing.
+        if (clip_ && (clip_->anim == A_GK_CATCH || clip_->anim == A_GK_SCOOP) && clip_t_ > 0.24f && ball_far > 2.2f && w.ball.owner < 0) { clip_ = nullptr; held_ = false; }
         if (clip_) {
-            clip_t_ += dt;
+            clip_t_ += dt * hurry(raw);
             if (clip_t_ >= clip_length(*clip_)) {
                 if (is_dive(clip_->anim)) { rising_ = clip_->anim; rise_left_ = 0.17f; }
                 clip_ = nullptr;
@@ -108,6 +116,7 @@ public:
     bool   carrying() const { return carrying_; }
     AnimId gait() const { return gait_; }
     bool   busy() const { return clip_ != nullptr; }
+    float  jump() const { return jump_; }     // how far off the ground he is at the height of it, pixels
     // Seconds since the swing met the ball, negative before; 9 when no kick is on.
     float  since_contact() const { return clip_ && clip_->boot ? clip_t_ - clip_->contact : 9.0f; }
     const ActionClip* clip() const { return clip_; }
@@ -126,6 +135,26 @@ private:
     }
 
     void play(const ActionClip& c, float from = 0.0f) { clip_ = &c; clip_t_ = from; }
+
+    // The game has him on his feet and running again while he still lies there: then he gets up quickly.
+    float hurry(float raw) const {
+        if (!clip_ || (clip_->anim != A_DIVE_HEAD && clip_->anim != A_BICYCLE) || raw < 3.2f) return 1.0f;
+        return clip_t_ > clip_->contact + 0.20f ? 2.4f : 1.0f;
+    }
+
+    // With his head at full length, over his own head, or just so? What the game calls it counts. When it
+    // says nothing the flight does: nobody heads a ball at fourteen metres a second to where his back is.
+    // Both are rare, so it takes a shot from close by, and a man who is given to such things.
+    Strike strike_of(const World& w, const Touch& c) const {
+        if (w.strike != STRIKE_ANY && std::fabs(w.strike_at - c.time) < 0.35) return w.strike;
+        const float look = speed_ > 1.5f ? std::atan2(quick_.y, quick_.x) : angle_, turned = std::fabs(wrap_pi(c.dir - look)), cx = std::cos(c.dir);
+        const float line = w.length * 0.5f, ahead = line - (cx > 0.0f ? c.ball.x : -c.ball.x), at_line = std::fabs(cx) > 0.2f ? c.ball.y + std::tan(c.dir) * std::copysign(ahead, cx) : 99.0f;
+        const bool  shot = ahead < 15.0f && std::fabs(at_line) < 8.0f && std::fabs(c.ball.y) < 12.0f; // the first step after a touch still knows where it came from
+        const bool  acrobat = mix32(uid ^ 0xACE5u) % 100u < 25u, brave = mix32(uid ^ 0xD1FEu) % 100u < 55u; // not everybody throws his head where others put a boot
+        if (acrobat && shot && c.height > 1.15f && c.height < 2.30f && c.speed > 14.0f && turned > 2.15f) return STRIKE_OVERHEAD;
+        if (brave && c.height > 0.60f && c.height < 1.30f && c.speed > 6.0f && c.speed < 14.5f && /* harder is a volley */ c.before > 7.0f && turned < 0.95f && speed_ > 2.8f && shot && ahead < 14.0f) return STRIKE_DIVING;
+        return STRIKE_ANY;
+    }
 
     // Nobody tells how tired he is. Sprints cost breath, standing gives it back, and the
     // longer the match has lasted the less of it comes back.
@@ -171,7 +200,10 @@ private:
         if (c.time > 0.0 && c.uid == m.uid && c.time != served_) {
             const float lead = static_cast<float>(c.time - w.time);
             const bool out = m.keeper() && held_; // it leaves his hands: far up the pitch, or to a full back
+            const Strike how = m.keeper() || !m.footballer() || m.hint == FM3D_ANIM_THROW_IN ? STRIKE_ANY : strike_of(w, c);
             const ActionClip& k = m.hint == FM3D_ANIM_THROW_IN ? kClipThrow
+                                : how == STRIKE_OVERHEAD       ? kClipOverhead
+                                : how == STRIKE_DIVING         ? kClipDiveHead
                                 : out && (c.speed > 16.0f || c.rise > 5.5f) ? kClipPunt
                                 : out                          ? kClipRoll
                                 : c.height > 1.45f             ? kClipHeader
@@ -183,9 +215,11 @@ private:
                 served_ = c.time;
                 touch_  = c;
                 play(k, k.contact - lead);
-                angle_ = c.dir; // the whole body goes into the strike
-                dir_   = sector(c.dir);
+                angle_ = k.anim == A_BICYCLE ? wrap_pi(c.dir + kPi) : c.dir; // the whole body goes into the strike; over his own head it goes the other way
+                dir_   = sector(angle_);
                 if (k.anim == A_HEADER) jump_ = clampv((c.height - 1.85f) * kLiftPerMetre, 3.0f, 9.0f);
+                if (k.anim == A_BICYCLE) jump_ = clampv((c.height - 1.30f) * kLiftPerMetre, 0.0f, 9.0f);
+                if (k.anim == A_DIVE_HEAD) jump_ = clampv((c.height - 0.75f) * kLiftPerMetre, 0.0f, 7.0f);
                 if (out) held_ = false;
                 return;
             }
@@ -215,6 +249,22 @@ private:
             }
         }
         if (clip_ && !(m.keeper() && clip_->anim >= A_BRAKE && clip_->anim <= A_LEAN_R)) return; // a keeper never finishes a turn while a shot is on its way
+        // A ball he will have without a dive: on one knee behind it when it comes along the ground, else with his hands out to it.
+        const Touch& g = w.next_catch;
+        const bool   coming = m.keeper() && g.time > 0.0 && g.uid == m.uid;
+        const float  aside = coming ? std::fabs(g.ball.y - m.y) : 9.0f;
+        if (coming && !held_ && g.time != claimed_ && g.height <= 1.55f && m.z < 0.3f && speed_ < 3.0f && aside < (m.hint == FM3D_ANIM_GK_DIVE ? 0.75f : 1.2f)) {
+            const float       lead = static_cast<float>(g.time - w.time);
+            const bool        low = g.height < 0.45f && aside < 0.9f;
+            const ActionClip& k = low ? kClipScoop : kClipCatch;
+            const float       meet = low ? kClipScoop.contact : 0.070f;
+            if (lead <= meet) {
+                claimed_ = g.time; held_ = true; leaping_ = m.hint == FM3D_ANIM_GK_DIVE;
+                angle_ = ball_far > 0.5f ? std::atan2(w.ball.y - m.y, w.ball.x - m.x) : angle_; dir_ = sector(angle_);
+                play(k, std::max(0.0f, meet - lead));
+            }
+            return; // it comes to him: nothing to dive for
+        }
 
         if (m.keeper()) {
             if (m.act == ACT_PUNCH) { // the game says so
@@ -233,7 +283,10 @@ private:
                 arrives_ = height_beside(m, w.ball, ball_far);
                 const bool right = to.y * std::cos(a) - to.x * std::sin(a) >= 0.0f;
                 fly_ = clampv(arrives_ - 0.8f, 0.0f, 1.5f) * kLiftPerMetre * 0.55f;
-                if (arrives_ > 1.75f && std::fabs(ball_dy) < 0.75f && std::hypot(m.vx, m.vy) < 2.4f) play(kClipLeap);
+                const bool straight = std::hypot(w.ball.vx, w.ball.vy) > 11.0f && std::fabs(ball_dy) < 1.4f && arrives_ < 1.35f && std::fabs(m.vy) < 2.6f;
+                if (straight && !w.spread && ball_far > 4.2f && ball_far < 9.0f) return; // straight at him: there is time to see whether he will hold it
+                if (w.spread || straight) { angle_ = std::atan2(w.ball.y - m.y, w.ball.x - m.x); dir_ = sector(angle_); play(kClipStar); } // no time for anything else
+                else if (arrives_ > 1.75f && std::fabs(ball_dy) < 0.75f && std::hypot(m.vx, m.vy) < 2.4f) play(kClipLeap);
                 else if (arrives_ < 0.55f) play(right ? kClipLowR : kClipLowL);
                 else if (arrives_ > 1.45f) { fly_ = clampv(arrives_ - 0.55f, 0.9f, 1.7f) * kLiftPerMetre * 0.58f; play(right ? kClipHighR : kClipHighL); }
                 else play(right ? kClipDiveR : kClipDiveL);
@@ -305,6 +358,10 @@ private:
                 out_.lift     = jump_ * 4.0f * u * (1.0f - u);
             }
             const AnimId a = clip_->anim;
+            if (a == A_BICYCLE || a == A_DIVE_HEAD) { // highest when he meets it
+                const float from = a == A_BICYCLE ? 0.09f : 0.05f, u = clampv((clip_t_ - from) / (2.0f * (clip_->contact - from)), 0.0f, 1.0f);
+                out_.lift = jump_ * 4.0f * u * (1.0f - u);
+            }
             const bool dive = a == A_GK_DIVE_L || a == A_GK_DIVE_R, top = a == A_GK_HIGH_L || a == A_GK_HIGH_R;
             if (dive || top || a == A_GK_LEAP || a == A_GK_PUNCH || a == A_GK_CLAIM) { // in the air between push and landing
                 const float from = clip_->hold[0], till = from + clip_->hold[1] + clip_->hold[2] + (dive ? clip_->hold[3] * 0.65f : (top ? clip_->hold[3] + clip_->hold[4] : (a == A_GK_CLAIM ? clip_->hold[3] : 0.0f))), u = clampv((clip_t_ - from) / (till - from), 0.0f, 1.0f);
@@ -323,14 +380,17 @@ private:
             case ACT_HEAD:  out_.anim = A_HEADHOLD; out_.frame = t < 0.13f ? 0 : (t < 0.95f ? 1 : 2); return out_;
             case ACT_FALL: { static constexpr float till[6] = { 0.10f, 0.22f, 0.38f, 0.66f, 0.84f, 1.02f }; int f = 0; while (f < 6 && t >= till[f]) ++f; out_.anim = A_FALL; out_.frame = f; return out_; }
             case ACT_FISTS: out_.anim = A_FISTS; out_.frame = beat(t * 1.9f, 0.26f, 0.42f, 0.78f); return out_;
+            case ACT_WIDE:  out_.anim = A_WIDE; out_.frame = t < 0.11f ? 0 : 1 + std::max(0, beat((t - 0.11f) * 0.52f, 0.0f, 0.30f, 0.72f) - 1); return out_;
+            case ACT_PUMP:  out_.anim = A_PUMP; out_.frame = beat(t * 1.35f, 0.24f, 0.40f, 0.76f); return out_;
+            case ACT_HUDDLE: { static constexpr int kSway[4] = { 0, 1, 0, 2 }; out_.anim = A_HUDDLE; out_.frame = kSway[static_cast<int>(t * 4.4f) & 3]; return out_; }
             default: break;
         }
         if (rise_left_ > 0.0f) { out_.anim = rising_; out_.frame = 0; return out_; } // up off the ground, not in one jump
         if (party_ && m.footballer()) {
             const uint32_t way = mix32(m.uid ^ 0xCE1Eu); // everybody has his own way
             if (speed_ > 1.1f) { out_.anim = way % 5u == 0u ? A_PLANE : A_CELEB_RUN; out_.frame = stride(out_.anim); return out_; }
-            out_.anim  = way % 3u == 0u ? A_FISTS : A_CELEB_JUMP;
-            out_.frame = beat(clock_ * (out_.anim == A_FISTS ? 1.9f : 1.55f), 0.24f, 0.42f, 0.74f);
+            out_.anim  = way % 7u < 2u ? A_FISTS : (way % 7u < 4u ? A_PUMP : (way % 7u == 4u ? A_WIDE : A_CELEB_JUMP));
+            out_.frame = out_.anim == A_WIDE ? 1 + beat(clock_ * 0.6f, 0.34f, 0.72f, 1.0f) : beat(clock_ * (out_.anim == A_CELEB_JUMP ? 1.55f : (out_.anim == A_PUMP ? 1.35f : 1.9f)), 0.24f, 0.42f, 0.74f);
             return out_;
         }
         if (m.low && m.footballer()) { // heads down: nobody of the beaten side looks for the ball now

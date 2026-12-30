@@ -1,7 +1,8 @@
 // =============================================================================
-// story.h - eight more passages of play, the ones an attack does not have: a corner
+// story.h - eleven more passages of play, the ones an attack does not have: a corner
 // with a header and a save, a late tackle and a card, an offside, a throw-in, a
-// penalty, a keeper's two busy minutes, a shot against the post. Like the attack of
+// penalty, a keeper's two busy minutes, a shot against the post, a diving header, an
+// overhead kick, a keeper on one knee and one with arms and legs wide. Like the attack of
 // demo_match.h it speaks the contract of the real game and nothing else: that it is a
 // throw-in, a flag, a card, a punch or the woodwork, the view finds out.
 //
@@ -10,6 +11,8 @@
 //   43.0 cross punched away, shot caught, carried and punted, duel in the air
 //   54.5 against the post, saved along the grass, saved in the top corner
 //   65.0 cross held with both hands, rolled out, the full back is brought down
+//   75.5 diving header, wide             80.5 overhead kick, held
+//   86.5 along the ground into his arms, thrown to the wrong man, blocked from close by
 // CC0-1.0.
 // =============================================================================
 #pragma once
@@ -20,15 +23,18 @@ namespace px {
 
 class StoryMatch final : public ScriptedMatch {
 public:
-    enum Passage : int { Corner, Foul, Offside, ThrowIn, Penalty, Keeper, Chances, Cross, kPassages };
-    static constexpr float  kStart[kPassages + 1] = { 0.0f, 7.5f, 16.0f, 23.5f, 29.0f, 43.0f, 54.5f, 65.0f, 75.5f };
-    static constexpr double kLoop = 75.5;
+    enum Passage : int { Corner, Foul, Offside, ThrowIn, Penalty, Keeper, Chances, Cross, Diving, Overhead, Doorstep, kPassages };
+    static constexpr float  kStart[kPassages + 1] = { 0.0f, 7.5f, 16.0f, 23.5f, 29.0f, 43.0f, 54.5f, 65.0f, 75.5f, 80.5f, 86.5f, 94.5f };
+    static constexpr double kLoop = 94.5;
     static constexpr int    kTakesIt = 6; // the penalty
     // When it happens, seconds from the beginning of its passage.
     static constexpr float kKickAt = 2.25f, kHeadAt = 3.75f, kSaveAt = 4.15f, kFoulAt = 1.75f, kPassAt = 1.1f, kThrowAt = 2.3f, kShotAt = 3.3f, kInAt = 3.72f;
     static constexpr float kCrossAt = 0.9f, kPunchAt = 2.15f, kAgainAt = 3.35f, kCatchAt = 4.15f, kPuntAt = 7.5f, kDuelAt = 9.9f;
     static constexpr float kWideAt = 1.2f, kPostAt = 1.85f, kLowAt = 4.5f, kLowSaveAt = 5.0f, kHighAt = 7.4f, kHighSaveAt = 7.95f; // Chances
     static constexpr float kSwingAt = 0.9f, kClaimAt = 2.2f, kRollAt = 5.0f, kTripAt = 8.15f;                                    // Cross
+    static constexpr float kLowCrossAt = 0.9f, kNodAt = 2.05f;                                                                  // Diving
+    static constexpr float kLobAt = 1.0f, kUpsideAt = 2.5f, kHeldAt = 3.0f;                                                     // Overhead
+    static constexpr float kSkidAt = 0.8f, kScoopAt = 1.9f, kLooseAt = 3.5f, kNearAt = 5.1f, kBlockAt = 5.44f;                  // Doorstep
     bool red = false; // the tackle was worse than that
 
 protected:
@@ -36,7 +42,7 @@ protected:
     int passage(float t) const override { int p = 0; while (p + 1 < kPassages && t >= kStart[p + 1]) ++p; return p; }
 
     // ---- the ball ---------------------------------------------------------------
-    enum Way : uint8_t { Still, Fly, Roll, Carry, Hold };
+    enum Way : uint8_t { Still, Fly, Roll, Skid, Carry, Hold }; // Skid: along the ground and hardly slower for it
     struct Leg { int in; float t0, t1; Way way; Vec3 a, b; int man; };
     static constexpr Leg kBall[] = {
         { Corner, 0.0f, kKickAt, Still, { 52.2f, -33.7f, 0 }, {}, -1 },
@@ -81,6 +87,22 @@ protected:
         { Cross, kRollAt, 6.5f, Roll, { 44.7f, 2.2f, 0.0f }, { 34.0f, 11.6f, 0.0f }, -1 },
         { Cross, 6.5f, kTripAt, Carry, {}, {}, kAway + 2 },
         { Cross, kTripAt, 9.4f, Roll, { 21.9f, 10.3f, 0.0f }, { 24.8f, 15.0f, 0.0f }, -1 },
+        { Diving, 0.0f, kLowCrossAt, Carry, {}, {}, 7 },
+        { Diving, kLowCrossAt, kNodAt, Fly, { 43.7f, -25.7f, 0.1f }, { 46.9f, -2.6f, 0.95f }, -1 },
+        { Diving, kNodAt, 2.77f, Fly, { 46.9f, -2.6f, 0.95f }, { 52.9f, 4.4f, 0.35f }, -1 },
+        { Diving, 2.77f, 4.4f, Roll, { 52.9f, 4.4f, 0.0f }, { 57.3f, 9.4f, 0.0f }, -1 },
+        { Overhead, 0.0f, kLobAt, Carry, {}, {}, 6 },
+        { Overhead, kLobAt, kUpsideAt, Fly, { 29.7f, 19.4f, 0.1f }, { 43.3f, 2.6f, 1.80f }, -1 },
+        { Overhead, kUpsideAt, kHeldAt, Fly, { 43.3f, 2.6f, 1.80f }, { 50.9f, -0.5f, 1.10f }, -1 },
+        { Overhead, kHeldAt, 6.0f, Hold, {}, {}, kAway },
+        { Doorstep, 0.0f, kSkidAt, Carry, {}, {}, 8 },
+        { Doorstep, kSkidAt, kScoopAt, Skid, { 35.7f, 3.6f, 0.0f }, { 50.6f, 0.7f, 0.0f }, -1 },
+        { Doorstep, kScoopAt, kLooseAt, Hold, {}, {}, kAway },
+        { Doorstep, kLooseAt, 4.15f, Skid, { 49.2f, 0.8f, 0.0f }, { 43.6f, -2.6f, 0.0f }, -1 },
+        { Doorstep, 4.15f, kNearAt, Carry, {}, {}, 10 },
+        { Doorstep, kNearAt, kBlockAt, Fly, { 46.6f, -1.6f, 0.1f }, { 51.1f, -0.5f, 0.60f }, -1 },
+        { Doorstep, kBlockAt, 6.15f, Fly, { 51.1f, -0.5f, 0.60f }, { 44.8f, 8.4f, 0.0f }, -1 },
+        { Doorstep, 6.15f, 7.6f, Roll, { 44.8f, 8.4f, 0.0f }, { 41.0f, 13.4f, 0.0f }, -1 },
     };
     Vec3 ball_path(double td) const override {
         const float t = static_cast<float>(td);
@@ -98,6 +120,7 @@ protected:
                 return { lerpf(l->a.x, l->b.x, k), lerpf(l->a.y, l->b.y, k), std::max(0.0f, l->a.z + vz * s - 0.5f * g * s * s) };
             }
             case Roll: { const float r = 1.0f - std::pow(1.0f - k, 1.6f); return { lerpf(l->a.x, l->b.x, r), lerpf(l->a.y, l->b.y, r), 0.0f }; }
+            case Skid: return { lerpf(l->a.x, l->b.x, k), lerpf(l->a.y, l->b.y, k), 0.0f };
             case Hold: { Vec2 p; leads(l->man, t, p); return { p.x - 0.7f, p.y, 0.0f }; }
             default: { // at his feet
                 Vec2 p, q;
@@ -142,6 +165,16 @@ protected:
     static constexpr Key kSure[]     = { { -1, 51.3f, 0.6f }, { 0.9f, 51.2f, 1.0f }, { 1.5f, 50.2f, 1.1f }, { 2.2f, 49.1f, 0.9f }, { 2.6f, 48.9f, 0.8f }, { 3.4f, 48.6f, 1.0f }, { 4.4f, 46.2f, 1.6f }, { 5.0f, 45.4f, 2.0f }, { 5.4f, 45.2f, 2.1f }, { 7, 47, 1.5f }, { 10.5f, 50, 0.6f } };
     static constexpr Key kFullBack[] = { { -1, 44, 9 }, { 2.2f, 43, 9.5f }, { 4.6f, 37, 12.2f }, { 5.6f, 34.6f, 12.3f }, { 6.5f, 33.4f, 11.9f }, { 7.0f, 30.8f, 11.3f }, { 8.15f, 22.8f, 10.4f }, { 8.45f, 21.6f, 10.3f }, { 8.8f, 21.3f, 10.3f }, { 10.5f, 21.0f, 10.2f } };
     static constexpr Key kSlider[]   = { { -1, 26, -2 }, { 5.6f, 22, 1 }, { 6.9f, 19.5f, 4.2f }, { 7.7f, 20.2f, 8.0f }, { 8.15f, 22.2f, 10.0f }, { 8.6f, 23.9f, 11.4f }, { 9.0f, 24.4f, 11.8f }, { 10.5f, 24.0f, 11.6f } };
+    static constexpr Key kRight[]    = { { -1, 33.0f, -24.4f }, { 0, 38.4f, -25.2f }, { 0.9f, 42.8f, -25.7f }, { 1.6f, 44.6f, -25.0f }, { 3, 44.6f, -22 }, { 5, 42, -19 } };
+    static constexpr Key kDiver[]    = { { -1, 31.4f, -14.0f }, { 0, 35.8f, -10.8f }, { 0.9f, 40.2f, -7.6f }, { 1.6f, 43.8f, -5.0f }, { 2.05f, 46.2f, -3.2f }, { 2.35f, 47.5f, -2.0f }, { 2.7f, 48.2f, -1.4f }, { 3.4f, 48.4f, -1.2f }, { 5, 48.4f, -1.0f } };
+    static constexpr Key kBeaten[]   = { { -1, 51.4f, -1.4f }, { 1.2f, 51.4f, -1.2f }, { 2.05f, 51.3f, -0.6f }, { 2.32f, 51.3f, 0.2f }, { 2.66f, 51.2f, 1.9f }, { 2.9f, 51.2f, 2.4f }, { 4.0f, 51.2f, 2.3f }, { 5, 51.3f, 1.6f } };
+    static constexpr Key kLeft[]     = { { -1, 20.0f, 18.4f }, { 0, 24.6f, 19.2f }, { 1.0f, 28.9f, 19.5f }, { 1.7f, 30.6f, 19.2f }, { 3, 32.2f, 18 }, { 6, 33, 16 } };
+    static constexpr Key kUpside[]   = { { -1, 39.6f, 5.4f }, { 0.6f, 43.4f, 3.6f }, { 1.4f, 45.2f, 2.8f }, { 2.1f, 44.2f, 2.7f }, { 2.5f, 43.9f, 2.7f }, { 3.4f, 43.7f, 2.6f }, { 4.4f, 42.4f, 2.4f }, { 6, 39.6f, 2.2f } };
+    static constexpr Key kDecoy[]    = { { -1, 44, -9 }, { 1.0f, 46.6f, -7.4f }, { 3, 47.4f, -6.2f }, { 6, 46, -6 } };
+    static constexpr Key kHolds[]    = { { -1, 51.4f, 1.0f }, { 1.6f, 51.4f, 0.8f }, { 2.5f, 51.4f, 0.1f }, { 3.0f, 51.4f, -0.4f }, { 4.0f, 51.0f, -0.4f }, { 6, 48.0f, -0.2f } };
+    static constexpr Key kFar[]      = { { -1, 28.6f, 6.0f }, { 0, 32.4f, 4.8f }, { 0.8f, 35.0f, 3.9f }, { 1.4f, 36.4f, 3.3f }, { 4, 38, 2 }, { 8, 38, 2 } };
+    static constexpr Key kKneeling[] = { { -1, 51.5f, 0.9f }, { 0.9f, 51.4f, 0.8f }, { 1.9f, 51.3f, 0.7f }, { 2.7f, 51.2f, 0.7f }, { 3.2f, 50.4f, 0.8f }, { 3.5f, 50.0f, 0.8f }, { 4.2f, 50.2f, 0.3f }, { 5.0f, 51.0f, -0.5f }, { 5.5f, 51.0f, -0.5f }, { 6.4f, 51.0f, -0.3f }, { 8, 51.2f, 0.4f } };
+    static constexpr Key kThief[]    = { { -1, 36, -9 }, { 2.6f, 38.4f, -7.4f }, { 3.4f, 40.2f, -5.6f }, { 4.15f, 43.0f, -2.9f }, { 4.7f, 45.0f, -2.0f }, { 5.1f, 46.0f, -1.7f }, { 5.6f, 46.8f, -1.4f }, { 8, 46, 0 } };
     struct Part { int in, man; const Key* k; size_t n; };
 #define PX_PART(in, man, keys) Part{ in, man, keys, sizeof(keys) / sizeof(Key) }
     static constexpr Part kParts[] = {
@@ -153,6 +186,9 @@ protected:
         PX_PART(Keeper, 9, kCrosser), PX_PART(Keeper, kAway, kGloves), PX_PART(Keeper, 8, kSecond), PX_PART(Keeper, 4, kBack), PX_PART(Keeper, kAway + 10, kTarget),
         PX_PART(Chances, 10, kUnlucky), PX_PART(Chances, 9, kFollow), PX_PART(Chances, 8, kThird), PX_PART(Chances, kAway, kBusy),
         PX_PART(Cross, 6, kWinger), PX_PART(Cross, kAway, kSure), PX_PART(Cross, kAway + 2, kFullBack), PX_PART(Cross, 5, kSlider),
+        PX_PART(Diving, 7, kRight), PX_PART(Diving, 10, kDiver), PX_PART(Diving, kAway, kBeaten),
+        PX_PART(Overhead, 6, kLeft), PX_PART(Overhead, 10, kUpside), PX_PART(Overhead, 9, kDecoy), PX_PART(Overhead, kAway, kHolds),
+        PX_PART(Doorstep, 8, kFar), PX_PART(Doorstep, kAway, kKneeling), PX_PART(Doorstep, 10, kThief),
     };
 #undef PX_PART
     bool leads(int man, float t, Vec2& at) const override {
@@ -223,6 +259,17 @@ protected:
         if (e == Cross) {
             for (float at : { kSwingAt, kRollAt }) touch(at);
             if (u > 7.72f && u < 8.25f) f.players[5].anim_hint = FM3D_ANIM_TACKLE;
+        }
+        if (e == Diving) {
+            for (float at : { kLowCrossAt, kNodAt }) touch(at);
+            if (u > 2.30f && u < 2.62f) f.players[kAway].anim_hint = FM3D_ANIM_GK_DIVE;
+        }
+        // The game gives a ball to the keeper as soon as it is sure that he will have it, a step or two before he has.
+        if ((e == Overhead && u > kHeldAt - 0.13f && u < kHeldAt) || (e == Doorstep && u > kScoopAt - 0.13f && u < kScoopAt)) f.ball.owner_slot = kAway;
+        if (e == Overhead) for (float at : { kLobAt, kUpsideAt }) touch(at);
+        if (e == Doorstep) {
+            for (float at : { kSkidAt, kLooseAt, kNearAt, kBlockAt }) touch(at);
+            if (u > kNearAt + 0.08f && u < kBlockAt + 0.08f) f.players[kAway].anim_hint = FM3D_ANIM_GK_DIVE;
         }
         if (f.players[kAway].z >= 0.30f) f.players[kAway].anim_hint = FM3D_ANIM_GK_DIVE;
     }

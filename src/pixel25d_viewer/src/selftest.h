@@ -9,9 +9,11 @@
 //   DEPTH_SORT_PASS          ball, keeper, bar, posts and net hide each other as in life
 //   STANDS_BANNERS_PASS      banners of both clubs, a visitors' sector, nothing on the pitch
 //   ANIM_COVERAGE_PASS       knee slide, cards, flag, dives, splashes, a wave on the stands
+//   LOOKS_PASS               faces, figures, everybody dressed once
+//   ERA_SEASONS_PASS         up to 2012 the men, boots, ball of that time, from 2013 on those of today
 //   PERF_AND_LEAK_PASS       60 frames a second, F9/F10, nothing left behind
 //
-// It leaves four pictures and a report, and compares the files of the game that nobody
+// It leaves six pictures and a report, and compares the files of the game that nobody
 // may touch with their checksums (tests/anchors.txt), before and after.
 // CC0-1.0.
 // =============================================================================
@@ -160,6 +162,7 @@ public:
         verdict("STANDS_BANNERS_PASS", stands());
         verdict("ANIM_COVERAGE_PASS", animations());
         verdict("LOOKS_PASS", looks());
+        verdict("ERA_SEASONS_PASS", seasons());
         verdict("PERF_AND_LEAK_PASS", performance());
         pictures();
 
@@ -167,8 +170,8 @@ public:
         const bool anchors = !known || (before == static_cast<int>(anchors_.size()) && after == before);
         if (known) say("anchors    %d/%d SHA-256 unchanged%s\n", after, static_cast<int>(anchors_.size()), anchors ? "" : "   FAILED");
         else say("anchors    no list here: only the author's computer has these files\n");
-        const bool ok = passed_ == 6 && anchors && saved_ == 5;
-        say("result     %d/6 checks, %d/5 pictures, VEH_FAULTS=%d, %.1f s: %s\n", passed_, saved_, selftest::g_faults.load(), now_seconds() - t0, ok ? "ALL PASSED" : "FAILED");
+        const bool ok = passed_ == 7 && anchors && saved_ == 6;
+        say("result     %d/7 checks, %d/6 pictures, VEH_FAULTS=%d, %.1f s: %s\n", passed_, saved_, selftest::g_faults.load(), now_seconds() - t0, ok ? "ALL PASSED" : "FAILED");
         write_file(opt_.self_test + L"\\report.txt", report_.data(), report_.size());
         RemoveVectoredExceptionHandler(veh);
         scene_.reset();
@@ -368,7 +371,7 @@ private:
                 w.ball = { 50.1f, 1.0f + dy, 0.5f, 0, 0, 0, -1, true };
                 scene_->reset(); scene_->update(0.02f, w, 480, 480); scene_->camera.place({ 400.0f, 0.0f }); shot();
                 int man_at = -1, ball_at = -1, n = 0;
-                for (const Inst& q : scene_->instances()) { if (q.pal == ROW_MEN) man_at = n; for (const auto& d : scene_->props.ball) for (const AtlasRect& r : d) if (q.pal == ROW_PROPS && q.u == r.x && q.v == r.y) ball_at = n; ++n; }
+                for (const Inst& q : scene_->instances()) { if (q.pal == ROW_MEN) man_at = n; for (const auto& set : scene_->props.ball) for (const auto& d : set) for (const AtlasRect& r : d) if (q.pal == ROW_PROPS && q.u == r.x && q.v == r.y) ball_at = n; ++n; }
                 wrong += man_at < 0 || ball_at < 0 || (ball_at > man_at) != (dy > 0.0f);
             }
             ok &= find(wrong == 0, "ball and keeper: the nearer one is drawn later");
@@ -446,7 +449,7 @@ private:
         std::set<int> seen, frames_seen;
         int  odd = 0, marks = 0, wave = 0, card[2] = {}, flags = 0, ripple = 0, pictures_ = 0, thrown = 0, pointed = 0;
         uint32_t water = 0, snow = 0, grass = 0;
-        int  offsides = 0, slides = 0, planes = 0, punches = 0, duels = 0, late = 0, knocks = 0, sighs = 0, falls = 0, bits = 0, aside = 0, cameras = 0, trail = 0;
+        int  offsides = 0, slides = 0, glad = 0, punches = 0, duels = 0, late = 0, knocks = 0, sighs = 0, falls = 0, bits = 0, aside = 0, cameras = 0, trail = 0;
         const size_t limit = Gpu::kMaxSprites;
         auto watch = [&](const World& w) {
             for (int i = 0; i < w.count; ++i) {
@@ -455,7 +458,7 @@ private:
                 const Man& m = scene_->world().men[i];
                 odd += !std::isfinite(m.x) || !std::isfinite(m.y) || !std::isfinite(a.lift) || a.frame >= kFrameCount[a.anim] || a.dir < 0 || a.dir > 7;
                 if (m.act == ACT_CARD && scene_->drama.card_up()) ++card[scene_->drama.card_red()];
-                late += m.act != ACT_NONE && (w.phase == FM3D_PHASE_REPLAY || scene_->drama.kicked_off()) && (a.anim == A_KNEES || a.anim == A_PLANE || a.anim == A_FISTS || a.anim == A_HUG);
+                late += m.act != ACT_NONE && (w.phase == FM3D_PHASE_REPLAY || scene_->drama.kicked_off()) && (a.anim == A_KNEES || a.anim == A_PLANE || a.anim == A_FISTS || a.anim == A_HUG || a.anim == A_WIDE || a.anim == A_PUMP || a.anim == A_HUDDLE);
                 flags += m.act == ACT_FLAG_UP; pointed += m.act == ACT_POINT; thrown += a.anim == A_THROW;
             }
             int up = 0; // two men in the air for the same ball
@@ -487,18 +490,37 @@ private:
                 if (k % 12 == 0) draw();
                 water += scene_->fx.bursts_of(Soil::Water) > 0; snow += scene_->fx.bursts_of(Soil::Snow) > 0; grass += scene_->fx.bursts_of(Soil::Grass) > 0;
             }
-            offsides += scene_->drama.offsides; slides += scene_->drama.slides; planes += scene_->drama.planes; punches += scene_->drama.punches;
+            offsides += scene_->drama.offsides; slides += scene_->drama.slides; punches += scene_->drama.punches;
+            glad += scene_->drama.slides + scene_->drama.planes + scene_->drama.fists + scene_->drama.wides + scene_->drama.pumps;
             knocks += scene_->drama.knocks; sighs += scene_->drama.sighs; falls += scene_->drama.falls;
         }
         { DemoRunner run; run.restart(*scene_, 1); while (run.t < DemoMatch::kLoop - 0.1) { run.step(*scene_, 1.0 / 30.0, 960, 540); if (run.world.live) watch(run.world); } slides += scene_->drama.slides; }
         gpu_.offscreen(kW, kH);
         auto has = [&](std::initializer_list<int> all) { for (int a : all) if (!seen.count(a)) return false; return true; };
-        bool ok = find(has({ A_KNEES, A_PLANE, A_FISTS, A_HUG, A_CELEB_RUN, A_CELEB_JUMP }) && slides >= 1 && planes >= 3 && late == 0, "goal: knee slide %d times, arms spread like wings %d times, fists up, team mates run up and hug him; in replays and after the kick-off %d pictures of it", slides, planes, late);
+        bool ok = find(has({ A_KNEES, A_HUG, A_CELEB_RUN, A_CELEB_JUMP }) && (seen.count(A_PLANE) || seen.count(A_FISTS) || seen.count(A_WIDE) || seen.count(A_PUMP)) && slides >= 1 && glad == 3 && late == 0, "goal: knee slide %d times, a scorer glad in his own way %d times, team mates run up and hug him; in replays and after the kick-off %d pictures of it", slides, glad, late);
+        // All five ways to be glad, and the ring, in a match of its own: nobody of the demo has them all.
+        std::set<int> ways; int rings = 0;
+        for (uint32_t u = 1; u <= 24; ++u) {
+            Drama d;
+            DramaCues c;
+            c.goal_side = 0; c.scorer = 5000u + u; c.live = true;
+            for (int k = 0; k < 60 * 10; ++k) {
+                World w = still(105.0f, 68.0f);
+                w.time = 10.0 + k / 60.0; w.score_home = 1; w.count = 11; w.ball = { 54.0f, 1.0f, 0.0f, 0, 0, 0, -1, true };
+                for (int i = 0; i < 11; ++i) { w.men[i] = man(i == 9 ? c.scorer : 100u + static_cast<uint32_t>(i), i ? 30.0f + static_cast<float>(i) * 1.6f : -50.0f, i ? 3.0f + static_cast<float>(i % 5) * 2.4f : 0.0f, FM3D_SIDE_HOME, i == 0); w.men[i].act = ACT_NONE; }
+                c.goal_age = 0.1f + static_cast<float>(k) / 60.0f;
+                d.update(1.0f / 60.0f, w, c);
+                ways.insert(w.men[9].act);
+            }
+            rings += d.huddles;
+        }
+        ok &= find(ways.count(ACT_KNEES) && ways.count(ACT_PLANE) && ways.count(ACT_FISTS) && ways.count(ACT_WIDE) && ways.count(ACT_PUMP) && rings > 2 && rings < 20, "24 scorers: on the knees, with wings, both fists up, arms wide open, a fist pulled down; %d times they put their heads together in a ring", rings);
         ok &= find(card[0] > 20 && card[1] > 20, "referee: yellow card held up for %.1f s, red card for %.1f s, pointing for %.1f s", card[0] / 30.0, card[1] / 30.0, pointed / 30.0);
         ok &= find(flags > 20 && offsides == 3, "linesman: flag up %d times for offside", offsides);
         std::string missing;
         for (int a : { A_GK_READY, A_HEADER, A_SLIDE, A_THROW, A_KICK, A_VOLLEY, A_DOWN, A_SIGNAL, A_POINT }) if (!seen.count(a)) missing += std::string(" ") + anim_name(a);
         ok &= find(missing.empty() && thrown > 20, "tackles, headers, two-handed throw-ins, corner with a run-up%s%s", missing.empty() ? "" : "; never seen:", missing.c_str());
+        ok &= find(has({ A_DIVE_HEAD, A_BICYCLE, A_GK_STAR, A_GK_SCOOP }), "a diving header, a kick over his own head; the keeper on one knee behind a low ball, and with arms and legs wide when there is no time left");
         auto either = [&](int l, int r) { return seen.count(l) || seen.count(r); };
         ok &= find(either(A_GK_LOW_L, A_GK_LOW_R) && either(A_GK_DIVE_L, A_GK_DIVE_R) && either(A_GK_HIGH_L, A_GK_HIGH_R), "keeper: along the grass, a dive, and into the top corner with a roll after it: the height of the ball decides");
         ok &= find(has({ A_GK_PUNCH, A_GK_CLAIM, A_GK_CATCH, A_GK_CARRY, A_GK_PUNT, A_GK_THROW }) && punches == 3, "keeper: punches one cross away and holds the other with both hands (%d times each), runs with the ball in his arms, kicks it out of his hands, rolls it out", punches);
@@ -563,11 +585,51 @@ private:
         w.men[3].uid += 5u; w.men[14].uid += 5u;
         scene_->update(0.016f, w, kW, kH); scene_->draw(gpu_, kW, kH);
         const int swapped = scene_->looks_made() - first - during;
-        ok &= find(during == 0 && swapped == 2, "looks are put together when a man comes on: %d more during the match, %d with two substitutes", during, swapped);
+        ok &= find(during == 0 && swapped >= 2 && swapped <= 4, "looks are put together when a man comes on: %d more during the match, %d with two substitutes, the armband handed on included", during, swapped);
         return ok;
     }
 
     // 6. ------------------------------------------------------------------------------------------------------
+    // The same men on the same grass in 2006 and in 2024. Nothing of the later picture may depend on the earlier one.
+    bool seasons() {
+        bool ok = true;
+        const TraitTable& t = scene_->traits_then;
+        if (t.size()) ok &= find(t.size() > 100000 && t.nations() >= 80, "pixel25d_player_traits_retro.bin: %zu players of 2005 to 2008, decks of looks for %zu nations", t.size(), t.nations());
+        else find(true, "no pixel25d_player_traits_retro.bin beside the program: up to 2012 everybody looks as he does today");
+        find(true, "pixel25d_leaders.bin: %zu men; the one the others listen to most wears the armband", scene_->leaders.size());
+        int right = 0;
+        for (int y = 1990; y <= 2060; ++y) right += Season{ y, Season::Asked }.retro() == (y <= 2012);
+        GameDate mine{ 250, 2006 }, got;
+        const bool read = read_game_date(GetCurrentProcessId(), got, reinterpret_cast<uintptr_t>(&mine)) && got.year == 2006 && got.sane(9) && !got.sane(3);
+        ok &= find(right == 71 && !Season{}.retro() && read, "the years up to 2012 are those of then, 2013 and later, or none at all, today; four bytes of another program can be read, and a date that does not fit the month is none");
+
+        plain(false);
+        scene_->options.cast = false; scene_->options.snap = true;
+        World w = gathering();
+        w.ball = { 0.0f, 1.4f, 0.0f, 0, 0, 0, -1, true };
+        ImageRgba img[4]; int bands[4] = {}, ball[4] = {}, made[4] = {}, odd = 0; std::set<uint32_t> boots[4];
+        for (int k = 0; k < 4; ++k) { // 2024, 2006, 2024 again, and a year nobody knows
+            scene_->season = k == 3 ? Season{} : Season{ k == 1 ? 2006 : 2024, Season::Asked };
+            scene_->reset(); w.time += 1.0;
+            for (int i = 0; i < 4; ++i) { w.time += 0.016; scene_->update(0.016f, w, kW, kH); }
+            scene_->camera.mode = Camera::Broadcast; scene_->camera.base_zoom = 5; scene_->camera.place({ 0.0f, 0.0f });
+            const int before = scene_->looks_made();
+            img[k] = shot(); made[k] = scene_->looks_made() - before;
+            for (int i = 0; i < w.count; ++i) { const Kit q = scene_->dress(w.men[i]); bands[k] += q.captain; boots[k].insert(rgba8(q.boots) ^ (q.two_tone ? rgba8(q.boot_trim) * 31u : 0u)); }
+            for (const Inst& q : scene_->instances()) for (int then = 0; then < 2; ++then) for (const auto& d : scene_->props.ball[then]) for (const AtlasRect& r : d) if (q.pal == ROW_PROPS && q.u == r.x && q.v == r.y && q.w == r.w) ball[k] = then + 1;
+            for (const Inst& q : scene_->instances()) if (!(q.flags & IF_SOLID)) odd += q.w == 0 || q.h == 0;
+        }
+        int differ = 0, again = 0, unknown = 0;
+        for (size_t i = 0; i < img[0].px.size(); ++i) { differ += img[0].px[i] != img[1].px[i]; again += img[0].px[i] != img[2].px[i]; unknown += img[0].px[i] != img[3].px[i]; }
+        ok &= find(differ > 4000 && again == 0 && unknown == 0 && odd == 0, "24 men in 2006 and in 2024: %d pixels differ; back in 2024 %d, and without a year %d", differ, again, unknown);
+        ok &= find(ball[1] == 2 && ball[0] == 1 && ball[2] == 1 && ball[3] == 1 && boots[0] == boots[2] && boots[0] == boots[3] && boots[0] != boots[1], "the ball and the boots change with the year: %zu kinds of boots then, %zu today", boots[1].size(), boots[0].size());
+        ok &= find(made[1] == 24 && made[2] == 24 && made[3] == 0, "everybody is dressed afresh when the year changes (%d, %d), and only then (%d)", made[1], made[2], made[3]);
+        ok &= find(scene_->leaders.size() ? bands[0] == 2 && bands[1] == 2 : bands[0] == 0, "%d captains on the pitch", bands[1]);
+        scene_->season = {};
+        return ok;
+    }
+
+    // 7. ------------------------------------------------------------------------------------------------------
     void count_objects(int i) {
         gdi_[i] = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS); user_[i] = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
         GetProcessHandleCount(GetCurrentProcess(), &handles_[i]);
@@ -659,7 +721,7 @@ private:
         return ok;
     }
 
-    // 7. --------------------------------------------------------------------------------------------------------
+    // 8. --------------------------------------------------------------------------------------------------------
     void save(const wchar_t* name, const ImageRgba& img) {
         const bool ok = write_png(opt_.self_test + L"\\" + name, img);
         saved_ += ok;
@@ -704,8 +766,10 @@ private:
             ImageRgba knees = at(attack, 12.0, kW / 3, kH, 5, { 384.0f, -160.0f }, false);
             StoryRunner run; run.restart(*scene_, 3);
             ImageRgba card = at(run, 12.0, kW / 3, kH, 5, { -8.0f, -92.0f }, false);
-            ImageRgba wings = at(run, 35.75, kW / 3, kH, 5, { 384.0f, -110.0f }, false);
-            for (auto [i, t] : { std::pair{ &knees, "KNEE SLIDE" }, { &wings, "PLANE" }, { &card, "YELLOW CARD" } }) { plate(*i, 20, 20, text_width(t) * 3 + 30, 41, dark); stamp(*i, t, 35, 30, 3, gold); }
+            ImageRgba wings = at(run, 38.1, kW / 3, kH, 5, { 384.0f, -178.0f }, false);
+            static constexpr const char* kWay[5] = { "KNEE SLIDE", "PLANE", "FISTS UP", "ARMS WIDE", "FIST PUMP" };
+            const char* how = kWay[Drama::way_of(scene_->scorer())];
+            for (auto [i, t] : { std::pair{ &knees, "KNEE SLIDE" }, { &wings, how }, { &card, "YELLOW CARD" } }) { plate(*i, 20, 20, text_width(t) * 3 + 30, 41, dark); stamp(*i, t, 35, 30, 3, gold); }
             save(L"3_celebration_and_card.png", beside(beside(knees, wings), card));
         }
         gpu_.offscreen(kW, kH);
@@ -718,17 +782,23 @@ private:
             plain(true);
             scene_->options.cast = false; scene_->options.snap = true;
             World w = gathering();
-            scene_->reset();
-            for (int k = 0; k < 4; ++k) { w.time += 0.016; scene_->update(0.016f, w, kW, kH); }
-            scene_->camera.mode = Camera::Broadcast; scene_->camera.base_zoom = 6; scene_->camera.place({ 0.0f, 0.0f });
-            ImageRgba img = shot();
-            for (int i = 0; i < 24; ++i) {
-                char s[24];
-                std::snprintf(s, sizeof(s), "%d/%d", w.men[i].cm, w.men[i].kg);
-                const int x = kW / 2 + iround(w.men[i].x * kPxX * 6.0f), y = kH / 2 + iround(w.men[i].y * kPxY * 6.0f) + 24, tw = text_width(s) * 3;
-                plate(img, x - tw / 2 - 8, y, tw + 16, 33, dark); stamp(img, s, x - tw / 2, y + 6, 3, cream);
+            for (const int year : { 2024, 2006 }) { // and the same men twenty years ago
+                scene_->season = { year, Season::Asked };
+                scene_->reset();
+                for (int k = 0; k < 4; ++k) { w.time += 0.016; scene_->update(0.016f, w, kW, kH); }
+                scene_->camera.mode = Camera::Broadcast; scene_->camera.base_zoom = 6; scene_->camera.place({ 0.0f, 0.0f });
+                ImageRgba img = shot();
+                for (int i = 0; i < 24; ++i) {
+                    char s[24];
+                    std::snprintf(s, sizeof(s), "%d/%d", w.men[i].cm, w.men[i].kg);
+                    const int x = kW / 2 + iround(w.men[i].x * kPxX * 6.0f), y = kH / 2 + iround(w.men[i].y * kPxY * 6.0f) + 24, tw = text_width(s) * 3;
+                    plate(img, x - tw / 2 - 8, y, tw + 16, 33, dark); stamp(img, s, x - tw / 2, y + 6, 3, cream);
+                }
+                const std::string t = std::to_string(year);
+                plate(img, 20, 20, text_width(t.c_str()) * 5 + 40, 61, dark); stamp(img, t.c_str(), 40, 33, 5, gold);
+                save(year == 2024 ? L"5_heights_haircuts_beards.png" : L"6_the_same_men_in_2006.png", img);
             }
-            save(L"5_heights_haircuts_beards.png", img);
+            scene_->season = {};
         }
     }
 

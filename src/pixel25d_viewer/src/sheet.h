@@ -1,5 +1,5 @@
 // =============================================================================
-// sheet.h - the sprites as two pictures: every movement, and every kind of man.
+// sheet.h - the sprites as four pictures: every movement, every kind of man, and what 2005 looked like.
 // CC0-1.0.
 // =============================================================================
 #pragma once
@@ -9,6 +9,7 @@
 namespace px {
 
 // page 0: movements. page 1: figures, haircuts, beards, tones, shirts, the crowd. page 2: saves, falls, near misses, turf and light.
+// page 3: acrobats, joy, hair and shirts in the wind, headbands, armbands, boots and ball of 2005 to 2012 beside those of today.
 inline void draw_sprite_sheet(Gpu& gpu, Scene& s, int view_w, int view_h, int z, int page = 0) {
     std::vector<Inst> list;
     Painter           p{ list, view_w, view_h, z, 0, 0, true };
@@ -45,7 +46,7 @@ inline void draw_sprite_sheet(Gpu& gpu, Scene& s, int view_w, int view_h, int z,
     const int aw = view_w / z, ah = view_h / z;
     for (int y = 0; y < ah; y += 16) for (int x = 0; x < aw; x += 16) if (((x + y) / 16) & 1) p.fill(x * z, y * z, 16 * z, 16 * z, rgba8(hex(0x719650)));
     p.fill(0, 0, view_w, 13 * z, rgba8(hex(0x2A2430)));
-    s.hud.text(p, page == 2 ? "FM2006 PIXEL 2.5D  -  SAVES, FALLS AND NEAR MISSES" : (page ? "FM2006 PIXEL 2.5D  -  WHO IS WHO" : "FM2006 PIXEL 2.5D  -  ORIGINAL SPRITES"), 6 * z, 3 * z, z, ink);
+    s.hud.text(p, page == 3 ? "FM2006 PIXEL 2.5D  -  ACROBATS, JOY AND THE YEARS UP TO 2012" : page == 2 ? "FM2006 PIXEL 2.5D  -  SAVES, FALLS AND NEAR MISSES" : (page ? "FM2006 PIXEL 2.5D  -  WHO IS WHO" : "FM2006 PIXEL 2.5D  -  ORIGINAL SPRITES"), 6 * z, 3 * z, z, ink);
     int poses = 0;
     for (int n : kFrameCount) poses += n;
     char legend[80];
@@ -66,7 +67,7 @@ inline void draw_sprite_sheet(Gpu& gpu, Scene& s, int view_w, int view_h, int z,
             if (number < 10) p.at(s.props.digits[number], (x + bx - 1) * z, (y + by) * z, z, row, 0xFFFFFFFFu);
             else { p.at(s.props.digits[number / 10], (x + bx - 3) * z, (y + by) * z, z, row, 0xFFFFFFFFu); p.at(s.props.digits[number % 10], (x + bx + 1) * z, (y + by) * z, z, row, 0xFFFFFFFFu); }
         }
-        p.at(s.people.head(look, dir), (x + f.head_x) * z, (y + f.head_y - up) * z, z, row, 0xFFFFFFFFu);
+        p.at(s.people.head(look, dir, hair_flies(anim, frame)), (x + f.head_x) * z, (y + f.head_y - up) * z, z, row, 0xFFFFFFFFu);
     };
     auto man = [&](int style, int anim, int frame, int dir, int x, int y, bool number = false, float lift = 0.0f) {
         body(st[style].look, static_cast<uint16_t>(ROW_SHEET + style), anim, frame, dir, x, y, number ? st[style].number : 0, lift);
@@ -74,7 +75,7 @@ inline void draw_sprite_sheet(Gpu& gpu, Scene& s, int view_w, int view_h, int z,
     auto ball = [&](int x, int y, int phase, int height = 0) {
         const AtlasRect& sh = s.props.shadow_ball[clampv(height / 12, 0, 3)];
         p.at(sh, (x - sh.w / 2) * z, (y - sh.h / 2) * z, z, ROW_PROPS, 0x5CFFFFFFu);
-        p.at(s.props.ball[0][phase % kBallPhases], (x - 3) * z, (y - 5 - height) * z, z, ROW_PROPS, 0xFFFFFFFFu);
+        p.at(s.props.ball[0][0][phase % kBallPhases], (x - 3) * z, (y - 5 - height) * z, z, ROW_PROPS, 0xFFFFFFFFu);
     };
     auto label = [&](const char* t, int x, int y) { s.hud.text(p, t, x * z, y * z, z, ink); };
     auto under = [&](const char* t, int x, int y) { s.hud.text(p, t, (x - text_width(t) / 2) * z, y * z, z, dim); };
@@ -137,7 +138,7 @@ inline void draw_sprite_sheet(Gpu& gpu, Scene& s, int view_w, int view_h, int z,
         }
         label("CORNER FLAG", 446, y - 38); for (int i = 0; i < 4; ++i) p.at(s.props.flag[1][i * 2], (450 + i * 17) * z, (y - 23) * z, z, ROW_PROPS, 0xFFFFFFFFu);
         x = 536;
-        label("BALL", x, y - 38);       for (int i = 0; i < kBallPhases / 2; ++i) p.at(s.props.ball[0][i], (x + i * 13) * z, (y - 12) * z, z, ROW_PROPS, 0xFFFFFFFFu);
+        label("BALL", x, y - 38);       for (int i = 0; i < kBallPhases / 2; ++i) p.at(s.props.ball[0][0][i], (x + i * 13) * z, (y - 12) * z, z, ROW_PROPS, 0xFFFFFFFFu);
         gpu.draw({ 0, 0, z, 0, 0 }, list);
         return;
     }
@@ -160,7 +161,7 @@ inline void draw_sprite_sheet(Gpu& gpu, Scene& s, int view_w, int view_h, int z,
         y += 48;
         // What is only there for a moment, twice as large.
         label("SPARKS AND CAMERAS", 6, y - 34); for (int i = 0; i < 3; ++i) p.at(s.props.spark[i], (8 + i * 24) * z, (y - 22) * z, z * 2, ROW_PROPS, 0xFFFFFFFFu);
-        label("BEHIND A HARD SHOT", 122, y - 34); for (int i = 3; i >= 0; --i) { static constexpr uint32_t a[4] = { 0x75FFFFFFu, 0x52FFFFFFu, 0x33FFFFFFu, 0x1CFFFFFFu }; p.at(s.props.ghost[i], (124 + (3 - i) * 14) * z, (y - 16 - i) * z, z * 2, ROW_PROPS, a[i]); } p.at(s.props.ball[0][2], (182) * z, (y - 20) * z, z * 2, ROW_PROPS, 0xFFFFFFFFu);
+        label("BEHIND A HARD SHOT", 122, y - 34); for (int i = 3; i >= 0; --i) { static constexpr uint32_t a[4] = { 0x75FFFFFFu, 0x52FFFFFFu, 0x33FFFFFFu, 0x1CFFFFFFu }; p.at(s.props.ghost[i], (124 + (3 - i) * 14) * z, (y - 16 - i) * z, z * 2, ROW_PROPS, a[i]); } p.at(s.props.ball[0][0][2], (182) * z, (y - 20) * z, z * 2, ROW_PROPS, 0xFFFFFFFFu);
         label("GRASS   WATER   SNOW   DUST", 256, y - 34);
         for (int k = 0; k < 3; ++k) for (int i = 0; i < 3; ++i) p.at(s.props.bit[k][i], (258 + k * 42 + i * 9) * z, (y - 14 - (i & 1) * 7) * z, z * 2, ROW_PROPS, 0xFFFFFFFFu);
         for (int i = 0; i < 3; ++i) p.at(s.props.dust[i], (382 + i * 22) * z, (y - 20) * z, z * 2, ROW_PROPS, 0xE0FFFFFFu);
@@ -200,6 +201,70 @@ inline void draw_sprite_sheet(Gpu& gpu, Scene& s, int view_w, int view_h, int z,
 
     int row_at = ROW_MEN; // nobody plays while the sheet is drawn: the rows of the men are free
     auto paint = [&](const Kit& k, const Look& l) { gpu.update_palette(row_at, make_player_palette(k, l, day.grade)); return static_cast<uint16_t>(row_at++); };
+    if (page == 3) {
+        const Look flowing{ 1, HC_BROWN, HS_LONG, 0.0f, BD_NONE, HC_BROWN };
+        Kit k = st[0].kit;
+        k.captain = true; k.armband = armband_on(k);
+        const uint16_t star = paint(k, flowing);
+        auto strip = [&](const char* name, int id, int dir, int x, int y, int step, uint16_t row, const Look& l) {
+            label(name, x - 8, y - 43);
+            for (int f = 0; f < kFrameCount[id]; ++f) body(l, row, id, f, dir, x + f * step, y, 0);
+        };
+        int y = 58;
+        strip("DIVING HEADER", A_DIVE_HEAD, 0, 16, y, 38, star, flowing); strip("OVERHEAD KICK", A_BICYCLE, 0, 340, y, 37, star, flowing);
+        ball(16 + 2 * 38 + 19, y - 3, 2, 15); ball(340 + 3 * 37 - 1, y - 3, 1, 27);
+        y += 52;
+        strip("ARMS WIDE", A_WIDE, 2, 16, y, 34, star, flowing); strip("FIST PUMP", A_PUMP, 1, 156, y, 26, star, flowing);
+        strip("STAR", A_GK_STAR, 2, 276, y, 36, ROW_SHEET + 5, st[5].look); strip("SCOOP", A_GK_SCOOP, 0, 424, y, 28, ROW_SHEET + 5, st[5].look);
+        for (int f = 1; f < 5; ++f) { const SpriteFrame& q = s.people.get(A_GK_SCOOP, f, 0); ball(424 + f * 28 + iround(q.hands.x) + 1, y, f, std::max(0, -iround(q.hands.y) - 3)); }
+        label("CATCH", 568, y - 43); for (int f = 0; f < 3; ++f) man(5, A_GK_CATCH, f, 0, 574 + f * 25, y);
+        y += 52;
+        label("HAIR AND SHIRT IN FULL SPRINT", 8, y - 43);
+        for (int f = 0; f < 8; ++f) body(flowing, star, A_SPRINT, f, 0, 18 + f * 27, y, 0);
+        label("TOGETHER", 232, y - 43); // a ring of six, those behind first
+        const uint16_t mates[3] = { static_cast<uint16_t>(ROW_SHEET), star, static_cast<uint16_t>(ROW_SHEET + 9) };
+        for (int f = 0; f < 3; ++f) {
+            struct At { int x, y, who, dir; } ring[6];
+            for (int i = 0; i < 6; ++i) { const float a = kTau * (static_cast<float>(i) + 0.5f) / 6.0f; ring[i] = { 288 + f * 56 + iround(13.0f * std::cos(a)), y - 9 + iround(10.4f * std::sin(a)), i, (static_cast<int>(std::floor((a + kPi) / (kPi / 4.0f) + 0.5f))) & 7 }; }
+            std::sort(ring, ring + 6, [](const At& a, const At& b) { return a.y != b.y ? a.y < b.y : a.x < b.x; });
+            for (const At& a : ring) { const Look& l = a.who % 3 == 0 ? st[0].look : (a.who % 3 == 1 ? flowing : st[9].look); body(l, mates[a.who % 3], A_HUDDLE, f, a.dir, a.x, a.y, 0); }
+        }
+        label("ARMBANDS", 440, y - 43);
+        for (int i = 0; i < 6; ++i) { Kit q = st[i].kit; q.captain = true; q.armband = armband_on(q); const uint16_t row = paint(q, st[i].look); body(st[i].look, row, A_IDLE, 0, 2, 450 + i * 32, y, 0); }
+        y += 24;
+        // What the years up to 2012 have of their own: cuts, headbands, boots and the ball.
+        label("STIFF WITH GEL, CURLS TO THE SHOULDERS, PARTED IN THE MIDDLE", 8, y); label("THE SAME WITH A HEADBAND", 388, y);
+        static constexpr uint8_t kThen[3] = { HS_SPIKY, HS_LONGCURL, HS_CURTAIN }, kColour[3] = { HC_BLACK, HC_BROWN, HC_BLOND }, kTone[3] = { 2, 1, 1 };
+        for (int band = 0; band < 2; ++band) for (int i = 0; i < 3; ++i) {
+            Look l{ kTone[i], kColour[i], kThen[i], 0.0f, BD_NONE, kColour[i] };
+            l.band = band != 0;
+            const uint16_t row = paint(st[0].kit, l);
+            for (int v = 0; v < (band ? 3 : 5); ++v) { static constexpr int kView[5] = { 2, 1, 0, 7, 6 }; p.at(s.people.head(l, kView[v]), (8 + band * 380 + i * (band ? 82 : 122) + v * (band ? 25 : 23)) * z, (y + 8) * z, z, row, 0xFFFFFFFFu); }
+        }
+        y += 74;
+        label("BOOTS OF 2005 TO 2012", 8, y - 43); label("OF TODAY", 380, y - 43);
+        const Season was = s.season;
+        for (int e = 0; e < 2; ++e) {
+            s.season = { e ? 2024 : 2006, Season::Asked };
+            std::vector<uint32_t> shown;
+            for (uint32_t u = 1; u < 400 && static_cast<int>(shown.size()) < (e ? 4 : 6); ++u) { // one pair of every kind
+                Man m; m.uid = u; m.role = FM3D_ROLE_ACTIVE; m.kit_shirt = 0xD8262AFFu; m.kit_trim = m.kit_number = 0xF8F6F0FFu; m.kit_shorts = 0xF8F6F0FFu; m.kit_socks = 0xF8F6F0FFu;
+                const Kit q = s.dress(m);
+                const uint32_t key = rgba8(q.boots) ^ rgba8(q.boot_trim) * 31u;
+                if (std::find(shown.begin(), shown.end(), key) != shown.end()) continue;
+                const int x = (e ? 390 : 18) + static_cast<int>(shown.size()) * 58;
+                shown.push_back(key);
+                const uint16_t row = paint(q, st[0].look);
+                body(st[0].look, row, A_IDLE, 0, 2, x, y, 0); body(st[0].look, row, A_KICK, 4, 0, x + 23, y, 0);
+            }
+        }
+        s.season = was;
+        y += 22;
+        label("THE BALL OF THOSE YEARS", 8, y - 4); label("AND OF TODAY", 388, y - 4);
+        for (int e = 0; e < 2; ++e) for (int i = 0; i < kBallPhases; ++i) p.at(s.props.ball[e == 0][0][i], (8 + e * 380 + i * (e ? 20 : 30)) * z, (y + 6) * z, z * 2, ROW_PROPS, 0xFFFFFFFFu);
+        gpu.draw({ 0, 0, z, 0, 0 }, list);
+        return;
+    }
     int y = 58;
     label("HEIGHT AND WEIGHT", 6, y - 42);
     static constexpr int kSize[12][2] = { { 165, 54 }, { 169, 65 }, { 172, 78 }, { 175, 62 }, { 176, 72 }, { 181, 68 }, { 183, 78 }, { 182, 90 }, { 187, 73 }, { 189, 92 }, { 194, 86 }, { 201, 94 } };
@@ -212,14 +277,14 @@ inline void draw_sprite_sheet(Gpu& gpu, Scene& s, int view_w, int view_h, int z,
     }
     y += 30;
     label("HAIRCUTS", 6, y - 6);
-    static constexpr const char* kCut[HS_COUNT] = { "BALD", "SHORT", "MEDIUM", "LONG", "AFRO", "BAND", "BUZZ", "RECEDE", "QUIFF", "CURLY", "BUN", "DREADS", "MOHAWK" };
-    static constexpr uint8_t kCutSkin[HS_COUNT] = { 2, 1, 1, 0, 6, 4, 5, 1, 1, 2, 3, 7, 1 }, kCutHair[HS_COUNT] = { HC_BROWN, HC_LIGHT, HC_DARK, HC_BLOND, HC_BLACK, HC_BLACK, HC_BLACK, HC_GREY, HC_BROWN, HC_DARK, HC_BLACK, HC_BLACK, HC_RED };
-    const int wide = 48;
+    static constexpr const char* kCut[HS_COUNT] = { "BALD", "SHORT", "MEDIUM", "LONG", "AFRO", "BAND", "BUZZ", "RECEDE", "QUIFF", "CURLY", "BUN", "DREADS", "MOHAWK", "SPIKY", "CURLS", "PARTED" };
+    static constexpr uint8_t kCutSkin[HS_COUNT] = { 2, 1, 1, 0, 6, 4, 5, 1, 1, 2, 3, 7, 1, 2, 1, 1 }, kCutHair[HS_COUNT] = { HC_BROWN, HC_LIGHT, HC_DARK, HC_BLOND, HC_BLACK, HC_BLACK, HC_BLACK, HC_GREY, HC_BROWN, HC_DARK, HC_BLACK, HC_BLACK, HC_RED, HC_BLACK, HC_BROWN, HC_LIGHT };
+    const int wide = 39;
     for (int h = 0; h < HS_COUNT; ++h) {
         const Look l{ kCutSkin[h], kCutHair[h], static_cast<uint8_t>(h), 0.0f, BD_NONE, kCutHair[h] };
         const uint16_t row = paint(st[0].kit, l);
-        for (int v = 0; v < 3; ++v) { static constexpr int kView[3] = { 2, 0, 6 }; p.at(s.people.heads[h][0][kView[v]], (6 + h * wide + v * 15) * z, (y + 5) * z, z, row, 0xFFFFFFFFu); }
-        under(kCut[h], 6 + h * wide + 23, y + 27);
+        for (int v = 0; v < 3; ++v) { static constexpr int kView[3] = { 2, 0, 6 }; p.at(s.people.heads[h][0][0][0][kView[v]], (4 + h * wide + v * 12) * z, (y + 3 + (v == 1 ? 14 : 0)) * z, z, row, 0xFFFFFFFFu); }
+        under(kCut[h], 4 + h * wide + 20, y + 35);
     }
     y += 47;
     label("BEARDS", 6, y - 4); // twice as large
