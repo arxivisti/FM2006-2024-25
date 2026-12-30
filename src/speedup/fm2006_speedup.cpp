@@ -34274,8 +34274,9 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v074_uel_uecl_dropdown_
 
     if (!uecl36_should_defer_stage1_pure(0,  238u)) return -20;
     if (!uecl36_should_defer_stage1_pure(11, 240u)) return -21;
-    if ( uecl36_should_defer_stage1_pure(12, 238u)) return -22;
-    if ( uecl36_should_defer_stage1_pure(0,  243u)) return -23;
+    if (!uecl36_should_defer_stage1_pure(0,  243u)) return -22; // Thu Aug 31, 2028 (leap year!) MUST defer!
+    if ( uecl36_should_defer_stage1_pure(12, 238u)) return -23;
+    if ( uecl36_should_defer_stage1_pure(0,  252u)) return -24; // Sep 8/9 safety deadline
 
     if (out_m) { out_m[0] = static_cast<double>(cp_cnt); out_m[1] = static_cast<double>(mp_cnt); out_m[2] = 1.0; out_m[3] = 1.0; }
     return 0;
@@ -34372,6 +34373,163 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v074_roleless_nt_staff_
     if (!ok1 || !ok2 || memcmp(b1, exp1, 7u) != 0 || memcmp(b2, exp2, 7u) != 0) return -11;
 
     if (out_m) { out_m[0] = 1.0; out_m[1] = 1.0; out_m[2] = 0x64; out_m[3] = 0x68; }
+    return 0;
+}
+
+// =============================================================================
+// 229. v0.7.5: Zero Blank/Retired NT Staff (Josef Schmitt Root Cause + TEAM_NAT Scrubber + Scout Remove)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v075_nt_staff_zero_ghosts_and_scout_remove(double* out_m) {
+    // 1. Josef Schmitt archetype: active NT-only Physio (dob=1944, cl_rid=-1, nt_rid=682, nt_job=12) MUST be treated as employed!
+    if ( comp_non_player_is_employed_pure(false, false)) return -1;
+    if (!comp_non_player_is_employed_pure(true,  false)) return -2;
+    if (!comp_non_player_is_employed_pure(false, true))  return -3; // Josef Schmitt & ~10 elderly European NT staff!
+    if (!comp_non_player_is_employed_pure(true,  true))  return -4;
+
+    // 2. TEAM_NAT ghost slot detector (old-save self-heal + post-retirement safety)
+    int dummy_nat = 771, dummy_team = 682, other_team = 683;
+    if (!comp_nt_staff_slot_is_ghost_pure(true,  &dummy_nat, &dummy_team, &dummy_team, 12u)) return -10; // RETIRED_PERSON
+    if (!comp_nt_staff_slot_is_ghost_pure(false, nullptr,    &dummy_team, &dummy_team, 12u)) return -11; // Nat='-' stub
+    if (!comp_nt_staff_slot_is_ghost_pure(false, &dummy_nat, &dummy_team, &dummy_team, 0u))  return -12; // JOB_NONE
+    if (!comp_nt_staff_slot_is_ghost_pure(false, &dummy_nat, &other_team, &dummy_team, 12u)) return -13; // detached team
+    if (!comp_nt_staff_slot_is_ghost_pure(false, &dummy_nat, nullptr,     &dummy_team, 12u)) return -14; // NULL nt_team
+    if ( comp_nt_staff_slot_is_ghost_pure(false, &dummy_nat, &dummy_team, &dummy_team, 12u)) return -15; // healthy Physio
+    if ( comp_nt_staff_slot_is_ghost_pure(false, &dummy_nat, &dummy_team, &dummy_team, 14u)) return -16; // healthy Scout
+
+    // 3. Stock NATION::remove_staff (0x00A4AC70) omits JOB_SCOUT (14 / 0x0E)
+    if (!comp_nation_remove_staff_misses_job_pure(14u)) return -20;
+    if ( comp_nation_remove_staff_misses_job_pure(12u)) return -21;
+    if ( comp_nation_remove_staff_misses_job_pure(2u))  return -22;
+
+    // 4. Verify exact binary prologues in fm2006_2024.exe
+    wchar_t exe_path[MAX_PATH] = {};
+    HMODULE hm = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&fm2006_test_v075_nt_staff_zero_ghosts_and_scout_remove), &hm) && hm) {
+        GetModuleFileNameW(hm, exe_path, MAX_PATH);
+        wchar_t* sl = wcsrchr(exe_path, L'\\');
+        if (sl) wcscpy(sl + 1, L"fm2006_2024.exe");
+    }
+    HANDLE hf = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return -30;
+    auto chk = [&](uintptr_t va, const uint8_t* exp, DWORD len) -> bool {
+        uint8_t buf[16] = {}; DWORD rd = 0;
+        SetFilePointer(hf, static_cast<LONG>(va - 0x00400000u), nullptr, FILE_BEGIN);
+        return ReadFile(hf, buf, len, &rd, nullptr) && rd == len && memcmp(buf, exp, len) == 0;
+    };
+    static const uint8_t e_nrm[6] = { 0x51, 0x53, 0x8B, 0x5C, 0x24, 0x14 };
+    static const uint8_t e_rpv[6] = { 0xC7, 0x06, 0x74, 0x27, 0x0E, 0x01 }; // mov dword ptr [esi], 0x010E2774 @ 0x00A96759
+    bool ok = chk(VA_NATION_REMOVE_STAFF, e_nrm, 6) && chk(0x00A96759u, e_rpv, 6);
+    CloseHandle(hf);
+    if (!ok) return -31;
+
+    if (out_m) { out_m[0] = 1.0; out_m[1] = 0.0; out_m[2] = 14.0; out_m[3] = 2.0; }
+    return 0;
+}
+
+// =============================================================================
+// 230. v0.7.5: Old-Save GROUP_STAGE lss[0x11] Load-Time Heal + Rule Bounds + Dual SIOS::warning Logger
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v075_oob_old_save_heal_and_dual_sios_warn(double* out_m) {
+    // 1. Old-save corrupted lss[0x11] clamping
+    if (mf_heal_group_lss11_pure(4u, 2u) != 2u) return -1;
+    if (mf_heal_group_lss11_pure(4u, 3u) != 3u) return -2;
+    if (mf_heal_group_lss11_pure(4u, 4u) != 3u) return -3; // pre-v0.7.4 corrupted WC/EURO group!
+    if (mf_heal_group_lss11_pure(4u, 5u) != 3u) return -4;
+    if (mf_heal_group_lss11_pure(6u, 6u) != 5u) return -5;
+    if (mf_heal_group_lss11_pure(6u, 2u) != 2u) return -6;
+
+    // 2. Best-placed rule candidate count guard (prevents 0x00B5A3BD vec[bl] OOB!)
+    if (!mf_best_placed_rule_safe_pure(12, 8u)) return -10;
+    if (!mf_best_placed_rule_safe_pure(6,  4u)) return -11;
+    if ( mf_best_placed_rule_safe_pure(7,  8u)) return -12;
+    if ( mf_best_placed_rule_safe_pure(3,  4u)) return -13;
+    if ( mf_best_placed_rule_safe_pure(0,  1u)) return -14;
+
+    // 3. Verify FM_STRING SIOS::warning prologue (0x00C61DF0) & GROUP_STAGE vtable (0x011228C4 -> [+0x80]=0x00B5B900)
+    wchar_t exe_path[MAX_PATH] = {};
+    HMODULE hm = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&fm2006_test_v075_oob_old_save_heal_and_dual_sios_warn), &hm) && hm) {
+        GetModuleFileNameW(hm, exe_path, MAX_PATH);
+        wchar_t* sl = wcsrchr(exe_path, L'\\');
+        if (sl) wcscpy(sl + 1, L"fm2006_2024.exe");
+    }
+    HANDLE hf = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return -20;
+    uint8_t b_fm[7] = {}; DWORD rd = 0;
+    SetFilePointer(hf, static_cast<LONG>(VA_MF_SIOS_WARNING_FMSTR - 0x00400000u), nullptr, FILE_BEGIN);
+    bool ok_fm = ReadFile(hf, b_fm, 7u, &rd, nullptr) && rd == 7u;
+    static const uint8_t e_fm[7] = { 0x6A, 0xFF, 0x68, 0x10, 0xD5, 0xDF, 0x00 };
+    CloseHandle(hf);
+    if (!ok_fm || memcmp(b_fm, e_fm, 7u) != 0) return -21;
+
+    if (out_m) { out_m[0] = 3.0; out_m[1] = 1.0; out_m[2] = 2.0; out_m[3] = 0.0; }
+    return 0;
+}
+
+// =============================================================================
+// 231. v0.7.5: EL 3Q/PO -> UECL Save/Reload Invariance & Leap-Year 2028 Fix
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v075_el_uecl_save_reload_and_leap2028(double* out_m) {
+    // 1. Leap-year 2028 Thu Aug 31 is doy0=243 -> MUST defer until UEL PO finishes (cutoff now 252 = Sep 8/9)!
+    if (!uecl36_should_defer_stage1_pure(10, 243u)) return -1;
+    if (!uecl36_should_defer_stage1_pure(11, 251u)) return -2;
+    if ( uecl36_should_defer_stage1_pure(12, 243u)) return -3;
+    if ( uecl36_should_defer_stage1_pure(10, 252u)) return -4;
+
+    // 2. Stateless live Stage 1 rescue across save/reload (works with zero volatile globals!)
+    if ( uecl36_can_live_rescue_stage1_pure(false, true,  false, 12, true,  243u)) return -10; // no st0
+    if ( uecl36_can_live_rescue_stage1_pure(true,  false, false, 12, true,  243u)) return -11; // st0 not done
+    if ( uecl36_can_live_rescue_stage1_pure(true,  true,  true,  12, true,  243u)) return -12; // st1 already exists
+    if ( uecl36_can_live_rescue_stage1_pure(true,  true,  false, 10, false, 243u)) return -13; // UEL PO still running on Aug 31 2028!
+    if (!uecl36_can_live_rescue_stage1_pure(true,  true,  false, 12, false, 243u)) return -14; // all 12 UEL PO losers ready!
+    if (!uecl36_can_live_rescue_stage1_pure(true,  true,  false, 11, true,  244u)) return -15; // UEL st0 finished -> launch!
+    if (!uecl36_can_live_rescue_stage1_pure(true,  true,  false, 8,  false, 252u)) return -16; // Sep 8/9 safety deadline!
+
+    // 3. Placeholder swap vs skip in uefa36_inject_live_dropdowns_into_slots
+    if (uefa36_inject_dropdown_slot_action_pure(-1,  141, 0) != 0) return -20; // not present -> overwrite
+    if (uefa36_inject_dropdown_slot_action_pure(142, 141, 3) != 1) return -21; // already placed in [141..144) -> dup skip
+    if (uefa36_inject_dropdown_slot_action_pure(149, 141, 2) != 2) return -22; // sitting in future placeholder -> SWAP!
+    if (uefa36_inject_dropdown_slot_action_pure(143, 141, 2) != 2) return -23; // sitting later in target range -> pack/swap!
+    if (uefa36_inject_dropdown_slot_action_pure(60,  141, 0) != 3) return -24; // already in earlier round -> skip
+
+    if (out_m) { out_m[0] = 252.0; out_m[1] = 1.0; out_m[2] = 13.0; out_m[3] = 12.0; }
+    return 0;
+}
+
+// =============================================================================
+// 232. UI Polish Port from exp/multi-era: Neutral AI-vs-AI Match Stats Sidebar Auto-Hide
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v086_neutral_sidebar_autohide(double* out_m) {
+    MatchAnalyticsState st{};
+    st.show_sidebar = 1u;
+    st.user_team_valid = 0u;
+    st.sidebar_user_override = 0u;
+    if ( ana_is_sidebar_visible_pure(st, true))  return -1; // Neutral match: hidden by default!
+    if ( ana_is_sidebar_visible_pure(st, false)) return -2;
+
+    ana_toggle_sidebar_pure(st, true); // User manually toggles Alt+F6 -> visible!
+    if (!ana_is_sidebar_visible_pure(st, true))  return -3;
+    if (st.sidebar_user_override != 1u)          return -4;
+
+    ana_toggle_sidebar_pure(st, true); // Toggle again -> hidden!
+    if ( ana_is_sidebar_visible_pure(st, true))  return -5;
+
+    match_analytics_reset_state(st); // Reset for next match clears manual override!
+    if (st.sidebar_user_override != 0u)          return -6;
+    st.show_sidebar = 1u;
+    st.user_team_valid = 1u; // Human-managed match -> visible by default!
+    if (!ana_is_sidebar_visible_pure(st, true))  return -7;
+
+    ana_toggle_sidebar_pure(st, true); // Human can still hide via Alt+F6!
+    if ( ana_is_sidebar_visible_pure(st, true))  return -8;
+
+    if (out_m) { out_m[0] = 0.0; out_m[1] = 1.0; out_m[2] = 1.0; out_m[3] = 0.0; }
     return 0;
 }
 

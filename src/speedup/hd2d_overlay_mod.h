@@ -6939,8 +6939,9 @@ static bool hd2d_run_goal_replay_benchmark(HD2DGoalReplayBenchResult* out) {
     g_ana_cfg.show_xg_hud  = true;
     g_ana_cfg.show_sidebar = true;
     match_analytics_reset_state(g_ana);
-    g_ana.show_sidebar = 1u;
-    g_ana.active_view  = 0u;
+    g_ana.show_sidebar    = 1u;
+    g_ana.user_team_valid = 1u;
+    g_ana.active_view     = 0u;
     bool ok = false;
     if (r.ensure_render_target(hw, W, H)) {
         // Build realistic UCL Knockout Play-offs goal replay snapshot (22 players + 14 bench subs + 3 officials)
@@ -7143,8 +7144,9 @@ static bool hd2d_run_5_goals_stress_test(HD2DFiveGoalsStressResult* out) {
     g_ana_cfg.show_xg_hud  = true;
     g_ana_cfg.show_sidebar = true;
     match_analytics_reset_state(g_ana);
-    g_ana.show_sidebar = 1u;
-    g_ana.active_view  = 0u;
+    g_ana.show_sidebar    = 1u;
+    g_ana.user_team_valid = 1u;
+    g_ana.active_view     = 0u;
     bool ok = false;
 
     if (r.ensure_render_target(hw, W, H)) {

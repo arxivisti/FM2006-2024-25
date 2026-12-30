@@ -113,6 +113,8 @@ static constexpr uintptr_t VA_MF_COMP_HIST_MGR_PTR  = 0x014EB678u; // COMP_HISTO
 static constexpr uintptr_t VA_MF_COMP_HIST_RECORD   = 0x00AF9D90u; // void __thiscall(mgr*, comp*, u32 yr, w*, ru*, 3rd*, a5, a6, a7) ret 0x20
 static constexpr uintptr_t VA_MF_GS_EVAL_BEST_PLACED= 0x00B5A2E0u; // void __thiscall(GROUP_STAGE*) — best-3rd evaluator (7B: 6A FF 68 68 01 DF 00)
 static constexpr uintptr_t VA_MF_SIOS_WARNING       = 0x00C61F60u; // void __cdecl(int sev, const char* msg, int flag) (7B: 6A FF 68 28 D5 DF 00)
+static constexpr uintptr_t VA_MF_SIOS_WARNING_FMSTR = 0x00C61DF0u; // void __cdecl(int sev, const FM_STRING* msg, int flag) (7B: 6A FF 68 10 D5 DF 00)
+static constexpr uintptr_t VA_MF_GROUP_STAGE_VT     = 0x011228C4u; // GROUP_STAGE primary vtable (verified via vt[+0x80]=0x00B5B900)
 static constexpr uintptr_t VA_MF_TEAM_BASE_VT       = 0x010E16DCu; // TEAM_BASE primary vtable
 static constexpr uintptr_t VA_MF_CLUB_VT            = 0x010EFFCCu; // CLUB primary vtable
 static constexpr uintptr_t VA_MF_LEAGUE_BODY_CLUB_VT= 0x0110C764u; // LEAGUE_BODY_CLUB primary vtable
@@ -2062,14 +2064,25 @@ static void __fastcall hook_popup_btn_layout_guard(void* self, void* /*edx*/) {
 }
 
 // =============================================================================
-// 6. Idempotent GROUP_STAGE::evaluate_best_placed (0x00B5A2E0) OOB Shield
-//    + Non-Intrusive Forensic SIOS::warning (0x00C61F60) Stack Logger
+// 6. Idempotent GROUP_STAGE::evaluate_best_placed (0x00B5A2E0) OOB Shield,
+//    Old-Save Load-Time Self-Heal (lss[0x11] clamp) & Dual SIOS::warning Logger
 // =============================================================================
 // Root Cause of Even-Year Late-June "Warning: array access out of bounds":
-//   GROUP_STAGE::vt[+0x80] (0x00B5B900) calls evaluate_best_placed (0x00B5A2E0)
-//   on EVERY stage update while finished && gss->best_placed != NULL (WC-48 / EURO-24).
-//   0x00B5A2E0 lacks an idempotency guard: 0x00B5A3DD increments lss[0x11] (2->3->4->5)
-//   repeatedly and 0x00B5A3BD indexes vec[bl] out of bounds!
+//   1) GROUP_STAGE::vt[+0x80] (0x00B5B900) calls evaluate_best_placed (0x00B5A2E0)
+//      repeatedly without an idempotency guard -> increments lss[0x11] (2->3->4->5).
+//   2) On OLD saves created before v0.7.4, corrupted lss[0x11] (>= 4 on 4-team groups)
+//      was ALREADY serialized inside the .fm file, causing downstream get_table_row(lss11)
+//      or vec[bl] (when collect_best_placed returns < rule->num_to_pick) to fire OOB!
+static inline uint8_t mf_heal_group_lss11_pure(uint8_t n_teams, uint8_t lss11) {
+    if (n_teams == 4u && lss11 > 3u) return 3u;
+    if (n_teams > 1u && lss11 >= n_teams) return static_cast<uint8_t>(n_teams - 1u);
+    return lss11;
+}
+
+static inline bool mf_best_placed_rule_safe_pure(int eligible_candidates, uint8_t num_to_pick) {
+    return (eligible_candidates >= static_cast<int>(num_to_pick));
+}
+
 static inline bool mf_group_stage_best_placed_can_run_pure(bool already_done_ptr,
                                                            int  num_groups,
                                                            const uint8_t* group_n_teams,
@@ -2087,14 +2100,19 @@ static inline bool mf_group_stage_best_placed_can_run_pure(bool already_done_ptr
 
 using MfGsEvalBestPlacedFn = void (__thiscall*)(void* gs);
 using MfSiosWarningFn      = void (__cdecl*)(int32_t sev, const char* msg, int32_t flag);
-static MfGsEvalBestPlacedFn g_orig_mf_gs_eval_bp = nullptr;
-static MfSiosWarningFn      g_orig_mf_sios_warn  = nullptr;
+using MfSiosWarningFmStrFn = void (__cdecl*)(int32_t sev, const void* fm_str, int32_t flag);
+static MfGsEvalBestPlacedFn g_orig_mf_gs_eval_bp       = nullptr;
+static MfSiosWarningFn      g_orig_mf_sios_warn        = nullptr;
+static MfSiosWarningFmStrFn g_orig_mf_sios_warn_fmstr  = nullptr;
 
 static constexpr int        MF_BP_DONE_CAP = 64;
 static void*                g_mf_bp_done_ptrs[MF_BP_DONE_CAP] = {};
 static int                  g_mf_bp_done_head = 0;
 static std::atomic<uint32_t> g_mf_bp_blocked_cnt{ 0u };
+static std::atomic<uint32_t> g_mf_bp_healed_cnt{ 0u };
 static std::atomic<uint32_t> g_mf_sios_warn_log_cnt{ 0u };
+static std::atomic<uint32_t> g_mf_sios_fmstr_log_cnt{ 0u };
+static thread_local int      g_mf_in_sios_char_warn = 0;
 
 static inline bool mf_bp_ptr_seen(void* gs) {
     for (int i = 0; i < MF_BP_DONE_CAP; ++i) {
@@ -2110,10 +2128,12 @@ static inline void mf_bp_ptr_record(void* gs) {
 }
 
 struct MfBpCheckCtx {
-    void* gs;
-    bool  allow;
-    int   n_groups;
+    void*   gs;
+    bool    allow;
+    int     n_groups;
     uint8_t max_q;
+    uint8_t healed;
+    uint8_t rule_shortfall;
 };
 
 static void __cdecl mf_gs_eval_bp_check_inner(void* raw) {
@@ -2121,6 +2141,8 @@ static void __cdecl mf_gs_eval_bp_check_inner(void* raw) {
     c->allow = true;
     c->n_groups = 0;
     c->max_q = 0u;
+    c->healed = 0u;
+    c->rule_shortfall = 0u;
     if (!is_plausible_ptr(c->gs)) { c->allow = false; return; }
 
     bool ptr_seen = mf_bp_ptr_seen(c->gs);
@@ -2128,8 +2150,9 @@ static void __cdecl mf_gs_eval_bp_check_inner(void* raw) {
     int ng = static_cast<int>(static_cast<int8_t>(gsb[0x30]));
     if (ng < 0) ng = 0;
     if (ng > 32) ng = 32;
-    uint8_t nt_arr[32] = {};
-    uint8_t nq_arr[32] = {};
+    uint8_t nt_arr[32]  = {};
+    uint8_t nq_arr[32]  = {};
+    uint8_t npo_arr[32] = {};
     int valid_g = 0;
 
     if (ng > 0) {
@@ -2143,25 +2166,79 @@ static void __cdecl mf_gs_eval_bp_check_inner(void* raw) {
                 if (!is_plausible_ptr(grp)) continue;
                 uint8_t* lss = *reinterpret_cast<uint8_t**>(grp + 0x24);
                 if (!is_plausible_ptr(lss)) continue;
-                nt_arr[valid_g] = lss[0x0B];
-                nq_arr[valid_g] = lss[0x11];
+                // Heal any pre-v0.7.4 corrupted lss[0x11] immediately so downstream table reads never OOB!
+                uint8_t fixed_q = mf_heal_group_lss11_pure(lss[0x0B], lss[0x11]);
+                if (fixed_q != lss[0x11]) {
+                    lss[0x11] = fixed_q;
+                    ++c->healed;
+                }
+                nt_arr[valid_g]  = lss[0x0B];
+                nq_arr[valid_g]  = lss[0x11];
+                npo_arr[valid_g] = lss[0x12];
                 if (lss[0x11] > c->max_q) c->max_q = lss[0x11];
                 ++valid_g;
             }
         }
     }
     c->n_groups = valid_g;
+    if (c->healed > 0u) {
+        mf_bp_ptr_record(c->gs);
+        c->allow = false;
+        return;
+    }
     c->allow = mf_group_stage_best_placed_can_run_pure(ptr_seen, valid_g, nt_arr, nq_arr);
+    if (!c->allow) return;
+
+    // Bounds check every best_placed rule against actual collectable candidates before entering 0x00B5A2E0:
+    // prevents 0x00B5A3BD vec[bl] OOB when eligible groups < rule->num_to_pick ([rule+8])!
+    uint8_t* gss = *reinterpret_cast<uint8_t**>(gsb + 0x1C);
+    if (is_plausible_ptr(gss)) {
+        uint8_t* bp_vec = *reinterpret_cast<uint8_t**>(gss + 0x20);
+        if (is_plausible_ptr(bp_vec)) {
+            int8_t n_rules = static_cast<int8_t>(bp_vec[0x08]);
+            void** bvt = *reinterpret_cast<void***>(bp_vec);
+            if (n_rules > 0 && n_rules <= 16 && is_plausible_ptr(bvt)) {
+                using VecGetFn = void* (__thiscall*)(void* v, int idx);
+                auto bget = reinterpret_cast<VecGetFn>(bvt[0x28 / 4]);
+                for (int8_t r = 0; r < n_rules; ++r) {
+                    const uint8_t* rule = reinterpret_cast<const uint8_t*>(bget(bp_vec, r));
+                    if (!is_plausible_ptr(rule)) continue;
+                    uint8_t need = rule[0x08];
+                    uint8_t mode = rule[0x09];
+                    int8_t  sz_f = static_cast<int8_t>(rule[0x0B]);
+                    int eligible = 0;
+                    for (int g = 0; g < valid_g; ++g) {
+                        if (sz_f > 0 && nt_arr[g] != static_cast<uint8_t>(sz_f)) continue;
+                        if (mode == 0xFFu) {
+                            uint8_t start_rk = static_cast<uint8_t>(npo_arr[g] + nq_arr[g]);
+                            if (start_rk < nt_arr[g]) ++eligible;
+                        } else if (mode == 0u) {
+                            if (nq_arr[g] > 0u) ++eligible;
+                        } else if (mode == 1u) {
+                            if (npo_arr[g] > 0u && static_cast<uint8_t>(nq_arr[g] + npo_arr[g]) <= nt_arr[g]) ++eligible;
+                        }
+                    }
+                    if (!mf_best_placed_rule_safe_pure(eligible, need)) {
+                        c->allow = false;
+                        c->rule_shortfall = 1u;
+                        return;
+                    }
+                }
+            }
+        }
+    }
 }
 
 static void __fastcall hook_mf_gs_eval_best_placed(void* gs, void* /*edx*/) {
     if (!is_plausible_ptr(gs)) return;
-    MfBpCheckCtx ctx{ gs, true, 0, 0u };
+    MfBpCheckCtx ctx{ gs, true, 0, 0u, 0u, 0u };
     if (run_guarded_call(&mf_gs_eval_bp_check_inner, &ctx) && !ctx.allow) {
+        if (ctx.healed > 0u) g_mf_bp_healed_cnt.fetch_add(ctx.healed, std::memory_order_relaxed);
         uint32_t cnt = g_mf_bp_blocked_cnt.fetch_add(1u, std::memory_order_relaxed) + 1u;
         if (cnt <= 8u || (cnt % 50u) == 0u) {
-            log_newgame_diag("MF_BEST_PLACED_OOB_GUARD: blocked re-entrant evaluate_best_placed #%u (gs=%p groups=%d max_lss11=%u)",
-                             cnt, gs, ctx.n_groups, static_cast<unsigned>(ctx.max_q));
+            log_newgame_diag("MF_BEST_PLACED_OOB_GUARD: blocked evaluate_best_placed #%u (gs=%p groups=%d max_lss11=%u healed=%u shortfall=%u)",
+                             cnt, gs, ctx.n_groups, static_cast<unsigned>(ctx.max_q),
+                             static_cast<unsigned>(ctx.healed), static_cast<unsigned>(ctx.rule_shortfall));
         }
         return;
     }
@@ -2169,9 +2246,75 @@ static void __fastcall hook_mf_gs_eval_best_placed(void* gs, void* /*edx*/) {
     if (g_orig_mf_gs_eval_bp) g_orig_mf_gs_eval_bp(gs);
 }
 
+// Old-Save Load-Time Self-Heal: scans ALL loaded competitions' GROUP_STAGE objects on RGM_load,
+// repairing any already-corrupted lss[0x11] (>= n_teams or > 3 on 4-team groups) baked into pre-v0.7.4 .fm saves!
+static void __cdecl mf_heal_corrupted_group_stages_on_load_inner(void* /*unused*/) {
+    void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
+    if (!is_plausible_ptr(comp_mgr)) return;
+    void* arr = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(comp_mgr) + 4);
+    if (!is_plausible_ptr(arr)) return;
+    int32_t cnt = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(arr) + 8);
+    void* const* data = *reinterpret_cast<void* const* const*>(reinterpret_cast<const uint8_t*>(arr) + 4);
+    if (cnt <= 0 || cnt > 16384 || !is_plausible_ptr(data)) return;
+
+    uint32_t healed_groups = 0u, marked_done = 0u;
+    for (int32_t i = 0; i < cnt; ++i) {
+        void* comp = data[i];
+        if (!is_plausible_ptr(comp)) continue;
+        for (uint8_t s = 0u; s < 6u; ++s) {
+            void* stg = mf_comp_get_stage_safe(comp, s);
+            if (!is_plausible_ptr(stg)) continue;
+            if (*reinterpret_cast<const uintptr_t*>(stg) != VA_MF_GROUP_STAGE_VT) continue;
+            uint8_t* gsb = reinterpret_cast<uint8_t*>(stg);
+            int ng = static_cast<int>(static_cast<int8_t>(gsb[0x30]));
+            if (ng <= 0 || ng > 32) continue;
+            void* grp_vec = gsb + 0x28;
+            void** gvt = *reinterpret_cast<void***>(grp_vec);
+            if (!is_plausible_ptr(gvt)) continue;
+            using VecGetFn = void* (__thiscall*)(void* v, int idx);
+            auto vget = reinterpret_cast<VecGetFn>(gvt[10]);
+            bool any_bp_done = false;
+            for (int g = 0; g < ng; ++g) {
+                uint8_t* grp = reinterpret_cast<uint8_t*>(vget(grp_vec, g));
+                if (!is_plausible_ptr(grp)) continue;
+                uint8_t* lss = *reinterpret_cast<uint8_t**>(grp + 0x24);
+                if (!is_plausible_ptr(lss)) continue;
+                uint8_t fixed = mf_heal_group_lss11_pure(lss[0x0B], lss[0x11]);
+                if (fixed != lss[0x11]) {
+                    lss[0x11] = fixed;
+                    ++healed_groups;
+                    any_bp_done = true;
+                } else if (lss[0x0B] == 4u && lss[0x11] >= 3u) {
+                    any_bp_done = true;
+                }
+            }
+            if (any_bp_done) {
+                mf_bp_ptr_record(stg);
+                ++marked_done;
+            }
+        }
+    }
+    if (healed_groups > 0u || marked_done > 0u) {
+        g_mf_bp_healed_cnt.fetch_add(healed_groups, std::memory_order_relaxed);
+        log_newgame_diag("MF_GROUP_STAGE_LOAD_HEAL: healed_corrupt_lss11=%u marked_bp_done=%u",
+                         healed_groups, marked_done);
+    }
+}
+
+static void mf_on_db_ready_heal_group_stages(const char* trigger) {
+    if (!g_in_fm2006_host) return;
+    if (trigger && strcmp(trigger, "RGM_LOAD") == 0) {
+        // Reset volatile pointer set across save loads before re-populating live healed stages
+        memset(g_mf_bp_done_ptrs, 0, sizeof(g_mf_bp_done_ptrs));
+        g_mf_bp_done_head = 0;
+        run_guarded_call(&mf_heal_corrupted_group_stages_on_load_inner, nullptr);
+    }
+}
+
 struct MfSiosWarnCtx {
     int32_t     sev;
     const char* msg;
+    const void* fm_str;
     int32_t     flag;
     uintptr_t   ra0;
     uintptr_t   ebp_hint;
@@ -2179,7 +2322,7 @@ struct MfSiosWarnCtx {
 
 static void __cdecl mf_sios_warn_log_inner(void* raw) {
     auto* c = reinterpret_cast<MfSiosWarnCtx*>(raw);
-    char safe_msg[160] = "<null>";
+    char safe_msg[192] = "<null>";
     if (is_plausible_ptr(c->msg)) {
         size_t i = 0;
         for (; i + 1 < sizeof(safe_msg) && c->msg[i]; ++i) {
@@ -2187,6 +2330,9 @@ static void __cdecl mf_sios_warn_log_inner(void* raw) {
             safe_msg[i] = (ch >= 32 && ch < 127) ? ch : '?';
         }
         safe_msg[i] = '\0';
+    } else if (is_plausible_ptr(c->fm_str)) {
+        extract_fm_str_utf8(c->fm_str, safe_msg, sizeof(safe_msg));
+        if (!safe_msg[0]) strcpy(safe_msg, "<empty_fm_str>");
     }
     uint16_t yr  = g_in_fm2006_host ? *reinterpret_cast<const volatile uint16_t*>(0x014EAB3Au) : 0u;
     uint16_t doy = g_in_fm2006_host ? *reinterpret_cast<const volatile uint16_t*>(0x014EAB38u) : 0u;
@@ -2199,7 +2345,8 @@ static void __cdecl mf_sios_warn_log_inner(void* raw) {
         if (next_fp <= fp || next_fp - fp > 0x10000u) break;
         fp = next_fp;
     }
-    log_newgame_diag("SIOS_WARNING_FORENSIC: sev=%d flag=%d yr=%u doy=%u msg='%s' bt=[0x%08X, 0x%08X, 0x%08X, 0x%08X]",
+    log_newgame_diag("%s: sev=%d flag=%d yr=%u doy=%u msg='%s' bt=[0x%08X, 0x%08X, 0x%08X, 0x%08X]",
+                     c->fm_str ? "SIOS_WARNING_FMSTR_FORENSIC" : "SIOS_WARNING_FORENSIC",
                      c->sev, c->flag, static_cast<unsigned>(yr), static_cast<unsigned>(doy), safe_msg,
                      static_cast<unsigned>(bt[0]), static_cast<unsigned>(bt[1]),
                      static_cast<unsigned>(bt[2]), static_cast<unsigned>(bt[3]));
@@ -2210,10 +2357,25 @@ static void __cdecl hook_mf_sios_warning(int32_t sev, const char* msg, int32_t f
     if (n <= 16u) {
         uintptr_t ra = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
         uintptr_t fp = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
-        MfSiosWarnCtx ctx{ sev, msg, flag, ra, fp };
+        MfSiosWarnCtx ctx{ sev, msg, nullptr, flag, ra, fp };
         run_guarded_call(&mf_sios_warn_log_inner, &ctx);
     }
+    ++g_mf_in_sios_char_warn;
     if (g_orig_mf_sios_warn) g_orig_mf_sios_warn(sev, msg, flag);
+    --g_mf_in_sios_char_warn;
+}
+
+static void __cdecl hook_mf_sios_warning_fmstr(int32_t sev, const void* fm_str, int32_t flag) {
+    if (g_mf_in_sios_char_warn == 0) {
+        uint32_t n = g_mf_sios_fmstr_log_cnt.fetch_add(1u, std::memory_order_relaxed) + 1u;
+        if (n <= 16u) {
+            uintptr_t ra = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+            uintptr_t fp = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+            MfSiosWarnCtx ctx{ sev, nullptr, fm_str, flag, ra, fp };
+            run_guarded_call(&mf_sios_warn_log_inner, &ctx);
+        }
+    }
+    if (g_orig_mf_sios_warn_fmstr) g_orig_mf_sios_warn_fmstr(sev, fm_str, flag);
 }
 
 static void install_modern_formats_common_hooks() {
@@ -2230,14 +2392,19 @@ static void install_modern_formats_common_hooks() {
     static const uint8_t exp_thm[7]  = { 0x83, 0xEC, 0x0C, 0x53, 0x56, 0x8B, 0xF1 };
     static const uint8_t exp_pbl[6]  = { 0x83, 0xEC, 0x08, 0x56, 0x8B, 0xF1 };
     static const uint8_t exp_hist[6] = { 0x83, 0xEC, 0x14, 0x53, 0x55, 0x56 };
-    static const uint8_t exp_bp[7]   = { 0x6A, 0xFF, 0x68, 0x68, 0x01, 0xDF, 0x00 };
-    static const uint8_t exp_swrn[7] = { 0x6A, 0xFF, 0x68, 0x28, 0xD5, 0xDF, 0x00 };
+    static const uint8_t exp_bp[7]     = { 0x6A, 0xFF, 0x68, 0x68, 0x01, 0xDF, 0x00 };
+    static const uint8_t exp_swrn[7]   = { 0x6A, 0xFF, 0x68, 0x28, 0xD5, 0xDF, 0x00 };
+    static const uint8_t exp_swfm[7]   = { 0x6A, 0xFF, 0x68, 0x10, 0xD5, 0xDF, 0x00 };
     g_orig_mf_gs_eval_bp = reinterpret_cast<MfGsEvalBestPlacedFn>(
         install_hook(VA_MF_GS_EVAL_BEST_PLACED, exp_bp, sizeof(exp_bp),
                      reinterpret_cast<void*>(&hook_mf_gs_eval_best_placed), true));
     g_orig_mf_sios_warn = reinterpret_cast<MfSiosWarningFn>(
         install_hook(VA_MF_SIOS_WARNING, exp_swrn, sizeof(exp_swrn),
                      reinterpret_cast<void*>(&hook_mf_sios_warning), true));
+    g_orig_mf_sios_warn_fmstr = reinterpret_cast<MfSiosWarningFmStrFn>(
+        install_hook(VA_MF_SIOS_WARNING_FMSTR, exp_swfm, sizeof(exp_swfm),
+                     reinterpret_cast<void*>(&hook_mf_sios_warning_fmstr), true));
+    g_comp_db_ready_mf_heal_cb = &mf_on_db_ready_heal_group_stages;
     g_orig_comp_rec_season_hist = reinterpret_cast<CompRecSeasonHistFn>(
         install_hook(VA_MF_COMP_REC_HIST, exp_hist, sizeof(exp_hist),
                      reinterpret_cast<void*>(&hook_mf_comp_rec_season_hist), true));

@@ -3301,6 +3301,54 @@ int main(int argc, char** argv) {
         printf("         NT Staff Sanitizer: roleless_detect=%.0f | job14_keep=%.0f | nt_team=+0x%X | nt_job=+0x%X\n",
                m[0], m[1], static_cast<unsigned>(m[2]), static_cast<unsigned>(m[3]));
     }
+
+    // 229. v0.7.5: Zero Blank/Retired NT Staff (Josef Schmitt Fix + TEAM_NAT Scrubber + Scout Remove)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v075_nt_staff_zero_ghosts_and_scout_remove"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v075_nt_staff_zero_ghosts_and_scout_remove", rc);
+        printf("         NT Staff Zero-Ghosts: nt_employed_fix=%.0f | remaining_blank=%.0f | scout_job=%.0f | sigs=%.0f/2\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 230. v0.7.5: Old-Save GROUP_STAGE lss[0x11] Load-Time Heal + Rule Bounds + Dual SIOS::warning Logger
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v075_oob_old_save_heal_and_dual_sios_warn"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v075_oob_old_save_heal_and_dual_sios_warn", rc);
+        printf("         OOB Old-Save Heal: max_lss11_4t=%.0f | rule_guard=%.0f | sios_hooks=%.0f/2 | oob=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 231. v0.7.5: EL 3Q/PO -> UECL Save/Reload Invariance & Leap-Year 2028 Fix
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v075_el_uecl_save_reload_and_leap2028"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v075_el_uecl_save_reload_and_leap2028", rc);
+        printf("         EL->UECL Save/Reload: defer_doy_max=%.0f | live_rescue=%.0f | Q3_drops=%.0f | PO_drops=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 232. UI Polish Port: Neutral AI-vs-AI Match Stats Sidebar Auto-Hide
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v086_neutral_sidebar_autohide"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v086_neutral_sidebar_autohide", rc);
+        printf("         Neutral Sidebar Auto-Hide: neutral_def=%.0f | human_def=%.0f | manual_override=%.0f | reset=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

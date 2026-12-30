@@ -470,6 +470,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v055_native_ui_layout_a
                     HD2DRenderer& r = ms.r;
                     menu_stadium_ground(ms.s, mw, mh); menu_stadium_play(ms, 3.1, 0.016f);
                     ui_shot_mock_match(st, ms.s);
+                    st.user_team_valid = 1u;
                     st.active_view = static_cast<uint8_t>(v); st.show_live_table = (v == 0 || v == 2) ? 1u : 0u; st.show_tactical = v == 0 ? 1u : 0u;
                     st.heat_version = 1u;
                     if (v == 0) st.var_offside = { 1u, 1u, 0u, 1u, 880.f, 891.f, 420.f, 380.f, 101, 1u };

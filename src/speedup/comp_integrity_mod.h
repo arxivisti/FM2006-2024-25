@@ -260,6 +260,9 @@ struct CompIntegrityStats {
     uint32_t nation_ru_renames_applied;
     uint32_t lnc_v42_entries_found;
     uint32_t nt_staff_kept_count;
+    uint32_t nt_staff_job_none_cleared;
+    uint32_t nt_staff_ghosts_scrubbed;
+    uint32_t nt_staff_scout_removes_fixed;
     uint32_t uefa55_players_kept_sen;
     uint32_t uefa55_players_kept_u21;
     uint32_t uefa55_players_kept_u19;
@@ -275,6 +278,17 @@ struct CompIntegrityStats {
 };
 
 static CompIntegrityStats g_comp_stats{};
+
+static constexpr uintptr_t VA_RETIRED_PERSON_VTBL = 0x010E2774u; // RETIRED_PERSON primary vtable (verified @ 0x00A96759)
+static constexpr uintptr_t VA_NATION_REMOVE_STAFF = 0x00A4AC70u; // NATION::remove_staff (6B: 51 53 8B 5C 24 14)
+
+static void (*g_comp_db_ready_mf_heal_cb)(const char* trigger) = nullptr;
+
+// Pure unit-testable detector: active non-player holding a national team role MUST count as employed
+// during post-load zombie veteran retirement (prevents retiring active NT staff like Josef Schmitt into ghosts!).
+static inline bool comp_non_player_is_employed_pure(bool has_club_or_contract, bool has_nt_team) {
+    return (has_club_or_contract || has_nt_team);
+}
 
 // Pure unit-testable National Team Staff retention policy (v0.2.0-beta.3):
 // Any PERSON holding an active national-team role (nt_team != nullptr && nt_job > 0)
@@ -292,43 +306,237 @@ static inline bool comp_is_roleless_nt_staff_pure(const void* nt_team, uint8_t n
     return (nt_team != nullptr && nt_job == 0u);
 }
 
-// Runtime sanitizer invoked on DB ready / save load: clears stale PERSON nt_team pointer whenever
-// PERSON::vt[+0xE0] != nullptr && PERSON::vt[+0xE4] == 0 (binary-verified via 0x00A46F00 -> 0x00A025E0:
-// base = p - *(int32_t*)(p - 4), nt_team = *(void**)(base + 0x64), nt_job = *(uint8_t*)(base + 0x68)!).
+// Pure detector for a ghost/blank row inside a TEAM_NAT staff slot (manager +0x70, physios +0x74, staff +0x90):
+// catches RETIRED_PERSON ghosts (from pre-v0.7.5 saves or FM06's missing JOB_SCOUT=14 removal in 0x00A4AC70),
+// missing nationality stubs, JOB_NONE (0), or stale pointers detached from expected_nt_team.
+static inline bool comp_nt_staff_slot_is_ghost_pure(bool is_retired_vtable,
+                                                    const void* person_nat,
+                                                    const void* person_nt_team,
+                                                    const void* expected_nt_team,
+                                                    uint8_t person_nt_job) {
+    if (is_retired_vtable) return true;
+    if (person_nat == nullptr) return true;
+    if (person_nt_team == nullptr || person_nt_team != expected_nt_team) return true;
+    if (person_nt_job == 0u) return true;
+    return false;
+}
+
+// Stock FM 2006 NATION::remove_staff (0x00A4AC70) omits FM06_JOB_SCOUT (14 / 0x0E) from all
+// job predicates (0x00A24260 / 0x00A24320 / 0x00A24300 / 0x00A24390), leaving retired NT scouts
+// inside TEAM_NAT+0x90 as RETIRED_PERSON ghosts!
+static inline bool comp_nation_remove_staff_misses_job_pure(uint8_t job) {
+    return ((job & 0xFEu) == 0x0Eu);
+}
+
+// Safely resolve a TEAM_NAT staff vector element (NON_PLAYER* or direct PERSON*/RETIRED_PERSON*) to PERSON*.
+// Mirrors binary-verified vbtable thunk at 0x00A4ACF0..0x00A4ACF6 / 0x00A4AD65..0x00A4AD6D.
+static inline void* comp_resolve_team_staff_person(void* elem) {
+    if (!is_plausible_ptr(elem)) return nullptr;
+    uintptr_t vt0 = *reinterpret_cast<const uintptr_t*>(elem);
+    if (vt0 == VA_RETIRED_PERSON_VTBL) return elem;
+    const uint8_t* eb = reinterpret_cast<const uint8_t*>(elem);
+    const int32_t* vbptr = *reinterpret_cast<const int32_t* const*>(eb + 4);
+    if (is_plausible_ptr(vbptr)) {
+        int32_t delta = vbptr[1];
+        if (delta >= -0x200 && delta <= 0x400) {
+            void* cand = const_cast<uint8_t*>(eb + 4 + delta);
+            if (is_plausible_ptr(cand)) {
+                uintptr_t cvt = *reinterpret_cast<const uintptr_t*>(cand);
+                if (cvt >= 0x01080000u && cvt <= 0x01180000u) return cand;
+            }
+        }
+    }
+    if (vt0 >= 0x01080000u && vt0 <= 0x01180000u) return elem;
+    return nullptr;
+}
+
+static inline bool comp_is_team_nat_staff_ghost_live(void* elem, void* expected_nt_team) {
+    void* p = comp_resolve_team_staff_person(elem);
+    if (!is_plausible_ptr(p)) return true;
+    uintptr_t vt_va = *reinterpret_cast<const uintptr_t*>(p);
+    if (vt_va == VA_RETIRED_PERSON_VTBL) return true;
+    void** vt = reinterpret_cast<void**>(vt_va);
+    if (!is_plausible_ptr(vt)) return true;
+    uintptr_t f_nat = reinterpret_cast<uintptr_t>(vt[0xB0 / 4]);
+    uintptr_t f_tm  = reinterpret_cast<uintptr_t>(vt[0xE0 / 4]);
+    uintptr_t f_job = reinterpret_cast<uintptr_t>(vt[0xE4 / 4]);
+    if (f_nat < 0x00401000u || f_nat > 0x01000000u ||
+        f_tm  < 0x00401000u || f_tm  > 0x01000000u ||
+        f_job < 0x00401000u || f_job > 0x01000000u) {
+        return true;
+    }
+    using GetPtrFn = void*   (__thiscall*)(void*);
+    using GetU8Fn  = uint8_t (__thiscall*)(void*);
+    void*   p_nat  = reinterpret_cast<GetPtrFn>(f_nat)(p);
+    void*   nt_tm  = reinterpret_cast<GetPtrFn>(f_tm)(p);
+    uint8_t nt_job = reinterpret_cast<GetU8Fn>(f_job)(p);
+    return comp_nt_staff_slot_is_ghost_pure(false, p_nat, nt_tm, expected_nt_team, nt_job);
+}
+
+// Runtime sanitizer invoked on DB ready / save load:
+//   Pass 1 (PERSON_DB): clears stale PERSON+0x64 nt_team pointer whenever nt_job == 0 (JOB_NONE).
+//   Pass 2 (TEAM_DB):   scrubs ALL TEAM_NAT manager (+0x70), physios (+0x74), and staff (+0x90)
+//                       slots holding RETIRED_PERSON / missing-nat / JOB_NONE / detached ghosts
+//                       (instantly heals both fresh saves and existing pre-v0.7.5 saves to 0!).
 static void __cdecl comp_sanitize_roleless_nt_staff_inner(void* /*unused*/) {
     uint8_t* db_base = reinterpret_cast<uint8_t*>(VA_DATABASE_INST);
     DbTable* pers_db = *reinterpret_cast<DbTable**>(db_base + 0x34);
-    if (!is_plausible_ptr(pers_db) || !is_plausible_ptr(pers_db->arr) || !is_plausible_ptr(pers_db->arr->data)) return;
-    StepArray* parr = pers_db->arr;
-    int32_t p_cnt = parr->count;
-    if (p_cnt <= 0 || p_cnt > 2000000) return;
-
-    using GetPtrFn = void*   (__thiscall*)(void*);
-    using GetU8Fn  = uint8_t (__thiscall*)(void*);
-    uint32_t cleaned = 0u;
-    for (int32_t rid = 0; rid < p_cnt; ++rid) {
-        void* p = get_array_elem(parr, rid);
-        if (!is_plausible_ptr(p)) continue;
-        void** vt = *reinterpret_cast<void***>(p);
-        if (!is_plausible_ptr(vt)) continue;
-        uintptr_t f_tm  = reinterpret_cast<uintptr_t>(vt[0xE0 / 4]);
-        uintptr_t f_job = reinterpret_cast<uintptr_t>(vt[0xE4 / 4]);
-        if (f_tm < 0x00401000u || f_tm > 0x01000000u || f_job < 0x00401000u || f_job > 0x01000000u) continue;
-        void*   nt_tm  = reinterpret_cast<GetPtrFn>(f_tm)(p);
-        uint8_t nt_job = reinterpret_cast<GetU8Fn>(f_job)(p);
-        if (!comp_is_roleless_nt_staff_pure(nt_tm, nt_job)) continue;
-        // Double-verify exact PERSON base offset before clearing (mirrors 0x00A46F00 thunk + 0x00A025E0!)
-        int32_t adj = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(p) - 4);
-        if (adj < -0x400 || adj > 0x400) continue;
-        uint8_t* base = reinterpret_cast<uint8_t*>(p) - adj;
-        if (*reinterpret_cast<void**>(base + 0x64) == nt_tm && base[0x68] == 0u) {
-            *reinterpret_cast<void**>(base + 0x64) = nullptr;
-            ++cleaned;
+    uint32_t cleaned_job_none = 0u;
+    if (is_plausible_ptr(pers_db) && is_plausible_ptr(pers_db->arr) && is_plausible_ptr(pers_db->arr->data)) {
+        StepArray* parr = pers_db->arr;
+        int32_t p_cnt = parr->count;
+        if (p_cnt > 0 && p_cnt <= 2000000) {
+            using GetPtrFn = void*   (__thiscall*)(void*);
+            using GetU8Fn  = uint8_t (__thiscall*)(void*);
+            for (int32_t rid = 0; rid < p_cnt; ++rid) {
+                void* p = get_array_elem(parr, rid);
+                if (!is_plausible_ptr(p)) continue;
+                void** vt = *reinterpret_cast<void***>(p);
+                if (!is_plausible_ptr(vt)) continue;
+                uintptr_t f_tm  = reinterpret_cast<uintptr_t>(vt[0xE0 / 4]);
+                uintptr_t f_job = reinterpret_cast<uintptr_t>(vt[0xE4 / 4]);
+                if (f_tm < 0x00401000u || f_tm > 0x01000000u || f_job < 0x00401000u || f_job > 0x01000000u) continue;
+                void*   nt_tm  = reinterpret_cast<GetPtrFn>(f_tm)(p);
+                uint8_t nt_job = reinterpret_cast<GetU8Fn>(f_job)(p);
+                if (!comp_is_roleless_nt_staff_pure(nt_tm, nt_job)) continue;
+                // Double-verify exact PERSON base offset before clearing (mirrors 0x00A46F00 thunk + 0x00A025E0!)
+                int32_t adj = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(p) - 4);
+                if (adj < -0x400 || adj > 0x400) continue;
+                uint8_t* base = reinterpret_cast<uint8_t*>(p) - adj;
+                if (*reinterpret_cast<void**>(base + 0x64) == nt_tm && base[0x68] == 0u) {
+                    *reinterpret_cast<void**>(base + 0x64) = nullptr;
+                    ++cleaned_job_none;
+                }
+            }
         }
     }
-    if (cleaned > 0u) {
-        log_newgame_diag("COMP_NT_STAFF_SANITIZE: cleared %u residual JOB_NONE (nt_job=0) nt_team pointers", cleaned);
+
+    // Pass 2: Scrub ALL TEAM_NAT (+0x70 manager, +0x74 physios, +0x90 staff) for RETIRED_PERSON / JOB_NONE ghosts!
+    uint32_t scrubbed_ghosts = 0u;
+    uint32_t remaining_blank = 0u;
+    DbTable* team_db = *reinterpret_cast<DbTable**>(0x014EAA84u);
+    if (is_plausible_ptr(team_db) && is_plausible_ptr(team_db->arr) && is_plausible_ptr(team_db->arr->data)) {
+        StepArray* tarr = team_db->arr;
+        int32_t t_cnt = tarr->count;
+        using VecAtFn  = void* (__thiscall*)(void* vec, int32_t idx);
+        using VecRemFn = void  (__thiscall*)(void* vec, int32_t idx, uint32_t cnt, uint32_t free_flag);
+        auto scrub_vec = [&](uint8_t* tb, size_t vec_off, size_t cnt_off) {
+            int8_t cnt = static_cast<int8_t>(tb[cnt_off]);
+            if (cnt <= 0 || cnt > 120) return;
+            void*  vec = tb + vec_off;
+            void** vvt = *reinterpret_cast<void***>(vec);
+            if (!is_plausible_ptr(vvt)) return;
+            auto vat  = reinterpret_cast<VecAtFn>(vvt[0x28 / 4]);
+            auto vrem = reinterpret_cast<VecRemFn>(vvt[0x0C / 4]);
+            for (int32_t i = static_cast<int32_t>(cnt) - 1; i >= 0; --i) {
+                void* elem = vat(vec, i);
+                if (comp_is_team_nat_staff_ghost_live(elem, tb)) {
+                    vrem(vec, i, 1u, 0u);
+                    ++scrubbed_ghosts;
+                }
+            }
+            int8_t after_cnt = static_cast<int8_t>(tb[cnt_off]);
+            for (int32_t i = 0; i < static_cast<int32_t>(after_cnt) && i < 120; ++i) {
+                if (comp_is_team_nat_staff_ghost_live(vat(vec, i), tb)) ++remaining_blank;
+            }
+        };
+        for (int32_t tid = 0; tid < t_cnt && t_cnt <= 200000; ++tid) {
+            void* tm = get_array_elem(tarr, tid);
+            if (!is_plausible_ptr(tm)) continue;
+            uint8_t* tb = reinterpret_cast<uint8_t*>(tm);
+            if (tb[0x40] != 1u) continue; // TEAM_NAT only!
+            void** pmgr = reinterpret_cast<void**>(tb + 0x70);
+            if (*pmgr != nullptr && comp_is_team_nat_staff_ghost_live(*pmgr, tb)) {
+                *pmgr = nullptr;
+                ++scrubbed_ghosts;
+            }
+            scrub_vec(tb, 0x74u, 0x7Cu); // physios
+            scrub_vec(tb, 0x90u, 0x98u); // staff (coaches/scouts)
+        }
     }
+
+    g_comp_stats.nt_staff_job_none_cleared += cleaned_job_none;
+    g_comp_stats.nt_staff_ghosts_scrubbed  += scrubbed_ghosts;
+    if (cleaned_job_none > 0u || scrubbed_ghosts > 0u || remaining_blank > 0u) {
+        log_newgame_diag("COMP_NT_STAFF_SANITIZE: job_none_cleared=%u team_nat_ghosts_scrubbed=%u remaining_blank=%u",
+                         cleaned_job_none, scrubbed_ghosts, remaining_blank);
+    }
+}
+
+// Post-hook on NATION::remove_staff (0x00A4AC70): stock FM06 omits JOB_SCOUT (14 / 0x0E) when
+// detaching retiring/resigning national staff from TEAM_NAT+0x90 (staff) & +0x74 (physios).
+using NationRemoveStaffFn = uint8_t (__thiscall*)(void* nat, void* person, uint32_t job, void* nt_team, uint32_t f1, uint32_t f2);
+static NationRemoveStaffFn g_orig_nation_remove_staff = nullptr;
+static bool                g_comp_nt_remove_hook_ok   = false;
+
+struct NtRemoveSweepCtx {
+    void*   person;
+    void*   nt_team;
+    uint8_t job;
+};
+
+static void __cdecl comp_nation_remove_staff_sweep_inner(void* raw) {
+    auto* c = reinterpret_cast<NtRemoveSweepCtx*>(raw);
+    if (!is_plausible_ptr(c->person) || !is_plausible_ptr(c->nt_team)) return;
+    uint8_t* tb = reinterpret_cast<uint8_t*>(c->nt_team);
+    if (tb[0x40] != 1u) return;
+    int32_t p_uid = call_get_uid(c->person);
+    if (p_uid <= 0) return;
+
+    using VecAtFn  = void* (__thiscall*)(void* vec, int32_t idx);
+    using VecRemFn = void  (__thiscall*)(void* vec, int32_t idx, uint32_t cnt, uint32_t free_flag);
+    uint32_t extra_removed = 0u;
+
+    void** pmgr = reinterpret_cast<void**>(tb + 0x70);
+    if (is_plausible_ptr(*pmgr)) {
+        void* mp = comp_resolve_team_staff_person(*pmgr);
+        if (is_plausible_ptr(mp) && call_get_uid(mp) == p_uid) {
+            *pmgr = nullptr;
+            ++extra_removed;
+        }
+    }
+    auto sweep_vec = [&](size_t vec_off, size_t cnt_off) {
+        int8_t cnt = static_cast<int8_t>(tb[cnt_off]);
+        if (cnt <= 0 || cnt > 120) return;
+        void*  vec = tb + vec_off;
+        void** vvt = *reinterpret_cast<void***>(vec);
+        if (!is_plausible_ptr(vvt)) return;
+        auto vat  = reinterpret_cast<VecAtFn>(vvt[0x28 / 4]);
+        auto vrem = reinterpret_cast<VecRemFn>(vvt[0x0C / 4]);
+        for (int32_t i = static_cast<int32_t>(cnt) - 1; i >= 0; --i) {
+            void* p = comp_resolve_team_staff_person(vat(vec, i));
+            if (is_plausible_ptr(p) && call_get_uid(p) == p_uid) {
+                vrem(vec, i, 1u, 0u);
+                ++extra_removed;
+            }
+        }
+    };
+    sweep_vec(0x90u, 0x98u); // staff (catches JOB_SCOUT=14 omitted by stock 0x00A4AC70!)
+    sweep_vec(0x74u, 0x7Cu); // physios
+    if (extra_removed > 0u) {
+        g_comp_stats.nt_staff_scout_removes_fixed += extra_removed;
+    }
+}
+
+static uint8_t __fastcall hook_nation_remove_staff(void* nat, void* /*edx*/,
+                                                   void* person, uint32_t job, void* nt_team,
+                                                   uint32_t f1, uint32_t f2) {
+    void* eff_nt_team = nt_team;
+    if (!is_plausible_ptr(eff_nt_team) && is_plausible_ptr(person)) {
+        void** vt = *reinterpret_cast<void***>(person);
+        if (is_plausible_ptr(vt)) {
+            uintptr_t f_tm = reinterpret_cast<uintptr_t>(vt[0xE0 / 4]);
+            if (f_tm >= 0x00401000u && f_tm <= 0x01000000u) {
+                eff_nt_team = reinterpret_cast<void* (__thiscall*)(void*)>(f_tm)(person);
+            }
+        }
+    }
+    uint8_t ret = g_orig_nation_remove_staff ? g_orig_nation_remove_staff(nat, person, job, nt_team, f1, f2) : 0u;
+    if (is_plausible_ptr(person) && is_plausible_ptr(eff_nt_team)) {
+        NtRemoveSweepCtx ctx{ person, eff_nt_team, static_cast<uint8_t>(job & 0xFFu) };
+        run_guarded_call(&comp_nation_remove_staff_sweep_inner, &ctx);
+    }
+    return ret;
 }
 
 using DbMustKeepPersonFn = uint8_t (__thiscall*)(void* db, void* person);
@@ -1343,6 +1551,9 @@ static void comp_integrity_on_db_ready(const char* trigger) {
     if (!run_guarded_call(&comp_sanitize_roleless_nt_staff_inner, nullptr)) {
         log_newgame_diag("COMP_NT_STAFF_SANITIZE: VEH caught fault (%s)", trigger ? trigger : "?");
     }
+    if (g_comp_db_ready_mf_heal_cb) {
+        g_comp_db_ready_mf_heal_cb(trigger ? trigger : "DB_READY");
+    }
     if (g_comp_cfg.fix_nation_ru_names) {
         if (!run_guarded_call(&comp_fix_ru_nation_names_inner, nullptr)) {
             log_newgame_diag("COMP_NAT_RU_RENAME: VEH caught fault (%s)", trigger ? trigger : "?");
@@ -1464,9 +1675,10 @@ static void __cdecl comp_integrity_format_audit_inner(void* raw_arg) {
     app("    [RENAMES] lnc_v42_rules=%u | ru_nation_renames=%u (NED 784, SWZ 47)\r\n",
         g_comp_stats.lnc_v42_entries_found, g_comp_stats.nation_ru_renames_applied);
 
-    // [NT_STAFF_AUDIT] Verify loaded national team staff across ALL ~230 nations + Croatia (761) explicit check!
+    // [NT_STAFF_AUDIT] Verify loaded national team staff across ALL ~230 nations + JOB_NONE & TEAM_NAT ghost scan!
     {
-        uint32_t nt_staff_loaded = 0u, nt_staff_bad_nat = 0u, cro_staff_loaded = 0u, cro_job14_loaded = 0u;
+        uint32_t nt_staff_loaded = 0u, nt_staff_bad_nat = 0u, nt_staff_job_none = 0u;
+        uint32_t nt_team_ghost_rows = 0u, cro_staff_loaded = 0u, cro_job14_loaded = 0u;
         uint32_t nt_nations_seen = 0u;
         int32_t  seen_nids[320] = {};
         uint8_t* db_base = reinterpret_cast<uint8_t*>(VA_DATABASE_INST);
@@ -1487,7 +1699,8 @@ static void __cdecl comp_integrity_format_audit_inner(void* raw_arg) {
                 if (f_tm < 0x00401000u || f_tm > 0x01000000u || f_job < 0x00401000u || f_job > 0x01000000u) continue;
                 void*   nt_tm  = reinterpret_cast<GetPtrFn>(f_tm)(p);
                 uint8_t nt_job = reinterpret_cast<GetU8Fn>(f_job)(p);
-                if (!is_plausible_ptr(nt_tm) || nt_job == 0u) continue;
+                if (!is_plausible_ptr(nt_tm)) continue;
+                if (nt_job == 0u) { ++nt_staff_job_none; continue; }
                 ++nt_staff_loaded;
                 void* pnat = reinterpret_cast<GetPtrFn>(vt[0xB4 / 4])(p);
                 if (!is_plausible_ptr(pnat)) ++nt_staff_bad_nat;
@@ -1504,9 +1717,40 @@ static void __cdecl comp_integrity_format_audit_inner(void* raw_arg) {
                 }
             }
         }
-        app("    [NT_STAFF_AUDIT] hook_009E5A90=%d | kept_by_hook=%u | loaded_nt_staff=%u across %u nations | missing_nat=%u | CRO(761)_staff=%u (job14=%u)\r\n",
-            g_comp_nt_staff_hook_ok ? 1 : 0, g_comp_stats.nt_staff_kept_count,
-            nt_staff_loaded, nt_nations_seen, nt_staff_bad_nat, cro_staff_loaded, cro_job14_loaded);
+        DbTable* team_db = *reinterpret_cast<DbTable**>(0x014EAA84u);
+        if (is_plausible_ptr(team_db) && is_plausible_ptr(team_db->arr) && is_plausible_ptr(team_db->arr->data)) {
+            StepArray* tarr = team_db->arr;
+            int32_t t_cnt = tarr->count;
+            using VecAtFn = void* (__thiscall*)(void* vec, int32_t idx);
+            auto cnt_vec_ghosts = [&](uint8_t* tb, size_t vec_off, size_t cnt_off) {
+                int8_t cnt = static_cast<int8_t>(tb[cnt_off]);
+                if (cnt <= 0 || cnt > 120) return;
+                void*  vec = tb + vec_off;
+                void** vvt = *reinterpret_cast<void***>(vec);
+                if (!is_plausible_ptr(vvt)) return;
+                auto vat = reinterpret_cast<VecAtFn>(vvt[0x28 / 4]);
+                for (int32_t i = 0; i < static_cast<int32_t>(cnt); ++i) {
+                    if (comp_is_team_nat_staff_ghost_live(vat(vec, i), tb)) ++nt_team_ghost_rows;
+                }
+            };
+            for (int32_t tid = 0; tid < t_cnt && t_cnt <= 200000; ++tid) {
+                void* tm = get_array_elem(tarr, tid);
+                if (!is_plausible_ptr(tm)) continue;
+                uint8_t* tb = reinterpret_cast<uint8_t*>(tm);
+                if (tb[0x40] != 1u) continue;
+                void* mgr = *reinterpret_cast<void* const*>(tb + 0x70);
+                if (mgr != nullptr && comp_is_team_nat_staff_ghost_live(mgr, tb)) ++nt_team_ghost_rows;
+                cnt_vec_ghosts(tb, 0x74u, 0x7Cu);
+                cnt_vec_ghosts(tb, 0x90u, 0x98u);
+            }
+        }
+        app("    [NT_STAFF_AUDIT] hook_009E5A90=%d rm_hook=%d | kept_by_hook=%u | loaded_nt_staff=%u across %u nations | job_none=%u | ghost_rows=%u (scrubbed=%u, job_none_clr=%u, scout_rm=%u) | missing_nat=%u | CRO(761)_staff=%u (job14=%u)\r\n",
+            g_comp_nt_staff_hook_ok ? 1 : 0, g_comp_nt_remove_hook_ok ? 1 : 0,
+            g_comp_stats.nt_staff_kept_count,
+            nt_staff_loaded, nt_nations_seen, nt_staff_job_none,
+            nt_team_ghost_rows, g_comp_stats.nt_staff_ghosts_scrubbed,
+            g_comp_stats.nt_staff_job_none_cleared, g_comp_stats.nt_staff_scout_removes_fixed,
+            nt_staff_bad_nat, cro_staff_loaded, cro_job14_loaded);
     }
 
     if (a->diag_buf && a->diag_cap > 0u) {
@@ -2410,6 +2654,14 @@ static void install_comp_integrity_hooks() {
             install_hook(VA_DB_MUST_KEEP_PERSON, exp_keep, sizeof(exp_keep),
                          reinterpret_cast<void*>(&hook_db_must_keep_person), true));
         g_comp_nt_staff_hook_ok = (g_orig_db_must_keep_person != nullptr);
+
+        // Verified 6-byte prologue at NATION::remove_staff (0x00A4AC70):
+        //   51 53 8B 5C 24 14 (fixes missing JOB_SCOUT=14 detach from TEAM_NAT+0x90)
+        static const uint8_t exp_nrm[6] = { 0x51, 0x53, 0x8B, 0x5C, 0x24, 0x14 };
+        g_orig_nation_remove_staff = reinterpret_cast<NationRemoveStaffFn>(
+            install_hook(VA_NATION_REMOVE_STAFF, exp_nrm, sizeof(exp_nrm),
+                         reinterpret_cast<void*>(&hook_nation_remove_staff), true));
+        g_comp_nt_remove_hook_ok = (g_orig_nation_remove_staff != nullptr);
     }
 
     // UEFA-55 National Team Pool Filter (0x00B1A360, 5B: 57 8B 7C 24 0C) & Pre-Init Youth/Flag/Stadium Hook (0x00B21B50, 6B: 55 8B EC 83 E4 F8)

@@ -3385,6 +3385,8 @@ static inline int uefa36_extract_round_losers(void* src_comp, int src_round_idx,
     if (nm <= 0 || nm > 64) return 0;
 
     // Mark slots that advanced to the next round (r + 1) so later-round losers are NEVER misclassified as round-r losers!
+    // For the final qualifying round (Play-Offs, r + 1 >= nrnds), ALSO inspect live Stage 1 LEAGUE_STAGE rows
+    // so opp_advanced catches 100% of UEL/UCL PO losers even if rec[0x06] flipped late or across save/reload!
     bool in_next_rnd[256] = {};
     if (src_round_idx + 1 < nrnds && is_plausible_ptr(rnd_arr[src_round_idx + 1])) {
         const uint8_t* rk_next = reinterpret_cast<const uint8_t*>(rat(rvec, src_round_idx + 1));
@@ -3397,6 +3399,24 @@ static inline int uefa36_extract_round_losers(void* src_comp, int src_round_idx,
                 int16_t nai = *reinterpret_cast<const int16_t*>(mrn + 8);
                 if (nhi >= 0 && nhi < nt) in_next_rnd[nhi] = true;
                 if (nai >= 0 && nai < nt) in_next_rnd[nai] = true;
+            }
+        }
+    } else if (src_round_idx + 1 >= nrnds) {
+        void* st1 = mf_comp_get_stage_safe(src_comp, 1u);
+        if (is_plausible_ptr(st1) && *reinterpret_cast<const uintptr_t*>(st1) == VA_LEAGUE_STAGE_VTBL) {
+            uint8_t nr = reinterpret_cast<const uint8_t*>(st1)[0x20];
+            uint8_t* rows = *reinterpret_cast<uint8_t* const*>(reinterpret_cast<const uint8_t*>(st1) + 0x1C);
+            if (is_plausible_ptr(rows) && nr <= 64u) {
+                for (int16_t k = 0; k < nt && k < 256; ++k) {
+                    void* tm = *reinterpret_cast<void* const*>(entries + static_cast<size_t>(k) * 8u);
+                    if (!is_plausible_ptr(tm)) continue;
+                    for (uint8_t i = 0; i < nr; ++i) {
+                        if (*reinterpret_cast<void* const*>(rows + i * 0x4C) == tm) {
+                            in_next_rnd[k] = true;
+                            break;
+                        }
+                    }
+                }
             }
         }
     }
@@ -3439,6 +3459,18 @@ static inline int uefa36_extract_round_losers(void* src_comp, int src_round_idx,
     return n_out;
 }
 
+// Pure slot reconciliation policy for live drop-down injection (UEL Q3 -> UECL PO, UCL Q2 -> UEL Q3, etc.):
+//   0 = not present in dst_st0 -> overwrite entries[slot_start + injected]
+//   1 = already placed inside [slot_start, slot_start + injected) -> duplicate, skip
+//   2 = sitting in unplayed slot >= slot_start + injected (incl. future placeholder after save/reload!) -> swap into [slot_start + injected]
+//   3 = already present in earlier round (< slot_start) -> skip
+static inline int uefa36_inject_dropdown_slot_action_pure(int existing_idx, int slot_start, int injected) {
+    if (existing_idx < 0) return 0;
+    if (existing_idx < slot_start) return 3;
+    if (existing_idx < slot_start + injected) return 1;
+    return 2;
+}
+
 static inline int uefa36_inject_live_dropdowns_into_slots(void* dst_comp, void* dst_st0,
                                                           int slot_start, int slot_count,
                                                           void* const* drops, int n_drops,
@@ -3460,16 +3492,22 @@ static inline int uefa36_inject_live_dropdowns_into_slots(void* dst_comp, void* 
         if (!is_plausible_ptr(dtm)) continue;
         // Live drop-downs from UCL/UEL already qualified legally (never reject D2/relegated cup winners like SKN St. Polten!)
         if (!uefa_is_valid_euro_team_live(dtm, dst_tier, true, true)) continue;
-        // Skip if already present in dst_st0
-        bool exists = false;
+        int existing_idx = -1;
         for (int k = 0; k < static_cast<int>(nt); ++k) {
-            if (*reinterpret_cast<void* const*>(entries + static_cast<size_t>(k) * 8u) == dtm) { exists = true; break; }
+            if (*reinterpret_cast<void* const*>(entries + static_cast<size_t>(k) * 8u) == dtm) { existing_idx = k; break; }
         }
-        if (exists) continue;
+        int action = uefa36_inject_dropdown_slot_action_pure(existing_idx, slot_start, injected);
+        if (action == 1 || action == 3) continue;
+
         int slot = slot_start + injected;
         uint8_t* rec = entries + static_cast<size_t>(slot) * 8u;
         void* old_tm = *reinterpret_cast<void* const*>(rec);
-        if (is_plausible_ptr(old_tm)) {
+        if (action == 2 && existing_idx != slot) {
+            // Relocate displaced dummy/placeholder into existing_idx so dtm enters exact target round cleanly!
+            uint8_t* erec = entries + static_cast<size_t>(existing_idx) * 8u;
+            *reinterpret_cast<void**>(erec) = old_tm;
+            erec[0x06] = 0u;
+        } else if (action == 0 && is_plausible_ptr(old_tm)) {
             const uint8_t* otb = reinterpret_cast<const uint8_t*>(old_tm);
             if (*reinterpret_cast<void* const*>(otb + 0xAC) == dst_comp) {
                 set_cont(old_tm, nullptr);
@@ -3756,6 +3794,23 @@ static inline bool uefa36_launch_uel_stage0_qual(void* uel_comp, bool create_sta
     void* uecl_comp = is_plausible_ptr(comp_mgr)
         ? reinterpret_cast<void* (__thiscall*)(void*, int32_t)>(0x00582440u)(comp_mgr, MF_UID_UECL)
         : nullptr;
+    // Save/Load-Invariant live lock: ALSO lock every club currently inside live UCL Stage 0!
+    if (is_plausible_ptr(ucl_comp) && mf_comp_year(ucl_comp) == yr) {
+        void* ucl_st0 = mf_comp_get_stage_safe(ucl_comp, 0u);
+        if (is_plausible_ptr(ucl_st0) && *reinterpret_cast<const uintptr_t*>(ucl_st0) == VA_CUP_STAGE_VT) {
+            const uint8_t* csb = reinterpret_cast<const uint8_t*>(ucl_st0);
+            int16_t nt0 = *reinterpret_cast<const int16_t*>(csb + 0x24);
+            const uint8_t* ent0 = *reinterpret_cast<const uint8_t* const*>(csb + 0x20);
+            if (is_plausible_ptr(ent0) && nt0 > 0 && nt0 <= 256) {
+                for (int16_t k = 0; k < nt0; ++k) {
+                    void* tm0 = *reinterpret_cast<void* const*>(ent0 + static_cast<size_t>(k) * 8u);
+                    if (!is_plausible_ptr(tm0)) continue;
+                    void* cl0 = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(tm0) + 0x38);
+                    push_lk(is_plausible_ptr(cl0) ? safe_get_uid(cl0) : safe_get_uid(tm0));
+                }
+            }
+        }
+    }
 
     static UefaPoolClub s_epool[2048];
     int n_pool = 0;

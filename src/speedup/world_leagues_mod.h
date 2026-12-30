@@ -4262,8 +4262,11 @@ static void __cdecl retire_zombies_after_db_load_inner(void* raw_db) {
             // v30 Block 1.4: retire unemployed veteran legend non-players (age >= 73, dob_yr <= 1951,
             // e.g. Lippi/Irureta/Wenger/Ferguson protected on disk by CLUB.n70) into live RETIRED_PERSON (flag=1)
             // so club-legend pointers stay valid while they never re-enter the 2024 manager job market!
+            // CRITICAL (v0.7.5): MUST ALSO check vt[0x0E0/4] (get_nt_team())! Previously omitting NT employment
+            // falsely retired ~10 active European national-team-only staff born <= 1951 (e.g. Josef Schmitt, GER Physio,
+            // dob=1944, cl_rid=-1, nt_rid=682, nt_job=12) into RETIRED_PERSON while leaving them in TEAM_NAT's physios/staff vectors!
             if (np_sub) {
-                bool employed =
+                bool has_club_or_contract =
                     reinterpret_cast<PersonGetPtrFn>(vt[0x0EC / 4])(person) != nullptr ||
                     reinterpret_cast<PersonGetPtrFn>(vt[0x0F0 / 4])(person) != nullptr ||
                     reinterpret_cast<PersonGetPtrFn>(vt[0x0F4 / 4])(person) != nullptr ||
@@ -4272,6 +4275,9 @@ static void __cdecl retire_zombies_after_db_load_inner(void* raw_db) {
                     reinterpret_cast<PersonGetPtrFn>(vt[0x158 / 4])(person) != nullptr ||
                     reinterpret_cast<PersonGetPtrFn>(vt[0x160 / 4])(person) != nullptr ||
                     reinterpret_cast<PersonGetPtrFn>(vt[0x164 / 4])(person) != nullptr;
+                bool has_nt_job =
+                    reinterpret_cast<PersonGetPtrFn>(vt[0x0E0 / 4])(person) != nullptr;
+                bool employed = (has_club_or_contract || has_nt_job);
                 if (!employed) {
                     const uint8_t* np_dob = reinterpret_cast<const uint8_t*>(
                         reinterpret_cast<PersonGetPtrFn>(vt[0x0AC / 4])(person));
