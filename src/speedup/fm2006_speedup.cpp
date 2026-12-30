@@ -36011,11 +36011,12 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v085_uel_uecl_dropdown_
     d2_releg.is_b_or_reserve = true;
     if ( uefa_is_valid_euro_team_pure(d2_releg, 2, true,  true, false, true))  return -12; // B-teams still blocked!
 
-    // 3. UECL Stage 1 deferral until UEL PO (r==3) finishes (bounded before Sep 1 = doy 243)
+    // 3. UECL Stage 1 deferral until UEL PO (r==3) finishes (bounded before Sep 8/9 = doy 252, leap-2028 safe)
     if (!uecl36_should_defer_stage1_pure(0,  238u)) return -20; // Thu Aug 27, UEL PO not finished -> DEFER!
     if (!uecl36_should_defer_stage1_pure(11, 240u)) return -21; // Partial UEL PO -> DEFER!
-    if ( uecl36_should_defer_stage1_pure(12, 238u)) return -22; // All 12 UEL PO losers ready -> LAUNCH NOW!
-    if ( uecl36_should_defer_stage1_pure(0,  243u)) return -23; // Sep 1 fallback deadline -> NEVER stall!
+    if (!uecl36_should_defer_stage1_pure(0,  243u)) return -22; // Thu Aug 31, 2028 (leap year!) MUST defer!
+    if ( uecl36_should_defer_stage1_pure(12, 238u)) return -23; // All 12 UEL PO losers ready -> LAUNCH NOW!
+    if ( uecl36_should_defer_stage1_pure(0,  252u)) return -24; // Sep 8/9 safety deadline -> NEVER stall!
 
     if (out_m) {
         out_m[0] = static_cast<double>(cp_cnt);
@@ -36170,6 +36171,122 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v086_neutral_sidebar_au
         out_m[2] = human_default ? 1.0 : 0.0;         // 1 (visible by default on human match)
         out_m[3] = 1.0;                               // reset clears override
     }
+    return 0;
+}
+
+// =============================================================================
+// 247. v0.7.5 / era-0.2.1.1: Zero Blank/Retired NT Staff (Josef Schmitt Fix + TEAM_NAT Scrubber + Scout Remove)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v075_nt_staff_zero_ghosts_and_scout_remove(double* out_m) {
+    if ( comp_non_player_is_employed_pure(false, false)) return -1;
+    if (!comp_non_player_is_employed_pure(true,  false)) return -2;
+    if (!comp_non_player_is_employed_pure(false, true))  return -3;
+    if (!comp_non_player_is_employed_pure(true,  true))  return -4;
+
+    int dummy_nat = 771, dummy_team = 682, other_team = 683;
+    if (!comp_nt_staff_slot_is_ghost_pure(true,  &dummy_nat, &dummy_team, &dummy_team, 12u)) return -10;
+    if (!comp_nt_staff_slot_is_ghost_pure(false, nullptr,    &dummy_team, &dummy_team, 12u)) return -11;
+    if (!comp_nt_staff_slot_is_ghost_pure(false, &dummy_nat, &dummy_team, &dummy_team, 0u))  return -12;
+    if (!comp_nt_staff_slot_is_ghost_pure(false, &dummy_nat, &other_team, &dummy_team, 12u)) return -13;
+    if (!comp_nt_staff_slot_is_ghost_pure(false, &dummy_nat, nullptr,     &dummy_team, 12u)) return -14;
+    if ( comp_nt_staff_slot_is_ghost_pure(false, &dummy_nat, &dummy_team, &dummy_team, 12u)) return -15;
+    if ( comp_nt_staff_slot_is_ghost_pure(false, &dummy_nat, &dummy_team, &dummy_team, 14u)) return -16;
+
+    if (!comp_nation_remove_staff_misses_job_pure(14u)) return -20;
+    if ( comp_nation_remove_staff_misses_job_pure(12u)) return -21;
+    if ( comp_nation_remove_staff_misses_job_pure(2u))  return -22;
+
+    wchar_t exe_path[MAX_PATH] = {};
+    HMODULE hm = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&fm2006_test_v075_nt_staff_zero_ghosts_and_scout_remove), &hm) && hm) {
+        GetModuleFileNameW(hm, exe_path, MAX_PATH);
+        wchar_t* sl = wcsrchr(exe_path, L'\\');
+        if (sl) wcscpy(sl + 1, L"fm2006_2024.exe");
+    }
+    HANDLE hf = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return -30;
+    auto chk = [&](uintptr_t va, const uint8_t* exp, DWORD len) -> bool {
+        uint8_t buf[16] = {}; DWORD rd = 0;
+        SetFilePointer(hf, static_cast<LONG>(va - 0x00400000u), nullptr, FILE_BEGIN);
+        return ReadFile(hf, buf, len, &rd, nullptr) && rd == len && memcmp(buf, exp, len) == 0;
+    };
+    static const uint8_t e_nrm[6] = { 0x51, 0x53, 0x8B, 0x5C, 0x24, 0x14 };
+    static const uint8_t e_rpv[6] = { 0xC7, 0x06, 0x74, 0x27, 0x0E, 0x01 };
+    bool ok = chk(VA_NATION_REMOVE_STAFF, e_nrm, 6) && chk(0x00A96759u, e_rpv, 6);
+    CloseHandle(hf);
+    if (!ok) return -31;
+
+    if (out_m) { out_m[0] = 1.0; out_m[1] = 0.0; out_m[2] = 14.0; out_m[3] = 2.0; }
+    return 0;
+}
+
+// =============================================================================
+// 248. v0.7.5 / era-0.2.1.1: Old-Save GROUP_STAGE lss[0x11] Load-Time Heal + Rule Bounds + Dual SIOS::warning Logger
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v075_oob_old_save_heal_and_dual_sios_warn(double* out_m) {
+    if (mf_heal_group_lss11_pure(4u, 2u) != 2u) return -1;
+    if (mf_heal_group_lss11_pure(4u, 3u) != 3u) return -2;
+    if (mf_heal_group_lss11_pure(4u, 4u) != 3u) return -3;
+    if (mf_heal_group_lss11_pure(4u, 5u) != 3u) return -4;
+    if (mf_heal_group_lss11_pure(6u, 6u) != 5u) return -5;
+    if (mf_heal_group_lss11_pure(6u, 2u) != 2u) return -6;
+
+    if (!mf_best_placed_rule_safe_pure(12, 8u)) return -10;
+    if (!mf_best_placed_rule_safe_pure(6,  4u)) return -11;
+    if ( mf_best_placed_rule_safe_pure(7,  8u)) return -12;
+    if ( mf_best_placed_rule_safe_pure(3,  4u)) return -13;
+    if ( mf_best_placed_rule_safe_pure(0,  1u)) return -14;
+
+    wchar_t exe_path[MAX_PATH] = {};
+    HMODULE hm = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&fm2006_test_v075_oob_old_save_heal_and_dual_sios_warn), &hm) && hm) {
+        GetModuleFileNameW(hm, exe_path, MAX_PATH);
+        wchar_t* sl = wcsrchr(exe_path, L'\\');
+        if (sl) wcscpy(sl + 1, L"fm2006_2024.exe");
+    }
+    HANDLE hf = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return -20;
+    uint8_t b_fm[7] = {}; DWORD rd = 0;
+    SetFilePointer(hf, static_cast<LONG>(VA_MF_SIOS_WARNING_FMSTR - 0x00400000u), nullptr, FILE_BEGIN);
+    bool ok_fm = ReadFile(hf, b_fm, 7u, &rd, nullptr) && rd == 7u;
+    static const uint8_t e_fm[7] = { 0x6A, 0xFF, 0x68, 0x10, 0xD5, 0xDF, 0x00 };
+    CloseHandle(hf);
+    if (!ok_fm || memcmp(b_fm, e_fm, 7u) != 0) return -21;
+
+    if (out_m) { out_m[0] = 3.0; out_m[1] = 1.0; out_m[2] = 2.0; out_m[3] = 0.0; }
+    return 0;
+}
+
+// =============================================================================
+// 249. v0.7.5 / era-0.2.1.1: EL 3Q/PO -> UECL Save/Reload Invariance & Leap-Year 2028 Fix
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v075_el_uecl_save_reload_and_leap2028(double* out_m) {
+    if (!uecl36_should_defer_stage1_pure(10, 243u)) return -1;
+    if (!uecl36_should_defer_stage1_pure(11, 251u)) return -2;
+    if ( uecl36_should_defer_stage1_pure(12, 243u)) return -3;
+    if ( uecl36_should_defer_stage1_pure(10, 252u)) return -4;
+
+    if ( uecl36_can_live_rescue_stage1_pure(false, true,  false, 12, true,  243u)) return -10;
+    if ( uecl36_can_live_rescue_stage1_pure(true,  false, false, 12, true,  243u)) return -11;
+    if ( uecl36_can_live_rescue_stage1_pure(true,  true,  true,  12, true,  243u)) return -12;
+    if ( uecl36_can_live_rescue_stage1_pure(true,  true,  false, 10, false, 243u)) return -13;
+    if (!uecl36_can_live_rescue_stage1_pure(true,  true,  false, 12, false, 243u)) return -14;
+    if (!uecl36_can_live_rescue_stage1_pure(true,  true,  false, 11, true,  244u)) return -15;
+    if (!uecl36_can_live_rescue_stage1_pure(true,  true,  false, 8,  false, 252u)) return -16;
+
+    if (uefa36_inject_dropdown_slot_action_pure(-1,  141, 0) != 0) return -20;
+    if (uefa36_inject_dropdown_slot_action_pure(142, 141, 3) != 1) return -21;
+    if (uefa36_inject_dropdown_slot_action_pure(149, 141, 2) != 2) return -22;
+    if (uefa36_inject_dropdown_slot_action_pure(143, 141, 2) != 2) return -23;
+    if (uefa36_inject_dropdown_slot_action_pure(60,  141, 0) != 3) return -24;
+
+    if (out_m) { out_m[0] = 252.0; out_m[1] = 1.0; out_m[2] = 13.0; out_m[3] = 12.0; }
     return 0;
 }
 

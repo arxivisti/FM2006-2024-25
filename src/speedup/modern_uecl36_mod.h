@@ -592,6 +592,11 @@ static inline void uecl36_collect_uel_qual_drop_downs(void* uecl_comp, FmTeamVec
     uint16_t yr = mf_comp_year(uecl_comp);
     uefa_reg_ensure_year(yr);
 
+    // Save/Load-Invariant sibling Stage 1 lock (never rely solely on volatile g_uefa_reg across reloads!)
+    int32_t live_other_uids[96] = {};
+    int n_live_other = 0;
+    uefa36_collect_live_locked_uids(uecl_comp, 2, yr, live_other_uids, n_live_other, 96, false);
+
     int added = 0;
     auto try_add = [&](void* tm) {
         if (added >= max_add || !is_plausible_ptr(tm)) return;
@@ -600,6 +605,9 @@ static inline void uecl36_collect_uel_qual_drop_downs(void* uecl_comp, FmTeamVec
         void* club = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(tm) + 0x38);
         int32_t cuid = is_plausible_ptr(club) ? safe_get_uid(club) : 0;
         if (uefa_reg_in_other_tier(yr, 2, tm, cuid)) return;
+        if (cuid > 0) {
+            for (int k = 0; k < n_live_other; ++k) if (live_other_uids[k] == cuid) return;
+        }
         for (int j = 0; j < dst->count; ++j) if (dst->data[j] == tm) return;
         fm_team_vec_push(dst, tm);
         ++added;
@@ -663,6 +671,31 @@ static inline bool uecl36_launch_stage0_qual(void* comp, bool create_stage = tru
     for (int i = 0; i < g_uefa_qual_reg.n_uel_dir; ++i) push_lk(g_uefa_qual_reg.uel_dir_uids[i]);
     for (int i = 0; i < g_uefa_qual_reg.n_uel_q;   ++i) push_lk(g_uefa_qual_reg.uel_q_uids[i]);
     for (int i = 0; i < g_uefa_qual_reg.n_uel_ph;  ++i) push_lk(g_uefa_qual_reg.uel_ph_uids[i]);
+    // Save/Load-Invariant live Stage 0 lock: ALSO lock every club currently inside live UCL/UEL Stage 0 entries[]
+    // (incl. UEL's 20 untagged placeholders even if a save/reload wiped volatile g_uefa_qual_reg!).
+    {
+        void* comp_mgr_lk = *reinterpret_cast<void* const*>(0x014EAA34u);
+        if (is_plausible_ptr(comp_mgr_lk)) {
+            using FindCompFn = void* (__thiscall*)(void*, int32_t);
+            static const int32_t kSrcUids[2] = { MF_UID_UCL, MF_UID_UEL };
+            for (int si = 0; si < 2; ++si) {
+                void* sc = reinterpret_cast<FindCompFn>(0x00582440u)(comp_mgr_lk, kSrcUids[si]);
+                if (!is_plausible_ptr(sc) || mf_comp_year(sc) != yr) continue;
+                void* st0 = mf_comp_get_stage_safe(sc, 0u);
+                if (!is_plausible_ptr(st0) || *reinterpret_cast<const uintptr_t*>(st0) != VA_CUP_STAGE_VT) continue;
+                const uint8_t* csb = reinterpret_cast<const uint8_t*>(st0);
+                int16_t nt0 = *reinterpret_cast<const int16_t*>(csb + 0x24);
+                const uint8_t* ent0 = *reinterpret_cast<const uint8_t* const*>(csb + 0x20);
+                if (!is_plausible_ptr(ent0) || nt0 <= 0 || nt0 > 256) continue;
+                for (int16_t k = 0; k < nt0; ++k) {
+                    void* tm0 = *reinterpret_cast<void* const*>(ent0 + static_cast<size_t>(k) * 8u);
+                    if (!is_plausible_ptr(tm0)) continue;
+                    void* cl0 = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(tm0) + 0x38);
+                    push_lk(is_plausible_ptr(cl0) ? safe_get_uid(cl0) : safe_get_uid(tm0));
+                }
+            }
+        }
+    }
     if (yr == 2024u && era_start_year() == 2024u && g_mf_cfg.suspend_russian_clubs_uefa) {
         uefa_collect_s1_2024_ucl_uids_pure(locked, n_locked, 320);
         uefa_collect_s1_2024_uel_uids_pure(locked, n_locked, 320);
@@ -869,10 +902,18 @@ static void* __fastcall hook_uecl36_slot71(void* comp, void* /*edx*/, uint8_t st
 }
 
 // Pure UECL Stage 1 deferral decision: when UECL Stage 0 PO finishes on the SAME Thursday night as UEL PO
-// BEFORE UEL Stage 0 processes its final 2nd-leg results, defer UECL Stage 1 launch until UEL Stage 0 finishes
-// (bounded strictly before Sep 1 = doy 243 so UECL Stage 1 can NEVER stall!).
+// BEFORE UEL Stage 0 processes its final 2nd-leg results, defer UECL Stage 1 launch until UEL Stage 0 finishes.
+// CRITICAL (v0.7.5 Leap-Year Fix): Thu Aug 31, 2028 is doy0 = 243! Old cutoff (< 243) failed to defer on
+// Thu Aug 31, 2028, launching UECL Stage 1 prematurely and dropping late UEL PO losers. Cutoff raised to 252 (Sep 8/9).
 static inline bool uecl36_should_defer_stage1_pure(int n_uel_po_losers, uint16_t cur_doy) {
-    return (n_uel_po_losers < 12 && cur_doy < 243u);
+    return (n_uel_po_losers < 12 && cur_doy < 252u);
+}
+
+// Pure stateless live-rescue predicate (survives Save/Reload even when volatile pending globals are wiped!):
+static inline bool uecl36_can_live_rescue_stage1_pure(bool st0_exists, bool st0_finished, bool st1_exists,
+                                                      int n_uel_po_losers, bool uel_st0_finished, uint16_t cur_doy) {
+    if (!st0_exists || !st0_finished || st1_exists) return false;
+    return (n_uel_po_losers >= 12 || uel_st0_finished || cur_doy >= 252u);
 }
 
 static uint16_t g_uecl_stage1_pending_uel_yr = 0u;
@@ -880,6 +921,16 @@ static void*    g_uecl_stage1_pending_comp   = nullptr;
 static void*    g_uecl_stage1_pending_st0    = nullptr;
 static uint8_t  g_uecl_s115_postpone_cnt[4]  = {};
 static uint16_t g_uecl_s115_postpone_yr      = 0u;
+
+static inline bool uecl36_is_stage_finished_live(void* stage) {
+    if (!is_plausible_ptr(stage)) return false;
+    void** svt = *reinterpret_cast<void***>(stage);
+    if (!is_plausible_ptr(svt)) return false;
+    uintptr_t f_fin = reinterpret_cast<uintptr_t>(svt[0x08 / 4]);
+    if (f_fin < 0x00401000u || f_fin > 0x01000000u) return false;
+    using IsFinFn = uint8_t (__thiscall*)(void*, uint8_t);
+    return (reinterpret_cast<IsFinFn>(f_fin)(stage, 0u) != 0u);
+}
 
 static inline bool uecl36_launch_stage1_now_from_st0(void* uecl_comp, void* uecl_st0) {
     if (!is_plausible_ptr(uecl_comp) || !is_plausible_ptr(uecl_st0)) return false;
@@ -907,26 +958,89 @@ static inline bool uecl36_launch_stage1_now_from_st0(void* uecl_comp, void* uecl
     return ok;
 }
 
-static void uecl36_flush_deferred_stage1_from_uel_done(void* /*uel_comp*/) {
-    if (g_uecl_stage1_pending_uel_yr == 0u || !is_plausible_ptr(g_uecl_stage1_pending_comp)) return;
-    void* uecl_c = g_uecl_stage1_pending_comp;
-    void* uecl_s = g_uecl_stage1_pending_st0;
+static void uecl36_flush_deferred_stage1_from_uel_done(void* uel_comp_opt) {
+    void* uecl_c = (g_uecl_stage1_pending_uel_yr != 0u && is_plausible_ptr(g_uecl_stage1_pending_comp))
+        ? g_uecl_stage1_pending_comp : nullptr;
+    void* uecl_s = uecl_c ? g_uecl_stage1_pending_st0 : nullptr;
     uint16_t pyr = g_uecl_stage1_pending_uel_yr;
+    bool from_live_probe = false;
+
+    // Save/Load-Invariant stateless rescue: if volatile pending state was cleared by save/reload,
+    // probe live COMP(MF_UID_UECL) directly from COMP_MANAGER!
+    if (!is_plausible_ptr(uecl_c) && g_in_fm2006_host && mf_uecl_36_active()) {
+        void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
+        if (is_plausible_ptr(comp_mgr)) {
+            void* lc = reinterpret_cast<void* (__thiscall*)(void*, int32_t)>(0x00582440u)(comp_mgr, MF_UID_UECL);
+            if (is_plausible_ptr(lc) && !is_plausible_ptr(mf_comp_get_stage_safe(lc, 1u))) {
+                void* ls0 = mf_comp_get_stage_safe(lc, 0u);
+                if (is_plausible_ptr(ls0) && uecl36_is_stage_finished_live(ls0)) {
+                    uecl_c = lc;
+                    uecl_s = ls0;
+                    pyr = mf_comp_year(lc);
+                    from_live_probe = true;
+                }
+            }
+        }
+    }
+    (void)uel_comp_opt;
+    if (!is_plausible_ptr(uecl_c) || !is_plausible_ptr(uecl_s)) return;
     g_uecl_stage1_pending_uel_yr = 0u;
     g_uecl_stage1_pending_comp   = nullptr;
     g_uecl_stage1_pending_st0    = nullptr;
     bool ok = uecl36_launch_stage1_now_from_st0(uecl_c, uecl_s);
     if (g_mf_cfg.log_events) {
-        log_newgame_diag("UECL36_DEFERRED_STAGE1_FLUSH: yr=%u launched=%d (triggered by UEL Stage 0 completion!)",
-                         static_cast<unsigned>(pyr), ok ? 1 : 0);
+        log_newgame_diag("UECL36_DEFERRED_STAGE1_FLUSH: yr=%u launched=%d live_probe=%d (triggered by UEL Stage 0 completion!)",
+                         static_cast<unsigned>(pyr), ok ? 1 : 0, from_live_probe ? 1 : 0);
+    }
+}
+
+static void __cdecl uecl36_day_tick_rescue_inner(void* /*unused*/) {
+    if (!mf_uecl_36_active()) return;
+    uint16_t cur_doy = *reinterpret_cast<const volatile uint16_t*>(0x014EAB38u);
+    // Active window: late Aug -> mid Sep (covers both normal deferred flush and post-save/reload rescue!)
+    if (g_uecl_stage1_pending_uel_yr == 0u && (cur_doy < 234u || cur_doy > 265u)) return;
+    void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
+    if (!is_plausible_ptr(comp_mgr)) return;
+    using FindCompFn = void* (__thiscall*)(void*, int32_t);
+    void* uecl_c = reinterpret_cast<FindCompFn>(0x00582440u)(comp_mgr, MF_UID_UECL);
+    if (!is_plausible_ptr(uecl_c)) return;
+    void* st0 = mf_comp_get_stage_safe(uecl_c, 0u);
+    void* st1 = mf_comp_get_stage_safe(uecl_c, 1u);
+    if (!is_plausible_ptr(st0) || is_plausible_ptr(st1)) {
+        g_uecl_stage1_pending_uel_yr = 0u;
+        g_uecl_stage1_pending_comp   = nullptr;
+        g_uecl_stage1_pending_st0    = nullptr;
+        return;
+    }
+    bool st0_fin = uecl36_is_stage_finished_live(st0);
+    if (!st0_fin) return;
+
+    void* uel_c = reinterpret_cast<FindCompFn>(0x00582440u)(comp_mgr, MF_UID_UEL);
+    int n_po_l = 0;
+    bool uel_st0_fin = false;
+    if (is_plausible_ptr(uel_c)) {
+        void* tmp_l[16] = {};
+        n_po_l = uefa36_extract_round_losers(uel_c, 3 /*UEL PO*/, 0, tmp_l, 12);
+        void* uel_s0 = mf_comp_get_stage_safe(uel_c, 0u);
+        uel_st0_fin = is_plausible_ptr(mf_comp_get_stage_safe(uel_c, 1u)) ||
+                      (is_plausible_ptr(uel_s0) && uecl36_is_stage_finished_live(uel_s0));
+    }
+    if (!uecl36_can_live_rescue_stage1_pure(true, st0_fin, false, n_po_l, uel_st0_fin, cur_doy)) return;
+
+    g_uecl_stage1_pending_uel_yr = 0u;
+    g_uecl_stage1_pending_comp   = nullptr;
+    g_uecl_stage1_pending_st0    = nullptr;
+    bool ok = uecl36_launch_stage1_now_from_st0(uecl_c, st0);
+    if (g_mf_cfg.log_events) {
+        log_newgame_diag("UECL36_DAY_TICK_RESCUE: yr=%u doy=%u uel_po_l=%d/12 uel_st0_fin=%d -> launched=%d",
+                         static_cast<unsigned>(mf_comp_year(uecl_c)), static_cast<unsigned>(cur_doy),
+                         n_po_l, uel_st0_fin ? 1 : 0, ok ? 1 : 0);
     }
 }
 
 static void uecl36_on_day_tick_fallback_live() {
-    if (g_uecl_stage1_pending_uel_yr == 0u || !g_in_fm2006_host) return;
-    uint16_t cur_doy = *reinterpret_cast<const volatile uint16_t*>(0x014EAB38u);
-    if (cur_doy < 243u) return; // Sep 1 fallback deadline
-    uecl36_flush_deferred_stage1_from_uel_done(nullptr);
+    if (!g_in_fm2006_host) return;
+    run_guarded_call(&uecl36_day_tick_rescue_inner, nullptr);
 }
 
 // --- C. INTERTOTO::slot[72] on_stage_done (patched vtable 0x01122E6C!) ---
@@ -1062,8 +1176,8 @@ static void __cdecl uecl36_slot115_seed_inner(void* raw) {
             }
             using PostponeFn = void (__thiscall*)(void* rnd, uint32_t days);
             if (r_idx == 1) {
-                // Bounded 1-day wait (max 3d) if UEL Q1 losers haven't completed yet
-                if (is_plausible_ptr(uel_comp) && g_uecl_s115_postpone_cnt[1] < 3u) {
+                // Bounded 1-day wait (max 6d) if UEL Q1 losers haven't completed yet
+                if (is_plausible_ptr(uel_comp) && g_uecl_s115_postpone_cnt[1] < 6u) {
                     void* chk_l[12] = {};
                     if (uefa36_extract_round_losers(uel_comp, 0 /*UEL Q1*/, 0, chk_l, 6) < 6) {
                         ++g_uecl_s115_postpone_cnt[1];
@@ -1098,7 +1212,7 @@ static void __cdecl uecl36_slot115_seed_inner(void* raw) {
                                      static_cast<unsigned>(mf_comp_year(c->comp)), static_cast<int>(nt), inj_ucl, inj_uel);
                 }
             } else if (r_idx == 2) {
-                if (is_plausible_ptr(uel_comp) && g_uecl_s115_postpone_cnt[2] < 3u) {
+                if (is_plausible_ptr(uel_comp) && g_uecl_s115_postpone_cnt[2] < 6u) {
                     void* chk_l[12] = {};
                     if (uefa36_extract_round_losers(uel_comp, 1 /*UEL Q2*/, 0, chk_l, 9) < 9) {
                         ++g_uecl_s115_postpone_cnt[2];
@@ -1131,7 +1245,7 @@ static void __cdecl uecl36_slot115_seed_inner(void* raw) {
                                      static_cast<unsigned>(mf_comp_year(c->comp)), static_cast<int>(nt), inj_bye, inj_uel2);
                 }
             } else if (r_idx == 3) {
-                if (is_plausible_ptr(uel_comp) && g_uecl_s115_postpone_cnt[3] < 3u) {
+                if (is_plausible_ptr(uel_comp) && g_uecl_s115_postpone_cnt[3] < 6u) {
                     void* chk_all[16] = {};
                     if (uefa36_extract_round_losers(uel_comp, 2 /*UEL Q3*/, 0, chk_all, 13) < 13) {
                         ++g_uecl_s115_postpone_cnt[3];
