@@ -4785,7 +4785,7 @@ static inline uint8_t perf_club_wants_player_core_v53(
 static uint8_t __fastcall hook_fast_club_wants_player(void* club, void* /*edx*/, void* player) {
     ++g_stat_fast_cwants_hits;
     using PlayerIsListedFn = uint8_t (__thiscall*)(void*);
-    return perf_club_wants_player_core_v53(
+    uint8_t rc = perf_club_wants_player_core_v53(
         reinterpret_cast<const uint8_t*>(club),
         reinterpret_cast<const uint8_t*>(player),
         reinterpret_cast<const uint8_t*>(0x014EAB34u),
@@ -4793,6 +4793,7 @@ static uint8_t __fastcall hook_fast_club_wants_player(void* club, void* /*edx*/,
         [](void* tm) -> void* { return hook_team_get_nation(tm); },
         [](void* pl) -> bool { return reinterpret_cast<PlayerIsListedFn>(0x00A447F0u)(pl) != 0u; },
         [](void* c, void* pl) -> uint8_t { return g_orig_club_wants_player ? g_orig_club_wants_player(c, pl) : 0u; });
+    return transfer_market_post_club_wants_player(club, player, rc);
 }
 
 // ============================================================================

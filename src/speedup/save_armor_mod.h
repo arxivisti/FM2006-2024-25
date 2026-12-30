@@ -48,6 +48,14 @@ static constexpr uintptr_t VA_SA_SUBFILE_OPEN_FN     = 0x00C5EDB0u;
 static constexpr uintptr_t VA_SA_ZLIB_CHUNK_WRITE    = 0x00C84DA0u; // 83 EC 40 53 55 56 57
 static constexpr uintptr_t VA_SA_PACK_FOLDER_TO_FILE = 0x00C85850u; // 6A FF 68 88 FC DF 00 (ret 0x14)
 
+static constexpr uintptr_t VA_PSI_DTOR               = 0x00AB1350u; // 7B: 6A FF 68 4F 7B DE 00
+static constexpr uintptr_t VA_PSI_SAVE               = 0x00AB13E0u; // 6B: 53 8B 5C 24 08 55
+static constexpr uintptr_t VA_PSI_CLEAR              = 0x00AB14F0u; // 5B: 53 56 8B D9 57
+static constexpr uintptr_t VA_PSI_SET_STAT           = 0x00AB3750u; // 6B: 8A 44 24 08 84 C0
+static constexpr uintptr_t VA_PSI_ADD_STAT           = 0x00AB37D0u; // 6B: 8A 44 24 08 84 C0
+static constexpr uint32_t  VA_VT_PLAYER_STATS        = 0x0110E644u;
+static constexpr uint32_t  VA_VT_STREAMABLE          = 0x00E312FCu;
+
 static constexpr uint32_t FM_SAVE_MAGIC_U32 = 0x075BCD15u; // Verified push 0x75bcd15 at 0x00C856EE & 0x00C8576C!
 
 struct SaveArmorConfig {
@@ -672,8 +680,11 @@ static bool save_armor_patch_ptr(uintptr_t va, void* fn, void** out_orig) {
     return true;
 }
 
+static void install_psi_r6025_shield_hooks();
+
 static void install_save_armor_hooks() {
     save_armor_load_ini_config();
+    install_psi_r6025_shield_hooks();
 
     // ALWAYS install zero-overhead UTF-16 .fm load/commit observers (CreateFileW + SAVE_PACKER 0x00C85850)
     // even when [SaveArmor] enabled=0 so Save-Scoped Ecosystem sidecars never break!
@@ -729,4 +740,176 @@ static void install_save_armor_hooks() {
                      ok_wf ? 1 : 0, ok_sfp ? 1 : 0, ok_mv ? 1 : 0, ok_del ? 1 : 0,
                      ok_skip_fix ? 1 : 0, g_orig_sa_zlib_chunk ? 1 : 0,
                      g_sa_cfg.av_retry_count, g_sa_cfg.av_retry_delay_ms);
+}
+
+// =============================================================================
+// 3. PLAYER_STATS_INFO Lifecycle & R6025 / NULL-Vtable Self-Heal Shield
+// =============================================================================
+struct PsiSanitizeResult {
+    int     healed_count;
+    int     null_vt_hits;
+    int     purecall_vt_hits;
+    int     bad_ptr_hits;
+    uint8_t healed_mask;
+};
+
+using PsiReadVtFn = uint32_t (*)(uintptr_t obj_ptr, bool* out_readable);
+
+static inline PsiSanitizeResult psi_sanitize_slots_pure(uintptr_t slots[6], PsiReadVtFn read_vt) {
+    PsiSanitizeResult r{};
+    if (!slots || !read_vt) return r;
+    for (int i = 0; i < 6; ++i) {
+        uintptr_t p = slots[i];
+        if (p == 0u) continue;
+        bool readable = false;
+        uint32_t vt = read_vt(p, &readable);
+        if (!readable) {
+            slots[i] = 0u;
+            ++r.healed_count;
+            ++r.bad_ptr_hits;
+            r.healed_mask |= static_cast<uint8_t>(1u << i);
+        } else if (vt != VA_VT_PLAYER_STATS) {
+            slots[i] = 0u;
+            ++r.healed_count;
+            if (vt == 0u)                    ++r.null_vt_hits;
+            else if (vt == VA_VT_STREAMABLE) ++r.purecall_vt_hits;
+            else                             ++r.bad_ptr_hits;
+            r.healed_mask |= static_cast<uint8_t>(1u << i);
+        }
+    }
+    return r;
+}
+
+static std::atomic<uint32_t> g_psi_healed_slots_total{ 0u };
+static std::atomic<uint32_t> g_psi_purecall_averted{ 0u };
+static std::atomic<uint32_t> g_psi_nullvt_averted{ 0u };
+
+using FnPsiSave_t    = uint8_t (__thiscall*)(void* psi, void* stream);
+using FnPsiDtor_t    = void    (__thiscall*)(void* psi);
+using FnPsiClear_t   = void    (__thiscall*)(void* psi);
+using FnPsiSetStat_t = uint8_t (__thiscall*)(void* psi, uint32_t stat_id, uint32_t slot_id, int32_t val);
+using FnPsiAddStat_t = uint8_t (__thiscall*)(void* psi, uint32_t stat_id, uint32_t slot_id, int32_t val);
+
+static FnPsiSave_t    g_orig_psi_save     = nullptr;
+static FnPsiDtor_t    g_orig_psi_dtor     = nullptr;
+static FnPsiClear_t   g_orig_psi_clear    = nullptr;
+static FnPsiSetStat_t g_orig_psi_set_stat = nullptr;
+static FnPsiAddStat_t g_orig_psi_add_stat = nullptr;
+
+struct PsiLiveSanCtx {
+    void*             psi;
+    int               single_slot;
+    PsiSanitizeResult res;
+};
+
+static void __cdecl psi_read_vt_guarded_inner(void* raw) {
+    struct ReadArg { uintptr_t p; uint32_t vt; bool ok; };
+    auto* a = reinterpret_cast<ReadArg*>(raw);
+    a->vt = *reinterpret_cast<const uint32_t*>(a->p);
+    a->ok = true;
+}
+
+static uint32_t psi_live_read_vt(uintptr_t p, bool* out_readable) {
+    if (out_readable) *out_readable = false;
+    if (!is_plausible_ptr(reinterpret_cast<void*>(p))) return 0u;
+    struct ReadArg { uintptr_t p; uint32_t vt; bool ok; } arg{ p, 0u, false };
+    if (run_guarded_call(&psi_read_vt_guarded_inner, &arg) && arg.ok) {
+        if (out_readable) *out_readable = true;
+        return arg.vt;
+    }
+    return 0u;
+}
+
+static void __cdecl psi_sanitize_live_inner(void* raw) {
+    auto* ctx = reinterpret_cast<PsiLiveSanCtx*>(raw);
+    if (!ctx || !is_plausible_ptr(ctx->psi)) return;
+    uintptr_t* slots = reinterpret_cast<uintptr_t*>(reinterpret_cast<uint8_t*>(ctx->psi) + 0x14u);
+    if (ctx->single_slot >= 0 && ctx->single_slot < 6) {
+        uintptr_t p = slots[ctx->single_slot];
+        if (p == 0u) return;
+        bool ok = false;
+        uint32_t vt = psi_live_read_vt(p, &ok);
+        if (!ok || vt != VA_VT_PLAYER_STATS) {
+            slots[ctx->single_slot] = 0u;
+            ctx->res.healed_count = 1;
+            ctx->res.healed_mask  = static_cast<uint8_t>(1u << ctx->single_slot);
+            if (!ok)                         ctx->res.bad_ptr_hits = 1;
+            else if (vt == 0u)               ctx->res.null_vt_hits = 1;
+            else if (vt == VA_VT_STREAMABLE) ctx->res.purecall_vt_hits = 1;
+            else                             ctx->res.bad_ptr_hits = 1;
+        }
+        return;
+    }
+    ctx->res = psi_sanitize_slots_pure(slots, &psi_live_read_vt);
+}
+
+static inline void psi_sanitize_live(void* psi, int single_slot, const char* tag) {
+    if (!is_plausible_ptr(psi)) return;
+    PsiLiveSanCtx ctx{ psi, single_slot, {} };
+    if (run_guarded_call(&psi_sanitize_live_inner, &ctx) && ctx.res.healed_count > 0) {
+        uint32_t tot = g_psi_healed_slots_total.fetch_add(
+            static_cast<uint32_t>(ctx.res.healed_count), std::memory_order_relaxed) +
+            static_cast<uint32_t>(ctx.res.healed_count);
+        if (ctx.res.purecall_vt_hits > 0)
+            g_psi_purecall_averted.fetch_add(static_cast<uint32_t>(ctx.res.purecall_vt_hits), std::memory_order_relaxed);
+        if (ctx.res.null_vt_hits > 0)
+            g_psi_nullvt_averted.fetch_add(static_cast<uint32_t>(ctx.res.null_vt_hits), std::memory_order_relaxed);
+        if (tot <= 64u) {
+            int32_t pid = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(psi) + 0x0Cu);
+            log_newgame_diag("PSI_SELF_HEAL [%s]: person_id=%d healed=%d mask=0x%02X (null_vt=%d purecall_vt=%d bad_ptr=%d total=%u)",
+                             tag ? tag : "?", pid, ctx.res.healed_count,
+                             static_cast<unsigned>(ctx.res.healed_mask),
+                             ctx.res.null_vt_hits, ctx.res.purecall_vt_hits, ctx.res.bad_ptr_hits, tot);
+        }
+    }
+}
+
+static uint8_t __fastcall hook_psi_save(void* psi, void* /*edx*/, void* stream) {
+    psi_sanitize_live(psi, -1, "save");
+    return g_orig_psi_save ? g_orig_psi_save(psi, stream) : 0u;
+}
+
+static void __fastcall hook_psi_dtor(void* psi, void* /*edx*/) {
+    psi_sanitize_live(psi, -1, "dtor");
+    if (g_orig_psi_dtor) g_orig_psi_dtor(psi);
+}
+
+static void __fastcall hook_psi_clear(void* psi, void* /*edx*/) {
+    psi_sanitize_live(psi, -1, "clear");
+    if (g_orig_psi_clear) g_orig_psi_clear(psi);
+}
+
+static uint8_t __fastcall hook_psi_set_stat(void* psi, void* /*edx*/, uint32_t stat_id, uint32_t slot_id, int32_t val) {
+    int s = static_cast<int>(static_cast<int8_t>(slot_id & 0xFFu));
+    if (s >= 0 && s < 6) psi_sanitize_live(psi, s, "set_stat");
+    return g_orig_psi_set_stat ? g_orig_psi_set_stat(psi, stat_id, slot_id, val) : 0u;
+}
+
+static uint8_t __fastcall hook_psi_add_stat(void* psi, void* /*edx*/, uint32_t stat_id, uint32_t slot_id, int32_t val) {
+    int s = static_cast<int>(static_cast<int8_t>(slot_id & 0xFFu));
+    if (s >= 0 && s < 6) psi_sanitize_live(psi, s, "add_stat");
+    return g_orig_psi_add_stat ? g_orig_psi_add_stat(psi, stat_id, slot_id, val) : 0u;
+}
+
+static void install_psi_r6025_shield_hooks() {
+    if (!g_in_fm2006_host) return;
+    char env_buf[16] = {};
+    if (GetEnvironmentVariableA("FM2006_NO_PSI_SHIELD", env_buf, sizeof(env_buf)) > 0 && env_buf[0] == '1') {
+        log_newgame_diag("PSI_R6025_SHIELD: disabled by FM2006_NO_PSI_SHIELD=1");
+        return;
+    }
+    static const uint8_t exp_save[6]  = { 0x53, 0x8B, 0x5C, 0x24, 0x08, 0x55 };
+    static const uint8_t exp_dtor[7]  = { 0x6A, 0xFF, 0x68, 0x4F, 0x7B, 0xDE, 0x00 };
+    static const uint8_t exp_clear[5] = { 0x53, 0x56, 0x8B, 0xD9, 0x57 };
+    static const uint8_t exp_stat[6]  = { 0x8A, 0x44, 0x24, 0x08, 0x84, 0xC0 };
+
+    g_orig_psi_save     = reinterpret_cast<FnPsiSave_t>(install_hook(VA_PSI_SAVE,     exp_save,  sizeof(exp_save),  reinterpret_cast<void*>(&hook_psi_save),     true));
+    g_orig_psi_dtor     = reinterpret_cast<FnPsiDtor_t>(install_hook(VA_PSI_DTOR,     exp_dtor,  sizeof(exp_dtor),  reinterpret_cast<void*>(&hook_psi_dtor),     true));
+    g_orig_psi_clear    = reinterpret_cast<FnPsiClear_t>(install_hook(VA_PSI_CLEAR,   exp_clear, sizeof(exp_clear), reinterpret_cast<void*>(&hook_psi_clear),    true));
+    g_orig_psi_set_stat = reinterpret_cast<FnPsiSetStat_t>(install_hook(VA_PSI_SET_STAT, exp_stat, sizeof(exp_stat), reinterpret_cast<void*>(&hook_psi_set_stat), true));
+    g_orig_psi_add_stat = reinterpret_cast<FnPsiAddStat_t>(install_hook(VA_PSI_ADD_STAT, exp_stat, sizeof(exp_stat), reinterpret_cast<void*>(&hook_psi_add_stat), true));
+
+    log_newgame_diag("PSI_R6025_SHIELD: installed (save=%d dtor=%d clear=%d set=%d add=%d | target_vt=0x%08X)",
+                     g_orig_psi_save ? 1 : 0, g_orig_psi_dtor ? 1 : 0, g_orig_psi_clear ? 1 : 0,
+                     g_orig_psi_set_stat ? 1 : 0, g_orig_psi_add_stat ? 1 : 0, VA_VT_PLAYER_STATS);
 }

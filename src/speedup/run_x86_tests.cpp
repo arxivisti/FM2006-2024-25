@@ -3349,6 +3349,30 @@ int main(int argc, char** argv) {
         printf("         Neutral Sidebar Auto-Hide: neutral_def=%.0f | human_def=%.0f | manual_override=%.0f | reset=%.0f\n",
                m[0], m[1], m[2], m[3]);
     }
+
+    // 233. PLAYER_STATS_INFO R6025 (STREAMABLE _purecall) & NULL-Vtable Self-Heal Shield
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v088_psi_r6025_shield"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v088_psi_r6025_shield", rc);
+        printf("         PSI R6025 Shield: healed=%.0f (null_vt=%.0f purecall_R6025=%.0f) | sigs=%.0f/5\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 234. Modular Modern Transfer Market Engine (All 10 Submodules + Enabled=0 Fallback)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v088_transfer_market_modern"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v088_transfer_market_modern", rc);
+        printf("         TransferMarket Mod: PA180_05=%.1fM PA180_24=%.1fM | FYD5m=%.1fM | sigs=%.0f/4 | Enabled=0 OK\n",
+               m[0], m[1], m[2], m[3]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

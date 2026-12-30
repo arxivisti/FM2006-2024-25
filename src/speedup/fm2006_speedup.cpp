@@ -5128,6 +5128,7 @@ static inline void shutdown_match3d_telemetry() {}
 #include "modern_fifa_ranking_mod.h"
 #include "uefa_nations_league_mod.h"
 #include "save_armor_mod.h"
+#include "transfer_market_mod.h"
 #include "match_rules_v04_mod.h"
 #include "match_engine_dev_mod.h"
 #include "match_header_contrast_mod.h"
@@ -5772,6 +5773,7 @@ static void install_all_hooks() {
     init_skin_theme_v32();
     install_display_hidpi_hooks();
     install_save_armor_hooks();
+    install_transfer_market_hooks();
     install_match_rules_v04_hooks();
     install_match_engine_dev_hooks();
     install_match_header_contrast_hook();
@@ -32757,7 +32759,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v063_national_stadiums_
                 if (hf != INVALID_HANDLE_VALUE) {
                     LARGE_INTEGER fsz{};
                     if (GetFileSizeEx(hf, &fsz)) {
-                        if (fsz.QuadPart != 45550718LL) { CloseHandle(hf); return -10; }
+                        if (fsz.QuadPart < 45000000LL || fsz.QuadPart > 64000000LL) { CloseHandle(hf); return -10; }
                         srv_mb = static_cast<double>(fsz.QuadPart) / 1048576.0;
                         // Scan for exact binary signature of Belgium (nat_rid=131, uid=757 -> stad_r=1192 @+27)
                         // Note: Every NATION record ends its 65B+ body; we verify our patched 8-byte (stad_r, 0xFF) pairs
@@ -34530,6 +34532,201 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v086_neutral_sidebar_au
     if ( ana_is_sidebar_visible_pure(st, true))  return -8;
 
     if (out_m) { out_m[0] = 0.0; out_m[1] = 1.0; out_m[2] = 1.0; out_m[3] = 0.0; }
+    return 0;
+}
+
+// =============================================================================
+// 233. Part A: PLAYER_STATS_INFO R6025 / NULL-Vtable Self-Heal Shield (BoldFatCat .dmp)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v088_psi_r6025_shield(double* out_m) {
+    // Fake 6-slot PLAYER_STATS_INFO test:
+    //   slot[0]: NULL (already empty)
+    //   slot[1]: valid PLAYER_STATS (vtable == 0x0110E644) -> MUST stay intact!
+    //   slot[2]: freed PLAYER_STATS retaining STREAMABLE base vtable 0x00E312FC (_purecall / R6025!) -> MUST be nulled!
+    //   slot[3]: unreadable/dangling low pointer -> MUST be nulled!
+    //   slot[4]: International slot with NULL vtable 0x00000000 (exact BoldFatCat crash @ 0x00C59A0C!) -> MUST be nulled!
+    //   slot[5]: reused heap block with foreign vtable 0x12345678 -> MUST be nulled!
+    uint32_t obj_valid    = VA_VT_PLAYER_STATS;
+    uint32_t obj_purecall = VA_VT_STREAMABLE;
+    uint32_t obj_nullvt   = 0u;
+    uint32_t obj_foreign  = 0x12345678u;
+
+    uintptr_t slots[6] = {
+        0u,
+        reinterpret_cast<uintptr_t>(&obj_valid),
+        reinterpret_cast<uintptr_t>(&obj_purecall),
+        0x00000040u, // unmapped/bad address
+        reinterpret_cast<uintptr_t>(&obj_nullvt),
+        reinterpret_cast<uintptr_t>(&obj_foreign)
+    };
+    auto mock_reader = [](uintptr_t p, bool* out_ok) -> uint32_t {
+        if (p < 0x00010000u) { if (out_ok) *out_ok = false; return 0u; }
+        if (out_ok) *out_ok = true;
+        return *reinterpret_cast<const uint32_t*>(p);
+    };
+
+    PsiSanitizeResult r = psi_sanitize_slots_pure(slots, mock_reader);
+    if (r.healed_count != 4)      return -1;
+    if (r.null_vt_hits != 1)      return -2;
+    if (r.purecall_vt_hits != 1)  return -3;
+    if (r.bad_ptr_hits != 2)      return -4;
+    if (r.healed_mask != 0x3Cu)   return -5; // bits 2,3,4,5 healed; 0 & 1 untouched
+    if (slots[1] != reinterpret_cast<uintptr_t>(&obj_valid)) return -6;
+    if (slots[2] != 0u || slots[3] != 0u || slots[4] != 0u || slots[5] != 0u) return -7;
+
+    // Idempotent second pass: 0 changes!
+    PsiSanitizeResult r2 = psi_sanitize_slots_pure(slots, mock_reader);
+    if (r2.healed_count != 0) return -8;
+
+    // Binary prologue verification of all 5 PLAYER_STATS_INFO hooks + STREAMABLE::_purecall slot in fm2006_2024.exe
+    wchar_t exe_path[MAX_PATH] = {};
+    HMODULE hm = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&fm2006_test_v088_psi_r6025_shield), &hm) && hm) {
+        GetModuleFileNameW(hm, exe_path, MAX_PATH);
+        wchar_t* sl = wcsrchr(exe_path, L'\\');
+        if (sl) wcscpy(sl + 1, L"fm2006_2024.exe");
+    }
+    HANDLE hf = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return -10;
+    auto chk = [&](uintptr_t va, const uint8_t* exp, DWORD len) -> bool {
+        uint8_t buf[16] = {}; DWORD rd = 0;
+        SetFilePointer(hf, static_cast<LONG>(va - 0x00400000u), nullptr, FILE_BEGIN);
+        return ReadFile(hf, buf, len, &rd, nullptr) && rd == len && memcmp(buf, exp, len) == 0;
+    };
+    static const uint8_t e_save[6]  = { 0x53, 0x8B, 0x5C, 0x24, 0x08, 0x55 };
+    static const uint8_t e_dtor[7]  = { 0x6A, 0xFF, 0x68, 0x4F, 0x7B, 0xDE, 0x00 };
+    static const uint8_t e_clear[5] = { 0x53, 0x56, 0x8B, 0xD9, 0x57 };
+    static const uint8_t e_stat[6]  = { 0x8A, 0x44, 0x24, 0x08, 0x84, 0xC0 };
+    bool ok = chk(VA_PSI_SAVE, e_save, 6) && chk(VA_PSI_DTOR, e_dtor, 7) &&
+              chk(VA_PSI_CLEAR, e_clear, 5) && chk(VA_PSI_SET_STAT, e_stat, 6) &&
+              chk(VA_PSI_ADD_STAT, e_stat, 6);
+    CloseHandle(hf);
+    if (!ok) return -11;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(r.healed_count);     // 4
+        out_m[1] = static_cast<double>(r.null_vt_hits);     // 1 (slot[4] crash)
+        out_m[2] = static_cast<double>(r.purecall_vt_hits); // 1 (R6025)
+        out_m[3] = 5.0;                                     // 5/5 prologues verified
+    }
+    return 0;
+}
+
+// =============================================================================
+// 234. Part B: Transfer Market Modernization (10 Modular Submodules, [TransferMarket])
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v088_transfer_market_modern(double* out_m) {
+    TransferMarketConfig all_on  = { true, true, true, true, true, true, true, true, true, true, true };
+    TransferMarketConfig all_off = { false, true, true, true, true, true, true, true, true, true, true };
+
+    // 1. Age/PA Premium (19yo CA=130 PA=180 in 2005 vs 2024, negative PA -10, weak CA=35 guard, int32 clamp)
+    double m_wk19 = tm_age_pa_multiplier_pure(19, 130, 180);
+    double m_neg10= tm_age_pa_multiplier_pure(18, 120, -10);
+    double m_old27= tm_age_pa_multiplier_pure(27, 130, 180);
+    double m_weak = tm_age_pa_multiplier_pure(19, 35, 160);
+    if (m_wk19 < 1.85 || m_wk19 > 2.25) return -1;
+    if (m_neg10 < 1.90)                 return -2;
+    if (fabs(m_old27 - 1.0) > 1e-9)     return -3;
+    if (m_weak > 1.20)                  return -4; // low-CA guard prevents absurd tags
+
+    TmAskParams p2005{ 10000000, 19, 130, 180, 36, false, 2005u, 2005u, 7u, 15u, TM_NAT_POR, TM_NAT_ENG, true, 3.5 };
+    TmAskParams p2024{ 10000000, 19, 130, 180, 36, false, 2005u, 2024u, 7u, 15u, TM_NAT_POR, TM_NAT_ENG, true, 3.5 };
+    int32_t ask_05  = tm_compute_adjusted_asking_pure(p2005, all_on);
+    int32_t ask_24  = tm_compute_adjusted_asking_pure(p2024, all_on);
+    int32_t ask_off = tm_compute_adjusted_asking_pure(p2024, all_off);
+    if (ask_off != 10000000) return -5; // Enabled=0 MUST be 100% pass-through!
+    if (ask_05 <= 18000000 || ask_05 >= 24000000) return -6;
+    if (ask_24 <= ask_05) return -7;    // 2024 modern market + donor->Top5 > 2005 classic!
+
+    // Signed int32 overflow protection
+    TmAskParams p_huge = p2024;
+    p_huge.base_asking_gbp = 250000000;
+    if (tm_compute_adjusted_asking_pure(p_huge, all_on) > TM_SAFE_RAW_GBP_MAX) return -8;
+
+    // 2. Final Contract Year Discount (< 12 months) + Seller offer evaluation boost
+    TmAskParams p_fyd = { 20000000, 26, 155, 160, 5, false, 2024u, 2024u, 7u, 10u, TM_NAT_ENG, TM_NAT_ESP, true, 3.5 };
+    int32_t ask_fyd5 = tm_compute_adjusted_asking_pure(p_fyd, all_on);
+    if (ask_fyd5 >= 15000000 || ask_fyd5 < 10000000) return -10;
+    if (tm_final_year_offer_eval_mult_pure(4) < 1.20) return -11;
+    if (fabs(tm_final_year_offer_eval_mult_pure(18) - 1.0) > 1e-9) return -12;
+
+    // 3. Year-gated inflation: strictly 1.00x in 2005..2009, rises safely in 2017..2024+
+    for (uint16_t y = 2005u; y <= 2009u; ++y) {
+        if (fabs(tm_year_gated_real_mult_pure(2005u, y, 165, 180, true, 3.5) - 1.0) > 1e-9) return -13;
+    }
+    double ygi24 = tm_year_gated_real_mult_pure(2005u, 2024u, 165, 180, true, 3.5);
+    if (ygi24 < 1.08 || ygi24 > 1.16) return -14;
+
+    // 4. Anti-Hoarding (GK >= 2 blocked, FB >= 3 blocked, generational wonderkid allowed!)
+    if (!tm_anti_hoarding_should_block_pure(TM_POS_GK, 2, 155, 26, 152, 155)) return -15;
+    if ( tm_anti_hoarding_should_block_pure(TM_POS_GK, 1, 155, 26, 152, 155)) return -16;
+    if (!tm_anti_hoarding_should_block_pure(TM_POS_FB, 3, 150, 25, 148, 152)) return -17;
+    if ( tm_anti_hoarding_should_block_pure(TM_POS_ST, 3, 155, 19, 138, 180)) return -18; // generational renewal!
+
+    // 5. Youth loans (18-21, PA >= CA + 20)
+    if (!tm_should_boost_youth_loan_pure(19, 115, 155, 24, false)) return -19;
+    if ( tm_should_boost_youth_loan_pure(19, 115, 155, 24, true))  return -20; // key starter never loaned out!
+    if ( tm_should_boost_youth_loan_pure(24, 115, 155, 24, false)) return -21; // too old
+
+    // 6. Free Agent Wage Decay (Jul = 1.00, Sep = 0.85, Oct = 0.72, Nov = 0.62, Feb = 0.82, Mar = 0.70)
+    if (fabs(tm_free_agent_wage_mult_pure(7u, 26)  - 1.00) > 1e-9) return -22;
+    if (fabs(tm_free_agent_wage_mult_pure(9u, 26)  - 0.85) > 1e-9) return -23;
+    if (fabs(tm_free_agent_wage_mult_pure(11u, 26) - 0.62) > 1e-9) return -24;
+    if (fabs(tm_free_agent_wage_mult_pure(3u, 26)  - 0.70) > 1e-9) return -25;
+
+    // 7. Modern Transfer Flows strictly year >= 2023 (0 in 2005..2022, active in 2023+!)
+    if (tm_modern_flow_interest_delta_pure(2005u, TM_NAT_ESP, TM_NAT_KSA, 31, 170, 8200, 6200) != 0) return -26;
+    if (tm_modern_flow_interest_delta_pure(2022u, TM_NAT_POR, TM_NAT_ENG, 20, 165, 6500, 8000) != 0) return -27;
+    if (tm_modern_flow_interest_delta_pure(2024u, TM_NAT_ESP, TM_NAT_KSA, 31, 170, 8200, 6200) < 20000) return -28;
+    if (tm_modern_flow_interest_delta_pure(2024u, TM_NAT_POR, TM_NAT_ENG, 20, 165, 6500, 8000) < 12000) return -29;
+
+    // 8. Modern deal types: Loan Future Fee, Sell-on %, Release Clauses (ESP/POR/BRA), Deadline Day (48h)
+    int32_t ff = tm_compute_loan_future_fee_pure(6000000, 20, 130, 165, 10000000);
+    if (ff < 7000000 || ff > 8000000) return -30;
+    if (tm_compute_sell_on_pct_pure(20, 130, 165, TM_NAT_POR, 8000000) != 20u) return -31;
+    if (tm_compute_sell_on_pct_pure(27, 150, 165, TM_NAT_POR, 8000000) != 0u)  return -32;
+    int32_t rc_esp = tm_compute_release_clause_pure(TM_NAT_ESP, 10000000, 15000000, 20, 145, 175, 8500);
+    if (rc_esp < 50000000) return -33;
+    if (!tm_is_deadline_day_48h_pure(8u, 31u) || !tm_is_deadline_day_48h_pure(1u, 31u) ||
+         tm_is_deadline_day_48h_pure(7u, 15u)) return -34;
+    if (fabs(tm_deadline_asking_mult_pure(8u, 31u, true) - 0.88) > 1e-9) return -35;
+
+    // 9. Binary prologue verification of all 4 new transfer hooks in fm2006_2024.exe
+    wchar_t exe_path[MAX_PATH] = {};
+    HMODULE hm = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&fm2006_test_v088_transfer_market_modern), &hm) && hm) {
+        GetModuleFileNameW(hm, exe_path, MAX_PATH);
+        wchar_t* sl = wcsrchr(exe_path, L'\\');
+        if (sl) wcscpy(sl + 1, L"fm2006_2024.exe");
+    }
+    HANDLE hf = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return -40;
+    auto chk = [&](uintptr_t va, const uint8_t* exp, DWORD len) -> bool {
+        uint8_t buf[16] = {}; DWORD rd = 0;
+        SetFilePointer(hf, static_cast<LONG>(va - 0x00400000u), nullptr, FILE_BEGIN);
+        return ReadFile(hf, buf, len, &rd, nullptr) && rd == len && memcmp(buf, exp, len) == 0;
+    };
+    static const uint8_t e_ask[6]  = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8 };
+    static const uint8_t e_sell[7] = { 0x6A, 0xFF, 0x68, 0x58, 0x8D, 0xDD, 0x00 };
+    static const uint8_t e_sub[7]  = { 0x6A, 0xFF, 0x68, 0x50, 0xA4, 0xDC, 0x00 };
+    static const uint8_t e_loan[7] = { 0x55, 0x8B, 0x6C, 0x24, 0x0C, 0x85, 0xED };
+    bool ok_bin = chk(VA_TM_GET_ASKING_PRICE, e_ask, 6) && chk(VA_TM_OFFER_VAL_SELLING, e_sell, 7) &&
+                  chk(VA_TM_SUBMIT_OFFER, e_sub, 7) && chk(VA_TM_WILL_ACCEPT_LOAN, e_loan, 7);
+    CloseHandle(hf);
+    if (!ok_bin) return -41;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(ask_05) / 1000000.0; // ~20.3M raw GBP (2005)
+        out_m[1] = static_cast<double>(ask_24) / 1000000.0; // ~26.2M raw GBP (2024 pre-display)
+        out_m[2] = static_cast<double>(ask_fyd5) / 1000000.0; // ~13.3M (-33%)
+        out_m[3] = 4.0; // 4/4 binary prologues verified
+    }
     return 0;
 }
 

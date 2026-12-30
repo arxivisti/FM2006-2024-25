@@ -5309,6 +5309,7 @@ static void __fastcall hook_human_initial_contract(void* self, void* /*edx*/,
     if (is_plausible_ptr(self) && is_plausible_ptr(non_player) && is_plausible_ptr(org)) {
         HumanContractPostCtx ctx{ self, non_player, org };
         run_guarded_call(&eco_human_contract_post_inner, &ctx);
+        transfer_market_on_player_contract_init(self, non_player, org);
     }
 }
 
