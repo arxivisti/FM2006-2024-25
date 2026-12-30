@@ -29,21 +29,36 @@ Both scripts only read the face pack and the database. `player_appearance.bin` s
 
 A player who is not in the table (a newgen, a later signing) is dealt one of 64 real looks of his countrymen by his id, so he looks the same in every match. Without the table the older `player_appearance.bin` and odds by region are used.
 
+## Two eras
+
+Up to 2012 the men look as they did then, wear leather boots and play with another ball; from 2013 on nothing is different. The telemetry has a month but no year, so `src/era.h` looks it up when a highlight begins: `--year`, the date in the memory of the game (four bytes, read only), the log or the settings of the mod. When nobody knows, it is a match of today.
+
+The looks of those years are a second table of the same kind, made from a pack of that time and the databases of 2005 and 2008. A thousand labels are enough to tune the net to its pictures:
+
+```powershell
+python -B tools/tune_face_net.py --net tools/face_net.npz --faces RETRO_PACK --labels tools/face_labels_retro.csv --out tools/face_net_retro.npz
+python -B tools/build_player_traits.py --people 2005_06/people_db.dat 2008_09/people_db.dat --bodies people_db.dat --faces RETRO_PACK --net tools/face_net_retro.npz --labels tools/face_labels_retro.csv --out assets/pixel25d_player_traits_retro.bin
+python -B tools/build_leaders.py --database 2005 DIR --database 2008 DIR --database 2024 DIR --out assets/pixel25d_leaders.bin
+```
+
+The last one is the list of those the others listen to: the armband goes to the first of them on the pitch. None of the three files is part of the sources, and the viewer runs without them.
+
 ## Where things are
 
 | File | What it does |
 |---|---|
 | `src/telemetry.h`, `src/shm_client.h`, `src/extra.h` | reading the game, smoothing, cuts |
-| `src/anim.h`, `src/sprite_poses.h`, `src/sprite_forge.h` | 41 movements, 215 poses, drawing them for 16 figures |
+| `src/anim.h`, `src/sprite_poses.h`, `src/sprite_forge.h` | 48 movements, 251 poses, drawing them for 16 figures |
 | `src/appearance.h`, `src/heads.h`, `src/palette.h` | looks, haircuts and beards, tones and kits |
+| `src/era.h` | the year of a match, then or now, captains |
 | `src/drama.h` | restarts, cards, flags, a keeper's hands, the woodwork, near misses, falls, joy after a goal |
 | `src/scene.h`, `src/stadium.h`, `src/goal.h`, `src/crowd.h` | the picture as a whole, the order of drawing, room for everybody in a full box |
 | `src/fx.h` | one pool of 512 particles: grass, water, snow, dust |
 | `src/camera.h` | the camera, and the zoom with the wheel, `+`, `-` and `0` |
 | `src/clubs.h`, `src/cloth.h` | founding years and nicknames out of the player's own database, the lettering of the banners |
-| `src/selftest.h` | `--self-test`, six checks on finished pictures |
-| `tests/test_main.cpp`, `tests/test_juice.h` | unit tests; `frames` proves that nothing is allocated or read from disk while a match runs |
+| `src/selftest.h` | `--self-test`, seven checks on finished pictures |
+| `tests/test_main.cpp`, `tests/test_juice.h`, `tests/test_retro.h` | unit tests; `frames` proves that nothing is allocated or read from disk while a match runs |
 
 ## Clubs on the banners
 
-The telemetry has nothing but a club's short name. When the viewer starts it reads `server_db.dat` and the English part of `lang_db.dat` from `..\data\db` beside its own folder, or from `--db FOLDER`, and keeps a table of years and nicknames in memory. No club data is part of the sources: the tests write a small database with invented clubs. Set `PX25_DB` to the folder with your own files and the group `clubs` looks at eleven real ones as well.
+The telemetry has nothing but a club's short name. When the viewer starts it reads `server_db.dat` and the English part of `lang_db.dat` from `..\data\db` beside its own folder (or from the databases of the season the game was started with), or from `--db FOLDER`, and keeps a table of years and nicknames in memory. No club data is part of the sources: the tests write a small database with invented clubs. Set `PX25_DB` to the folder with your own files and the group `clubs` looks at eleven real ones as well.
