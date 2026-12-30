@@ -4578,8 +4578,11 @@ static void __cdecl check_stale_qual_deadlock_inner(void* raw_arg) {
     }
 }
 
+static void (*g_hook_comp_day_tick_cb)() = nullptr;
+
 static uint8_t __fastcall hook_comp_is_finished(void* comp, void* /*edx*/,
                                                 uint8_t a1, uint8_t a2, int8_t a3, uint8_t a4) {
+    if (g_hook_comp_day_tick_cb) g_hook_comp_day_tick_cb();
     if (!g_no_uefa_qual && a2 != 0u && a4 != 0u && a3 == -1 && is_plausible_ptr(comp)) {
         StaleQualCheckCtx ctx{ comp, false };
         if (run_guarded_call(&check_stale_qual_deadlock_inner, &ctx) && ctx.deadlocked) {
@@ -34104,6 +34107,37 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v073_cup_stage_underflo
         out_m[1] = static_cast<double>(pre_n);
         out_m[2] = static_cast<double>(app_n);
         out_m[3] = 4.0;
+    }
+    return 0;
+}
+
+// =============================================================================
+// 220. UEFA-55 TEAM_NAT+0x4C/+0x50 Corruption Self-Heal & Day-1 Squad Backfill
+//      (Fixes SRB/MNE/KOS/GIB corrupted TEAM_NAT flags & NED Day-1 partial squad)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v073_balkan_team_nat_flag52_and_day1_squads(double* out_m) {
+    if (!comp_is_corrupted_team_nat_colors_pure(0xFFFFFFFFu, 0xFFAF1423u)) return -1;
+    if (!comp_is_corrupted_team_nat_colors_pure(0xFFEBBE3Cu, 0xFFA5141Eu)) return -2;
+    if (!comp_is_corrupted_team_nat_colors_pure(0xFFF0C337u, 0xFF194191u)) return -3;
+    if (!comp_is_corrupted_team_nat_colors_pure(0xFFFFFFFFu, 0xFFB40F19u)) return -4;
+
+    if ( comp_is_corrupted_team_nat_colors_pure(0x3FF00000u, 0x00000000u)) return -5;
+    if ( comp_is_corrupted_team_nat_colors_pure(0x3FF00000u, 0x00010000u)) return -6;
+    if ( comp_is_corrupted_team_nat_colors_pure(0x3FF00000u, 0x00000001u)) return -7;
+
+    if (!comp_needs_day1_squad_backfill_pure(FM_TEAM_TYPE_SENIOR,  2, 50)) return -8;
+    if (!comp_needs_day1_squad_backfill_pure(FM_TEAM_TYPE_SENIOR,  0, 49)) return -9;
+    if ( comp_needs_day1_squad_backfill_pure(FM_TEAM_TYPE_SENIOR, 26, 50)) return -10;
+    if (!comp_needs_day1_squad_backfill_pure(FM_TEAM_TYPE_U21,     0, 30)) return -11;
+    if ( comp_needs_day1_squad_backfill_pure(FM_TEAM_TYPE_U21,    16, 43)) return -12;
+    if (!comp_needs_day1_squad_backfill_pure(FM_TEAM_TYPE_U19,     0, 20)) return -13;
+    if ( comp_needs_day1_squad_backfill_pure(FM_TEAM_TYPE_U19,     0,  0)) return -14;
+
+    if (out_m) {
+        out_m[0] = 4.0;
+        out_m[1] = 3.0;
+        out_m[2] = 55.0;
+        out_m[3] = 1.0;
     }
     return 0;
 }

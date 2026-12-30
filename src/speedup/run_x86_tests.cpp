@@ -3229,6 +3229,18 @@ int main(int argc, char** argv) {
         printf("         Cup Underflow+OOB: rom_req=%.0f | prepend_new=%.0f | append_rescue=%.0f | hooks=%.0f\n",
                m[0], m[1], m[2], m[3]);
     }
+
+    // 223. v0.7.3 / era-0.1.2 Live NT Fix: Balkan/Gibraltar TEAM_NAT+0x52 Self-Heal & Day-1 Squad Backfill
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v073_balkan_team_nat_flag52_and_day1_squads"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v073_balkan_team_nat_flag52_and_day1_squads", rc);
+        printf("         NT Flag52+Day1: corrupt_caught=%.0f/4 | healthy_ok=%.0f/3 | uefa=%.0f/55 | ned_backfill=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

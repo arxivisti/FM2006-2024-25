@@ -5182,25 +5182,14 @@ static void __cdecl apply_balkan_gibraltar_board_colors_inner(void* /*raw_db*/) 
         }
     }
 
-    // Update fallback colors on national TEAM objects (if [team+0x44] == NULL)
-    if (is_plausible_ptr(team_db) && is_plausible_ptr(team_db->arr) && is_plausible_ptr(team_db->arr->data)) {
-        StepArray* tarr = team_db->arr;
-        int32_t t_cnt = tarr->count;
-        for (int32_t i = 0; i < t_cnt && t_cnt <= 500000; ++i) {
-            uint8_t* tb = reinterpret_cast<uint8_t*>(get_array_elem(tarr, i));
-            if (!is_plausible_ptr(tb) || tb[0x40] != 1) continue; // national teams only
-            void* owner_nat = *reinterpret_cast<void**>(tb + 0x38);
-            for (size_t k = 0; k < 4u; ++k) {
-                if (nat_ptrs[k] && owner_nat == nat_ptrs[k]) {
-                    if (*reinterpret_cast<void**>(tb + 0x44) == nullptr) {
-                        *reinterpret_cast<uint32_t*>(tb + 0x4C) = kBalkanGibraltarBoardColors[k].fg;
-                        *reinterpret_cast<uint32_t*>(tb + 0x50) = kBalkanGibraltarBoardColors[k].bg;
-                    }
-                    break;
-                }
-            }
-        }
-    }
+    // NOTE (v0.7.3 hotfix): NEVER write ARGB colors to TEAM_NAT+0x4C / TEAM_NAT+0x50!
+    // Binary-verified TEAM_NAT layout: +0x48..+0x4F is a double (1.0 -> high word 0x3FF00000 at +0x4C)
+    // and +0x50..+0x53 are runtime TEAM_NAT flags (with +0x52 bit 0 checked at 0x00B21C18 & 0x00B1AAFA
+    // to skip AI squad selection & pre-match call-ups!). Writing 0xFFRRGGBB to +0x50 placed the red byte
+    // (SRB 0xAF, MNE 0xA5, KOS 0x19 -> odd -> bit 0 = 1!) onto +0x52, permanently leaving Serbia,
+    // Montenegro, and Kosovo with 0-player senior squads. Primary nation colors are already cleanly
+    // updated above via NATION COLOUR_TRIPLE (find_col) and below on national COMP objects.
+    (void)team_db;
 
     // Update all national COMP objects (leagues & cups where [comp + 0x58] == nat)
     uint32_t comp_cnt[4]      = { 0, 0, 0, 0 };

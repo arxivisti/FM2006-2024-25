@@ -143,6 +143,35 @@ static inline bool comp_small_nt_pool_filter_allow_pure(int32_t nat_uid, int32_t
     return (cont_uid == 3 || comp_is_uefa55_nation_uid_pure(nat_uid));
 }
 
+// Pure detector for legacy ARGB color corruption on TEAM_NAT+0x4C/+0x50 (SRB/MNE/KOS/GIB):
+// Healthy TEAM_NAT has +0x4C == 0x3FF00000 (high word of double 1.0) and +0x50 == 0x00000000.
+// Earlier Balkan board-color writes put 0xFFRRGGBB into +0x4C/+0x50, setting bit 0 of +0x52
+// (0xAF/0xA5/0x19) and blocking AI squad selection & pre-match call-ups (0x00B21C18 / 0x00B1AAFA).
+static inline bool comp_is_corrupted_team_nat_colors_pure(uint32_t dw4c, uint32_t dw50) {
+    if (dw50 == 0xFFAF1423u || dw50 == 0xFFA5141Eu ||
+        dw50 == 0xFF194191u || dw50 == 0xFFB40F19u) {
+        return true;
+    }
+    if ((dw4c & 0xFF000000u) == 0xFF000000u && (dw50 & 0xFF000000u) == 0xFF000000u) {
+        return true;
+    }
+    return false;
+}
+
+// Pure policy for Day-1 post-NT_MGR::init squad backfill:
+// Fixes partial/skipped Day-1 squads (e.g. Netherlands sq=2 when 0x00B1B1D0 sees 2 pre-flagged
+// players with bit 0x800 and skips select_squad, or any youth team left at 0 with pool > 0).
+static inline bool comp_needs_day1_squad_backfill_pure(int32_t team_type, int squad_cnt, int pool_cnt) {
+    if (pool_cnt <= 0) return false;
+    if (team_type == FM_TEAM_TYPE_SENIOR) {
+        return (squad_cnt < 18 && pool_cnt >= 18) || (squad_cnt == 0);
+    }
+    if (team_type == FM_TEAM_TYPE_U21 || team_type == FM_TEAM_TYPE_U19) {
+        return (squad_cnt == 0);
+    }
+    return false;
+}
+
 struct CompAuditConfig {
     bool enabled              = true;
     bool fix_youth_comp_teams = true;
@@ -163,6 +192,34 @@ static bool g_comp_cup_build_hook_ok = false;
 static bool g_comp_cup_draw_hook_ok  = false;
 static bool g_comp_mi_get_a_hook_ok  = false;
 static bool g_comp_mi_get_b_hook_ok  = false;
+
+// Live-engine diagnostic audit (strictly gated by FM2006_AUDIT_UEFA55_NT=1; 0 overhead when unset)
+static bool g_audit_uefa55_nt_env = false;
+static void (*g_comp_audit_nl_md1_cb)(FILE* f) = nullptr;
+
+struct Uefa55AuditCounters {
+    uint32_t keep_calls;
+    uint32_t keep_orig1;
+    uint32_t keep_veh_faults;
+    uint32_t keep_staff_kept;
+    uint32_t keep_no_pd;
+    uint32_t keep_no_nat;
+    uint32_t keep_playable_skip;
+    uint32_t keep_not_uefa55;
+    uint32_t keep_pd_vt_bad;
+    uint32_t keep_policy_0;
+    uint32_t keep_kept_sen;
+    uint32_t keep_kept_u21;
+    uint32_t keep_kept_u19;
+    uint32_t pool_filter_calls;
+    uint32_t pool_filter_bypasses;
+    uint32_t nt_init_calls;
+    uint32_t select_squad_calls;
+    uint32_t day1_dumped;
+    uint32_t sep02_dumped;
+    uint32_t sep05_dumped;
+};
+static Uefa55AuditCounters g_u55_audit{};
 
 // Early DB-ready branding callback wired by Module 46 (uefa_nations_league_mod.h)
 static void (*g_comp_db_ready_nl_branding_cb)(const char* trigger) = nullptr;
@@ -266,28 +323,49 @@ static void __cdecl comp_nt_staff_must_keep_inner(void* raw) {
     uintptr_t fn_age = reinterpret_cast<uintptr_t>(vt[0x6C / 4]);
     if (fn_pd < 0x00401000u || fn_pd > 0x01000000u ||
         fn_nat < 0x00401000u || fn_nat > 0x01000000u ||
-        fn_age < 0x00401000u || fn_age > 0x01000000u) return;
+        fn_age < 0x00401000u || fn_age > 0x01000000u) {
+        if (g_audit_uefa55_nt_env) ++g_u55_audit.keep_pd_vt_bad;
+        return;
+    }
 
     using GetPtrFn = void*   (__thiscall*)(void*);
     using GetAgeFn = uint8_t (__thiscall*)(void*, uint32_t);
     void* pd = reinterpret_cast<GetPtrFn>(fn_pd)(c->person);
-    if (!is_plausible_ptr(pd)) return; // Not a player
+    if (!is_plausible_ptr(pd)) {
+        if (g_audit_uefa55_nt_env) ++g_u55_audit.keep_no_pd;
+        return; // Not a player
+    }
     void* nat = reinterpret_cast<GetPtrFn>(fn_nat)(c->person);
-    if (!is_plausible_ptr(nat)) return;
+    if (!is_plausible_ptr(nat)) {
+        if (g_audit_uefa55_nt_env) ++g_u55_audit.keep_no_nat;
+        return;
+    }
 
     const uint8_t* nb = reinterpret_cast<const uint8_t*>(nat);
     bool is_playable = (nb[0xFF] != 0u);
-    if (is_playable) return;
+    if (is_playable) {
+        if (g_audit_uefa55_nt_env) ++g_u55_audit.keep_playable_skip;
+        return;
+    }
     int32_t nat_uid = call_get_uid(nat);
     int nidx = comp_uefa55_nat_index_pure(nat_uid);
-    if (nidx < 0) return;
+    if (nidx < 0) {
+        if (g_audit_uefa55_nt_env) ++g_u55_audit.keep_not_uefa55;
+        return;
+    }
 
     void** pd_vt = *reinterpret_cast<void***>(pd);
-    if (!is_plausible_ptr(pd_vt)) return;
+    if (!is_plausible_ptr(pd_vt)) {
+        if (g_audit_uefa55_nt_env) ++g_u55_audit.keep_pd_vt_bad;
+        return;
+    }
     uintptr_t fn_ca = reinterpret_cast<uintptr_t>(pd_vt[0x00 / 4]);
     uintptr_t fn_pa = reinterpret_cast<uintptr_t>(pd_vt[0x04 / 4]);
     if (fn_ca < 0x00401000u || fn_ca > 0x01000000u ||
-        fn_pa < 0x00401000u || fn_pa > 0x01000000u) return;
+        fn_pa < 0x00401000u || fn_pa > 0x01000000u) {
+        if (g_audit_uefa55_nt_env) ++g_u55_audit.keep_pd_vt_bad;
+        return;
+    }
 
     using GetI16Fn = int16_t (__thiscall*)(void*);
     int16_t ca  = reinterpret_cast<GetI16Fn>(fn_ca)(pd);
@@ -304,19 +382,37 @@ static void __cdecl comp_nt_staff_must_keep_inner(void* raw) {
         else if (bkt == 3u) ++g_uefa55_kept_u19[nidx];
         c->keep = 1u;
         c->uefa_bucket = bkt;
+    } else if (g_audit_uefa55_nt_env) {
+        ++g_u55_audit.keep_policy_0;
     }
 }
 
 static uint8_t __fastcall hook_db_must_keep_person(void* db, void* /*edx*/, void* person) {
+    if (g_audit_uefa55_nt_env) ++g_u55_audit.keep_calls;
     uint8_t orig = g_orig_db_must_keep_person ? g_orig_db_must_keep_person(db, person) : 0u;
-    if (orig) return 1u;
+    if (orig) {
+        if (g_audit_uefa55_nt_env) ++g_u55_audit.keep_orig1;
+        return 1u;
+    }
     if (g_comp_cfg.enabled && g_comp_cfg.keep_nt_staff && is_plausible_ptr(person)) {
         NtStaffKeepCtx ctx{ person, 0u, 0u };
-        if (run_guarded_call(&comp_nt_staff_must_keep_inner, &ctx) && ctx.keep) {
-            if (ctx.uefa_bucket == 0u)      ++g_comp_stats.nt_staff_kept_count;
-            else if (ctx.uefa_bucket == 1u) ++g_comp_stats.uefa55_players_kept_sen;
-            else if (ctx.uefa_bucket == 2u) ++g_comp_stats.uefa55_players_kept_u21;
-            else if (ctx.uefa_bucket == 3u) ++g_comp_stats.uefa55_players_kept_u19;
+        bool ok = run_guarded_call(&comp_nt_staff_must_keep_inner, &ctx);
+        if (!ok) {
+            if (g_audit_uefa55_nt_env) ++g_u55_audit.keep_veh_faults;
+        } else if (ctx.keep) {
+            if (ctx.uefa_bucket == 0u) {
+                ++g_comp_stats.nt_staff_kept_count;
+                if (g_audit_uefa55_nt_env) ++g_u55_audit.keep_staff_kept;
+            } else if (ctx.uefa_bucket == 1u) {
+                ++g_comp_stats.uefa55_players_kept_sen;
+                if (g_audit_uefa55_nt_env) ++g_u55_audit.keep_kept_sen;
+            } else if (ctx.uefa_bucket == 2u) {
+                ++g_comp_stats.uefa55_players_kept_u21;
+                if (g_audit_uefa55_nt_env) ++g_u55_audit.keep_kept_u21;
+            } else if (ctx.uefa_bucket == 3u) {
+                ++g_comp_stats.uefa55_players_kept_u19;
+                if (g_audit_uefa55_nt_env) ++g_u55_audit.keep_kept_u19;
+            }
             return 1u;
         }
     }
@@ -344,19 +440,23 @@ static void __cdecl comp_nt_small_pool_check_inner(void* raw) {
 }
 
 static uint8_t __fastcall hook_nt_small_pool_filter(void* nt_mgr, void* /*edx*/, void* player, void* nat) {
+    if (g_audit_uefa55_nt_env) ++g_u55_audit.pool_filter_calls;
     if (g_comp_cfg.enabled && is_plausible_ptr(nat)) {
         NtSmallPoolCtx ctx{ nat, 0u };
         if (run_guarded_call(&comp_nt_small_pool_check_inner, &ctx) && ctx.allow) {
             ++g_comp_stats.uefa55_pool_filter_bypasses;
+            if (g_audit_uefa55_nt_env) ++g_u55_audit.pool_filter_bypasses;
             return 1u;
         }
     }
     return g_orig_nt_small_pool_filter ? g_orig_nt_small_pool_filter(nt_mgr, player, nat) : 1u;
 }
 
-// Forward declarations for pre-init NT hook
+// Forward declarations for pre-init NT hook & live audit dump
 static void __cdecl comp_ensure_all_youth_teams_inner(void* arg);
 static void __cdecl comp_audit_and_repair_uefa55_nt_inner(void* arg);
+static void __cdecl comp_ensure_uefa55_day1_squads_inner(void* raw_nt_mgr);
+static void comp_dump_uefa55_live_audit(const char* phase_tag, bool append_file);
 
 using NtMgrInitSquadsFn = void (__thiscall*)(void* nt_mgr);
 static NtMgrInitSquadsFn g_orig_nt_mgr_init_squads = nullptr;
@@ -365,6 +465,7 @@ static NtMgrInitSquadsFn g_orig_nt_mgr_init_squads = nullptr;
 // and initial select_squad loop so ALL 55 UEFA nations (Senior + U-21/U-19/U-23) exist, have clean
 // FIFA/call-up flags & valid home stadiums, and get full Day-1 squads!
 static void __fastcall hook_nt_mgr_init_squads(void* nt_mgr, void* /*edx*/) {
+    if (g_audit_uefa55_nt_env) ++g_u55_audit.nt_init_calls;
     if (g_comp_cfg.enabled) {
         if (g_comp_cfg.fix_youth_comp_teams) {
             run_guarded_call(&comp_ensure_all_youth_teams_inner, nullptr);
@@ -372,6 +473,15 @@ static void __fastcall hook_nt_mgr_init_squads(void* nt_mgr, void* /*edx*/) {
         run_guarded_call(&comp_audit_and_repair_uefa55_nt_inner, nullptr);
     }
     if (g_orig_nt_mgr_init_squads) g_orig_nt_mgr_init_squads(nt_mgr);
+    if (g_comp_cfg.enabled && is_plausible_ptr(nt_mgr)) {
+        run_guarded_call(&comp_ensure_uefa55_day1_squads_inner, nt_mgr);
+    }
+    if (g_audit_uefa55_nt_env) {
+        g_u55_audit.day1_dumped = 1u;
+        g_u55_audit.sep02_dumped = 0u;
+        g_u55_audit.sep05_dumped = 0u;
+        comp_dump_uefa55_live_audit("DAY1_POST_NT_INIT", false);
+    }
 }
 
 // ============================================================================
@@ -1133,15 +1243,25 @@ static void __cdecl comp_audit_and_repair_uefa55_nt_inner(void* /*arg*/) {
                 ++stad_fixed;
             }
         }
-        if (is_plausible_ptr(nat_stad)) {
+        if (is_plausible_ptr(nat_stad) || is_plausible_ptr(sen_tm)) {
             static const int32_t kTypes[4] = {
                 FM_TEAM_TYPE_SENIOR, FM_TEAM_TYPE_U21, FM_TEAM_TYPE_U19, FM_TEAM_TYPE_U23
             };
             for (int32_t tt : kTypes) {
                 void* tm = get_fn(nat, tt);
                 if (!is_plausible_ptr(tm)) continue;
-                void** p_stad = reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(tm) + 0x68);
-                if (!is_plausible_ptr(*p_stad)) {
+                uint8_t* tb = reinterpret_cast<uint8_t*>(tm);
+                // Save-compatible self-heal for legacy ARGB corruption on TEAM_NAT+0x4C/+0x50
+                // (fixes SRB 0xAF, MNE 0xA5, KOS 0x19, GIB 0xB4 in both New Games and existing saves!)
+                uint32_t dw4c = *reinterpret_cast<const uint32_t*>(tb + 0x4C);
+                uint32_t dw50 = *reinterpret_cast<const uint32_t*>(tb + 0x50);
+                if (comp_is_corrupted_team_nat_colors_pure(dw4c, dw50)) {
+                    *reinterpret_cast<uint32_t*>(tb + 0x4C) = 0x3FF00000u; // native double 1.0 high word
+                    *reinterpret_cast<uint32_t*>(tb + 0x50) = 0x00000000u; // clean TEAM_NAT flags (+0x52 = 0x00)
+                    ++flags_fixed;
+                }
+                void** p_stad = reinterpret_cast<void**>(tb + 0x68);
+                if (is_plausible_ptr(nat_stad) && !is_plausible_ptr(*p_stad)) {
                     *p_stad = nat_stad;
                     ++stad_fixed;
                 }
@@ -1838,11 +1958,376 @@ static void install_comp_cup_underflow_crash_guards() {
     g_comp_mi_get_b_hook_ok = (g_orig_match_info_get_team_b != nullptr);
 }
 
+// ============================================================================
+// 21F: Gated Live-Engine UEFA-55 National Squad Forensic Auditor
+//      Active ONLY when FM2006_AUDIT_UEFA55_NT=1 (0 overhead/files when unset).
+// ============================================================================
+using NtSelectSquadFn = void (__thiscall*)(void* nt_mgr, void* team, void* a2, void* a3, uint32_t a4);
+static NtSelectSquadFn g_orig_nt_select_squad = nullptr;
+
+static bool comp_is_key_audit_nat(int32_t uid) {
+    return uid == 802 || uid == 68002127 || uid == 68002128 || uid == 68002129 || uid == 794 || uid == 757;
+}
+
+static int comp_sum_nat_pool_tier(const uint8_t* nb, int tier) {
+    // Verified from 0x00B1DC9B..0x00B1DEF7: 3 tiers (0=Senior,1=U21,2=U19), 4 pos buckets x 0x14 bytes, count at +0x08
+    int sum = 0;
+    for (int pos = 0; pos < 4; ++pos) {
+        int8_t c = *reinterpret_cast<const int8_t*>(nb + 0x1C0 + tier * 0x50 + pos * 0x14 + 8);
+        if (c > 0) sum += static_cast<int>(c);
+    }
+    return sum;
+}
+
+static void __cdecl comp_ensure_uefa55_day1_squads_inner(void* raw_nt_mgr) {
+    if (!is_plausible_ptr(raw_nt_mgr)) return;
+    auto get_fn = reinterpret_cast<TcGetTeamFn>(VA_TC_GET_TEAM);
+    NtSelectSquadFn sel_fn = g_orig_nt_select_squad
+        ? g_orig_nt_select_squad
+        : reinterpret_cast<NtSelectSquadFn>(0x00B21410u);
+
+    uint32_t backfilled = 0u;
+    static const struct { int32_t ttype; int pool_tier; } kTiers[3] = {
+        { FM_TEAM_TYPE_SENIOR, 0 },
+        { FM_TEAM_TYPE_U21,    1 },
+        { FM_TEAM_TYPE_U19,    2 },
+    };
+    for (int i = 0; i < COMP_UEFA55_COUNT; ++i) {
+        void* nat = find_nation_by_uid(static_cast<uint32_t>(kCompUefa55NatUids[i]));
+        if (!is_plausible_ptr(nat)) continue;
+        const uint8_t* nb = reinterpret_cast<const uint8_t*>(nat);
+        for (int t = 0; t < 3; ++t) {
+            void* tm = get_fn(nat, kTiers[t].ttype);
+            if (!is_plausible_ptr(tm)) continue;
+            uint8_t* tb = reinterpret_cast<uint8_t*>(tm);
+            if ((tb[0x52] & 0x01u) != 0u) continue; // respect genuine user-locked/inactive flag
+            int sq = static_cast<int>(*reinterpret_cast<const int16_t*>(tb + 0x88));
+            int pl = comp_sum_nat_pool_tier(nb, kTiers[t].pool_tier);
+            if (comp_needs_day1_squad_backfill_pure(kTiers[t].ttype, sq, pl)) {
+                sel_fn(raw_nt_mgr, tm, nullptr, nullptr, 0u);
+                int sq_after = static_cast<int>(*reinterpret_cast<const int16_t*>(tb + 0x88));
+                ++backfilled;
+                log_newgame_diag("UEFA55_DAY1_SQUAD_BACKFILL: nat=%d ttype=%d pool=%d sq:%d->%d",
+                                 kCompUefa55NatUids[i], kTiers[t].ttype, pl, sq, sq_after);
+            }
+        }
+    }
+    if (backfilled > 0u) {
+        log_newgame_diag("UEFA55_DAY1_SQUAD_BACKFILL_TOTAL: %u teams populated on Day 1", backfilled);
+    }
+}
+
+struct SelectSquadLogCtx {
+    void*   team;
+    int32_t nat_uid;
+    int32_t team_type;
+    int16_t sq_cnt;
+    uint8_t f52;
+    uint8_t sel150;
+    uint8_t f16a;
+    int32_t n10c;
+    int     pool_s;
+    int     pool_21;
+    int     pool_19;
+    bool    interesting;
+};
+
+static void __cdecl comp_read_select_squad_ctx_inner(void* raw) {
+    auto* c = reinterpret_cast<SelectSquadLogCtx*>(raw);
+    c->interesting = false;
+    if (!is_plausible_ptr(c->team)) return;
+    const uint8_t* tb = reinterpret_cast<const uint8_t*>(c->team);
+    if (tb[0x40] != 1u) return;
+    void* nat = *reinterpret_cast<void* const*>(tb + 0x38);
+    if (!is_plausible_ptr(nat)) return;
+    c->nat_uid = call_get_uid(nat);
+    if (!comp_is_key_audit_nat(c->nat_uid)) return;
+    c->interesting = true;
+    c->team_type = *reinterpret_cast<const int32_t*>(tb + 0x3C);
+    c->sq_cnt    = *reinterpret_cast<const int16_t*>(tb + 0x88);
+    c->f52       = tb[0x52];
+    c->sel150    = tb[0x150];
+    const uint8_t* nb = reinterpret_cast<const uint8_t*>(nat);
+    c->f16a    = nb[0x16A];
+    c->n10c    = *reinterpret_cast<const int32_t*>(nb + 0x10C);
+    c->pool_s  = comp_sum_nat_pool_tier(nb, 0);
+    c->pool_21 = comp_sum_nat_pool_tier(nb, 1);
+    c->pool_19 = comp_sum_nat_pool_tier(nb, 2);
+}
+
+static void __fastcall hook_audit_nt_select_squad(void* nt_mgr, void* /*edx*/,
+                                                  void* team, void* a2, void* a3, uint32_t a4) {
+    ++g_u55_audit.select_squad_calls;
+    SelectSquadLogCtx pre{};
+    pre.team = team;
+    run_guarded_call(&comp_read_select_squad_ctx_inner, &pre);
+    if (g_orig_nt_select_squad) g_orig_nt_select_squad(nt_mgr, team, a2, a3, a4);
+    if (pre.interesting) {
+        SelectSquadLogCtx post{};
+        post.team = team;
+        run_guarded_call(&comp_read_select_squad_ctx_inner, &post);
+        uint16_t yr  = *reinterpret_cast<const volatile uint16_t*>(VA_GAME_YEAR_U16);
+        uint16_t doy = *reinterpret_cast<const volatile uint16_t*>(0x014EAB38u);
+        log_newgame_diag(
+            "U55_SELECT_SQUAD: yr=%u doy=%u nat=%d ttype=%d | sq:%d->%d | f52:0x%02X->0x%02X | sel150:%u->%u | f16a=0x%02X n10c=%d pool=%d/%d/%d | a2=%p a3=%p a4=%u",
+            static_cast<unsigned>(yr), static_cast<unsigned>(doy),
+            pre.nat_uid, pre.team_type,
+            static_cast<int>(pre.sq_cnt), static_cast<int>(post.sq_cnt),
+            static_cast<unsigned>(pre.f52), static_cast<unsigned>(post.f52),
+            static_cast<unsigned>(pre.sel150), static_cast<unsigned>(post.sel150),
+            static_cast<unsigned>(pre.f16a), pre.n10c,
+            pre.pool_s, pre.pool_21, pre.pool_19, a2, a3, a4);
+    }
+}
+
+struct Uefa55DumpArg {
+    const char* phase_tag;
+    bool        append_file;
+};
+
+static void __cdecl comp_dump_uefa55_live_audit_inner(void* raw) {
+    auto* arg = reinterpret_cast<Uefa55DumpArg*>(raw);
+    init_exe_dir_only();
+    char path[MAX_PATH * 2];
+    if (g_exe_dir[0]) snprintf(path, sizeof(path), "%s\\uefa55_nt_audit.log", g_exe_dir);
+    else              snprintf(path, sizeof(path), "uefa55_nt_audit.log");
+
+    FILE* f = fopen(path, arg->append_file ? "ab" : "wb");
+    if (!f) return;
+
+    const uint16_t yr  = *reinterpret_cast<const volatile uint16_t*>(VA_GAME_YEAR_U16);
+    const uint16_t doy = *reinterpret_cast<const volatile uint16_t*>(0x014EAB38u);
+    const uint32_t veh = static_cast<uint32_t>(InterlockedCompareExchange(&g_total_veh_faults, 0, 0));
+
+    fprintf(f, "========================================================================\n");
+    fprintf(f, "UEFA55 LIVE NT AUDIT [%s] yr=%u doy=%u VEH_FAULTS=%u\n",
+            arg->phase_tag ? arg->phase_tag : "?", static_cast<unsigned>(yr), static_cast<unsigned>(doy), veh);
+    fprintf(f, "HOOKS: keep_calls=%u orig1=%u staff=%u kept_u55(sen=%u u21=%u u19=%u) veh=%u | "
+               "early(no_pd=%u no_nat=%u play=%u not55=%u vtbad=%u pol0=%u)\n",
+            g_u55_audit.keep_calls, g_u55_audit.keep_orig1, g_u55_audit.keep_staff_kept,
+            g_u55_audit.keep_kept_sen, g_u55_audit.keep_kept_u21, g_u55_audit.keep_kept_u19,
+            g_u55_audit.keep_veh_faults,
+            g_u55_audit.keep_no_pd, g_u55_audit.keep_no_nat, g_u55_audit.keep_playable_skip,
+            g_u55_audit.keep_not_uefa55, g_u55_audit.keep_pd_vt_bad, g_u55_audit.keep_policy_0);
+    fprintf(f, "HOOKS: pool_filter_calls=%u bypasses=%u | nt_init_calls=%u | select_squad_calls=%u\n",
+            g_u55_audit.pool_filter_calls, g_u55_audit.pool_filter_bypasses,
+            g_u55_audit.nt_init_calls, g_u55_audit.select_squad_calls);
+
+    // Check live comp 131306 branding & continent UID
+    DbTable* comp_db = *reinterpret_cast<DbTable**>(VA_COMP_DB_PTR);
+    if (is_plausible_ptr(comp_db)) {
+        void* c131306 = hook_find_by_uid(comp_db, nullptr, 131306);
+        if (is_plausible_ptr(c131306)) {
+            char cname[96] = {};
+            read_comp_best_name(c131306, cname, sizeof(cname));
+            void* cont = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(c131306) + 0x54);
+            int32_t cont_uid = is_plausible_ptr(cont) ? call_get_uid(cont) : 0;
+            fprintf(f, "COMP_131306: name='%s' cont_uid=%d (3=UEFA)\n", cname, cont_uid);
+        }
+    }
+
+    // Single pass over g_PERSON_DB (0x014EAA54) to count loaded players per UEFA-55 nation (Total, Sen, U21, U19)
+    uint32_t ppl_tot[COMP_UEFA55_COUNT] = {};
+    uint32_t ppl_sen[COMP_UEFA55_COUNT] = {};
+    uint32_t ppl_u21[COMP_UEFA55_COUNT] = {};
+    uint32_t ppl_u19[COMP_UEFA55_COUNT] = {};
+    uint8_t* db_base = reinterpret_cast<uint8_t*>(VA_DATABASE_INST);
+    DbTable* pers_db = *reinterpret_cast<DbTable**>(db_base + 0x34);
+    if (is_plausible_ptr(pers_db) && is_plausible_ptr(pers_db->arr) && is_plausible_ptr(pers_db->arr->data)) {
+        StepArray* parr = pers_db->arr;
+        int32_t p_cnt = parr->count;
+        using GetPtrFn = void*   (__thiscall*)(void*);
+        using GetAgeFn = uint8_t (__thiscall*)(void*, uint32_t);
+        for (int32_t rid = 0; rid < p_cnt && p_cnt <= 2000000; ++rid) {
+            void* p = get_array_elem(parr, rid);
+            if (!is_plausible_ptr(p)) continue;
+            void** vt = *reinterpret_cast<void***>(p);
+            if (!is_plausible_ptr(vt)) continue;
+            uintptr_t f_pd  = reinterpret_cast<uintptr_t>(vt[0x26C / 4]);
+            uintptr_t f_nat = reinterpret_cast<uintptr_t>(vt[0xB0 / 4]);
+            uintptr_t f_age = reinterpret_cast<uintptr_t>(vt[0x6C / 4]);
+            if (f_pd < 0x00401000u || f_pd > 0x01000000u ||
+                f_nat < 0x00401000u || f_nat > 0x01000000u ||
+                f_age < 0x00401000u || f_age > 0x01000000u) continue;
+            void* pd = reinterpret_cast<GetPtrFn>(f_pd)(p);
+            if (!is_plausible_ptr(pd)) continue;
+            void* pnat = reinterpret_cast<GetPtrFn>(f_nat)(p);
+            if (!is_plausible_ptr(pnat)) continue;
+            int nidx = comp_uefa55_nat_index_pure(call_get_uid(pnat));
+            if (nidx < 0) continue;
+            uint8_t age = reinterpret_cast<GetAgeFn>(f_age)(p, 0u);
+            ++ppl_tot[nidx];
+            if (age <= 19u)      ++ppl_u19[nidx];
+            if (age <= 21u)      ++ppl_u21[nidx];
+            if (age >= 16u && age <= 40u) ++ppl_sen[nidx];
+        }
+    }
+
+    auto get_fn = reinterpret_cast<TcGetTeamFn>(VA_TC_GET_TEAM);
+    using GetMgrFn = void* (__thiscall*)(void*, uint8_t);
+    auto get_mgr = reinterpret_cast<GetMgrFn>(0x00A1E1D0u);
+
+    int sen_nonempty = 0, u21_nonempty = 0, u19_nonempty = 0;
+    fprintf(f, "UID      | NAME                 | REP  | P | E8 | 16A  | N10C  | PPL(T/S/21/19)      | POOL(S/21/19) | SEN(sq/f52/s150/mgr/stad)      | U21(sq/f52/mgr) | U19(sq/f52/mgr)\n");
+
+    // Save pointers for the 6 comparison nations: SVK(794), BIH(757), SRB(802), MNE(68002127), KOS(68002128), GIB(68002129)
+    static const int32_t kCmpUids[6] = { 794, 757, 802, 68002127, 68002128, 68002129 };
+    static const char*   kCmpTags[6] = { "SVK", "BIH", "SRB", "MNE", "KOS", "GIB" };
+    void* cmp_nats[6] = {};
+    void* cmp_stms[6] = {};
+
+    for (int i = 0; i < COMP_UEFA55_COUNT; ++i) {
+        int32_t uid = kCompUefa55NatUids[i];
+        void* nat = find_nation_by_uid(static_cast<uint32_t>(uid));
+        if (!is_plausible_ptr(nat)) {
+            fprintf(f, "%-8d | MISSING\n", uid);
+            continue;
+        }
+        const uint8_t* nb = reinterpret_cast<const uint8_t*>(nat);
+        char nname[64] = {};
+        read_nation_best_name(nat, nname, sizeof(nname));
+        int16_t rep   = *reinterpret_cast<const int16_t*>(nb + 0xFC);
+        uint8_t play  = nb[0xFF];
+        uint8_t e8    = nb[0xE8];
+        uint8_t f16a  = nb[0x16A];
+        int32_t n10c  = *reinterpret_cast<const int32_t*>(nb + 0x10C);
+        int ps        = comp_sum_nat_pool_tier(nb, 0);
+        int p21       = comp_sum_nat_pool_tier(nb, 1);
+        int p19       = comp_sum_nat_pool_tier(nb, 2);
+
+        void* ts  = get_fn(nat, FM_TEAM_TYPE_SENIOR);
+        void* t21 = get_fn(nat, FM_TEAM_TYPE_U21);
+        void* t19 = get_fn(nat, FM_TEAM_TYPE_U19);
+
+        auto read_tm = [&](void* tm, int& sq, uint8_t& f52, uint8_t& s150, int& mgr, int32_t& suid) {
+            sq = -1; f52 = 0; s150 = 0; mgr = 0; suid = 0;
+            if (!is_plausible_ptr(tm)) return;
+            const uint8_t* tb = reinterpret_cast<const uint8_t*>(tm);
+            sq   = static_cast<int>(*reinterpret_cast<const int16_t*>(tb + 0x88));
+            f52  = tb[0x52];
+            s150 = tb[0x150];
+            mgr  = is_plausible_ptr(get_mgr(tm, 1u)) ? 1 : 0;
+            void* st = *reinterpret_cast<void* const*>(tb + 0x68);
+            suid = is_plausible_ptr(st) ? call_get_uid(st) : 0;
+        };
+
+        int s_sq, u21_sq, u19_sq, s_mgr, u21_mgr, u19_mgr;
+        uint8_t s_52, u21_52, u19_52, s_150, u21_150, u19_150;
+        int32_t s_st, u21_st, u19_st;
+        read_tm(ts,  s_sq,   s_52,   s_150,   s_mgr,   s_st);
+        read_tm(t21, u21_sq, u21_52, u21_150, u21_mgr, u21_st);
+        read_tm(t19, u19_sq, u19_52, u19_150, u19_mgr, u19_st);
+
+        if (s_sq > 0)   ++sen_nonempty;
+        if (u21_sq > 0) ++u21_nonempty;
+        if (u19_sq > 0) ++u19_nonempty;
+
+        fprintf(f, "%-8d | %-20.20s | %4d | %u | %2u | 0x%02X | %5d | %4u/%4u/%3u/%3u | %3d/%3d/%3d   | %2d/0x%02X/%2u/m%d/st%-7d | %2d/0x%02X/m%d      | %2d/0x%02X/m%d\n",
+                uid, nname, static_cast<int>(rep), static_cast<unsigned>(play),
+                static_cast<unsigned>(e8), static_cast<unsigned>(f16a), n10c,
+                ppl_tot[i], ppl_sen[i], ppl_u21[i], ppl_u19[i],
+                ps, p21, p19,
+                s_sq, static_cast<unsigned>(s_52), static_cast<unsigned>(s_150), s_mgr, s_st,
+                u21_sq, static_cast<unsigned>(u21_52), u21_mgr,
+                u19_sq, static_cast<unsigned>(u19_52), u19_mgr);
+
+        for (int k = 0; k < 6; ++k) {
+            if (uid == kCmpUids[k]) {
+                cmp_nats[k] = nat;
+                cmp_stms[k] = ts;
+            }
+        }
+    }
+    fprintf(f, "SUMMARY [%s]: Senior non-empty=%d/55 | U-21 non-empty=%d/55 | U-19 non-empty=%d/55\n",
+            arg->phase_tag ? arg->phase_tag : "?", sen_nonempty, u21_nonempty, u19_nonempty);
+
+    // Side-by-side raw memory diff: NATION (+0x40..+0x1C0) & Senior TEAM_NAT (+0x30..+0x160)
+    fprintf(f, "--- SIDE-BY-SIDE NATION MEM DIFF (SVK, BIH vs SRB, MNE, KOS, GIB) ---\n");
+    for (int off = 0x40; off < 0x1C0; off += 4) {
+        uint32_t v[6] = {};
+        for (int k = 0; k < 6; ++k) {
+            if (is_plausible_ptr(cmp_nats[k]))
+                v[k] = *reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(cmp_nats[k]) + off);
+        }
+        // Print offset if any scalar field differs in pattern between working(0,1) and broken(2..5)
+        bool all_same = true;
+        for (int k = 1; k < 6; ++k) if (v[k] != v[0]) all_same = false;
+        // Skip obvious distinct heap pointers (> 0x01000000 and < 0x7FFF0000) unless one is NULL and another is non-NULL
+        bool all_ptr = true;
+        for (int k = 0; k < 6; ++k) if (!(v[k] >= 0x01000000u && v[k] < 0x7FFF0000u)) all_ptr = false;
+        if (!all_same && !all_ptr) {
+            fprintf(f, "  NAT+0x%03X: SVK=%08X BIH=%08X | SRB=%08X MNE=%08X KOS=%08X GIB=%08X\n",
+                    off, v[0], v[1], v[2], v[3], v[4], v[5]);
+        }
+    }
+    fprintf(f, "--- SIDE-BY-SIDE SENIOR TEAM_NAT MEM DIFF (SVK, BIH vs SRB, MNE, KOS, GIB) ---\n");
+    for (int off = 0x30; off < 0x160; off += 4) {
+        uint32_t v[6] = {};
+        for (int k = 0; k < 6; ++k) {
+            if (is_plausible_ptr(cmp_stms[k]))
+                v[k] = *reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(cmp_stms[k]) + off);
+        }
+        bool all_same = true;
+        for (int k = 1; k < 6; ++k) if (v[k] != v[0]) all_same = false;
+        bool all_ptr = true;
+        for (int k = 0; k < 6; ++k) if (!(v[k] >= 0x01000000u && v[k] < 0x7FFF0000u)) all_ptr = false;
+        if (!all_same && !all_ptr) {
+            fprintf(f, "  TM +0x%03X: SVK=%08X BIH=%08X | SRB=%08X MNE=%08X KOS=%08X GIB=%08X\n",
+                    off, v[0], v[1], v[2], v[3], v[4], v[5]);
+        }
+    }
+    (void)kCmpTags;
+
+    if (arg->phase_tag && strcmp(arg->phase_tag, "SEP05_POST_MD1") == 0) {
+        if (g_comp_audit_nl_md1_cb) g_comp_audit_nl_md1_cb(f);
+        fprintf(f, "UEFA55_NT_AUDIT_SEP04_COMPLETE\n");
+    }
+    fflush(f);
+    fclose(f);
+}
+
+static void comp_dump_uefa55_live_audit(const char* phase_tag, bool append_file) {
+    Uefa55DumpArg arg{ phase_tag, append_file };
+    run_guarded_call(&comp_dump_uefa55_live_audit_inner, &arg);
+}
+
+static void comp_uefa55_audit_on_day_tick() {
+    if (!g_audit_uefa55_nt_env || !g_u55_audit.day1_dumped) return;
+    const uint16_t yr  = *reinterpret_cast<const volatile uint16_t*>(VA_GAME_YEAR_U16);
+    const uint16_t doy = *reinterpret_cast<const volatile uint16_t*>(0x014EAB38u);
+    if (yr < 2024u) return;
+    const bool leap = ((yr % 4u) == 0u && ((yr % 100u) != 0u || (yr % 400u) == 0u));
+    const uint16_t sep02 = leap ? 245u : 244u;
+    const uint16_t sep05 = leap ? 248u : 247u;
+    if (!g_u55_audit.sep02_dumped && doy >= sep02 && doy < sep05) {
+        g_u55_audit.sep02_dumped = 1u;
+        comp_dump_uefa55_live_audit("SEP02_PRE_MD1", true);
+    }
+    if (!g_u55_audit.sep05_dumped && doy >= sep05) {
+        g_u55_audit.sep05_dumped = 1u;
+        comp_dump_uefa55_live_audit("SEP05_POST_MD1", true);
+    }
+}
+
 static void install_comp_integrity_hooks() {
     if (g_comp_hooks_installed) return;
     g_comp_hooks_installed = true;
     comp_integrity_load_config();
     g_comp_stats.lnc_v42_entries_found = count_v42_lnc_rules_on_disk();
+
+    {
+        char ev[8] = {};
+        if (GetEnvironmentVariableA("FM2006_AUDIT_UEFA55_NT", ev, sizeof(ev)) > 0 && ev[0] == '1') {
+            g_audit_uefa55_nt_env = true;
+            g_hook_comp_day_tick_cb = &comp_uefa55_audit_on_day_tick;
+            static const uint8_t exp_sel[7] = { 0x6A, 0xFF, 0x68, 0x12, 0xD6, 0xDE, 0x00 };
+            g_orig_nt_select_squad = reinterpret_cast<NtSelectSquadFn>(
+                install_hook(0x00B21410u, exp_sel, sizeof(exp_sel),
+                             reinterpret_cast<void*>(&hook_audit_nt_select_squad), true));
+            log_newgame_diag("FM2006_AUDIT_UEFA55_NT=1 ENABLED (select_squad_hook=%d)",
+                             g_orig_nt_select_squad ? 1 : 0);
+        }
+    }
 
     // Always install universal domestic cup underflow & OOB crash guards (crash bugfix, never opt-in)
     install_comp_cup_underflow_crash_guards();
