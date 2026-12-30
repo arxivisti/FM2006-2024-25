@@ -3541,6 +3541,18 @@ int main(int argc, char** argv) {
         printf("         NT Staff Sanitizer: roleless_detect=%.0f | job14_keep=%.0f | nt_team=+0x%X | nt_job=+0x%X\n",
                m[0], m[1], static_cast<unsigned>(m[2]), static_cast<unsigned>(m[3]));
     }
+
+    // 246. Neutral AI-vs-AI Match Stats Sidebar Auto-Hide + Alt+F6 Manual Toggle
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v086_neutral_sidebar_autohide"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v086_neutral_sidebar_autohide", rc);
+        printf("         Sidebar Auto-Hide: neutral_def=%.0f | altF6_on=%.0f | human_def=%.0f | reset_ok=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

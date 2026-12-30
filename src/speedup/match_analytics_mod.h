@@ -282,6 +282,7 @@ struct MatchAnalyticsState {
     uint8_t  pass_net_side;    // 0=Home, 1=Away (strictly defaults to user_team_side!)
     int32_t  selected_pid;     // For individual player heatmap (Alt + LMB)
     uint8_t  show_sidebar;     // Compact left-edge translucent analytics cards (Alt+F6 / Ctrl+F6)
+    uint8_t  sidebar_user_override; // 1 once user manually toggled Alt+F6 / Ctrl+F6 in current match
     uint8_t  show_tactical;
     uint8_t  show_live_table;
     uint8_t  user_team_side;   // 0=Home, 1=Away (verified via TEAM->manager HUMAN_NON_PLAYER!)
@@ -457,6 +458,20 @@ static inline void match_analytics_load_ini() {
     g_ana.show_sidebar    = g_ana_cfg.show_sidebar ? 1u : 0u;
     g_ana.show_tactical   = g_ana_cfg.show_tactical_shape ? 1u : 0u;
     g_ana.show_live_table = g_ana_cfg.show_live_table ? 1u : 0u;
+}
+
+static inline bool ana_is_sidebar_visible_pure(const MatchAnalyticsState& st, bool cfg_show_xg_hud) {
+    if (!cfg_show_xg_hud || !st.show_sidebar) return false;
+    // Auto-hide left-side Match Stats overlay on neutral AI-vs-AI matches by default
+    // (human-managed matches stay visible by default; Alt+F6 manual toggle always overrides).
+    if (!st.user_team_valid && !st.sidebar_user_override) return false;
+    return true;
+}
+
+static inline void ana_toggle_sidebar_pure(MatchAnalyticsState& st, bool cfg_show_xg_hud) {
+    const bool cur_vis = ana_is_sidebar_visible_pure(st, cfg_show_xg_hud);
+    st.sidebar_user_override = 1u;
+    st.show_sidebar          = cur_vis ? 0u : 1u;
 }
 
 static inline void match_analytics_reset_state(MatchAnalyticsState& st) {
@@ -2671,7 +2686,7 @@ struct MatchAnalyticsRenderer {
 
         // 3) Side panel with the numbers of the match, painted again only when one of them changes
         st.btn_save_valid = 0u;
-        const bool side_on = st.show_sidebar && g_ana_cfg.show_xg_hud && lw >= 460.f && lh >= 240.f;
+        const bool side_on = ana_is_sidebar_visible_pure(st, g_ana_cfg.show_xg_hud) && lw >= 460.f && lh >= 240.f;
         if (side_on) {
             AnaSideStats v{};
             for (int s = 0; s < 2; ++s) {
@@ -3481,7 +3496,7 @@ static inline void ana_poll_hotkeys_and_clicks(MatchAnalyticsState& st, HWND gw,
     }
 
     uint32_t n_sb = g_ana_cmd_toggle_sidebar.exchange(0u, std::memory_order_acq_rel);
-    if (n_sb & 1u) st.show_sidebar = st.show_sidebar ? 0u : 1u;
+    if (n_sb & 1u) ana_toggle_sidebar_pure(st, g_ana_cfg.show_xg_hud);
 
     uint32_t n_tac = g_ana_cmd_toggle_tac.exchange(0u, std::memory_order_acq_rel);
     if (n_tac & 1u) st.show_tactical = st.show_tactical ? 0u : 1u;

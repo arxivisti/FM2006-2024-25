@@ -36130,6 +36130,49 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v085_roleless_nt_staff_
     return 0;
 }
 
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v086_neutral_sidebar_autohide(double* out_m) {
+    MatchAnalyticsState st{};
+    g_ana_cfg.show_sidebar = true;
+    match_analytics_reset_state(st);
+    st.show_sidebar = 1u;
+
+    // 1. Neutral AI-vs-AI match (user_team_valid == 0): auto-hidden by default!
+    const bool neutral_default = ana_is_sidebar_visible_pure(st, true);
+    if (neutral_default) return 1;
+
+    // 2. Manual Alt+F6 toggle on neutral AI-vs-AI match -> immediately shows on first press, hides on second!
+    ana_toggle_sidebar_pure(st, true);
+    const bool neutral_after_altf6_1 = ana_is_sidebar_visible_pure(st, true);
+    if (!neutral_after_altf6_1 || !st.sidebar_user_override) return 2;
+
+    ana_toggle_sidebar_pure(st, true);
+    const bool neutral_after_altf6_2 = ana_is_sidebar_visible_pure(st, true);
+    if (neutral_after_altf6_2) return 3;
+
+    // 3. New match reset clears manual override so a subsequent neutral match auto-hides cleanly again!
+    st.show_sidebar = 1u;
+    match_analytics_reset_state(st);
+    if (st.sidebar_user_override != 0u) return 4;
+    if (ana_is_sidebar_visible_pure(st, true)) return 5;
+
+    // 4. Human-managed match (user_team_valid == 1): visible by default, Alt+F6 toggles cleanly!
+    st.user_team_valid = 1u;
+    const bool human_default = ana_is_sidebar_visible_pure(st, true);
+    if (!human_default) return 6;
+    ana_toggle_sidebar_pure(st, true);
+    if (ana_is_sidebar_visible_pure(st, true)) return 7;
+    ana_toggle_sidebar_pure(st, true);
+    if (!ana_is_sidebar_visible_pure(st, true)) return 8;
+
+    if (out_m) {
+        out_m[0] = neutral_default ? 1.0 : 0.0;       // 0 (auto-hidden)
+        out_m[1] = neutral_after_altf6_1 ? 1.0 : 0.0; // 1 (shown via Alt+F6)
+        out_m[2] = human_default ? 1.0 : 0.0;         // 1 (visible by default on human match)
+        out_m[3] = 1.0;                               // reset clears override
+    }
+    return 0;
+}
+
 extern "C" BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinst);
