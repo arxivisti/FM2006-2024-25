@@ -18,6 +18,7 @@
 //   * Zero edits to .dat files or .fm binary save format.
 // =============================================================================
 #pragma once
+#define FM2006_ERA_ECONOMY_MOD_INCLUDED 1
 
 #include <windows.h>
 #include <stdint.h>

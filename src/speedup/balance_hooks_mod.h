@@ -216,6 +216,8 @@ static void __cdecl bal_read_xfer_ctx_inner(void* arg) {
     }
 }
 
+static int32_t transfer_market_adjust_player_interest(const void* player, const void* club, int32_t orig_interest);
+
 static int32_t __fastcall hook_xfer_interest_entry(
     void* player, void* /*edx*/, void* club,
     uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6) {
@@ -229,7 +231,8 @@ static int32_t __fastcall hook_xfer_interest_entry(
             }
         }
     }
-    return g_orig_xfer_interest ? g_orig_xfer_interest(player, club, a2, a3, a4, a5, a6) : -200000;
+    int32_t rc = g_orig_xfer_interest ? g_orig_xfer_interest(player, club, a2, a3, a4, a5, a6) : -200000;
+    return transfer_market_adjust_player_interest(player, club, rc);
 }
 
 extern "C" void __cdecl bal_apply_smooth_dev_c(uint8_t* frame_esp, void* player_esi, int32_t orig_pen_ebx) {

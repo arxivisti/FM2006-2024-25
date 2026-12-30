@@ -3589,6 +3589,54 @@ int main(int argc, char** argv) {
         printf("         EL->UECL Save/Reload: defer_doy_max=%.0f | live_rescue=%.0f | Q3_drops=%.0f | PO_drops=%.0f\n",
                m[0], m[1], m[2], m[3]);
     }
+
+    // 250. SCG -> SRB + MNE Club/League Split (July 2006) & Montenegro 2007/08+ UEFA Slots
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v087_scg_league_split_and_mne_uefa_2007"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v087_scg_league_split_and_mne_uefa_2007", rc);
+        printf("         SCG->SRB+MNE 2006/07: SRB_D1=%.0f MNE_D1=%.0f (0 leaks) | MNE_UEFA_2007=%.0f (1 UCL+2 UC, 0 OOB) | sigs=%.0f/4\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 251. Part A: PLAYER_STATS_INFO R6025 (STREAMABLE _purecall) & NULL-Vtable Self-Heal Shield
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v088_psi_r6025_shield"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v088_psi_r6025_shield", rc);
+        printf("         PSI R6025 Shield: healed=%.0f (null_vt=%.0f purecall_R6025=%.0f) | sigs=%.0f/5\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 252. Part C: Gibraltar (2014/15+) & Kosovo (2017/18+) + Simultaneous MNE+GIB+KOS UEFA Admission
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v088_gib_kos_mne_uefa_timeline"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v088_gib_kos_mne_uefa_timeline", rc);
+        printf("         GIB+KOS+MNE UEFA: kos_clubs=%.0f | total_swaps=%.0f | UCL_Q1=%.0f UEFA_Q1=%.0f (0 OOB, 0 conflicts)\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 253. Part B: Modular Modern Transfer Market Engine (All 10 Submodules + Enabled=0 Fallback)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v088_transfer_market_modern"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v088_transfer_market_modern", rc);
+        printf("         TransferMarket Mod: PA180_05=%.1fM PA180_24=%.1fM | FYD5m=%.1fM | sigs=%.0f/4 | Enabled=0 OK\n",
+               m[0], m[1], m[2], m[3]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

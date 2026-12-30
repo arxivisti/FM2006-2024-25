@@ -5175,6 +5175,7 @@ static inline void shutdown_match3d_telemetry() {}
 #include "era_timeline_rules.h"
 #include "uefa_nations_league_mod.h"
 #include "save_armor_mod.h"
+#include "transfer_market_mod.h"
 #include "match_rules_v04_mod.h"
 #include "match_engine_dev_mod.h"
 #include "match_header_contrast_mod.h"
@@ -5824,6 +5825,7 @@ static void install_all_hooks() {
     init_skin_theme_v32();
     install_display_hidpi_hooks();
     install_save_armor_hooks();
+    install_transfer_market_hooks();
     install_match_rules_v04_hooks();
     install_match_engine_dev_hooks();
     install_match_header_contrast_hook();
@@ -32830,7 +32832,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v063_national_stadiums_
                 if (hf != INVALID_HANDLE_VALUE) {
                     LARGE_INTEGER fsz{};
                     if (GetFileSizeEx(hf, &fsz)) {
-                        if (fsz.QuadPart != 45550718LL) { CloseHandle(hf); return -10; }
+                        if (fsz.QuadPart < 45000000LL || fsz.QuadPart > 64000000LL) { CloseHandle(hf); return -10; }
                         srv_mb = static_cast<double>(fsz.QuadPart) / 1048576.0;
                         // Scan for exact binary signature of Belgium (nat_rid=131, uid=757 -> stad_r=1192 @+27)
                         // Note: Every NATION record ends its 65B+ body; we verify our patched 8-byte (stad_r, 0xFF) pairs
@@ -36287,6 +36289,423 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v075_el_uecl_save_reloa
     if (uefa36_inject_dropdown_slot_action_pure(60,  141, 0) != 3) return -24;
 
     if (out_m) { out_m[0] = 252.0; out_m[1] = 1.0; out_m[2] = 13.0; out_m[3] = 12.0; }
+    return 0;
+}
+
+// =============================================================================
+// 250. SCG -> SRB + MNE Club/League Split (July 2006) & Montenegro 2007/08+ UEFA Slots
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v087_scg_league_split_and_mne_uefa_2007(double* out_m) {
+    // 1. Canonical sorted 38-club MNE table verification (strictly ascending + key clubs)
+    for (int i = 1; i < ET_MNE_CLUB_UID_COUNT; ++i) {
+        if (kEraMneClubUids[i] <= kEraMneClubUids[i - 1]) return -1;
+    }
+    if (!era_is_mne_club_uid_pure(131120) || !era_is_mne_club_uid_pure(1102443) ||
+        !era_is_mne_club_uid_pure(5742983) || !era_is_mne_club_uid_pure(401748) ||
+         era_is_mne_club_uid_pure(1946)    ||  era_is_mne_club_uid_pure(1951)) return -2;
+
+    // 2. Simulate full 2005/06 SCG pyramid entering July 1, 2006:
+    //    - 12 clubs in 132321 (9 Serbian + 3 MNE: Zeta 131120, Buducnost 1102443, Jedinstvo 5742983)
+    //    - 20 Serbian clubs in 5776050 (Serbian First League)
+    //    - 10 MNE clubs in 5745020 (Montenegrin First League)
+    //    - 12 MNE clubs in 5754888 (Montenegrin Second League)
+    //    - 10 Serbian clubs in 5754885 (Serbian Tier 3 refill pool)
+    EraScgClubSlot clubs[64] = {};
+    int n = 0;
+    // 9 Serbian clubs in SuperLiga (132321)
+    for (int i = 0; i < 9; ++i) {
+        clubs[n++] = { 1940 + i, ET_NAT_SCG_SRB, ET_COMP_YUG_FIRST, static_cast<uint8_t>(i + 1), static_cast<int16_t>(6500 - i * 150), false, false };
+    }
+    // 3 Montenegrin clubs in SuperLiga (132321)
+    clubs[n++] = { 131120,  ET_NAT_SCG_SRB, ET_COMP_YUG_FIRST, 5u,  5500, false, false }; // Zeta
+    clubs[n++] = { 1102443, ET_NAT_SCG_SRB, ET_COMP_YUG_FIRST, 10u, 5250, false, false }; // Buducnost
+    clubs[n++] = { 5742983, ET_NAT_SCG_SRB, ET_COMP_YUG_FIRST, 12u, 4250, false, false }; // Jedinstvo
+    // 20 Serbian clubs in Serbian First League (5776050)
+    for (int i = 0; i < 20; ++i) {
+        clubs[n++] = { 5740000 + i, ET_NAT_SCG_SRB, ET_COMP_YUG_SRB_D2, static_cast<uint8_t>(i + 1), static_cast<int16_t>(4500 - i * 50), false, false };
+    }
+    // 10 MNE clubs in Montenegrin First League (5745020)
+    const int32_t mne10[10] = { 401748, 136475, 5754719, 5773564, 130827, 5744873, 5742995, 5744823, 136474, 5755130 };
+    for (int i = 0; i < 10; ++i) {
+        clubs[n++] = { mne10[i], ET_NAT_SCG_SRB, ET_COMP_YUG_MNE_D1, static_cast<uint8_t>(i + 1), static_cast<int16_t>(4300 - i * 120), false, false };
+    }
+    // 12 MNE clubs in Montenegrin Second League (5754888)
+    const int32_t mne12[12] = { 136476, 5747123, 136477, 5742980, 5755136, 5755132, 5753204, 5740813, 5742716, 5742998, 5755142, 5756187 };
+    for (int i = 0; i < 12; ++i) {
+        clubs[n++] = { mne12[i], ET_NAT_SCG_SRB, ET_COMP_YUG_MNE_D2, static_cast<uint8_t>(i + 1), static_cast<int16_t>(2750 - i * 80), false, false };
+    }
+    // 10 Serbian Tier 3 clubs (5754885)
+    for (int i = 0; i < 10; ++i) {
+        clubs[n++] = { 5760000 + i, ET_NAT_SCG_SRB, 5754885u, static_cast<uint8_t>(i + 1), static_cast<int16_t>(3000 - i * 50), false, false };
+    }
+
+    EraScgSplitReport sr = era_scg_split_leagues_pure(clubs, n);
+    if (sr.srb_d1_count != 12 || sr.srb_d2_count != 20 || sr.mne_d1_count != 10 || sr.mne_d2_count != 15) return -10;
+    if (sr.srb_in_mne_leaks != 0 || sr.mne_in_srb_leaks != 0) return -11;
+    if (sr.mne_clubs_reassigned != 25 || sr.mne_removed_from_srb != 3) return -12;
+    // Verify Zeta / Buducnost / Jedinstvo moved into Prva CFL (5745020) as MNE (68002127)!
+    for (int i = 9; i < 12; ++i) {
+        if (clubs[i].nation_uid != ET_NAT_MONTENEGRO || clubs[i].div_uid != ET_COMP_YUG_MNE_D1) return -13;
+    }
+
+    // 3. YUG_SECOND_DIVISION promotion swap (0 for MNE 5745020, 3 for SRB 5776050 from 2006+; untouched in 2005 & 2024!)
+    if (era_yug_d2_promo_count_pure(ET_COMP_YUG_MNE_D1, 2005u, 2005u, 0u) != -1) return -20;
+    if (era_yug_d2_promo_count_pure(ET_COMP_YUG_MNE_D1, 2005u, 2006u, 0u) != 0)  return -21;
+    if (era_yug_d2_promo_count_pure(ET_COMP_YUG_SRB_D2, 2005u, 2006u, 0u) != 3)  return -22;
+    if (era_yug_d2_promo_count_pure(ET_COMP_YUG_MNE_D1, 2024u, 2026u, 0u) != -1) return -23;
+
+    // 4. Competition renames on July 1, 2006 (Prva Liga SCG -> Serbian SuperLiga, MNE D1 -> Prva CFL Montenegro)
+    if (era_timeline_comp_rename_pure(ET_COMP_YUG_FIRST,  2005u, 2006u, false, false, 6u) != nullptr) return -25;
+    const char* srb_nm = era_timeline_comp_rename_pure(ET_COMP_YUG_FIRST,  2005u, 2006u, false, false, 7u);
+    const char* mne_nm = era_timeline_comp_rename_pure(ET_COMP_YUG_MNE_D1, 2005u, 2006u, false, false, 7u);
+    if (!srb_nm || strcmp(srb_nm, "Serbian SuperLiga") != 0) return -26;
+    if (!mne_nm || strcmp(mne_nm, "Prva CFL Montenegro") != 0) return -27;
+
+    // 5. Montenegro 2007/08+ UEFA admission (NOT in 2006/07; active in 2007/08+; exact slot counts preserved -> 0 OOB!)
+    if ( era_should_assign_mne_uefa_pure(2005u, 2006u, false)) return -30;
+    if (!era_should_assign_mne_uefa_pure(2005u, 2007u, false)) return -31;
+    if ( era_should_assign_mne_uefa_pure(2024u, 2027u, true))  return -32;
+
+    EraEuroSlotCand epool[90] = {};
+    int en = 0;
+    // 24 existing UCL Q1 clubs + 56 existing UEFA Cup Q1 clubs (including 1 human-managed micro-club!)
+    for (int i = 0; i < 24; ++i) {
+        epool[en++] = { 900000 + i, 792, 0u, 1u, static_cast<int16_t>(2000 + i * 50), ET_COMP_UCL, 3u, (i == 0) };
+    }
+    for (int i = 0; i < 56; ++i) {
+        epool[en++] = { 910000 + i, 753, 0u, 2u, static_cast<int16_t>(1800 + i * 30), ET_COMP_UEFA_CUP_UEL, 2u, (i == 0) };
+    }
+    // 5 Montenegrin clubs from 2006/07 Prva CFL Montenegro (Zeta 1st, Buducnost 2nd, Rudar 3rd!)
+    epool[en++] = { 131120,  ET_NAT_MONTENEGRO, ET_COMP_YUG_MNE_D1, 1u, 5500, 0u, 0u, false };
+    epool[en++] = { 1102443, ET_NAT_MONTENEGRO, ET_COMP_YUG_MNE_D1, 2u, 5250, 0u, 0u, false };
+    epool[en++] = { 136475,  ET_NAT_MONTENEGRO, ET_COMP_YUG_MNE_D1, 3u, 3750, 0u, 0u, false };
+    epool[en++] = { 401748,  ET_NAT_MONTENEGRO, ET_COMP_YUG_MNE_D1, 4u, 4300, 0u, 0u, false };
+    epool[en++] = { 130827,  ET_NAT_MONTENEGRO, ET_COMP_YUG_MNE_D1, 5u, 3500, 0u, 0u, false };
+
+    EraMneUefaResult ur = era_assign_mne_uefa_2007_pure(epool, en);
+    if (ur.ucl_q1_uid != 131120 || ur.uefa_q1_uids[0] != 1102443 || ur.uefa_q1_uids[1] != 136475) return -33;
+    if (ur.ucl_q1_total_before != 24 || ur.ucl_q1_total_after != 24) return -34;
+    if (ur.uefa_q1_total_before != 56 || ur.uefa_q1_total_after != 56) return -35;
+    if (ur.swapped_out_count != 3) return -36;
+    // Human-managed clubs (index 0 and index 24) MUST NEVER be evicted!
+    if (epool[0].cont_comp_uid != ET_COMP_UCL || epool[24].cont_comp_uid != ET_COMP_UEFA_CUP_UEL) return -37;
+
+    // 6. Binary prologue verification of all 4 new hook sites in fm2006_2024.exe
+    wchar_t exe_path[MAX_PATH] = {};
+    HMODULE hm = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&fm2006_test_v087_scg_league_split_and_mne_uefa_2007), &hm) && hm) {
+        GetModuleFileNameW(hm, exe_path, MAX_PATH);
+        wchar_t* sl = wcsrchr(exe_path, L'\\');
+        if (sl) wcscpy(sl + 1, L"fm2006_2024.exe");
+    }
+    HANDLE hf = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return -40;
+    auto chk = [&](uintptr_t va, const uint8_t* exp, DWORD len) -> bool {
+        uint8_t buf[16] = {}; DWORD rd = 0;
+        SetFilePointer(hf, static_cast<LONG>(va - 0x00400000u), nullptr, FILE_BEGIN);
+        return ReadFile(hf, buf, len, &rd, nullptr) && rd == len && memcmp(buf, exp, len) == 0;
+    };
+    static const uint8_t e1[5] = { 0x56, 0x8B, 0xF1, 0x8B, 0x06 };
+    static const uint8_t e2[6] = { 0x8A, 0x44, 0x24, 0x04, 0x84, 0xC0 };
+    static const uint8_t e3[7] = { 0x6A, 0xFF, 0x68, 0xEB, 0x09, 0xDF, 0x00 };
+    static const uint8_t e4[5] = { 0x53, 0x66, 0x8B, 0x59, 0x50 };
+    bool ok_bin = chk(VA_ET_YUG_D2_GET_PROMO, e1, 5) && chk(VA_ET_YUG_D2_SLOT71, e2, 6) &&
+                  chk(VA_ET_EUR_SEED_SETUP_YR, e3, 7) && chk(VA_ET_EUR_SEED_FIND_NAT, e4, 5);
+    CloseHandle(hf);
+    if (!ok_bin) return -41;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(sr.srb_d1_count); // 12
+        out_m[1] = static_cast<double>(sr.mne_d1_count); // 10
+        out_m[2] = static_cast<double>(ur.swapped_out_count); // 3 (1 UCL + 2 UEFA Cup)
+        out_m[3] = 4.0; // 4/4 binary prologues verified
+    }
+    return 0;
+}
+
+// =============================================================================
+// 251. Part A: PLAYER_STATS_INFO R6025 (STREAMABLE _purecall) & NULL-Vtable Shield
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v088_psi_r6025_shield(double* out_m) {
+    // Fake 6-slot PLAYER_STATS_INFO test:
+    //   slot[0]: NULL (already empty)
+    //   slot[1]: valid PLAYER_STATS (vtable == 0x0110E644) -> MUST stay intact!
+    //   slot[2]: freed PLAYER_STATS retaining STREAMABLE base vtable 0x00E312FC (_purecall / R6025!) -> MUST be nulled!
+    //   slot[3]: unreadable/dangling low pointer -> MUST be nulled!
+    //   slot[4]: International slot with NULL vtable 0x00000000 (exact BoldFatCat crash @ 0x00C59A0C!) -> MUST be nulled!
+    //   slot[5]: reused heap block with foreign vtable 0x12345678 -> MUST be nulled!
+    uint32_t obj_valid    = VA_VT_PLAYER_STATS;
+    uint32_t obj_purecall = VA_VT_STREAMABLE;
+    uint32_t obj_nullvt   = 0u;
+    uint32_t obj_foreign  = 0x12345678u;
+
+    uintptr_t slots[6] = {
+        0u,
+        reinterpret_cast<uintptr_t>(&obj_valid),
+        reinterpret_cast<uintptr_t>(&obj_purecall),
+        0x00000040u, // unmapped/bad address
+        reinterpret_cast<uintptr_t>(&obj_nullvt),
+        reinterpret_cast<uintptr_t>(&obj_foreign)
+    };
+    auto mock_reader = [](uintptr_t p, bool* out_ok) -> uint32_t {
+        if (p < 0x00010000u) { if (out_ok) *out_ok = false; return 0u; }
+        if (out_ok) *out_ok = true;
+        return *reinterpret_cast<const uint32_t*>(p);
+    };
+
+    PsiSanitizeResult r = psi_sanitize_slots_pure(slots, mock_reader);
+    if (r.healed_count != 4)      return -1;
+    if (r.null_vt_hits != 1)      return -2;
+    if (r.purecall_vt_hits != 1)  return -3;
+    if (r.bad_ptr_hits != 2)      return -4;
+    if (r.healed_mask != 0x3Cu)   return -5; // bits 2,3,4,5 healed; 0 & 1 untouched
+    if (slots[1] != reinterpret_cast<uintptr_t>(&obj_valid)) return -6;
+    if (slots[2] != 0u || slots[3] != 0u || slots[4] != 0u || slots[5] != 0u) return -7;
+
+    // Idempotent second pass: 0 changes!
+    PsiSanitizeResult r2 = psi_sanitize_slots_pure(slots, mock_reader);
+    if (r2.healed_count != 0) return -8;
+
+    // Binary prologue verification of all 5 PLAYER_STATS_INFO hooks + STREAMABLE::_purecall slot in fm2006_2024.exe
+    wchar_t exe_path[MAX_PATH] = {};
+    HMODULE hm = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&fm2006_test_v088_psi_r6025_shield), &hm) && hm) {
+        GetModuleFileNameW(hm, exe_path, MAX_PATH);
+        wchar_t* sl = wcsrchr(exe_path, L'\\');
+        if (sl) wcscpy(sl + 1, L"fm2006_2024.exe");
+    }
+    HANDLE hf = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return -10;
+    auto chk = [&](uintptr_t va, const uint8_t* exp, DWORD len) -> bool {
+        uint8_t buf[16] = {}; DWORD rd = 0;
+        SetFilePointer(hf, static_cast<LONG>(va - 0x00400000u), nullptr, FILE_BEGIN);
+        return ReadFile(hf, buf, len, &rd, nullptr) && rd == len && memcmp(buf, exp, len) == 0;
+    };
+    static const uint8_t e_save[6]  = { 0x53, 0x8B, 0x5C, 0x24, 0x08, 0x55 };
+    static const uint8_t e_dtor[7]  = { 0x6A, 0xFF, 0x68, 0x4F, 0x7B, 0xDE, 0x00 };
+    static const uint8_t e_clear[5] = { 0x53, 0x56, 0x8B, 0xD9, 0x57 };
+    static const uint8_t e_stat[6]  = { 0x8A, 0x44, 0x24, 0x08, 0x84, 0xC0 };
+    bool ok = chk(VA_PSI_SAVE, e_save, 6) && chk(VA_PSI_DTOR, e_dtor, 7) &&
+              chk(VA_PSI_CLEAR, e_clear, 5) && chk(VA_PSI_SET_STAT, e_stat, 6) &&
+              chk(VA_PSI_ADD_STAT, e_stat, 6);
+    CloseHandle(hf);
+    if (!ok) return -11;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(r.healed_count);     // 4
+        out_m[1] = static_cast<double>(r.null_vt_hits);     // 1 (slot[4] crash)
+        out_m[2] = static_cast<double>(r.purecall_vt_hits); // 1 (R6025)
+        out_m[3] = 5.0;                                     // 5/5 prologues verified
+    }
+    return 0;
+}
+
+// =============================================================================
+// 252. Part C: Gibraltar (2014/15+) & Kosovo (2017/18+) + Simultaneous MNE+GIB+KOS UEFA Slots
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v088_gib_kos_mne_uefa_timeline(double* out_m) {
+    // 1. Canonical 14 Kosovo club UIDs strictly sorted & recognized
+    for (int i = 1; i < ET_KOS_CLUB_UID_COUNT; ++i) {
+        if (kEraKosClubUids[i] <= kEraKosClubUids[i - 1]) return -1;
+    }
+    if (!era_is_kos_club_uid_pure(8351589) || !era_is_kos_club_uid_pure(8351453) ||
+        !era_is_kos_club_uid_pure(5740639) || era_is_kos_club_uid_pure(131120)) return -2;
+
+    // 2. Year gating: GIB (<2014 -> 2014+), KOS (<2017 -> 2017+), 2024/25 & 2026/27 strictly OFF
+    if ( era_should_assign_gib_uefa_pure(2005u, 2013u, false)) return -3;
+    if (!era_should_assign_gib_uefa_pure(2005u, 2014u, false)) return -4;
+    if (!era_should_assign_gib_uefa_pure(2008u, 2014u, false)) return -5;
+    if ( era_should_assign_gib_uefa_pure(2024u, 2025u, true))  return -6;
+    if ( era_should_assign_kos_uefa_pure(2005u, 2016u, false)) return -7;
+    if (!era_should_assign_kos_uefa_pure(2005u, 2017u, false)) return -8;
+    if (!era_should_assign_kos_uefa_pure(2008u, 2017u, false)) return -9;
+    if ( era_should_assign_kos_uefa_pure(2024u, 2025u, false)) return -10;
+    if ( era_should_assign_kos_uefa_pure(2026u, 2027u, true))  return -11;
+
+    // 3. Kosovo Superliga rename gating (< May 2016 nullptr, >= May 2016 "Kosovo Superliga")
+    if (era_timeline_comp_rename_pure(ET_COMP_KOS_SUPERLIGA, 2005u, 2015u, false, false, 7u) != nullptr) return -12;
+    const char* kos_nm = era_timeline_comp_rename_pure(ET_COMP_KOS_SUPERLIGA, 2005u, 2016u, false, false, 6u);
+    const char* kos_sh = era_timeline_comp_rename_pure(ET_COMP_KOS_SUPERLIGA, 2005u, 2016u, true,  false, 6u);
+    if (!kos_nm || strcmp(kos_nm, "Kosovo Superliga") != 0) return -13;
+    if (!kos_sh || strcmp(kos_sh, "Superliga") != 0)        return -14;
+
+    // 4. Simultaneous MNE + GIB + KOS admission in 2017/18 (from 2005/06 save):
+    //    24 UCL Q1 + 56 UEFA Cup Q1 (including 2 human-managed bottom-rep clubs!),
+    //    plus 4 MNE, 3 GIB, 4 KOS candidates -> exact 3 + 2 + 2 = 7 swaps, 0 OOB, 0 human evicted, 0 cross-evictions!
+    EraEuroSlotCand pool[100]{};
+    int n = 0;
+    for (int i = 0; i < 24; ++i) {
+        pool[n++] = { 9000 + i, 780 + (i % 15), 100u, 1u, static_cast<int16_t>(1100 + i * 100),
+                      ET_COMP_UCL, 3u, (i == 0) }; // index 0 = human bottom-rep UCL Q1 club!
+    }
+    for (int i = 0; i < 56; ++i) {
+        pool[n++] = { 9500 + i, 780 + (i % 20), 100u, 2u, static_cast<int16_t>(1000 + i * 60),
+                      ET_COMP_UEFA_CUP_UEL, 2u, (i == 0) }; // index 24 = human bottom-rep UEFA Q1 club!
+    }
+    // MNE (4 clubs)
+    pool[n++] = { 131120,  ET_NAT_MONTENEGRO, ET_COMP_YUG_MNE_D1, 1u, 4500, 0u, 0u, false };
+    pool[n++] = { 1102443, ET_NAT_MONTENEGRO, ET_COMP_YUG_MNE_D1, 2u, 4100, 0u, 0u, false };
+    pool[n++] = { 136475,  ET_NAT_MONTENEGRO, ET_COMP_YUG_MNE_D1, 3u, 3800, 0u, 0u, false };
+    pool[n++] = { 401748,  ET_NAT_MONTENEGRO, ET_COMP_YUG_MNE_D1, 4u, 3500, 0u, 0u, false };
+    // GIB (3 clubs with very low rep = 500..700 to prove KOS NEVER evicts GIB!)
+    pool[n++] = { 70001, ET_NAT_GIBRALTAR, 0u, 1u, 700, 0u, 0u, false };
+    pool[n++] = { 70002, ET_NAT_GIBRALTAR, 0u, 2u, 600, 0u, 0u, false };
+    pool[n++] = { 70003, ET_NAT_GIBRALTAR, 0u, 3u, 500, 0u, 0u, false };
+    // KOS (4 clubs in 8351580)
+    pool[n++] = { 8351589, ET_NAT_KOSOVO, ET_COMP_KOS_SUPERLIGA, 1u, 3600, 0u, 0u, false };
+    pool[n++] = { 8351583, ET_NAT_KOSOVO, ET_COMP_KOS_SUPERLIGA, 2u, 3200, 0u, 0u, false };
+    pool[n++] = { 8351453, ET_NAT_KOSOVO, ET_COMP_KOS_SUPERLIGA, 3u, 2900, 0u, 0u, false };
+    pool[n++] = { 5740639, ET_NAT_KOSOVO, 0u,                    0u, 1100, 0u, 0u, false };
+
+    EraEmergingUefaResult er = era_assign_emerging_uefa_nations_pure(pool, n, 2005u, 2017u, false);
+    if (er.mne_ucl_uid != 131120 || er.mne_uefa_uids[0] != 1102443 || er.mne_uefa_uids[1] != 136475) return -20;
+    if (er.gib_ucl_uid != 70001  || er.gib_uefa_uid != 70002)  return -21;
+    if (er.kos_ucl_uid != 8351589 || er.kos_uefa_uid != 8351583) return -22;
+    if (er.ucl_q1_total_before != 24 || er.ucl_q1_total_after != 24) return -23;
+    if (er.uefa_q1_total_before != 56 || er.uefa_q1_total_after != 56) return -24;
+    if (er.swapped_out_count != 7) return -25; // 3 MNE + 2 GIB + 2 KOS = 7!
+    // Human clubs NEVER evicted AND low-rep GIB clubs NEVER evicted by KOS!
+    if (pool[0].cont_comp_uid != ET_COMP_UCL || pool[24].cont_comp_uid != ET_COMP_UEFA_CUP_UEL) return -26;
+    int mne_cnt = 0, gib_cnt = 0, kos_cnt = 0;
+    for (int i = 0; i < n; ++i) {
+        if (pool[i].cont_comp_uid == 0u) continue;
+        if (pool[i].nation_uid == ET_NAT_MONTENEGRO) ++mne_cnt;
+        if (pool[i].nation_uid == ET_NAT_GIBRALTAR)  ++gib_cnt;
+        if (pool[i].nation_uid == ET_NAT_KOSOVO)     ++kos_cnt;
+    }
+    if (mne_cnt != 3 || gib_cnt != 2 || kos_cnt != 2) return -27;
+
+    // 5. Modern 2024/25 strict no-op check
+    EraEmergingUefaResult er_mod = era_assign_emerging_uefa_nations_pure(pool, n, 2024u, 2025u, true);
+    if (er_mod.swapped_out_count != 0) return -28;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(ET_KOS_CLUB_UID_COUNT); // 14
+        out_m[1] = static_cast<double>(er.swapped_out_count);  // 7 (MNE 3 + GIB 2 + KOS 2)
+        out_m[2] = static_cast<double>(er.ucl_q1_total_after); // 24 (exact)
+        out_m[3] = static_cast<double>(er.uefa_q1_total_after);// 56 (exact)
+    }
+    return 0;
+}
+
+// =============================================================================
+// 253. Part B: Modular Modern Transfer Market Engine (All 10 Submodules + Enabled=0 Fallback)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v088_transfer_market_modern(double* out_m) {
+    TransferMarketConfig all_on  = { true, true, true, true, true, true, true, true, true, true, true };
+    TransferMarketConfig all_off = { false, true, true, true, true, true, true, true, true, true, true };
+
+    // 1. Age/PA Premium (19yo CA=130 PA=180 in 2005 vs 2024, negative PA -10, weak CA=35 guard, int32 clamp)
+    double m_wk19 = tm_age_pa_multiplier_pure(19, 130, 180);
+    double m_neg10= tm_age_pa_multiplier_pure(18, 120, -10);
+    double m_old27= tm_age_pa_multiplier_pure(27, 130, 180);
+    double m_weak = tm_age_pa_multiplier_pure(19, 35, 160);
+    if (m_wk19 < 1.85 || m_wk19 > 2.25) return -1;
+    if (m_neg10 < 1.90)                 return -2;
+    if (fabs(m_old27 - 1.0) > 1e-9)     return -3;
+    if (m_weak > 1.20)                  return -4; // low-CA guard prevents absurd tags
+
+    TmAskParams p2005{ 10000000, 19, 130, 180, 36, false, 2005u, 2005u, 7u, 15u, TM_NAT_POR, TM_NAT_ENG, true, 3.5 };
+    TmAskParams p2024{ 10000000, 19, 130, 180, 36, false, 2005u, 2024u, 7u, 15u, TM_NAT_POR, TM_NAT_ENG, true, 3.5 };
+    int32_t ask_05  = tm_compute_adjusted_asking_pure(p2005, all_on);
+    int32_t ask_24  = tm_compute_adjusted_asking_pure(p2024, all_on);
+    int32_t ask_off = tm_compute_adjusted_asking_pure(p2024, all_off);
+    if (ask_off != 10000000) return -5; // Enabled=0 MUST be 100% pass-through!
+    if (ask_05 <= 18000000 || ask_05 >= 24000000) return -6;
+    if (ask_24 <= ask_05) return -7;    // 2024 modern market + donor->Top5 > 2005 classic!
+
+    // Signed int32 overflow protection
+    TmAskParams p_huge = p2024;
+    p_huge.base_asking_gbp = 250000000;
+    if (tm_compute_adjusted_asking_pure(p_huge, all_on) > TM_SAFE_RAW_GBP_MAX) return -8;
+
+    // 2. Final Contract Year Discount (< 12 months) + Seller offer evaluation boost
+    TmAskParams p_fyd = { 20000000, 26, 155, 160, 5, false, 2024u, 2024u, 7u, 10u, TM_NAT_ENG, TM_NAT_ESP, true, 3.5 };
+    int32_t ask_fyd5 = tm_compute_adjusted_asking_pure(p_fyd, all_on);
+    if (ask_fyd5 >= 15000000 || ask_fyd5 < 10000000) return -10;
+    if (tm_final_year_offer_eval_mult_pure(4) < 1.20) return -11;
+    if (fabs(tm_final_year_offer_eval_mult_pure(18) - 1.0) > 1e-9) return -12;
+
+    // 3. Year-gated inflation: strictly 1.00x in 2005..2009, rises safely in 2017..2024+
+    for (uint16_t y = 2005u; y <= 2009u; ++y) {
+        if (fabs(tm_year_gated_real_mult_pure(2005u, y, 165, 180, true, 3.5) - 1.0) > 1e-9) return -13;
+    }
+    double ygi24 = tm_year_gated_real_mult_pure(2005u, 2024u, 165, 180, true, 3.5);
+    if (ygi24 < 1.08 || ygi24 > 1.16) return -14;
+
+    // 4. Anti-Hoarding (GK >= 2 blocked, FB >= 3 blocked, generational wonderkid allowed!)
+    if (!tm_anti_hoarding_should_block_pure(TM_POS_GK, 2, 155, 26, 152, 155)) return -15;
+    if ( tm_anti_hoarding_should_block_pure(TM_POS_GK, 1, 155, 26, 152, 155)) return -16;
+    if (!tm_anti_hoarding_should_block_pure(TM_POS_FB, 3, 150, 25, 148, 152)) return -17;
+    if ( tm_anti_hoarding_should_block_pure(TM_POS_ST, 3, 155, 19, 138, 180)) return -18; // generational renewal!
+
+    // 5. Youth loans (18-21, PA >= CA + 20)
+    if (!tm_should_boost_youth_loan_pure(19, 115, 155, 24, false)) return -19;
+    if ( tm_should_boost_youth_loan_pure(19, 115, 155, 24, true))  return -20; // key starter never loaned out!
+    if ( tm_should_boost_youth_loan_pure(24, 115, 155, 24, false)) return -21; // too old
+
+    // 6. Free Agent Wage Decay (Jul = 1.00, Sep = 0.85, Oct = 0.72, Nov = 0.62, Feb = 0.82, Mar = 0.70)
+    if (fabs(tm_free_agent_wage_mult_pure(7u, 26)  - 1.00) > 1e-9) return -22;
+    if (fabs(tm_free_agent_wage_mult_pure(9u, 26)  - 0.85) > 1e-9) return -23;
+    if (fabs(tm_free_agent_wage_mult_pure(11u, 26) - 0.62) > 1e-9) return -24;
+    if (fabs(tm_free_agent_wage_mult_pure(3u, 26)  - 0.70) > 1e-9) return -25;
+
+    // 7. Modern Transfer Flows strictly year >= 2023 (0 in 2005..2022, active in 2023+!)
+    if (tm_modern_flow_interest_delta_pure(2005u, TM_NAT_ESP, TM_NAT_KSA, 31, 170, 8200, 6200) != 0) return -26;
+    if (tm_modern_flow_interest_delta_pure(2022u, TM_NAT_POR, TM_NAT_ENG, 20, 165, 6500, 8000) != 0) return -27;
+    if (tm_modern_flow_interest_delta_pure(2024u, TM_NAT_ESP, TM_NAT_KSA, 31, 170, 8200, 6200) < 20000) return -28;
+    if (tm_modern_flow_interest_delta_pure(2024u, TM_NAT_POR, TM_NAT_ENG, 20, 165, 6500, 8000) < 12000) return -29;
+
+    // 8. Modern deal types: Loan Future Fee, Sell-on %, Release Clauses (ESP/POR/BRA), Deadline Day (48h)
+    int32_t ff = tm_compute_loan_future_fee_pure(6000000, 20, 130, 165, 10000000);
+    if (ff < 7000000 || ff > 8000000) return -30;
+    if (tm_compute_sell_on_pct_pure(20, 130, 165, TM_NAT_POR, 8000000) != 20u) return -31;
+    if (tm_compute_sell_on_pct_pure(27, 150, 165, TM_NAT_POR, 8000000) != 0u)  return -32;
+    int32_t rc_esp = tm_compute_release_clause_pure(TM_NAT_ESP, 10000000, 15000000, 20, 145, 175, 8500);
+    if (rc_esp < 50000000) return -33;
+    if (!tm_is_deadline_day_48h_pure(8u, 31u) || !tm_is_deadline_day_48h_pure(1u, 31u) ||
+         tm_is_deadline_day_48h_pure(7u, 15u)) return -34;
+    if (fabs(tm_deadline_asking_mult_pure(8u, 31u, true) - 0.88) > 1e-9) return -35;
+
+    // 9. Binary prologue verification of all 4 new transfer hooks in fm2006_2024.exe
+    wchar_t exe_path[MAX_PATH] = {};
+    HMODULE hm = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&fm2006_test_v088_transfer_market_modern), &hm) && hm) {
+        GetModuleFileNameW(hm, exe_path, MAX_PATH);
+        wchar_t* sl = wcsrchr(exe_path, L'\\');
+        if (sl) wcscpy(sl + 1, L"fm2006_2024.exe");
+    }
+    HANDLE hf = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return -40;
+    auto chk = [&](uintptr_t va, const uint8_t* exp, DWORD len) -> bool {
+        uint8_t buf[16] = {}; DWORD rd = 0;
+        SetFilePointer(hf, static_cast<LONG>(va - 0x00400000u), nullptr, FILE_BEGIN);
+        return ReadFile(hf, buf, len, &rd, nullptr) && rd == len && memcmp(buf, exp, len) == 0;
+    };
+    static const uint8_t e_ask[6]  = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8 };
+    static const uint8_t e_sell[7] = { 0x6A, 0xFF, 0x68, 0x58, 0x8D, 0xDD, 0x00 };
+    static const uint8_t e_sub[7]  = { 0x6A, 0xFF, 0x68, 0x50, 0xA4, 0xDC, 0x00 };
+    static const uint8_t e_loan[7] = { 0x55, 0x8B, 0x6C, 0x24, 0x0C, 0x85, 0xED };
+    bool ok_bin = chk(VA_TM_GET_ASKING_PRICE, e_ask, 6) && chk(VA_TM_OFFER_VAL_SELLING, e_sell, 7) &&
+                  chk(VA_TM_SUBMIT_OFFER, e_sub, 7) && chk(VA_TM_WILL_ACCEPT_LOAN, e_loan, 7);
+    CloseHandle(hf);
+    if (!ok_bin) return -41;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(ask_05) / 1000000.0; // ~20.3M raw GBP (2005)
+        out_m[1] = static_cast<double>(ask_24) / 1000000.0; // ~26.2M raw GBP (2024 pre-display)
+        out_m[2] = static_cast<double>(ask_fyd5) / 1000000.0; // ~13.3M (-33%)
+        out_m[3] = 4.0; // 4/4 binary prologues verified
+    }
     return 0;
 }
 

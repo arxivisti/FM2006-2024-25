@@ -12,6 +12,7 @@
 //     persisted atomically in <save>.fm.regens.json alongside .profile.json).
 // =============================================================================
 #pragma once
+#define FM2006_ERA_TIMELINE_RULES_INCLUDED 1
 
 #include <windows.h>
 #include <stdint.h>
@@ -37,6 +38,12 @@ static constexpr uint32_t ET_COMP_UEFA_CUP_UEL = 1301396u;
 static constexpr uint32_t ET_COMP_INTERTOTO    = 1301398u; // UECL host in modern eras
 static constexpr uint32_t ET_COMP_CLUB_WC      = 121092u;  // FIFA Club World Championship (2005) -> FIFA Club World Cup (2006+)
 static constexpr uint32_t ET_COMP_ENG_LG_CUP   = 1301427u; // Football League Cup (<2016) -> EFL Cup (2016+)
+static constexpr uint32_t ET_COMP_YUG_FIRST    = 132321u;  // Prva Liga SCG (<Jul 2006) -> Serbian SuperLiga (>=Jul 2006)
+static constexpr uint32_t ET_COMP_YUG_SRB_D2   = 5776050u; // Serbian First League (20 teams)
+static constexpr uint32_t ET_COMP_YUG_MNE_D1   = 5745020u; // Montenegrin First League -> Prva CFL Montenegro (10 teams)
+static constexpr uint32_t ET_COMP_YUG_MNE_D2   = 5754888u; // Montenegrin Second League (12+ teams)
+static constexpr uint32_t ET_COMP_YUG_LOWER    = 132323u;  // SCG Lower League (inactive reserve pool)
+static constexpr uint32_t ET_COMP_KOS_SUPERLIGA = 8351580u; // Dardanian Superliga -> Kosovo Superliga (>=May 2016)
 
 static constexpr int32_t  ET_NAT_SCG_SRB       = 802;
 static constexpr int32_t  ET_NAT_MONTENEGRO    = 68002127;
@@ -62,6 +69,13 @@ static constexpr uintptr_t VA_ET_NT_REBUILD_POOLS   = 0x00B1DBF0u; // NATIONAL_T
 static constexpr uintptr_t VA_ET_NT_SELECT_SQUAD    = 0x00B21410u; // NATIONAL_TEAM_MGR::select_squad(team, a2, a3, a4)
 static constexpr uintptr_t VA_ET_NT_IS_HUMAN_TEAM   = 0x00B1B1D0u; // NATIONAL_TEAM_MGR::is_human_managed(team)
 static constexpr uintptr_t VA_ET_CUP_SETUP_FIX_RULE = 0x00B43020u; // CUP_STAGE::setup_fixture_rules(fix_core, rnd, leg) (8B: 6A FF 64 A1 00 00 00 00)
+static constexpr uintptr_t VA_ET_YUG_D2_GET_PROMO   = 0x00BA4BC0u; // YUG_SECOND_DIVISION::get_promo_count() (5B: 56 8B F1 8B 06)
+static constexpr uintptr_t VA_ET_YUG_D2_SLOT71      = 0x00BA8E00u; // YUG_SECOND_DIVISION::slot71_setup(stage, *n_teams) (6B: 8A 44 24 04 84 C0)
+static constexpr uintptr_t VA_ET_EUR_SEED_SETUP_YR  = 0x00B662D0u; // EUR_SEEDING::setup_year() (7B: 6A FF 68 EB 09 DF 00)
+static constexpr uintptr_t VA_ET_EUR_SEED_FIND_NAT  = 0x00B5EB60u; // EUR_SEEDING::find_nation_entry(NATION*) (5B: 53 66 8B 59 50)
+static constexpr uintptr_t VA_ET_CLUB_DB_PTR        = 0x014EAA30u; // Global CLUB_DB*
+static constexpr uintptr_t VA_ET_TEAM_SET_CONT_COMP = 0x00A1CE50u; // TEAM_BASE::set_continental_comp(COMP*)
+static constexpr uintptr_t VA_ET_TEAM_SET_CONT_RND  = 0x00A1CE60u; // TEAM_BASE::set_continental_round(u8 rnd)
 
 // =============================================================================
 // 1B. Exact Calendar & Dormant Nation Guard Helpers (Pure, Unit-Testable)
@@ -425,6 +439,21 @@ static inline const char* era_timeline_comp_rename_pure(uint32_t comp_uid,
         if (current_year >= 2016u) return "EFL Cup";
         return is_short ? "League Cup" : "Football League Cup";
     }
+    if (start_year <= 2005u) {
+        bool post_split = (current_year > 2006u) || (current_year == 2006u && current_month >= 7u);
+        if (comp_uid == ET_COMP_YUG_FIRST && post_split) {
+            return is_short ? "SuperLiga" : "Serbian SuperLiga";
+        }
+        if (comp_uid == ET_COMP_YUG_MNE_D1 && post_split) {
+            return is_short ? "Prva CFL" : "Prva CFL Montenegro";
+        }
+    }
+    if (start_year < 2017u && comp_uid == ET_COMP_KOS_SUPERLIGA) {
+        EraTimelineState st_kos = era_timeline_eval_pure(start_year, current_year, current_month, false, 3u);
+        if (st_kos.kos_active) {
+            return is_short ? "Superliga" : "Kosovo Superliga";
+        }
+    }
     return nullptr;
 }
 
@@ -602,14 +631,425 @@ static int32_t  g_et_mne_uids[ET_MAX_MNE_UIDS] = {};
 static int      g_et_mne_uid_count = 0;
 static bool     g_et_mne_uids_loaded = false;
 static bool     g_et_scg_split_done  = false;
+static bool     g_et_scg_clubs_split_done = false;
 static bool     g_et_gib_active_done = false;
 static bool     g_et_kos_active_done = false;
+static bool     g_et_kos_clubs_migrated_done = false;
 static uint16_t g_et_star_intake_last_year = 0u;
 static uint32_t g_et_last_day_key = 0u;
 static void*    g_et_europe_continent_ptr = nullptr;
 static void*    g_et_nt_mgr_ptr = nullptr;
 static std::atomic<uint32_t> g_et_host_overrides{ 0u };
 static std::atomic<uint32_t> g_et_scg_players_moved{ 0u };
+static std::atomic<uint32_t> g_et_scg_clubs_migrated{ 0u };
+static std::atomic<uint32_t> g_et_kos_clubs_migrated{ 0u };
+static std::atomic<uint32_t> g_et_mne_uefa_assigned{ 0u };
+static std::atomic<uint32_t> g_et_emerging_uefa_assigned{ 0u };
+
+// Canonical sorted list of all 14 Kosovar clubs in 2005/06 & 2008/09 DBs
+// (12 in 8351580 Dardanian Superliga + 8351453 KF Ballkani + 5740639 FK Trepca Kosovska Mitrovica;
+//  ZERO sit inside playable Serbian or Albanian leagues -> 0 division-size disruption!)
+static constexpr int ET_KOS_CLUB_UID_COUNT = 14;
+static constexpr int32_t kEraKosClubUids[ET_KOS_CLUB_UID_COUNT] = {
+    5740639, 8351453, 8351579, 8351581, 8351582, 8351583, 8351584,
+    8351585, 8351586, 8351587, 8351588, 8351589, 8351590, 8351591
+};
+
+static inline bool era_is_kos_club_uid_pure(int32_t club_uid) {
+    if (club_uid <= 0) return false;
+    int lo = 0, hi = ET_KOS_CLUB_UID_COUNT - 1;
+    while (lo <= hi) {
+        int mid = lo + ((hi - lo) >> 1);
+        if (kEraKosClubUids[mid] == club_uid) return true;
+        if (kEraKosClubUids[mid] < club_uid) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return false;
+}
+
+// Canonical sorted list of all 38 Montenegrin clubs in the 2005/06 DB
+// (verified via FM 2009 nation==Montenegro intersected with 2005/06 SCG clubs + 5745020/5754888)
+static constexpr int ET_MNE_CLUB_UID_COUNT = 38;
+static constexpr int32_t kEraMneClubUids[ET_MNE_CLUB_UID_COUNT] = {
+    130827,  131120,  136474,  136475,  136476,  136477,  401748, 1102443,
+    5740813, 5742716, 5742976, 5742980, 5742983, 5742995, 5742998, 5744823,
+    5744873, 5745944, 5747123, 5749334, 5753190, 5753197, 5753204, 5753995,
+    5754232, 5754426, 5754719, 5754723, 5755130, 5755132, 5755136, 5755138,
+    5755141, 5755142, 5756187, 5757090, 5773564, 5779224
+};
+
+static inline bool era_is_mne_club_uid_pure(int32_t club_uid) {
+    if (club_uid <= 0) return false;
+    int lo = 0, hi = ET_MNE_CLUB_UID_COUNT - 1;
+    while (lo <= hi) {
+        int mid = lo + ((hi - lo) >> 1);
+        if (kEraMneClubUids[mid] == club_uid) return true;
+        if (kEraMneClubUids[mid] < club_uid) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return false;
+}
+
+static inline bool era_is_srb_tier3_div_pure(uint32_t div_uid) {
+    return (div_uid == 5754885u || div_uid == 5770142u ||
+            div_uid == 5770143u || div_uid == 5754884u);
+}
+
+// Pure unit-testable SCG -> SRB + MNE club/league separation engine (July 2006):
+//   * Switches all Montenegrin clubs from SCG (802) -> MNE (68002127)
+//   * Moves MNE clubs out of Serbian divisions (132321, 5776050, SRB D3) -> Prva CFL Montenegro (5745020)
+//   * Rebalances 5745020 to EXACTLY 10 MNE clubs (matching YUG_SECOND_DIV::sub_BA7F10) & sends overflow -> 5754888
+//   * Refills Serbian SuperLiga (132321) to EXACTLY 12 SRB clubs from 5776050 (matching YUG_FIRST >= 2006!)
+//   * Refills Serbian First League (5776050) to EXACTLY 20 SRB clubs from SRB D3 / 132323
+struct EraScgClubSlot {
+    int32_t  club_uid;
+    int32_t  nation_uid;
+    uint32_t div_uid;
+    uint8_t  last_pos;
+    int16_t  rep;
+    bool     was_top_flight;
+    bool     changed;
+};
+
+struct EraScgSplitReport {
+    int mne_clubs_reassigned;
+    int mne_removed_from_srb;
+    int srb_d1_count;
+    int srb_d2_count;
+    int mne_d1_count;
+    int mne_d2_count;
+    int srb_in_mne_leaks;
+    int mne_in_srb_leaks;
+};
+
+static inline int era_scg_club_priority_pure(const EraScgClubSlot& c, bool prefer_top_flight) {
+    int sc = 0;
+    if (prefer_top_flight && c.was_top_flight) sc += 500000;
+    if (c.last_pos >= 1u && c.last_pos <= 24u) {
+        sc += (25 - static_cast<int>(c.last_pos)) * 5000;
+    }
+    sc += static_cast<int>(c.rep);
+    return sc;
+}
+
+static inline EraScgSplitReport era_scg_split_leagues_pure(EraScgClubSlot* clubs, int n) {
+    EraScgSplitReport rpt{};
+    if (!clubs || n <= 0) return rpt;
+
+    // 1. Reassign all Montenegrin clubs to MNE (68002127) and pull them out of Serbian divisions
+    for (int i = 0; i < n; ++i) {
+        clubs[i].changed = false;
+        clubs[i].was_top_flight = (clubs[i].div_uid == ET_COMP_YUG_FIRST);
+        if (era_is_mne_club_uid_pure(clubs[i].club_uid) ||
+            clubs[i].div_uid == ET_COMP_YUG_MNE_D1 || clubs[i].div_uid == ET_COMP_YUG_MNE_D2) {
+            if (clubs[i].nation_uid != ET_NAT_MONTENEGRO) {
+                clubs[i].nation_uid = ET_NAT_MONTENEGRO;
+                clubs[i].changed = true;
+                ++rpt.mne_clubs_reassigned;
+            }
+            if (clubs[i].div_uid == ET_COMP_YUG_FIRST || clubs[i].div_uid == ET_COMP_YUG_SRB_D2 ||
+                era_is_srb_tier3_div_pure(clubs[i].div_uid)) {
+                clubs[i].div_uid = ET_COMP_YUG_MNE_D1;
+                clubs[i].changed = true;
+                ++rpt.mne_removed_from_srb;
+            }
+        } else {
+            // Ensure no Serbian club sits inside Montenegrin leagues
+            if (clubs[i].div_uid == ET_COMP_YUG_MNE_D1 || clubs[i].div_uid == ET_COMP_YUG_MNE_D2) {
+                clubs[i].div_uid = ET_COMP_YUG_SRB_D2;
+                clubs[i].changed = true;
+            }
+        }
+    }
+
+    auto count_div = [&](uint32_t d) {
+        int c = 0;
+        for (int i = 0; i < n; ++i) if (clubs[i].div_uid == d) ++c;
+        return c;
+    };
+
+    // 2. Rebalance Prva CFL Montenegro (5745020) to EXACTLY 10 MNE clubs (overflow -> 5754888)
+    while (count_div(ET_COMP_YUG_MNE_D1) > 10) {
+        int worst = -1, worst_sc = 0x7FFFFFFF;
+        for (int i = 0; i < n; ++i) {
+            if (clubs[i].div_uid != ET_COMP_YUG_MNE_D1) continue;
+            int sc = era_scg_club_priority_pure(clubs[i], true);
+            if (sc < worst_sc) { worst_sc = sc; worst = i; }
+        }
+        if (worst < 0) break;
+        clubs[worst].div_uid = ET_COMP_YUG_MNE_D2;
+        clubs[worst].changed = true;
+    }
+    while (count_div(ET_COMP_YUG_MNE_D1) < 10) {
+        int best = -1, best_sc = -0x7FFFFFFF;
+        for (int i = 0; i < n; ++i) {
+            if (clubs[i].nation_uid != ET_NAT_MONTENEGRO || clubs[i].div_uid == ET_COMP_YUG_MNE_D1) continue;
+            int sc = era_scg_club_priority_pure(clubs[i], false) +
+                     (clubs[i].div_uid == ET_COMP_YUG_MNE_D2 ? 200000 : 0);
+            if (sc > best_sc) { best_sc = sc; best = i; }
+        }
+        if (best < 0) break;
+        clubs[best].div_uid = ET_COMP_YUG_MNE_D1;
+        clubs[best].changed = true;
+    }
+
+    // 3. Rebalance Serbian SuperLiga (132321) to EXACTLY 12 SRB clubs (refill from 5776050)
+    while (count_div(ET_COMP_YUG_FIRST) < 12) {
+        int best = -1, best_sc = -0x7FFFFFFF;
+        for (int i = 0; i < n; ++i) {
+            if (clubs[i].nation_uid == ET_NAT_MONTENEGRO || clubs[i].div_uid != ET_COMP_YUG_SRB_D2) continue;
+            int sc = era_scg_club_priority_pure(clubs[i], false);
+            if (sc > best_sc) { best_sc = sc; best = i; }
+        }
+        if (best < 0) break;
+        clubs[best].div_uid = ET_COMP_YUG_FIRST;
+        clubs[best].changed = true;
+    }
+    while (count_div(ET_COMP_YUG_FIRST) > 12) {
+        int worst = -1, worst_sc = 0x7FFFFFFF;
+        for (int i = 0; i < n; ++i) {
+            if (clubs[i].div_uid != ET_COMP_YUG_FIRST) continue;
+            int sc = era_scg_club_priority_pure(clubs[i], false);
+            if (sc < worst_sc) { worst_sc = sc; worst = i; }
+        }
+        if (worst < 0) break;
+        clubs[worst].div_uid = ET_COMP_YUG_SRB_D2;
+        clubs[worst].changed = true;
+    }
+
+    // 4. Refill Serbian First League (5776050) to EXACTLY 20 SRB clubs (from SRB Tier 3 / Lower)
+    while (count_div(ET_COMP_YUG_SRB_D2) < 20) {
+        int best = -1, best_sc = -0x7FFFFFFF;
+        for (int i = 0; i < n; ++i) {
+            if (clubs[i].nation_uid == ET_NAT_MONTENEGRO) continue;
+            if (!era_is_srb_tier3_div_pure(clubs[i].div_uid) && clubs[i].div_uid != ET_COMP_YUG_LOWER) continue;
+            int sc = era_scg_club_priority_pure(clubs[i], false) +
+                     (era_is_srb_tier3_div_pure(clubs[i].div_uid) ? 200000 : 0);
+            if (sc > best_sc) { best_sc = sc; best = i; }
+        }
+        if (best < 0) break;
+        clubs[best].div_uid = ET_COMP_YUG_SRB_D2;
+        clubs[best].changed = true;
+    }
+
+    // 5. Final integrity tally
+    for (int i = 0; i < n; ++i) {
+        if (clubs[i].div_uid == ET_COMP_YUG_FIRST) {
+            ++rpt.srb_d1_count;
+            if (clubs[i].nation_uid == ET_NAT_MONTENEGRO) ++rpt.mne_in_srb_leaks;
+        } else if (clubs[i].div_uid == ET_COMP_YUG_SRB_D2) {
+            ++rpt.srb_d2_count;
+            if (clubs[i].nation_uid == ET_NAT_MONTENEGRO) ++rpt.mne_in_srb_leaks;
+        } else if (clubs[i].div_uid == ET_COMP_YUG_MNE_D1) {
+            ++rpt.mne_d1_count;
+            if (clubs[i].nation_uid != ET_NAT_MONTENEGRO) ++rpt.srb_in_mne_leaks;
+        } else if (clubs[i].div_uid == ET_COMP_YUG_MNE_D2) {
+            ++rpt.mne_d2_count;
+            if (clubs[i].nation_uid != ET_NAT_MONTENEGRO) ++rpt.srb_in_mne_leaks;
+        }
+    }
+    return rpt;
+}
+
+// Pure YUG_SECOND_DIVISION post-2006 promotion count override:
+//   - 5745020 (Prva CFL Montenegro): 0 promotions to Serbian SuperLiga!
+//   - 5776050 (Serbian First League): 3 direct promotions (2 when flag_1a4==1), matching 12-team SRB D1!
+static inline int era_yug_d2_promo_count_pure(uint32_t comp_uid,
+                                              uint16_t start_year,
+                                              uint16_t cur_year,
+                                              uint8_t  flag_1a4) {
+    if (start_year > 2005u || cur_year < 2006u) return -1; // use native stock value
+    if (comp_uid == ET_COMP_YUG_MNE_D1) return 0;
+    if (comp_uid == ET_COMP_YUG_SRB_D2) return (flag_1a4 == 0u) ? 3 : 2;
+    return -1;
+}
+
+// Pure Montenegro 2007/08+ UEFA slot selector (1 UCL 1QR + 2 UEFA Cup 1QR, zero slot overflow / 0 OOB!):
+struct EraEuroSlotCand {
+    int32_t  club_uid;
+    int32_t  nation_uid;
+    uint32_t div_uid;
+    uint8_t  last_pos;
+    int16_t  rep;
+    uint32_t cont_comp_uid; // 0, ET_COMP_UCL, ET_COMP_UEFA_CUP_UEL
+    uint8_t  cont_round;    // 3=UCL 1QR, 2=UEFA Cup 1QR
+    bool     is_human;
+};
+
+struct EraMneUefaResult {
+    int32_t ucl_q1_uid;
+    int32_t uefa_q1_uids[2];
+    int     ucl_q1_total_before;
+    int     ucl_q1_total_after;
+    int     uefa_q1_total_before;
+    int     uefa_q1_total_after;
+    int     swapped_out_count;
+};
+
+static inline bool era_should_assign_mne_uefa_pure(uint16_t start_year,
+                                                   uint16_t cur_year,
+                                                   bool     modern_formats_cfg) {
+    return (start_year <= 2005u && !modern_formats_cfg && cur_year >= 2007u);
+}
+
+static inline bool era_should_assign_gib_uefa_pure(uint16_t start_year,
+                                                   uint16_t cur_year,
+                                                   bool     modern_formats_cfg) {
+    return (start_year < 2014u && !modern_formats_cfg && cur_year >= 2014u);
+}
+
+static inline bool era_should_assign_kos_uefa_pure(uint16_t start_year,
+                                                   uint16_t cur_year,
+                                                   bool     modern_formats_cfg) {
+    return (start_year < 2017u && !modern_formats_cfg && cur_year >= 2017u);
+}
+
+static inline bool era_is_protected_emerging_uefa_nat_pure(int32_t nat_uid) {
+    return (nat_uid == ET_NAT_MONTENEGRO || nat_uid == ET_NAT_GIBRALTAR || nat_uid == ET_NAT_KOSOVO);
+}
+
+struct EraEmergingUefaResult {
+    int32_t mne_ucl_uid;
+    int32_t mne_uefa_uids[2];
+    int32_t gib_ucl_uid;
+    int32_t gib_uefa_uid;
+    int32_t kos_ucl_uid;
+    int32_t kos_uefa_uid;
+    int     ucl_q1_total_before;
+    int     ucl_q1_total_after;
+    int     uefa_q1_total_before;
+    int     uefa_q1_total_after;
+    int     swapped_out_count;
+};
+
+// Unified emerging-UEFA-nation Q1 slot allocator (MNE >= 2007, GIB >= 2014, KOS >= 2017):
+//   * Strictly no-op when start_year >= 2024 or modern_formats_cfg == true!
+//   * Preserves EXACT UCL 1QR & UEFA Cup 1QR bracket counts (0 array-access OOB).
+//   * Never evicts human-managed clubs OR any already-admitted MNE / GIB / KOS club
+//     (zero slot duplication or cross-nation eviction conflicts when all 3 coexist!).
+static inline EraEmergingUefaResult era_assign_emerging_uefa_nations_pure(
+    EraEuroSlotCand* pool,
+    int              n,
+    uint16_t         start_year,
+    uint16_t         cur_year,
+    bool             modern_formats_cfg) {
+    EraEmergingUefaResult res{};
+    res.mne_ucl_uid = res.mne_uefa_uids[0] = res.mne_uefa_uids[1] = -1;
+    res.gib_ucl_uid = res.gib_uefa_uid = -1;
+    res.kos_ucl_uid = res.kos_uefa_uid = -1;
+    if (!pool || n <= 0) return res;
+
+    for (int i = 0; i < n; ++i) {
+        if (pool[i].cont_comp_uid == ET_COMP_UCL && pool[i].cont_round == 3u) ++res.ucl_q1_total_before;
+        if (pool[i].cont_comp_uid == ET_COMP_UEFA_CUP_UEL && pool[i].cont_round == 2u) ++res.uefa_q1_total_before;
+    }
+
+    if (start_year >= 2024u || modern_formats_cfg) {
+        res.ucl_q1_total_after  = res.ucl_q1_total_before;
+        res.uefa_q1_total_after = res.uefa_q1_total_before;
+        return res;
+    }
+
+    auto find_lowest_victim = [&](uint32_t comp_uid, uint8_t rnd) -> int {
+        int vic = -1, lowest_rep = 0x7FFFFFFF;
+        for (int i = 0; i < n; ++i) {
+            if (pool[i].cont_comp_uid != comp_uid || pool[i].cont_round != rnd) continue;
+            if (pool[i].is_human || era_is_protected_emerging_uefa_nat_pure(pool[i].nation_uid)) continue;
+            if (pool[i].rep < lowest_rep) { lowest_rep = pool[i].rep; vic = i; }
+        }
+        return vic;
+    };
+
+    auto admit_nation = [&](int32_t nat_uid, uint32_t pref_div, int want_ucl, int want_uefa,
+                            int32_t* out_ucl, int32_t* out_uefa, int out_uefa_cap) {
+        int need_total = want_ucl + want_uefa;
+        if (need_total <= 0) return;
+
+        int picked[4] = { -1, -1, -1, -1 };
+        int picked_n = 0;
+        for (int k = 0; k < need_total && k < 4; ++k) {
+            int best = -1, best_sc = -0x7FFFFFFF;
+            for (int i = 0; i < n; ++i) {
+                if (pool[i].nation_uid != nat_uid) continue;
+                if (pool[i].cont_comp_uid != 0u) continue;
+                bool dup = false;
+                for (int j = 0; j < picked_n; ++j) if (picked[j] == i) dup = true;
+                if (dup) continue;
+                int sc = ((pref_div != 0u && pool[i].div_uid == pref_div) ? 1000000 : 0) +
+                         ((pool[i].last_pos >= 1u && pool[i].last_pos <= 24u)
+                              ? (25 - static_cast<int>(pool[i].last_pos)) * 10000 : 0) +
+                         static_cast<int>(pool[i].rep);
+                if (sc > best_sc) { best_sc = sc; best = i; }
+            }
+            if (best >= 0) picked[picked_n++] = best;
+        }
+        if (picked_n <= 0) return;
+
+        int cur_ucl = 0, cur_uefa = 0;
+        for (int i = 0; i < n; ++i) {
+            if (pool[i].nation_uid != nat_uid) continue;
+            if (pool[i].cont_comp_uid == ET_COMP_UCL)          ++cur_ucl;
+            if (pool[i].cont_comp_uid == ET_COMP_UEFA_CUP_UEL) ++cur_uefa;
+        }
+
+        int cursor = 0;
+        while (cur_ucl < want_ucl && cursor < picked_n) {
+            int vic = find_lowest_victim(ET_COMP_UCL, 3u);
+            if (vic < 0) break;
+            pool[vic].cont_comp_uid = 0u;
+            pool[vic].cont_round    = 0u;
+            pool[picked[cursor]].cont_comp_uid = ET_COMP_UCL;
+            pool[picked[cursor]].cont_round    = 3u;
+            if (out_ucl) *out_ucl = pool[picked[cursor]].club_uid;
+            ++cur_ucl;
+            ++cursor;
+            ++res.swapped_out_count;
+        }
+        int u_out = 0;
+        while (cur_uefa < want_uefa && cursor < picked_n) {
+            int vic = find_lowest_victim(ET_COMP_UEFA_CUP_UEL, 2u);
+            if (vic < 0) break;
+            pool[vic].cont_comp_uid = 0u;
+            pool[vic].cont_round    = 0u;
+            pool[picked[cursor]].cont_comp_uid = ET_COMP_UEFA_CUP_UEL;
+            pool[picked[cursor]].cont_round    = 2u;
+            if (out_uefa && u_out < out_uefa_cap) out_uefa[u_out++] = pool[picked[cursor]].club_uid;
+            ++cur_uefa;
+            ++cursor;
+            ++res.swapped_out_count;
+        }
+    };
+
+    if (era_should_assign_mne_uefa_pure(start_year, cur_year, modern_formats_cfg)) {
+        admit_nation(ET_NAT_MONTENEGRO, ET_COMP_YUG_MNE_D1, 1, 2, &res.mne_ucl_uid, res.mne_uefa_uids, 2);
+    }
+    if (era_should_assign_gib_uefa_pure(start_year, cur_year, modern_formats_cfg)) {
+        admit_nation(ET_NAT_GIBRALTAR, 0u, 1, 1, &res.gib_ucl_uid, &res.gib_uefa_uid, 1);
+    }
+    if (era_should_assign_kos_uefa_pure(start_year, cur_year, modern_formats_cfg)) {
+        admit_nation(ET_NAT_KOSOVO, ET_COMP_KOS_SUPERLIGA, 1, 1, &res.kos_ucl_uid, &res.kos_uefa_uid, 1);
+    }
+
+    for (int i = 0; i < n; ++i) {
+        if (pool[i].cont_comp_uid == ET_COMP_UCL && pool[i].cont_round == 3u) ++res.ucl_q1_total_after;
+        if (pool[i].cont_comp_uid == ET_COMP_UEFA_CUP_UEL && pool[i].cont_round == 2u) ++res.uefa_q1_total_after;
+    }
+    return res;
+}
+
+static inline EraMneUefaResult era_assign_mne_uefa_2007_pure(EraEuroSlotCand* pool, int n) {
+    EraEmergingUefaResult er = era_assign_emerging_uefa_nations_pure(pool, n, 2005u, 2007u, false);
+    EraMneUefaResult res{};
+    res.ucl_q1_uid           = er.mne_ucl_uid;
+    res.uefa_q1_uids[0]      = er.mne_uefa_uids[0];
+    res.uefa_q1_uids[1]      = er.mne_uefa_uids[1];
+    res.ucl_q1_total_before  = er.ucl_q1_total_before;
+    res.ucl_q1_total_after   = er.ucl_q1_total_after;
+    res.uefa_q1_total_before = er.uefa_q1_total_before;
+    res.uefa_q1_total_after  = er.uefa_q1_total_after;
+    res.swapped_out_count    = er.swapped_out_count;
+    return res;
+}
 
 static void era_timeline_capture_nt_mgr_live(void* nt_mgr) {
     if (is_plausible_ptr(nt_mgr)) g_et_nt_mgr_ptr = nt_mgr;
@@ -1082,6 +1522,7 @@ static void era_regens_load_sidecar_w(const wchar_t* fm_path) {
         g_et_scg_split_done        = st.scg_split_done;
         g_et_gib_active_done       = st.gib_active_done;
         g_et_kos_active_done       = st.kos_active_done;
+        g_et_kos_clubs_migrated_done = false;
         g_et_star_intake_last_year = st.star_intake_last_year;
     } else {
         // Legacy classic save created before .regens.json existed: allow idempotent self-heal on load!
@@ -1089,6 +1530,7 @@ static void era_regens_load_sidecar_w(const wchar_t* fm_path) {
         g_et_scg_split_done        = false;
         g_et_gib_active_done       = false;
         g_et_kos_active_done       = false;
+        g_et_kos_clubs_migrated_done = false;
         g_et_star_intake_last_year = 0u;
     }
     ReleaseSRWLockExclusive(&g_et_regen_srw);
@@ -1107,8 +1549,10 @@ static void era_timeline_reset_runtime_state() {
     g_et_mne_uids_loaded       = false;
     g_et_mne_uid_count         = 0;
     g_et_scg_split_done        = false;
+    g_et_scg_clubs_split_done  = false;
     g_et_gib_active_done       = false;
     g_et_kos_active_done       = false;
+    g_et_kos_clubs_migrated_done = false;
     g_et_star_intake_last_year = 0u;
     g_et_last_day_key          = 0u;
     g_et_europe_continent_ptr  = nullptr;
@@ -1132,7 +1576,10 @@ static void era_timeline_reset_runtime_state() {
 //   20/21: Football League Cup / League Cup
 //   22/23: EFL Cup / EFL Cup
 //   24/25: Serbia / Serbia (or Сербия / Сербия in RU UI)
-static constexpr int ET_UI_STR_COUNT = 26;
+//   26/27: Serbian SuperLiga / SuperLiga (132321 from July 2006)
+//   28/29: Prva CFL Montenegro / Prva CFL (5745020 from July 2006)
+//   30/31: Kosovo Superliga / Superliga (8351580 from May 2016)
+static constexpr int ET_UI_STR_COUNT = 32;
 alignas(4) static StaticSiString     g_et_ui_str[ET_UI_STR_COUNT]   = {};
 alignas(4) static StaticSiStringData g_et_ui_sdata[ET_UI_STR_COUNT] = {};
 static bool                          g_et_ui_str_init  = false;
@@ -1153,11 +1600,14 @@ static void era_timeline_init_ui_strings(bool is_ru) {
         L"FIFA Club World Cup",            L"Club World Cup",
         L"Football League Cup",            L"League Cup",
         L"EFL Cup",                        L"EFL Cup",
-        L"Serbia",                         L"Serbia"
+        L"Serbia",                         L"Serbia",
+        L"Serbian SuperLiga",              L"SuperLiga",
+        L"Prva CFL Montenegro",            L"Prva CFL",
+        L"Kosovo Superliga",               L"Superliga"
     };
     static const wchar_t* kSrbRu = L"\u0421\u0435\u0440\u0431\u0438\u044F";
     for (int i = 0; i < ET_UI_STR_COUNT; ++i) {
-        const wchar_t* ws = (is_ru && i >= 24) ? kSrbRu : kBase[i];
+        const wchar_t* ws = (is_ru && (i == 24 || i == 25)) ? kSrbRu : kBase[i];
         uint16_t len = static_cast<uint16_t>(wcslen(ws));
         g_et_ui_sdata[i].ref_cnt  = 0xFFFFu;
         g_et_ui_sdata[i].pool_idx = 0u;
@@ -1209,6 +1659,13 @@ static void __cdecl era_timeline_apply_renames_inner(void* /*arg*/) {
         rename_comp(ET_COMP_CONFED_NL,    st.confed_is_nl      ? 14 : 12, st.confed_is_nl      ? 15 : 13);
         rename_comp(ET_COMP_CLUB_WC,      st.club_wc_is_cup    ? 18 : 16, st.club_wc_is_cup    ? 19 : 17);
         rename_comp(ET_COMP_ENG_LG_CUP,   st.eng_lg_cup_is_efl ? 22 : 20, st.eng_lg_cup_is_efl ? 23 : 21);
+        if (st.scg_split_active && g_era.start_year <= 2005u) {
+            rename_comp(ET_COMP_YUG_FIRST,  26, 27);
+            rename_comp(ET_COMP_YUG_MNE_D1, 28, 29);
+        }
+        if (st.kos_active && g_era.start_year < 2017u) {
+            rename_comp(ET_COMP_KOS_SUPERLIGA, 30, 31);
+        }
     }
 
     if (st.scg_split_active && g_era.start_year <= 2005u) {
@@ -1508,6 +1965,354 @@ static void __cdecl era_timeline_run_scg_split_inner(void* raw) {
         static_cast<unsigned>(c->cur_year), static_cast<unsigned>(c->cur_month), static_cast<unsigned>(c->cur_day),
         moved, mne_total, vucinic_state, nt_mgr, mne_sen_pre, mne_sen_post, srb_sen_post,
         *reinterpret_cast<void**>(mne_b + 0xC8));
+}
+
+// =============================================================================
+// 6A. Live SCG -> SRB + MNE Club & League Separation (July 2006) +
+//     YUG_SECOND_DIVISION Post-2006 Rules + Montenegro 2007/08+ UEFA Admission
+// =============================================================================
+static inline int32_t et_club_db_count(void* club_db) {
+    if (!is_plausible_ptr(club_db)) return 0;
+    void* arr = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(club_db) + 4);
+    if (!is_plausible_ptr(arr)) return 0;
+    int32_t cnt = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(arr) + 8);
+    return (cnt > 0 && cnt < 200000) ? cnt : 0;
+}
+
+static inline void* et_club_db_get_at(void* club_db, int32_t idx) {
+    if (!is_plausible_ptr(club_db) || idx < 0) return nullptr;
+    void* arr = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(club_db) + 4);
+    if (!is_plausible_ptr(arr)) return nullptr;
+    int32_t cnt = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(arr) + 8);
+    if (idx >= cnt) return nullptr;
+    void** vt = *reinterpret_cast<void***>(arr);
+    if (!is_plausible_ptr(vt) || !is_plausible_ptr(vt[0x28 / 4])) return nullptr;
+    using GetAtFn = void* (__thiscall*)(void*, int32_t);
+    return reinterpret_cast<GetAtFn>(vt[0x28 / 4])(arr, idx);
+}
+
+static void __cdecl era_scg_split_clubs_and_leagues_inner(void* raw) {
+    auto* c = reinterpret_cast<ScgSplitCtx*>(raw);
+    if (g_era.start_year > 2005u) return;
+
+    void* nat_db  = *reinterpret_cast<void**>(0x014EAA4Cu);
+    void* club_db = *reinterpret_cast<void**>(VA_ET_CLUB_DB_PTR);
+    DbTable* comp_db = *reinterpret_cast<DbTable**>(VA_COMP_DB_PTR);
+    if (!is_plausible_ptr(nat_db) || !is_plausible_ptr(club_db) || !is_plausible_ptr(comp_db)) return;
+
+    using FindUidFn = void* (__thiscall*)(void*, int32_t);
+    auto find_nat = reinterpret_cast<FindUidFn>(VA_ET_FIND_NATION_UID);
+    void* srb_nat = find_nat(nat_db, ET_NAT_SCG_SRB);
+    void* mne_nat = find_nat(nat_db, ET_NAT_MONTENEGRO);
+    if (!is_plausible_ptr(srb_nat) || !is_plausible_ptr(mne_nat)) return;
+
+    void* comp_srb_d1 = hook_find_by_uid(comp_db, nullptr, static_cast<int32_t>(ET_COMP_YUG_FIRST));
+    void* comp_srb_d2 = hook_find_by_uid(comp_db, nullptr, static_cast<int32_t>(ET_COMP_YUG_SRB_D2));
+    void* comp_mne_d1 = hook_find_by_uid(comp_db, nullptr, static_cast<int32_t>(ET_COMP_YUG_MNE_D1));
+    void* comp_mne_d2 = hook_find_by_uid(comp_db, nullptr, static_cast<int32_t>(ET_COMP_YUG_MNE_D2));
+    if (!is_plausible_ptr(comp_srb_d1) || !is_plausible_ptr(comp_srb_d2) ||
+        !is_plausible_ptr(comp_mne_d1) || !is_plausible_ptr(comp_mne_d2)) return;
+
+    // Switch Montenegrin competition owners to Montenegro (COMP+0x58 = nation*)
+    *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(comp_mne_d1) + 0x58) = mne_nat;
+    *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(comp_mne_d2) + 0x58) = mne_nat;
+
+    // Collect all SCG / MNE clubs and their senior teams
+    static constexpr int MAX_SCG_CLUBS = 640;
+    static EraScgClubSlot s_slots[MAX_SCG_CLUBS];
+    static void*          s_club_ptrs[MAX_SCG_CLUBS];
+    static void*          s_team_ptrs[MAX_SCG_CLUBS];
+    int n_clubs = 0;
+
+    auto get_fn = reinterpret_cast<TcGetTeamFn>(VA_TC_GET_TEAM);
+    int32_t total_cl = et_club_db_count(club_db);
+    bool any_mne_pending = false;
+
+    for (int32_t i = 0; i < total_cl && n_clubs < MAX_SCG_CLUBS; ++i) {
+        void* cl = et_club_db_get_at(club_db, i);
+        if (!is_plausible_ptr(cl)) continue;
+        uint8_t* cb = reinterpret_cast<uint8_t*>(cl);
+        void* cnat = *reinterpret_cast<void**>(cb + 0xDC);
+        if (cnat != srb_nat && cnat != mne_nat) continue;
+
+        int32_t cuid = safe_get_uid(cl);
+        void* tm = get_fn(cl, FM_TEAM_TYPE_SENIOR);
+        uint32_t duid = 0u;
+        uint8_t  lpos = 0u;
+        int16_t  rep  = 0;
+        if (is_plausible_ptr(tm)) {
+            uint8_t* tb = reinterpret_cast<uint8_t*>(tm);
+            void* dp = *reinterpret_cast<void**>(tb + 0x54);
+            if (!is_plausible_ptr(dp)) dp = *reinterpret_cast<void**>(tb + 0x58);
+            if (is_plausible_ptr(dp)) duid = static_cast<uint32_t>(safe_get_uid(dp));
+            int8_t rp = static_cast<int8_t>(tb[0x60]);
+            lpos = (rp >= 1 && rp <= 24) ? static_cast<uint8_t>(rp) : 0u;
+            rep  = *reinterpret_cast<const int16_t*>(tb + 0x6C);
+        }
+
+        if (era_is_mne_club_uid_pure(cuid)) {
+            if (cnat != mne_nat || duid == ET_COMP_YUG_FIRST || duid == ET_COMP_YUG_SRB_D2 ||
+                era_is_srb_tier3_div_pure(duid)) {
+                any_mne_pending = true;
+            }
+        }
+
+        s_slots[n_clubs].club_uid   = cuid;
+        s_slots[n_clubs].nation_uid = (cnat == mne_nat) ? ET_NAT_MONTENEGRO : ET_NAT_SCG_SRB;
+        s_slots[n_clubs].div_uid    = duid;
+        s_slots[n_clubs].last_pos   = lpos;
+        s_slots[n_clubs].rep        = rep;
+        s_club_ptrs[n_clubs]        = cl;
+        s_team_ptrs[n_clubs]        = tm;
+        ++n_clubs;
+    }
+
+    if (g_et_scg_clubs_split_done && !any_mne_pending) return;
+
+    EraScgSplitReport rpt = era_scg_split_leagues_pure(s_slots, n_clubs);
+    auto div_ptr_for = [&](uint32_t duid) -> void* {
+        if (duid == ET_COMP_YUG_FIRST)  return comp_srb_d1;
+        if (duid == ET_COMP_YUG_SRB_D2) return comp_srb_d2;
+        if (duid == ET_COMP_YUG_MNE_D1) return comp_mne_d1;
+        if (duid == ET_COMP_YUG_MNE_D2) return comp_mne_d2;
+        return nullptr;
+    };
+
+    uint32_t written = 0u;
+    for (int i = 0; i < n_clubs; ++i) {
+        if (!s_slots[i].changed) continue;
+        uint8_t* cb = reinterpret_cast<uint8_t*>(s_club_ptrs[i]);
+        *reinterpret_cast<void**>(cb + 0xDC) =
+            (s_slots[i].nation_uid == ET_NAT_MONTENEGRO) ? mne_nat : srb_nat;
+        if (is_plausible_ptr(s_team_ptrs[i])) {
+            void* new_div = div_ptr_for(s_slots[i].div_uid);
+            if (is_plausible_ptr(new_div)) {
+                uint8_t* tb = reinterpret_cast<uint8_t*>(s_team_ptrs[i]);
+                *reinterpret_cast<void**>(tb + 0x54) = new_div;
+                *reinterpret_cast<void**>(tb + 0x58) = new_div;
+            }
+        }
+        ++written;
+    }
+
+    g_et_scg_clubs_split_done = true;
+    g_et_scg_clubs_migrated.fetch_add(written, std::memory_order_relaxed);
+    log_newgame_diag(
+        "ERA_SCG_LEAGUE_SPLIT_2006: date=%04u-%02u-%02u clubs_scanned=%d updated=%u mne_reassigned=%d "
+        "mne_from_srb=%d | counts: SRB_D1=%d SRB_D2=%d MNE_D1=%d MNE_D2=%d | leaks: srb_in_mne=%d mne_in_srb=%d",
+        static_cast<unsigned>(c->cur_year), static_cast<unsigned>(c->cur_month), static_cast<unsigned>(c->cur_day),
+        n_clubs, written, rpt.mne_clubs_reassigned, rpt.mne_removed_from_srb,
+        rpt.srb_d1_count, rpt.srb_d2_count, rpt.mne_d1_count, rpt.mne_d2_count,
+        rpt.srb_in_mne_leaks, rpt.mne_in_srb_leaks);
+}
+
+// Hook 1: YUG_SECOND_DIVISION::get_promo_count (0x00BA4BC0)
+using EtYugD2GetPromoFn = int (__thiscall*)(void* self);
+static EtYugD2GetPromoFn g_orig_et_yug_d2_get_promo = nullptr;
+
+static int __fastcall hook_et_yug_d2_get_promo(void* self, void* /*edx*/) {
+    if (g_in_fm2006_host && g_era.start_year <= 2005u && is_plausible_ptr(self)) {
+        uint16_t yr = *reinterpret_cast<const volatile uint16_t*>(0x014EAB3Au);
+        uint32_t cuid = static_cast<uint32_t>(safe_get_uid(self));
+        uint8_t flg = reinterpret_cast<const uint8_t*>(self)[0x1A4];
+        int ov = era_yug_d2_promo_count_pure(cuid, g_era.start_year, yr, flg);
+        if (ov >= 0) return ov;
+    }
+    return g_orig_et_yug_d2_get_promo ? g_orig_et_yug_d2_get_promo(self) : 0;
+}
+
+// Hook 2: YUG_SECOND_DIVISION::slot71_setup (0x00BA8E00, ret 8)
+using EtYugD2Slot71Fn = void* (__thiscall*)(void* self, uint8_t stage_idx, uint16_t* io_team_count);
+static EtYugD2Slot71Fn g_orig_et_yug_d2_slot71 = nullptr;
+
+static void* __fastcall hook_et_yug_d2_slot71(void* self, void* /*edx*/, uint8_t stage_idx, uint16_t* io_team_count) {
+    void* ret = g_orig_et_yug_d2_slot71 ? g_orig_et_yug_d2_slot71(self, stage_idx, io_team_count) : nullptr;
+    if (g_in_fm2006_host && g_era.start_year <= 2005u && stage_idx == 0u &&
+        is_plausible_ptr(self) && is_plausible_ptr(ret)) {
+        uint16_t yr = *reinterpret_cast<const volatile uint16_t*>(0x014EAB3Au);
+        if (yr >= 2006u) {
+            uint32_t cuid = static_cast<uint32_t>(safe_get_uid(self));
+            uint8_t* rb = reinterpret_cast<uint8_t*>(ret);
+            if (cuid == ET_COMP_YUG_MNE_D1) {
+                rb[0x11] = 0u; // Stop Prva CFL Montenegro from promoting into Serbian SuperLiga!
+                rb[0x13] = 0u;
+            } else if (cuid == ET_COMP_YUG_SRB_D2) {
+                rb[0x11] = 3u; // 3 Serbian First League clubs promote to 12-team Serbian SuperLiga!
+            }
+        }
+    }
+    return ret;
+}
+
+// Hook 3: EUR_SEEDING::find_nation_entry (0x00B5EB60, ret 4) NULL-safety shield for 4 unguarded callers
+using EtEurFindNatFn = void* (__thiscall*)(void* seeding, void* nat);
+static EtEurFindNatFn g_orig_et_eur_find_nat = nullptr;
+alignas(16) static uint8_t g_et_dummy_seeding_nat[64] = {};
+
+static void* __fastcall hook_et_eur_find_nat(void* seeding, void* /*edx*/, void* nat) {
+    void* res = g_orig_et_eur_find_nat ? g_orig_et_eur_find_nat(seeding, nat) : nullptr;
+    if (!res && g_in_fm2006_host && g_era.start_year < 2024u && is_plausible_ptr(nat)) {
+        uintptr_t ra = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+        // Binary-verified unguarded dereference sites: Intertoto entry (+0x16) & Fair Play awards (+0x28)
+        if (ra == 0x00B5FAA8u || ra == 0x00B628CCu || ra == 0x00B628FCu || ra == 0x00B62908u) {
+            memset(g_et_dummy_seeding_nat, 0, sizeof(g_et_dummy_seeding_nat));
+            *reinterpret_cast<void**>(g_et_dummy_seeding_nat) = nat;
+            return g_et_dummy_seeding_nat;
+        }
+    }
+    return res;
+}
+
+// Hook 4: EUR_SEEDING::setup_year (0x00B662D0) — Unified Emerging UEFA Nations Admission
+//         (MNE >= 2007: 1 UCL + 2 UC; GIB >= 2014: 1 UCL + 1 UC; KOS >= 2017: 1 UCL + 1 UC)
+using EtEurSetupYrFn = void (__thiscall*)(void* seeding);
+static EtEurSetupYrFn g_orig_et_eur_setup_yr = nullptr;
+
+// Idempotent 2016+ Kosovo clubs & Dardanian Superliga -> Kosovo Superliga activation
+// (0 playable Serbian/Albanian divisions affected!)
+static void __cdecl era_activate_kos_clubs_and_league_inner(void* raw) {
+    auto* c = reinterpret_cast<ScgSplitCtx*>(raw);
+    if (g_era.start_year >= 2017u) return;
+
+    void* nat_db  = *reinterpret_cast<void**>(0x014EAA4Cu);
+    void* club_db = *reinterpret_cast<void**>(VA_ET_CLUB_DB_PTR);
+    DbTable* comp_db = *reinterpret_cast<DbTable**>(VA_COMP_DB_PTR);
+    if (!is_plausible_ptr(nat_db) || !is_plausible_ptr(club_db) || !is_plausible_ptr(comp_db)) return;
+
+    using FindUidFn = void* (__thiscall*)(void*, int32_t);
+    void* kos_nat = reinterpret_cast<FindUidFn>(VA_ET_FIND_NATION_UID)(nat_db, ET_NAT_KOSOVO);
+    if (!is_plausible_ptr(kos_nat)) return;
+
+    void* comp_kos = hook_find_by_uid(comp_db, nullptr, static_cast<int32_t>(ET_COMP_KOS_SUPERLIGA));
+    if (is_plausible_ptr(comp_kos)) {
+        *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(comp_kos) + 0x58) = kos_nat;
+    }
+
+    int32_t total_cl = et_club_db_count(club_db);
+    uint32_t moved = 0u;
+    for (int32_t i = 0; i < total_cl; ++i) {
+        void* cl = et_club_db_get_at(club_db, i);
+        if (!is_plausible_ptr(cl)) continue;
+        int32_t cuid = safe_get_uid(cl);
+        if (!era_is_kos_club_uid_pure(cuid)) continue;
+        uint8_t* cb = reinterpret_cast<uint8_t*>(cl);
+        if (*reinterpret_cast<void**>(cb + 0xDC) != kos_nat) {
+            *reinterpret_cast<void**>(cb + 0xDC) = kos_nat;
+            ++moved;
+        }
+    }
+    g_et_kos_clubs_migrated_done = true;
+    if (moved > 0u) {
+        g_et_kos_clubs_migrated.fetch_add(moved, std::memory_order_relaxed);
+        log_newgame_diag(
+            "ERA_KOS_CLUBS_2016: date=%04u-%02u-%02u reassigned=%u canonical clubs + comp 8351580 -> KOS (68002128)",
+            c ? static_cast<unsigned>(c->cur_year) : 0u,
+            c ? static_cast<unsigned>(c->cur_month) : 0u,
+            c ? static_cast<unsigned>(c->cur_day) : 0u, moved);
+    }
+}
+
+static void __cdecl era_assign_emerging_uefa_live_inner(void* /*arg*/) {
+    uint16_t yr = *reinterpret_cast<const volatile uint16_t*>(0x014EAB3Au);
+    bool want_mne = era_should_assign_mne_uefa_pure(g_era.start_year, yr, g_era.modern_formats);
+    bool want_gib = era_should_assign_gib_uefa_pure(g_era.start_year, yr, g_era.modern_formats);
+    bool want_kos = era_should_assign_kos_uefa_pure(g_era.start_year, yr, g_era.modern_formats);
+    if (!want_mne && !want_gib && !want_kos) return;
+
+    void* nat_db  = *reinterpret_cast<void**>(0x014EAA4Cu);
+    void* club_db = *reinterpret_cast<void**>(VA_ET_CLUB_DB_PTR);
+    DbTable* comp_db = *reinterpret_cast<DbTable**>(VA_COMP_DB_PTR);
+    if (!is_plausible_ptr(nat_db) || !is_plausible_ptr(club_db) || !is_plausible_ptr(comp_db)) return;
+
+    void* ucl_comp  = hook_find_by_uid(comp_db, nullptr, static_cast<int32_t>(ET_COMP_UCL));
+    void* uefa_comp = hook_find_by_uid(comp_db, nullptr, static_cast<int32_t>(ET_COMP_UEFA_CUP_UEL));
+    if (!is_plausible_ptr(ucl_comp) || !is_plausible_ptr(uefa_comp)) return;
+
+    using FindUidFn = void* (__thiscall*)(void*, int32_t);
+    auto find_nat = reinterpret_cast<FindUidFn>(VA_ET_FIND_NATION_UID);
+    void* mne_nat = find_nat(nat_db, ET_NAT_MONTENEGRO);
+    void* gib_nat = find_nat(nat_db, ET_NAT_GIBRALTAR);
+    void* kos_nat = find_nat(nat_db, ET_NAT_KOSOVO);
+
+    static constexpr int MAX_EURO_POOL = 640;
+    static EraEuroSlotCand s_pool[MAX_EURO_POOL];
+    static void*           s_teams[MAX_EURO_POOL];
+    static uint32_t        s_orig_comp[MAX_EURO_POOL];
+    int pool_n = 0;
+
+    auto get_fn = reinterpret_cast<TcGetTeamFn>(VA_TC_GET_TEAM);
+    int32_t total_cl = et_club_db_count(club_db);
+    for (int32_t i = 0; i < total_cl && pool_n < MAX_EURO_POOL; ++i) {
+        void* cl = et_club_db_get_at(club_db, i);
+        if (!is_plausible_ptr(cl)) continue;
+        void* cnat = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(cl) + 0xDC);
+        if (!is_plausible_ptr(cnat)) continue;
+        void* tm = get_fn(cl, FM_TEAM_TYPE_SENIOR);
+        if (!is_plausible_ptr(tm)) continue;
+
+        uint8_t* tb = reinterpret_cast<uint8_t*>(tm);
+        void* cc = *reinterpret_cast<void**>(tb + 0xAC);
+        uint8_t cr = tb[0xB0];
+        bool is_emg = (want_mne && cnat == mne_nat) ||
+                      (want_gib && cnat == gib_nat) ||
+                      (want_kos && cnat == kos_nat);
+        bool is_q1_ucl  = (cc == ucl_comp  && cr == 3u);
+        bool is_q1_uefa = (cc == uefa_comp && cr == 2u);
+        if (!is_emg && !is_q1_ucl && !is_q1_uefa) continue;
+
+        void* dp = *reinterpret_cast<void**>(tb + 0x54);
+        if (!is_plausible_ptr(dp)) dp = *reinterpret_cast<void**>(tb + 0x5C);
+        uint32_t duid = is_plausible_ptr(dp) ? static_cast<uint32_t>(safe_get_uid(dp)) : 0u;
+        int8_t rp = static_cast<int8_t>(tb[0x60]);
+
+        s_pool[pool_n].club_uid      = safe_get_uid(cl);
+        s_pool[pool_n].nation_uid    = safe_get_uid(cnat);
+        s_pool[pool_n].div_uid       = duid;
+        s_pool[pool_n].last_pos      = (rp >= 1 && rp <= 24) ? static_cast<uint8_t>(rp) : 0u;
+        s_pool[pool_n].rep           = *reinterpret_cast<const int16_t*>(tb + 0x6C);
+        s_pool[pool_n].cont_comp_uid = is_q1_ucl ? ET_COMP_UCL : (is_q1_uefa ? ET_COMP_UEFA_CUP_UEL : 0u);
+        s_pool[pool_n].cont_round    = is_q1_ucl ? 3u : (is_q1_uefa ? 2u : 0u);
+        s_pool[pool_n].is_human      = ((tb[0x52] & 1u) != 0u);
+        s_teams[pool_n]              = tm;
+        s_orig_comp[pool_n]          = s_pool[pool_n].cont_comp_uid;
+        ++pool_n;
+    }
+
+    EraEmergingUefaResult res = era_assign_emerging_uefa_nations_pure(
+        s_pool, pool_n, g_era.start_year, yr, g_era.modern_formats);
+    if (res.swapped_out_count <= 0) return;
+
+    using SetCompFn = void (__thiscall*)(void*, void*);
+    using SetRndFn  = void (__thiscall*)(void*, uint8_t);
+    auto set_comp = reinterpret_cast<SetCompFn>(VA_ET_TEAM_SET_CONT_COMP);
+    auto set_rnd  = reinterpret_cast<SetRndFn>(VA_ET_TEAM_SET_CONT_RND);
+
+    for (int i = 0; i < pool_n; ++i) {
+        if (s_pool[i].cont_comp_uid == s_orig_comp[i]) continue;
+        void* dst_comp = (s_pool[i].cont_comp_uid == ET_COMP_UCL) ? ucl_comp
+                       : (s_pool[i].cont_comp_uid == ET_COMP_UEFA_CUP_UEL ? uefa_comp : nullptr);
+        set_comp(s_teams[i], dst_comp);
+        set_rnd(s_teams[i], s_pool[i].cont_round);
+    }
+
+    g_et_mne_uefa_assigned.fetch_add(static_cast<uint32_t>(res.swapped_out_count), std::memory_order_relaxed);
+    g_et_emerging_uefa_assigned.fetch_add(static_cast<uint32_t>(res.swapped_out_count), std::memory_order_relaxed);
+    log_newgame_diag(
+        "ERA_EMERGING_UEFA_%04u: MNE(UCL=%d UC=%d,%d) GIB(UCL=%d UC=%d) KOS(UCL=%d UC=%d) | "
+        "totals: UCL_Q1=%d->%d UEFA_Q1=%d->%d (0 overflow)",
+        static_cast<unsigned>(yr),
+        res.mne_ucl_uid, res.mne_uefa_uids[0], res.mne_uefa_uids[1],
+        res.gib_ucl_uid, res.gib_uefa_uid,
+        res.kos_ucl_uid, res.kos_uefa_uid,
+        res.ucl_q1_total_before, res.ucl_q1_total_after,
+        res.uefa_q1_total_before, res.uefa_q1_total_after);
+}
+
+static void __fastcall hook_et_eur_setup_yr(void* seeding, void* /*edx*/) {
+    if (g_orig_et_eur_setup_yr) g_orig_et_eur_setup_yr(seeding);
+    if (g_in_fm2006_host && g_era.start_year < 2017u && !g_era.modern_formats) {
+        run_guarded_call(&era_assign_emerging_uefa_live_inner, nullptr);
+    }
 }
 
 // =============================================================================
@@ -1837,6 +2642,7 @@ static void era_timeline_on_date_tick_live(uint16_t cur_year, uint8_t cur_month,
     if (st.scg_split_active && g_era.start_year <= 2005u) {
         ScgSplitCtx sctx{ cur_year, cur_month, cur_day };
         run_guarded_call(&era_timeline_run_scg_split_inner, &sctx);
+        run_guarded_call(&era_scg_split_clubs_and_leagues_inner, &sctx);
     }
 
     // 2. Dormant Gibraltar (>= 2013-05-24) & Kosovo (>= 2016-05-03) activation hooks
@@ -1851,6 +2657,10 @@ static void era_timeline_on_date_tick_live(uint16_t cur_year, uint8_t cur_month,
         era_timeline_activate_dormant_nation_live(ET_NAT_KOSOVO, ET_STAD_FADIL_VOKRRI, 280);
         log_newgame_diag("ERA_GEO_2016: Kosovo (68002128) activated (date=%04u-%02u-%02u cont=UEFA fifa=1 TEAM_NAT_4C50=SAFE)",
                          static_cast<unsigned>(cur_year), static_cast<unsigned>(cur_month), static_cast<unsigned>(cur_day));
+    }
+    if (st.kos_active && !g_et_kos_clubs_migrated_done && g_era.start_year < 2017u) {
+        ScgSplitCtx kctx{ cur_year, cur_month, cur_day };
+        run_guarded_call(&era_activate_kos_clubs_and_league_inner, &kctx);
     }
 
     // 3. Holiday-skip-proof annual June 20-30 Small-DB / Unloaded-League Star Regen Fallback
@@ -2001,14 +2811,38 @@ static void install_era_timeline_rules_hooks() {
         install_hook(VA_ET_CUP_SETUP_FIX_RULE, exp_cfr, sizeof(exp_cfr),
                      reinterpret_cast<void*>(&hook_et_cup_setup_fix_rule), true));
 
+    // 3B. SCG -> SRB + MNE post-2006 division hooks & Montenegro 2007/08+ UEFA admission hooks (2005/06 era only!)
+    static const uint8_t exp_yug_pr[5] = { 0x56, 0x8B, 0xF1, 0x8B, 0x06 };
+    g_orig_et_yug_d2_get_promo = reinterpret_cast<EtYugD2GetPromoFn>(
+        install_hook(VA_ET_YUG_D2_GET_PROMO, exp_yug_pr, sizeof(exp_yug_pr),
+                     reinterpret_cast<void*>(&hook_et_yug_d2_get_promo), true));
+
+    static const uint8_t exp_yug_s71[6] = { 0x8A, 0x44, 0x24, 0x04, 0x84, 0xC0 };
+    g_orig_et_yug_d2_slot71 = reinterpret_cast<EtYugD2Slot71Fn>(
+        install_hook(VA_ET_YUG_D2_SLOT71, exp_yug_s71, sizeof(exp_yug_s71),
+                     reinterpret_cast<void*>(&hook_et_yug_d2_slot71), true));
+
+    static const uint8_t exp_eur_sy[7] = { 0x6A, 0xFF, 0x68, 0xEB, 0x09, 0xDF, 0x00 };
+    g_orig_et_eur_setup_yr = reinterpret_cast<EtEurSetupYrFn>(
+        install_hook(VA_ET_EUR_SEED_SETUP_YR, exp_eur_sy, sizeof(exp_eur_sy),
+                     reinterpret_cast<void*>(&hook_et_eur_setup_yr), true));
+
+    static const uint8_t exp_eur_fn[5] = { 0x53, 0x66, 0x8B, 0x59, 0x50 };
+    g_orig_et_eur_find_nat = reinterpret_cast<EtEurFindNatFn>(
+        install_hook(VA_ET_EUR_SEED_FIND_NAT, exp_eur_fn, sizeof(exp_eur_fn),
+                     reinterpret_cast<void*>(&hook_et_eur_find_nat), true));
+
     // 4. Register lightweight O(1) daily tick callback (holiday-skip-proof July 1 / May 1 / June 20!)
     g_hook_era_day_tick_cb = &era_timeline_on_day_tick_live;
 
     // 5. Synchronize in-memory scalar match rules for currently active era immediately
     era_timeline_sync_match_rules_live("boot");
 
-    log_newgame_diag("EraTimelineRules (Module 48): host_hook=%d (entries=%d) regen_hook=%d fix_rule_hook=%d day_tick=1 active_era=%s",
+    log_newgame_diag("EraTimelineRules (Module 48): host_hook=%d (entries=%d) regen_hook=%d fix_rule_hook=%d yug_hooks=%d/%d eur_mne_hooks=%d/%d day_tick=1 active_era=%s",
                      g_orig_et_add_host_year ? 1 : 0, ET_HIST_HOST_COUNT,
                      g_orig_et_regen_new_player ? 1 : 0,
-                     g_orig_et_cup_setup_fix_rule ? 1 : 0, g_era.profile_id);
+                     g_orig_et_cup_setup_fix_rule ? 1 : 0,
+                     g_orig_et_yug_d2_get_promo ? 1 : 0, g_orig_et_yug_d2_slot71 ? 1 : 0,
+                     g_orig_et_eur_setup_yr ? 1 : 0, g_orig_et_eur_find_nat ? 1 : 0,
+                     g_era.profile_id);
 }
