@@ -35,7 +35,7 @@ static int g_checks = 0, g_failed = 0;
         ++g_checks;                                                             \
         if (!(cond)) {                                                          \
             ++g_failed;                                                         \
-            std::printf("  FAILED %s:%d  %s  ", std::strstr(__FILE__, "juice") ? "test_juice.h" : "test_main.cpp", __LINE__, #cond); \
+            std::printf("  FAILED %s:%d  %s  ", std::strstr(__FILE__, "juice") ? "test_juice.h" : (std::strstr(__FILE__, "retro") ? "test_retro.h" : "test_main.cpp"), __LINE__, #cond); \
             std::printf("" __VA_ARGS__);                                        \
             std::printf("\n");                                                  \
         }                                                                       \
@@ -349,6 +349,9 @@ static AnimOut run_man(Animator& a, World& w, float seconds, float dt = 1.0f / 1
     return o;
 }
 
+// Everything a man may do for joy.
+static bool joyful(int a) { return a == A_CELEB_JUMP || a == A_CELEB_RUN || a == A_FISTS || a == A_PLANE || a == A_HUG || a == A_KNEES || a == A_WIDE || a == A_PUMP || a == A_HUDDLE; }
+
 static void test_anim() {
     { // gaits follow speed
         const struct { float v; AnimId a; } k[] = { { 0.0f, A_IDLE }, { 1.2f, A_WALK }, { 3.6f, A_RUN }, { 7.5f, A_SPRINT } };
@@ -423,14 +426,14 @@ static void test_anim() {
         CHECK(run_man(a, w, 0.5f).anim == A_CELEB_RUN);
         w.men[0].vx = 0;
         const AnimId stands = run_man(a, w, 1.0f).anim;
-        CHECK(stands == A_CELEB_JUMP || stands == A_FISTS);
+        CHECK(joyful(stands) && stands != A_CELEB_RUN && stands != A_PLANE);
         w.phase = FM3D_PHASE_REPLAY; // the same words of the game while it repeats the goal: he is playing, not cheering
         CHECK(run_man(a, w, 0.5f).anim == A_IDLE);
         w.men[0].vx = 4;
         CHECK(run_man(a, w, 0.5f).anim == A_RUN);
         std::set<int> ways, cheers;
         for (uint32_t u = 1; u < 60; ++u) { World q = lone_man(4, 0); q.men[0].uid = u; q.men[0].hint = FM3D_ANIM_CELEBRATE; Animator b; b.reset(q.men[0]); ways.insert(run_man(b, q, 0.4f).anim); q.men[0].vx = 0; cheers.insert(run_man(b, q, 0.8f).anim); }
-        CHECK(ways == (std::set<int>{ A_CELEB_RUN, A_PLANE }) && cheers == (std::set<int>{ A_CELEB_JUMP, A_FISTS }));
+        CHECK(ways == (std::set<int>{ A_CELEB_RUN, A_PLANE }) && cheers == (std::set<int>{ A_CELEB_JUMP, A_FISTS, A_WIDE, A_PUMP }));
     }
     { // a ball in the air: the man beside the one who heads it goes up as well, a team mate and a man far away do not
         for (int who = 0; who < 3; ++who) {
@@ -601,7 +604,7 @@ static void test_ball() {
             s->draw(gpu, 1280, 720);
             const Inst *ball = nullptr, *shade = nullptr; int nearest = 1 << 20;
             for (const Inst& q : s->instances()) {
-                for (const auto& d : s->props.ball) for (const AtlasRect& r : d) if (q.u == r.x && q.v == r.y && q.w == r.w) ball = &q;
+                for (const auto& set : s->props.ball) for (const auto& d : set) for (const AtlasRect& r : d) if (q.u == r.x && q.v == r.y && q.w == r.w) ball = &q;
             }
             const AtlasRect& want = s->props.shadow_ball[clampv(static_cast<int>(b.z / 1.7f), 0, 3)]; // smaller the higher it flies
             for (const Inst& q : s->instances()) if (ball && q.u == want.x && q.v == want.y && q.w == want.w && std::abs(q.x - ball->x) < nearest) { shade = &q; nearest = std::abs(q.x - ball->x); }
@@ -684,7 +687,7 @@ static void test_traits() {
     for (size_t cut : { size_t{ 0 }, size_t{ 31 }, file.size() - 1 }) CHECK(!t.parse(file.data(), cut));
     for (size_t at : { size_t{ 0 }, size_t{ 4 }, size_t{ 8 }, size_t{ 20 }, size_t{ 40 }, file.size() - 1 }) { auto bad = file; bad[at] ^= 0x41; CHECK(!t.parse(bad.data(), bad.size()) && t.size() == 0, "byte %zu spoilt and nobody noticed", at); }
     CHECK(!t.parse(make({ { 9u, big }, { 7u, small } }, { 1u }, 4).data(), 32 + 16 + 4 + 16), "not in order");
-    CHECK(!t.parse(make({ { 9u, Traits{ 15u << 7 } } }, {}, 1).data(), 40), "a haircut that does not exist");
+    CHECK(!t.parse(make({ { 9u, Traits{ 12u << 3 } } }, {}, 1).data(), 40) && !t.parse(make({ { 9u, Traits{ 7u << 11 } } }, {}, 1).data(), 40), "a colour or a beard that does not exist");
     CHECK(t.parse(file.data(), file.size()));
 
     // Who is in it looks as it says; what the game sends about his height comes first.
@@ -1097,7 +1100,7 @@ static void test_drama() {
             if (run.t > StoryMatch::kStart[StoryMatch::Keeper] + 0.4) for (int i = 0; i < w.count; ++i) { const AnimOut& o = s->actor(i).out(); if (w.men[i].keeper() && w.men[i].x > 0.0f) glove.insert(o.anim); else if (o.anim == A_HEADER && o.lift > 2.0f) air.insert(static_cast<int>(w.men[i].uid)); }
         }
         const Drama& d = s->drama;
-        CHECK(d.cards_shown == 1 && d.offsides == 1 && d.throws == 1 && d.corners == 1 && d.penalties == 1 && d.slides == 0 && d.planes == 1 && d.punches == 1, "%d %d %d %d %d %d, %d in flight, %d punches", d.cards_shown, d.offsides, d.throws, d.corners, d.penalties, d.slides, d.planes, d.punches);
+        CHECK(d.cards_shown == 1 && d.offsides == 1 && d.throws == 1 && d.corners == 1 && d.penalties == 1 && d.slides + d.planes + d.fists + d.wides + d.pumps == 1 && d.punches == 1, "%d %d %d %d %d, joy %d %d %d %d %d, %d punches", d.cards_shown, d.offsides, d.throws, d.corners, d.penalties, d.slides, d.planes, d.fists, d.wides, d.pumps, d.punches);
         CHECK(glove.count(A_GK_PUNCH) && glove.count(A_GK_CATCH) && glove.count(A_GK_CARRY) && glove.count(A_GK_PUNT) && !glove.count(A_KICK) && !glove.count(A_PASS) && air.size() == 2, "fists %zu, catch %zu, carry %zu, punt %zu, %zu men in the air", glove.count(A_GK_PUNCH), glove.count(A_GK_CATCH), glove.count(A_GK_CARRY), glove.count(A_GK_PUNT), air.size());
         CHECK(spot < 0.02f && held > 2.0f && held < 3.0f && wrong_card == 0 && hands < 0.1f && hug > 30 && back > 0.0f, "spot %.2f, card %.1f s, %d wrong, ball %.2f m from the hands, %d hugs", static_cast<double>(spot), static_cast<double>(held), wrong_card, static_cast<double>(hands), hug);
     }
@@ -1459,7 +1462,7 @@ static void test_real_match() { // what the first real matches taught
     auto play = [&](double from, double to, auto change) {
         for (double t = from; t < to; t += 1.0 / 60.0) { Fm3dMatchFrame g = f; change(g, t); b.push(g, t); if (b.sample(t, 1.0 / 60.0, w)) s->update(1.0f / 60.0f, w, 1026, 741); }
     };
-    auto dancing = [&](int side) { int n = 0; for (int i = 0; i < s->world().count; ++i) { const int a = s->actor(i).out().anim; n += s->world().men[i].side == side && (a == A_CELEB_JUMP || a == A_CELEB_RUN || a == A_FISTS || a == A_PLANE || a == A_HUG || a == A_KNEES); } return n; };
+    auto dancing = [&](int side) { int n = 0; for (int i = 0; i < s->world().count; ++i) { const int a = s->actor(i).out().anim; n += s->world().men[i].side == side && joyful(a); } return n; };
     // The home side scores; the telemetry lets the visitors celebrate, and goes on with it in the replay.
     auto wrong = [&](Fm3dMatchFrame& g) { for (int i = 0; i < g.player_count; ++i) if (g.players[i].team_side == FM3D_SIDE_AWAY) g.players[i].anim_hint = FM3D_ANIM_CELEBRATE; };
     play(0.0, 2.0, [&](Fm3dMatchFrame& g, double) { g.score_home = 0; g.score_away = 0; });
@@ -1476,7 +1479,7 @@ static void test_real_match() { // what the first real matches taught
     for (int how = 0; how < 3; ++how) {
         auto q = std::make_unique<Scene>(); q->build_art(); q->options.in_game = true; q->extra = e.get();
         SnapshotBuffer c; World v;
-        auto cheering = [&] { int n = 0; for (int i = 0; i < q->world().count; ++i) { const int a = q->actor(i).out().anim; n += a == A_CELEB_JUMP || a == A_CELEB_RUN || a == A_FISTS || a == A_PLANE || a == A_HUG || a == A_KNEES || a == A_DOWN || q->actor(i).out().droop > 0; } return n; };
+        auto cheering = [&] { int n = 0; for (int i = 0; i < q->world().count; ++i) { const int a = q->actor(i).out().anim; n += joyful(a) || a == A_DOWN || q->actor(i).out().droop > 0; } return n; };
         auto go = [&](double from, double to, int phase, int goals, bool centre) {
             for (double t = from; t < to; t += 1.0 / 60.0) {
                 Fm3dMatchFrame g = f; g.match_phase = static_cast<uint8_t>(phase); g.score_home = static_cast<uint8_t>(goals); g.score_away = 0;
@@ -1727,12 +1730,13 @@ static void test_game_speed() { // the largest arena, all of it, in the rain, wi
 }
 
 #include "test_juice.h"
+#include "test_retro.h"
 
 int main(int argc, char** argv) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const struct { const char* name; void (*fn)(); } groups[] = {
         { "contract", test_contract }, { "shm", test_shm }, { "palette", test_palette }, { "sprites", test_sprites }, { "anim", test_anim }, { "buffer", test_buffer },
-        { "ball", test_ball }, { "looks", test_looks }, { "traits", test_traits }, { "scene", test_scene }, { "cards", test_cards }, { "folding", test_folding }, { "goal", test_goal }, { "drama", test_drama }, { "sha", test_sha }, { "extra", test_extra }, { "strips", test_strips }, { "real_match", test_real_match }, { "game_memory", test_game_memory }, { "frames", test_frames }, { "woodwork", test_woodwork }, { "saves", test_saves }, { "pool", test_pool }, { "officials", test_officials }, { "stands", test_stands }, { "micro", test_micro }, { "zoom", test_zoom }, { "clubs", test_clubs }, { "crowding", test_crowding }, { "grounds", test_grounds }, { "game", test_game }, { "game_speed", test_game_speed }, { "render", test_render }, { "leaks", test_leaks }, { "memory", test_memory } };
+        { "ball", test_ball }, { "looks", test_looks }, { "traits", test_traits }, { "scene", test_scene }, { "cards", test_cards }, { "folding", test_folding }, { "goal", test_goal }, { "drama", test_drama }, { "sha", test_sha }, { "extra", test_extra }, { "strips", test_strips }, { "real_match", test_real_match }, { "game_memory", test_game_memory }, { "frames", test_frames }, { "woodwork", test_woodwork }, { "saves", test_saves }, { "pool", test_pool }, { "officials", test_officials }, { "stands", test_stands }, { "micro", test_micro }, { "zoom", test_zoom }, { "clubs", test_clubs }, { "crowding", test_crowding }, { "grounds", test_grounds }, { "game", test_game }, { "game_speed", test_game_speed }, { "render", test_render }, { "leaks", test_leaks }, { "era", test_era }, { "then", test_then }, { "icons", test_icons }, { "heights", test_heights }, { "captains", test_captains }, { "strikes", test_strikes }, { "joy", test_joy }, { "wind", test_wind }, { "memory", test_memory } };
     int bad_groups = 0, ran = 0;
     for (const auto& g : groups) {
         bool wanted = argc < 2;

@@ -20,6 +20,7 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <vector>
 
@@ -154,8 +155,12 @@ public:
         put<uint32_t>(core, 0, 0x010A1854u);
         put<const void*>(core, 0x10, stadium);
         put<uint32_t>(core, 0x38, 0x00E32604u);
-        put<uint16_t>(core, 0x3C, 258); // the middle of September
-        put<uint16_t>(core, 0x3E, 2025);
+        // The middle of September, of the year the rehearsal asks for. The game keeps today's date at a place of its own as well.
+        char      asked[8] = {};
+        const int year = GetEnvironmentVariableA("STAGE_YEAR", asked, sizeof(asked)) ? std::atoi(asked) : 2025;
+        put<uint16_t>(core, 0x3C, 258);
+        put<uint16_t>(core, 0x3E, static_cast<uint16_t>(year));
+        at_address(0x014EAB38u, 258u | static_cast<uint32_t>(year) << 16);
         core[0x40] = 16;
         put<int32_t>(core, 0x74, g.attendance);
         put<uint32_t>(stadium, 0, 0x01108EFCu);
