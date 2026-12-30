@@ -14,8 +14,8 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FILES = ["build.py", "self_test.bat", "contracts_readonly/fm2006_3d_shm.h", "contracts_readonly/SHA256SUMS.txt", "game_mode/pixel25d_extra.h",
-         "tests/test_main.cpp", "tests/test_juice.h", "tests/fake_fm.cpp", "tests/stage.cpp", "tests/dev_sheet.cpp",
-         "tools/build_player_traits.py", "tools/face_net.py", "tools/train_face_net.py", "tools/face_labels.csv", "tools/nations.csv", "tools/export_open_source.py"]
+         "tests/test_main.cpp", "tests/test_juice.h", "tests/test_retro.h", "tests/fake_fm.cpp", "tests/stage.cpp", "tests/dev_sheet.cpp",
+         "tools/build_player_traits.py", "tools/face_net.py", "tools/train_face_net.py", "tools/tune_face_net.py", "tools/build_leaders.py", "tools/face_labels.csv", "tools/face_labels_retro.csv", "tools/nations.csv", "tools/export_open_source.py"]
 RENAMED = {"tools/release/OPEN_SOURCE.md": "README.md", "tools/release/OPEN_SOURCE_LICENSE.txt": "LICENSE_CC0.txt"}
 LEAKS = [rb"[A-Za-z]:[\\/]{1,2}Users[\\/]", rb"(?i)Downloads[\\/]{1,2}FM2006", rb"(?i)Music[\\/]{1,2}Football", rb"\.ge" + rb"mini", rb"anti" + rb"gravity", rb"AppData[\\/]", rb"[\w.+-]{3,40}@[\w-]{2,30}\.(?:com|net|org|ru|ua)"]
 
