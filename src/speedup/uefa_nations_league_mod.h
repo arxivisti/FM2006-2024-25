@@ -43,6 +43,8 @@ static constexpr uintptr_t VA_NL_CONFED_VT_SLOT69   = VA_NL_CONFED_VTBL + 69u * 
 static constexpr uintptr_t VA_NL_CONFED_VT_SLOT71   = VA_NL_CONFED_VTBL + 71u * 4u; // orig 0x00C348B0
 static constexpr uintptr_t VA_NL_CONFED_VT_SLOT72   = VA_NL_CONFED_VTBL + 72u * 4u; // orig 0x00C2DD70
 static constexpr uintptr_t VA_NL_CONFED_VT_SLOT73   = VA_NL_CONFED_VTBL + 73u * 4u; // orig 0x00C28570
+static constexpr uintptr_t VA_NL_CONFED_VT_SLOT108  = VA_NL_CONFED_VTBL + 108u * 4u;// orig 0x00C28790
+static constexpr uintptr_t VA_NL_HOST_SEL_131306_YR = 0x00B53075u;                  // 5B: 68 D1 07 00 00 (2001 -> 2000 even!)
 
 static constexpr uintptr_t VA_NL_WC_EUR_VTBL        = 0x0115F034u;
 static constexpr uintptr_t VA_NL_WC_EUR_VT_SLOT73   = VA_NL_WC_EUR_VTBL + 73u * 4u; // orig 0x00C3A5A0
@@ -56,10 +58,12 @@ static constexpr uintptr_t VA_NL_FIFA_GET_IMP       = 0x00C48F50u; // float __th
 static constexpr uintptr_t VA_NL_ME_CHOOSE_SP_TAKER = 0x00947290u; // void* __thiscall(match_team*, u8 a1, u8 a2) (5B: 83 EC 18 53 55)
 static constexpr uintptr_t VA_NL_ME_SP_DELIVERY_GET = 0x0091C4D0u; // int   __thiscall(match_player*) (5B: 8B 41 68 85 C0)
 static constexpr uintptr_t VA_NL_COMP_HIST_GET_LIST = 0x00AFDB70u; // void* __thiscall(hist_mgr*, comp*) (5B: 53 8B 5C 24 08)
+static constexpr uintptr_t VA_NL_BUILD_CMPS_MENU    = 0x004C3F40u; // void  __thiscall(menu_ui*) (6B: 55 8B EC 83 E4 F8)
 static constexpr uintptr_t VA_NL_LSS_ADD_RELEG_RULE = 0x00B0FEB0u; // void  __thiscall(lss*, int32_t comp_uid, u8 a2, u8 a3)
+static constexpr uint8_t   NL_LEAGUE_VENUE_TYPE     = 1u;          // 1 = Home Team National Stadium (NEVER 0 = neutral/NULL!)
 static constexpr uintptr_t VA_NL_GAME_FREE          = 0x00C4E060u; // void  __cdecl(void*)
 static constexpr uintptr_t VA_NL_CONT_DB_TABLE      = 0x014EAA38u; // CONTINENT DbTable**
-static constexpr uintptr_t VA_NL_CONFED_CTOR_SETUP_MD = 0x00C284D5u; // 4B: 6A 0B 6A 0C (Dec 12 -> Jun 20)
+static constexpr uintptr_t VA_NL_CONFED_CTOR_SETUP_MD = 0x00C284D5u; // 4B: 6A 0B 6A 0C (Dec 12 -> Aug 1, post-WC!)
 static constexpr uintptr_t VA_NL_CONFED_CTOR_BASEYR   = 0x00C2850Au; // 9B: 66 C7 86 AA 00 00 00 D1 07
 static constexpr uintptr_t VA_NL_CONFED_CTOR_SMON     = 0x00C28513u; // 7B: C6 86 85 00 00 00 04 (May -> Sep)
 static constexpr uintptr_t VA_NL_CONFED_CTOR_EMON     = 0x00C28520u; // 7B: C6 86 87 00 00 00 06 (Jul -> Jun)
@@ -1033,8 +1037,12 @@ static inline bool nl_patch_single_stage_name_if_active(void* st_obj, int32_t ui
     return mod;
 }
 
+static inline bool nl_should_apply_early_branding_pure(bool nl_active, bool deferred) {
+    return nl_active && !deferred;
+}
+
 static void __cdecl nl_apply_runtime_branding_inner(void* /*arg*/) {
-    if (!nl_is_active_runtime()) return;
+    if (!nl_should_apply_early_branding_pure(nl_is_active_runtime(), g_nl_state.deferred_until_next_cycle)) return;
     bool is_ru = mf_v02_detect_is_russian_live();
     nl_init_static_ui_strings(is_ru);
     auto assign_fn  = reinterpret_cast<FmStrAssignFn>(VA_FM_STR_ASSIGN);
@@ -1054,19 +1062,21 @@ static void __cdecl nl_apply_runtime_branding_inner(void* /*arg*/) {
             DbTable* cont_db = *reinterpret_cast<DbTable**>(VA_NL_CONT_DB_TABLE);
             if (is_plausible_ptr(cont_db)) {
                 void* uefa_cont = hook_find_by_uid(cont_db, nullptr, MF_CONT_UEFA);
-                if (is_plausible_ptr(uefa_cont)) {
+                if (is_plausible_ptr(uefa_cont) && *reinterpret_cast<void**>(cb + 0x54) != uefa_cont) {
                     *reinterpret_cast<void**>(cb + 0x54) = uefa_cont;
+                    mod = true;
                 }
             }
-            // Configure 2-year even-year cycle fields (Sep yr+0 -> Jun yr+1, setup_doy=Jun 20, setup_yr_off=0)
+            // Configure 2-year even-year cycle fields (Sep yr+0 -> Jun yr+1, setup_doy=Aug 1, setup_yr_off=0)
+            // Aug 1 initializes Cycle 1 (Aug 2024) and Cycle 2 (Aug 2026) cleanly AFTER World Cup (Jun-Jul) and 35d BEFORE MD1 (Sep 5)!
             cb[0xA9] = 2u;
             *reinterpret_cast<uint16_t*>(cb + 0xAA) = 2000u;
             cb[0x85] = 8u; // Sep (safe for Jun/Jul/Aug New Game starts; matches WC_EUR/EURO_Q!)
             cb[0x86] = 0u;
             cb[0x87] = 5u; // Jun
             cb[0x88] = 1u; // yr+1
-            *reinterpret_cast<uint16_t*>(cb + 0xB4) = mf_gregorian_doy0(2000, 6, 20);
-            cb[0xB6] = 0u; // setup_yr_off = 0 (Jun 2024 / Jun 2026 / Jun 2028 — NEVER yr-1!)
+            *reinterpret_cast<uint16_t*>(cb + 0xB4) = mf_gregorian_doy0(2000, 8, 1);
+            cb[0xB6] = 0u; // setup_yr_off = 0 (Aug 2024 / Aug 2026 / Aug 2028 — NEVER yr-1 and NEVER during June WC!)
             if (mod) changed_fn(reinterpret_cast<void*>(VA_DATABASE_INST), nl_comp);
         }
 
@@ -1170,6 +1180,86 @@ static inline NlStage4RoundSchedule nl_stage4_round_schedule_pure(uint16_t cycle
     int a1 = nl_abs_day_num(s.leg1_year, s.leg1_month1, s.leg1_day);
     int a2 = nl_abs_day_num(s.leg2_year, s.leg2_month1, s.leg2_day);
     s.leg_gap_days = a2 - a1;
+    return s;
+}
+
+// 6B-2. Binary-Verified CUP_ROUND_SETTINGS Tie-Breaker Spec (Zero Replays EVER!)
+// Verified directly from VA_CS_CTOR (0x00B49AB0), CUP_STAGE::init_fixture_rules (0x00B430C0..0x00B4315F),
+// CUP_STAGE::on_match_result (0x00B48630..0x00B48DF0), CUP_STAGE::update_leg2_rules (0x00B4B610..0x00B4B6EF),
+// UCL KO (0x00B6AC38), and CONFED Stage 1 (0x00C34B9D):
+//   * cb+0x20 (uint16_t) = draw flags (0x0004 = fixed bracket, NOT extra-time rules!)
+//   * cb+0x22 (uint16_t) = Leg 1 / Single-Leg fixture+0x6C tie-breaker (0x0000 for 2-leg L1; 0x0003 = ET+Pens for 1-leg)
+//   * cb+0x2E (uint16_t) = Leg 2 (and 1st Replay) fixture+0x6C tie-breaker (0x0003 = ET+Pens, NO away goals, 0 replays!)
+//   * cb+0x30 (uint16_t) = 2nd Replay fixture+0x6C tie-breaker (0x0003 defensive fallback)
+// Previously leaving cb+0x2E == 0 on Stage 4 caused tied 2nd legs (e.g. NED-CZE 3:3, SWE-POL 2:2) to spawn
+// Replay 1 (+7d) and Replay 2 (+3d), hitting 0x00B48667 (cmp al, 3; jge abort) which deadlocked Stage 4 forever
+// and blocked Stage 5 June Final Four from ever spawning!
+static constexpr uint16_t NL_CUP_DRAW_FIXED_BRACKET = 0x0004u;
+static constexpr uint16_t NL_CUP_TIEBREAK_NONE      = 0x0000u;
+static constexpr uint16_t NL_CUP_TIEBREAK_ET_PENS   = 0x0003u; // Extra Time + Penalties (NO away goals, NO replays!)
+
+struct NlCupTiebreakSpec {
+    uint16_t draw_flags_20;   // cb+0x20
+    uint16_t leg1_flags_22;   // cb+0x22
+    uint16_t leg2_flags_2e;   // cb+0x2E (CRITICAL for 2-legged ties!)
+    uint16_t replay_flags_30; // cb+0x30 (defensive ET+Pens)
+    uint8_t  venue_type_32;   // cb[0x32] (1 = Home stadium; safe non-NULL for all UEFA nations)
+    uint8_t  replay_flag_33;  // cb[0x33] (0 = no replay)
+    uint8_t  legs_34;         // cb[0x34] (2 for Stage 4, 1 for Stage 5)
+    bool     replays_allowed; // MUST be false for both Stage 4 and Stage 5!
+};
+
+static inline NlCupTiebreakSpec nl_stage4_tiebreak_spec_pure() {
+    return NlCupTiebreakSpec{
+        NL_CUP_DRAW_FIXED_BRACKET,
+        NL_CUP_TIEBREAK_NONE,    // Leg 1: regular 90 min
+        NL_CUP_TIEBREAK_ET_PENS, // Leg 2: Extra Time + Penalties on aggregate tie (0 replays!)
+        NL_CUP_TIEBREAK_ET_PENS, // Defensive fallback
+        1u,                      // Home & Away national stadiums
+        0u,                      // No replay mode
+        2u,                      // Two legs
+        false                    // Replays strictly forbidden
+    };
+}
+
+static inline NlCupTiebreakSpec nl_stage5_tiebreak_spec_pure() {
+    return NlCupTiebreakSpec{
+        NL_CUP_DRAW_FIXED_BRACKET,
+        NL_CUP_TIEBREAK_ET_PENS, // Single-leg SF / 3rd Place / Final: Extra Time + Penalties (0 replays!)
+        NL_CUP_TIEBREAK_ET_PENS, // Defensive fallback
+        NL_CUP_TIEBREAK_ET_PENS, // Defensive fallback
+        1u,                      // Hosted at home finalist's national stadium (guaranteed non-NULL!)
+        0u,                      // No replay mode
+        1u,                      // Single leg
+        false                    // Replays strictly forbidden
+    };
+}
+
+// Stage 5 Finals Schedule Spec (Exact Gregorian odd-year Jun 04 SF / Jun 08 3rd & Final, 0 weekday drift!)
+struct NlStage5FinalsSchedule {
+    uint16_t base_year;    // cycle_year (2024, 2026, 2028...) passed to VA_CS_CTOR!
+    uint16_t finals_year;  // cycle_year + 1 (2025, 2027, 2029...) passed to VA_CS_SET_ROUND_DATE!
+    uint8_t  sf_month1;    // 6 = June
+    uint8_t  sf_day;       // 4
+    uint16_t sf_hhmm;      // 1945
+    uint8_t  p3_month1;    // 6 = June
+    uint8_t  p3_day;       // 8
+    uint16_t p3_hhmm;      // 1700
+    uint8_t  fin_month1;   // 6 = June
+    uint8_t  fin_day;      // 8
+    uint16_t fin_hhmm;     // 1945
+    int      sf_to_fin_gap;// exact 4 days rest
+};
+
+static inline NlStage5FinalsSchedule nl_stage5_finals_schedule_pure(uint16_t cycle_year) {
+    NlStage5FinalsSchedule s{};
+    uint16_t oy     = static_cast<uint16_t>(cycle_year + 1u);
+    s.base_year     = cycle_year;
+    s.finals_year   = oy;
+    s.sf_month1     = 6u; s.sf_day  = 4u; s.sf_hhmm  = 1945u;
+    s.p3_month1     = 6u; s.p3_day  = 8u; s.p3_hhmm  = 1700u;
+    s.fin_month1    = 6u; s.fin_day = 8u; s.fin_hhmm = 1945u;
+    s.sf_to_fin_gap = nl_abs_day_num(oy, s.fin_month1, s.fin_day) - nl_abs_day_num(oy, s.sf_month1, s.sf_day);
     return s;
 }
 
@@ -1449,7 +1539,7 @@ static inline void* nl_build_league_group_stage_settings(void* comp, uint8_t stg
             const auto& ds = kNlLeagueDates[m];
             reinterpret_cast<LsAddDateFn>(VA_MF_LS_ADD_MATCH_DATE)(
                 builder, ds.day, ds.mon0, static_cast<uint16_t>(2000u + ds.yr_off),
-                ds.hhmm, 0u /* exact calendar date! */, 0u /* home/away */);
+                ds.hhmm, 0u /* exact calendar date! */, NL_LEAGUE_VENUE_TYPE /* 1u = Home Team National Stadium! */);
         }
         reinterpret_cast<GsAddGrpFn>(VA_MF_GS_ADD_GROUP)(gss, g, lss);
         reinterpret_cast<LsBuilderDtor>(VA_LS_DTOR_OFF8)(builder + 8);
@@ -1480,15 +1570,23 @@ static inline void* nl_build_stage4_qf_po_settings(void* comp) {
     *reinterpret_cast<uint16_t*>(css + 0x08) = 28u; // 14 two-legged ties
 
     uint8_t cb[0x98] = {};
-    reinterpret_cast<CsBuilderCtor>(VA_CS_CTOR)(cb, 2000u, comp, css);
+    // Pass exact cycle year `yr` (NOT 2000u!) so 0x00AF5280(yr) - 0x00AF5280(yr) == 0 -> ZERO 2-day weekday shift!
+    uint16_t yr = mf_comp_year(comp);
+    if (yr < 2000u) yr = 2000u;
+    reinterpret_cast<CsBuilderCtor>(VA_CS_CTOR)(cb, yr, comp, css);
 
-    const NlStage4RoundSchedule s4sch = nl_stage4_round_schedule_pure(2000u);
+    const NlStage4RoundSchedule s4sch = nl_stage4_round_schedule_pure(yr);
+    const NlCupTiebreakSpec     s4tb  = nl_stage4_tiebreak_spec_pure();
 
-    *reinterpret_cast<uint16_t*>(cb + 0x20) = 4u;  // Extra Time + Penalties on aggregate draw (no away goals!)
-    *reinterpret_cast<uint16_t*>(cb + 0x22) = 0u;  // Home & Away legs
+    *reinterpret_cast<uint16_t*>(cb + 0x20) = s4tb.draw_flags_20;   // 0x0004: fixed bracket (QF + Pro/Rel pairings)
+    *reinterpret_cast<uint16_t*>(cb + 0x22) = s4tb.leg1_flags_22;   // 0x0000: Leg 1 regular time
     cb[0x25] = 9u;
-    cb[0x34] = 2u;                                 // 2 legs!
-    // FIX 1: Leg 2 offset (+3 days -> Mar 20 -> Mar 23) & kickoff time (19:45), matching uefa36_build_ko24_settings!
+    *reinterpret_cast<uint16_t*>(cb + 0x2E) = s4tb.leg2_flags_2e;   // 0x0003: Leg 2 Extra Time + Penalties (NO away goals, 0 replays!)
+    *reinterpret_cast<uint16_t*>(cb + 0x30) = s4tb.replay_flags_30; // 0x0003: Defensive ET+Pens
+    cb[0x32] = s4tb.venue_type_32;                                  // 1: Home & Away national stadiums
+    cb[0x33] = s4tb.replay_flag_33;                                 // 0: Replays disabled
+    cb[0x34] = s4tb.legs_34;                                        // 2: Two legs!
+    // Leg 2 offset (+3 days -> Mar 20 -> Mar 23) & kickoff time (19:45), matching uefa36_build_ko24_settings!
     *reinterpret_cast<uint16_t*>(cb + 0x36) = s4sch.leg2_offset_days;
     *reinterpret_cast<uint16_t*>(cb + 0x38) = s4sch.leg2_hhmm;
     cb[0x3E] = 8u;
@@ -1497,8 +1595,8 @@ static inline void* nl_build_stage4_qf_po_settings(void* comp) {
 
     reinterpret_cast<CsSetRoundFn>(VA_CS_SET_ROUND)(cb, NL_STAGE_ID_QF_PO);
     reinterpret_cast<CsSetDrawFn>(VA_MF_CS_SET_DRAW_DATE)(cb, reinterpret_cast<void*>(0x014EAB34u));
-    // FIX 1: Call VA_CS_SET_ROUND_DATE ONCE for Leg 1 (Thu 20.3.2025, dow=0 exact date, use_cur_date=0);
-    // Leg 2 is automatically generated at Leg 1 + cb[0x36] = Sun 23.3.2025!
+    // Call VA_CS_SET_ROUND_DATE ONCE for Leg 1 (Thu 20.3.(yr+1), dow=0 exact date, use_cur_date=0);
+    // Leg 2 is automatically generated at Leg 1 + cb[0x36] = Sun 23.3.(yr+1) with fixture+0x6C = cb+0x2E (0x0003 ET+Pens)!
     reinterpret_cast<CsSetDateFn>(VA_CS_SET_ROUND_DATE)(
         cb, s4sch.leg1_hhmm, s4sch.leg1_day, static_cast<uint8_t>(s4sch.leg1_month1 - 1u),
         s4sch.leg1_year, s4sch.dow_arg, s4sch.use_cur_date_flag);
@@ -1516,7 +1614,7 @@ static inline void* nl_build_stage4_qf_po_settings(void* comp) {
     return css;
 }
 
-// Stage 5: Finals (4 League A QF winners -> SF Jun 04, 3rd Place & Final Jun 08, single leg!)
+// Stage 5: Finals (4 League A QF winners -> SF Jun 04, 3rd Place & Final Jun 08, single leg ET+Pens, 0 replays!)
 static inline void* nl_build_stage5_finals_settings(void* comp) {
     using GameNewFn     = void* (__cdecl*)(uint32_t);
     using CssCtorFn     = void* (__thiscall*)(void*);
@@ -1542,18 +1640,29 @@ static inline void* nl_build_stage5_finals_settings(void* comp) {
     reinterpret_cast<SetStageNameFn>(VA_MF_GS_SET_STAGE_NAME)(css, NL_STAGE_ID_FINALS);
 
     uint8_t cb[0x98] = {};
-    reinterpret_cast<CsBuilderCtor>(VA_CS_CTOR)(cb, 2000u, comp, css);
+    // Pass exact cycle year `yr` (NOT 2000u!) -> exact Gregorian Wed Jun 04 (SF) & Sun Jun 08 (3rd/Final), 0 weekday drift!
+    uint16_t yr = mf_comp_year(comp);
+    if (yr < 2000u) yr = 2000u;
+    const NlStage5FinalsSchedule s5sch = nl_stage5_finals_schedule_pure(yr);
+    const NlCupTiebreakSpec      s5tb  = nl_stage5_tiebreak_spec_pure();
 
-    *reinterpret_cast<uint16_t*>(cb + 0x20) = 4u;  // ET + Pens
-    *reinterpret_cast<uint16_t*>(cb + 0x22) = 3u;  // Hosted by one of the 4 finalists
+    reinterpret_cast<CsBuilderCtor>(VA_CS_CTOR)(cb, s5sch.base_year, comp, css);
+
+    *reinterpret_cast<uint16_t*>(cb + 0x20) = s5tb.draw_flags_20;   // 0x0004: fixed bracket
+    *reinterpret_cast<uint16_t*>(cb + 0x22) = s5tb.leg1_flags_22;   // 0x0003: Single-leg ET + Penalties (0 replays!)
     cb[0x25] = 9u;
-    cb[0x34] = 1u;                                 // Single leg
+    *reinterpret_cast<uint16_t*>(cb + 0x2E) = s5tb.leg2_flags_2e;   // 0x0003: Defensive ET+Pens
+    *reinterpret_cast<uint16_t*>(cb + 0x30) = s5tb.replay_flags_30; // 0x0003: Defensive ET+Pens
+    cb[0x32] = s5tb.venue_type_32;                                  // 1: Home finalist's national stadium (non-NULL!)
+    cb[0x33] = s5tb.replay_flag_33;                                 // 0: Replays disabled
+    cb[0x34] = s5tb.legs_34;                                        // 1: Single leg
     cb[0x3E] = 8u;
 
-    // Round 0: Semi-Finals (0x12) -> Jun 04 (yr+1), winner -> Round 2 (Final), loser -> Round 1 (3rd Place)!
+    // Round 0: Semi-Finals (0x12) -> Wed Jun 04 (yr+1), winner -> Round 2 (Final), loser -> Round 1 (3rd Place)!
     reinterpret_cast<CsSetRoundFn>(VA_CS_SET_ROUND)(cb, 0x12u);
     reinterpret_cast<CsSetDrawFn>(VA_MF_CS_SET_DRAW_DATE)(cb, reinterpret_cast<void*>(0x014EAB34u));
-    reinterpret_cast<CsSetDateFn>(VA_CS_SET_ROUND_DATE)(cb, 1945u, 4u, 5u, 2001u, 0u, 0u);
+    reinterpret_cast<CsSetDateFn>(VA_CS_SET_ROUND_DATE)(
+        cb, s5sch.sf_hhmm, s5sch.sf_day, static_cast<uint8_t>(s5sch.sf_month1 - 1u), s5sch.finals_year, 0u, 0u);
     *reinterpret_cast<uint16_t*>(cb + 0x26) = 4u;
     *reinterpret_cast<uint16_t*>(cb + 0x28) = 2u;
     *reinterpret_cast<uint16_t*>(cb + 0x2A) = 4u;
@@ -1563,10 +1672,11 @@ static inline void* nl_build_stage5_finals_settings(void* comp) {
     reinterpret_cast<CsSetETFn>(VA_MF_CS_SET_EXTRA_TIME)(cb, 1u, 2u, 3, 2);
     reinterpret_cast<CsCommitFn>(VA_CS_COMMIT_ROUND)(cb);
 
-    // Round 1: 3rd Place Match (0x13) -> Jun 08 (yr+1) 17:00
+    // Round 1: 3rd Place Match (0x13) -> Sun Jun 08 (yr+1) 17:00
     reinterpret_cast<CsSetRoundFn>(VA_CS_SET_ROUND)(cb, 0x13u);
     reinterpret_cast<CsLinkPrevFn>(VA_CS_LINK_PREV_ROUND)(cb, 2100u, 0x12u, 0u);
-    reinterpret_cast<CsSetDateFn>(VA_CS_SET_ROUND_DATE)(cb, 1700u, 8u, 5u, 2001u, 0u, 0u);
+    reinterpret_cast<CsSetDateFn>(VA_CS_SET_ROUND_DATE)(
+        cb, s5sch.p3_hhmm, s5sch.p3_day, static_cast<uint8_t>(s5sch.p3_month1 - 1u), s5sch.finals_year, 0u, 0u);
     *reinterpret_cast<uint16_t*>(cb + 0x26) = 2u;
     *reinterpret_cast<uint16_t*>(cb + 0x28) = 1u;
     *reinterpret_cast<uint16_t*>(cb + 0x2A) = 0u;
@@ -1576,10 +1686,11 @@ static inline void* nl_build_stage5_finals_settings(void* comp) {
     reinterpret_cast<CsSetETFn>(VA_MF_CS_SET_EXTRA_TIME)(cb, 1u, 3u, -1, -1);
     reinterpret_cast<CsCommitFn>(VA_CS_COMMIT_ROUND)(cb);
 
-    // Round 2: Final (0x14) -> Jun 08 (yr+1) 19:45
+    // Round 2: Final (0x14) -> Sun Jun 08 (yr+1) 19:45
     reinterpret_cast<CsSetRoundFn>(VA_CS_SET_ROUND)(cb, 0x14u);
     reinterpret_cast<CsLinkPrevFn>(VA_CS_LINK_PREV_ROUND)(cb, 2100u, 0x12u, 0u);
-    reinterpret_cast<CsSetDateFn>(VA_CS_SET_ROUND_DATE)(cb, 1945u, 8u, 5u, 2001u, 0u, 0u);
+    reinterpret_cast<CsSetDateFn>(VA_CS_SET_ROUND_DATE)(
+        cb, s5sch.fin_hhmm, s5sch.fin_day, static_cast<uint8_t>(s5sch.fin_month1 - 1u), s5sch.finals_year, 0u, 0u);
     *reinterpret_cast<uint16_t*>(cb + 0x26) = 2u;
     *reinterpret_cast<uint16_t*>(cb + 0x28) = 1u;
     *reinterpret_cast<uint16_t*>(cb + 0x2A) = 0u;
@@ -1589,11 +1700,11 @@ static inline void* nl_build_stage5_finals_settings(void* comp) {
     reinterpret_cast<CsSetETFn>(VA_MF_CS_SET_EXTRA_TIME)(cb, 1u, 1u, -1, -1);
     reinterpret_cast<CsCommitFn>(VA_CS_COMMIT_ROUND)(cb);
 
+    // Register official outcomes matching WC-48 (0x00C45A90): ONLY Final (0x14) registers Champion outcome (0u)!
     reinterpret_cast<CssFlagsFn>(VA_CSS_SET_FLAGS)(css, 0u, 0u);
-    reinterpret_cast<CssOutcomeFn>(VA_CSS_ADD_OUTCOME)(css, 0x13u, 0u, -1, -1);
     reinterpret_cast<CssOutcomeFn>(VA_CSS_ADD_OUTCOME)(css, 0x13u, 1u, -1, -1);
-    reinterpret_cast<CssOutcomeFn>(VA_CSS_ADD_OUTCOME)(css, 0x14u, 0u, -1, -1);
     reinterpret_cast<CssOutcomeFn>(VA_CSS_ADD_OUTCOME)(css, 0x14u, 1u, -1, -1);
+    reinterpret_cast<CssOutcomeFn>(VA_CSS_ADD_OUTCOME)(css, 0x14u, 0u, -1, -1);
     reinterpret_cast<CsDtorFn>(VA_CS_DTOR)(cb);
     return css;
 }
@@ -1603,26 +1714,48 @@ static inline void* nl_build_stage5_finals_settings(void* comp) {
 // =============================================================================
 using NlSlot69Fn = void  (__thiscall*)(void* comp, uint32_t arg);
 using NlSlot71Fn = void* (__thiscall*)(void* comp, uint8_t stg_idx, uint16_t* p_cnt);
-using NlSlot72Fn = void  (__thiscall*)(void* comp, void* stage);
-using NlSlot73Fn = void  (__thiscall*)(void* comp);
+using NlSlot72Fn  = void    (__thiscall*)(void* comp, void* stage);
+using NlSlot73Fn  = void    (__thiscall*)(void* comp);
+using NlSlot108Fn = uint8_t (__thiscall*)(void* comp, uint8_t idx, void* out_rec, uint8_t* out_tot);
 using NlFifaImpFn      = float (__thiscall*)(void* fifa_mgr, void* fixture);
 using MeChooseSpFn     = void* (__thiscall*)(void* match_team, uint8_t arg1, uint8_t arg2);
 using MeSpDeliveryFn   = int   (__thiscall*)(void* match_player);
 using NlGetHistListFn  = NlCompHistList* (__thiscall*)(void* hist_mgr, void* comp);
+using NlBuildCmpsMenuFn= void (__thiscall*)(void* menu_ui);
 
 static NlSlot69Fn       g_orig_nl_confed_s69        = nullptr;
 static NlSlot71Fn       g_orig_nl_confed_s71        = nullptr;
 static NlSlot72Fn       g_orig_nl_confed_s72        = nullptr;
 static NlSlot73Fn       g_orig_nl_confed_s73        = nullptr;
+static NlSlot108Fn      g_orig_nl_confed_s108       = nullptr;
 static NlSlot73Fn       g_orig_nl_wc_eur_s73        = nullptr;
 static NlSlot73Fn       g_orig_nl_euro_q_s73        = nullptr;
 static NlFifaImpFn      g_orig_nl_fifa_get_imp      = nullptr;
 static MeChooseSpFn     g_orig_me_choose_sp_taker   = nullptr;
 static MeSpDeliveryFn   g_orig_me_sp_delivery_get   = nullptr;
 static NlGetHistListFn  g_orig_nl_get_comp_hist_list= nullptr;
+static NlBuildCmpsMenuFn g_orig_nl_build_cmps_menu  = nullptr;
 static volatile LONG    g_me_sp_taker_rescues       = 0;
 static volatile LONG    g_me_91c4d0_null_guards     = 0;
 static volatile LONG    g_nl_hist_rows_filtered     = 0;
+static volatile LONG    g_nl_early_brand_calls      = 0;
+
+static void nl_apply_early_branding_if_active(const char* trigger) {
+    if (!g_in_fm2006_host) return;
+    if (!nl_should_apply_early_branding_pure(nl_is_active_runtime(), g_nl_state.deferred_until_next_cycle)) return;
+    if (run_guarded_call(&nl_apply_runtime_branding_inner, nullptr)) {
+        LONG n = InterlockedIncrement(&g_nl_early_brand_calls);
+        if (n <= 8 && g_nl_cfg.log_events) {
+            log_newgame_diag("NL_EARLY_BRANDING #%ld (%s): COMP(131306) -> UEFA Nations League / UEFA + 6 STAGE_NAMEs",
+                             n, trigger ? trigger : "?");
+        }
+    }
+}
+
+static void __fastcall hook_nl_build_cmps_menu(void* menu_ui, void* /*edx*/) {
+    nl_apply_early_branding_if_active("build_cmps_menu");
+    if (g_orig_nl_build_cmps_menu) g_orig_nl_build_cmps_menu(menu_ui);
+}
 
 // Helper: convert Nation UID -> live senior TEAM*
 static inline void* nl_get_senior_team_by_nat_uid(int32_t nat_uid) {
@@ -1646,13 +1779,13 @@ static bool                 g_nl_has_last_league_res = false;
 static void __cdecl nl_confed_s73_inner(void* raw) {
     void* comp = raw;
     if (!is_plausible_ptr(comp)) return;
-    // Ensure 2-year even-year season span (Sep yr+0 -> Jun yr+1, setup=Jun 20 yr+0) is set before COMP::init_year runs!
+    // Ensure 2-year even-year season span (Sep yr+0 -> Jun yr+1, setup=Aug 1 yr+0, post-WC!) is set before COMP::init_year runs!
     uint8_t* cb = reinterpret_cast<uint8_t*>(comp);
     cb[0xA9] = 2u;
     *reinterpret_cast<uint16_t*>(cb + 0xAA) = 2000u;
     cb[0x85] = 8u; cb[0x86] = 0u;
     cb[0x87] = 5u; cb[0x88] = 1u;
-    *reinterpret_cast<uint16_t*>(cb + 0xB4) = mf_gregorian_doy0(2000, 6, 20);
+    *reinterpret_cast<uint16_t*>(cb + 0xB4) = mf_gregorian_doy0(2000, 8, 1);
     cb[0xB6] = 0u;
     using RegInitFn = void (__thiscall*)(void*, uint16_t);
     using RegDateFn = void (__thiscall*)(void*, uint16_t, uint8_t, uint8_t, uint8_t, uint16_t, uint8_t, int32_t, int32_t, int32_t, int32_t);
@@ -2069,10 +2202,23 @@ static void __cdecl nl_confed_s72_inner(void* raw) {
 
         FmTeamVec fin_vec;
         fm_team_vec_init(&fin_vec);
-        for (int i = 0; i < 4; ++i) {
-            void* tm = nl_get_senior_team_by_nat_uid(g_nl_state.qf_winners[i]);
-            if (tm) fm_team_vec_push(&fin_vec, tm);
+        int32_t picked_qf[4] = {};
+        int n_picked = 0;
+        auto try_pick_finalist = [&](int32_t nuid) {
+            if (n_picked >= 4 || nuid <= 0) return;
+            for (int k = 0; k < n_picked; ++k) if (picked_qf[k] == nuid) return;
+            void* tm = nl_get_senior_team_by_nat_uid(nuid);
+            if (!tm) return;
+            picked_qf[n_picked++] = nuid;
+            fm_team_vec_push(&fin_vec, tm);
+        };
+        for (int i = 0; i < 4; ++i) try_pick_finalist(g_nl_state.qf_winners[i]);
+        // Defensive reload fallback: if any QF winner UID was empty/stale, backfill from verified Stage 4 winners!
+        for (int i = 0; i < nw && n_picked < 4; ++i) {
+            try_pick_finalist(mf_get_team_nation_uid(cw[i]));
         }
+        for (int i = 0; i < 4; ++i) g_nl_state.qf_winners[i] = picked_qf[i];
+
         if (fin_vec.count == 4u) {
             using GameNewFn = void*   (__cdecl*)(uint32_t);
             using CupCtorFn = void*   (__thiscall*)(void*, uint8_t, void*, void*, uint8_t);
@@ -2081,11 +2227,12 @@ static void __cdecl nl_confed_s72_inner(void* raw) {
             void* cs = cs_mem ? reinterpret_cast<CupCtorFn>(VA_CUP_STAGE_CTOR)(cs_mem, NL_STAGE_IDX_FINALS, &fin_vec, nullptr, 0u) : nullptr;
             if (cs) {
                 reinterpret_cast<AttachFn>(VA_COMP_ATTACH_STAGE)(c->comp, cs, 1u);
+                g_nl_modern_history_active = true;
                 if (g_nl_cfg.log_events) {
-                    log_newgame_diag("NATIONS_LEAGUE_STAGE5: cycle=%u -> 4-team Finals attached (Jun 04/08, teams=%d,%d,%d,%d)!",
+                    log_newgame_diag("NATIONS_LEAGUE_STAGE5: cycle=%u -> 4-team Finals attached (Jun 04/08, teams=%d,%d,%d,%d, cup_w=%d/%d)!",
                                      static_cast<unsigned>(g_nl_state.cycle_year),
                                      g_nl_state.qf_winners[0], g_nl_state.qf_winners[1],
-                                     g_nl_state.qf_winners[2], g_nl_state.qf_winners[3]);
+                                     g_nl_state.qf_winners[2], g_nl_state.qf_winners[3], nw, nl);
                 }
             }
         }
@@ -2096,6 +2243,7 @@ static void __cdecl nl_confed_s72_inner(void* raw) {
     // 3. Stage 5 Finals Finished -> Record Champion via COMP_HISTORY_MGR & Persist Sidecar!
     if (stg_idx == NL_STAGE_IDX_FINALS) {
         c->handled = true;
+        g_nl_modern_history_active = true;
         mf_record_cup_stage_winner_once(c->comp, c->stage);
         int32_t top4[4] = {};
         if (nl_read_stage5_top4_uids(c->stage, top4)) {
@@ -2148,6 +2296,32 @@ static void __fastcall hook_nl_confed_s72(void* comp, void* /*edx*/, void* stage
         if (run_guarded_call(&nl_confed_s72_inner, &ctx) && ctx.handled) return;
     }
     if (g_orig_nl_confed_s72) g_orig_nl_confed_s72(comp, stage);
+}
+
+// --- Hook 131306::slot[108] (0x00C28790): Nations League 6-tier board/media expectations ---
+static uint8_t __fastcall hook_nl_confed_s108(void* comp, void* /*edx*/,
+                                              uint8_t idx, void* out_rec, uint8_t* out_tot) {
+    if (!nl_is_active_runtime() || g_nl_state.deferred_until_next_cycle) {
+        return g_orig_nl_confed_s108 ? g_orig_nl_confed_s108(comp, idx, out_rec, out_tot) : 0u;
+    }
+    if (out_tot) *out_tot = 6u;
+    if (!out_rec) return 1u;
+    if (idx >= 6u) return 0u;
+    struct Meta { uint16_t cnt; uint32_t stage_id; uint8_t a8; uint8_t a9; };
+    static const Meta kMeta[6] = {
+        { 1u, 0x14u,                0u,    0u }, // Finals Winner
+        { 1u, 0x14u,                1u,    0u }, // Finals Runner-Up
+        { 2u, 0x12u,                1u,    0u }, // Finals Semi-Final (3rd/4th)
+        { 4u, NL_STAGE_ID_QF_PO,    1u,    0u }, // Quarter-Finals & Play-Offs
+        { 4u, NL_STAGE_ID_LEAGUE_A, 0x0Cu, 0u }, // League A Group Stage
+        { 4u, NL_STAGE_ID_LEAGUE_B, 0x0Cu, 0u }, // League B/C/D Group Stage
+    };
+    uint8_t* r = reinterpret_cast<uint8_t*>(out_rec);
+    *reinterpret_cast<uint16_t*>(r + 0x00) = kMeta[idx].cnt;
+    *reinterpret_cast<uint32_t*>(r + 0x04) = kMeta[idx].stage_id;
+    r[0x08] = kMeta[idx].a8;
+    r[0x09] = kMeta[idx].a9;
+    return 1u;
 }
 
 // --- Hook FIFA_RANKINGS::get_match_importance (0x00C48F50): 1.25f (League/PO) / 1.50f (Finals) ---
@@ -2259,6 +2433,7 @@ static NlCompHistList* __fastcall hook_nl_get_comp_hist_list(void* hist_mgr, voi
 static void nl_on_return_to_main_menu() {
     g_nl_active_fm_path[0] = L'\0';
     g_nl_cfg.active_in_save = g_nl_cfg.ini_enabled;
+    g_nl_modern_history_active = g_nl_cfg.ini_enabled;
     memset(&g_nl_state, 0, sizeof(g_nl_state));
     memset(&g_nl_last_league_res,  0, sizeof(g_nl_last_league_res));
     memset(&g_nl_last_stage4_plan, 0, sizeof(g_nl_last_stage4_plan));
@@ -2275,6 +2450,7 @@ static void nl_on_fm_save_loaded_w(const wchar_t* fm_path) {
     if (nl_read_sidecar_safe_w(sc, parsed)) {
         g_nl_state = parsed;
         g_nl_cfg.active_in_save = parsed.enabled;
+        g_nl_modern_history_active = parsed.enabled && !parsed.deferred_until_next_cycle;
         if (parsed.enabled && g_in_fm2006_host) {
             run_guarded_call(&nl_apply_runtime_branding_inner, nullptr);
         }
@@ -2282,6 +2458,7 @@ static void nl_on_fm_save_loaded_w(const wchar_t* fm_path) {
         // Pre-NL save loaded: honor ini_enabled ONLY at next clean even-year boundary!
         memset(&g_nl_state, 0, sizeof(g_nl_state));
         g_nl_cfg.active_in_save = g_nl_cfg.ini_enabled;
+        g_nl_modern_history_active = false;
         if (g_nl_cfg.ini_enabled) {
             g_nl_state.enabled = true;
             g_nl_state.locked  = true;
@@ -2347,18 +2524,33 @@ static void install_uefa_nations_league_hooks() {
     patch_vt_slot(VA_NL_CONFED_VT_SLOT72, 0x00C2DD70u, reinterpret_cast<void*>(&hook_nl_confed_s72),
                   reinterpret_cast<void**>(&g_orig_nl_confed_s72));
 
+    // Always-on lightweight pre-hook on 0x004C3F40 (build 'cmps' / 'wrld' top dropdown menu) + DB-ready callback:
+    // Transparent pass-through when NL is inactive; ensures Day-1 & dropdown menus NEVER cache "Confederations Cup"
+    // when NL is enabled on New Game OR when loading an active NL save!
+    g_comp_db_ready_nl_branding_cb = &nl_apply_early_branding_if_active;
+    static const uint8_t exp_cmps_menu[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8 };
+    g_orig_nl_build_cmps_menu = reinterpret_cast<NlBuildCmpsMenuFn>(
+        install_hook(VA_NL_BUILD_CMPS_MENU, exp_cmps_menu, sizeof(exp_cmps_menu),
+                     reinterpret_cast<void*>(&hook_nl_build_cmps_menu), true));
+
     if (!g_nl_cfg.ini_enabled) {
+        g_nl_modern_history_active = false;
         log_newgame_diag("Module 46 (UEFA Nations League v1): opt-in OFF ([NationsLeague] Enabled=0 -> 0 NL/qualifier hooks active; defensive guard armed)");
         return;
     }
 
+    g_nl_modern_history_active = true;
+
     // Active opt-in installation (ONLY when [NationsLeague] Enabled=1!)
-    // 1. Patch INTER_FIFA_CONFED constructor defaults -> 2-year even-year cycle (Sep yr+0 .. Jun yr+1, setup=Jun 20 yr+0)
+    // 1. Patch INTER_FIFA_CONFED constructor defaults -> 2-year even-year cycle (Sep yr+0 .. Jun yr+1, setup=Aug 1 yr+0, post-WC!)
+    //    + HOST_SELECTOR 131306 base_year (2001 odd -> 2000 even!)
     //    + WORLD_CUP (1301385) & EURO_CHAMP (1301388) constructors -> setup=Apr 10 yr+0 (AFTER Mar 25 Play-Offs, NEVER yr-1!)
     static const uint8_t exp_nl_md[4]    = { 0x6A, 0x0B, 0x6A, 0x0C }; // Dec 12
-    static const uint8_t pat_nl_md[4]    = { 0x6A, 0x05, 0x6A, 0x14 }; // Jun 20 (Day-1 on Jun 27 2024; Jun 21 2026; Jun 20 2028)
+    static const uint8_t pat_nl_md[4]    = { 0x6A, 0x07, 0x6A, 0x01 }; // Aug 1 (Aug 2024 / Aug 2026 / Aug 2028 — cleanly AFTER June/July World Cup!)
     static const uint8_t exp_byr[9]      = { 0x66, 0xC7, 0x86, 0xAA, 0x00, 0x00, 0x00, 0xD1, 0x07 };
     static const uint8_t pat_byr[9]      = { 0x66, 0xC7, 0x86, 0xAA, 0x00, 0x00, 0x00, 0xD0, 0x07 }; // 2000 (even!)
+    static const uint8_t exp_hs_byr[5]   = { 0x68, 0xD1, 0x07, 0x00, 0x00 }; // HOST_SELECTOR 131306: push 2001 (odd)
+    static const uint8_t pat_hs_byr[5]   = { 0x68, 0xD0, 0x07, 0x00, 0x00 }; // HOST_SELECTOR 131306: push 2000 (even!)
     static const uint8_t exp_smon[7]     = { 0xC6, 0x86, 0x85, 0x00, 0x00, 0x00, 0x04 };
     static const uint8_t pat_smon[7]     = { 0xC6, 0x86, 0x85, 0x00, 0x00, 0x00, 0x08 }; // Sep (safe for Jun/Jul/Aug starts!)
     static const uint8_t exp_emon[7]     = { 0xC6, 0x86, 0x87, 0x00, 0x00, 0x00, 0x06 };
@@ -2380,6 +2572,7 @@ static void install_uefa_nations_league_hooks() {
     };
     try_patch(VA_NL_CONFED_CTOR_SETUP_MD, exp_nl_md,  pat_nl_md,    sizeof(exp_nl_md));
     try_patch(VA_NL_CONFED_CTOR_BASEYR,   exp_byr,    pat_byr,      sizeof(exp_byr));
+    try_patch(VA_NL_HOST_SEL_131306_YR,   exp_hs_byr, pat_hs_byr,   sizeof(exp_hs_byr));
     try_patch(VA_NL_CONFED_CTOR_SMON,     exp_smon,   pat_smon,     sizeof(exp_smon));
     try_patch(VA_NL_CONFED_CTOR_EMON,     exp_emon,   pat_emon,     sizeof(exp_emon));
     try_patch(VA_NL_CONFED_CTOR_EYR,      exp_eyr,    pat_eyr,      sizeof(exp_eyr));
@@ -2389,11 +2582,13 @@ static void install_uefa_nations_league_hooks() {
     try_patch(VA_NL_EURO_CTOR_SETUP_MD,   exp_eu_md,  pat_apr10_md, sizeof(exp_eu_md));
     try_patch(VA_NL_EURO_CTOR_SYROFF,     exp_syroff, pat_syroff,   sizeof(exp_syroff));
 
-    // 2. Hook 131306::slot[69] (4-tier parallel setup) & slot[73] (NL calendar dates)
-    bool ok69 = patch_vt_slot(VA_NL_CONFED_VT_SLOT69, 0x00C30580u, reinterpret_cast<void*>(&hook_nl_confed_s69),
-                              reinterpret_cast<void**>(&g_orig_nl_confed_s69));
-    bool ok73 = patch_vt_slot(VA_NL_CONFED_VT_SLOT73, 0x00C28570u, reinterpret_cast<void*>(&hook_nl_confed_s73),
-                              reinterpret_cast<void**>(&g_orig_nl_confed_s73));
+    // 2. Hook 131306::slot[69] (4-tier parallel setup), slot[73] (NL calendar dates) & slot[108] (6-tier expectations)
+    bool ok69  = patch_vt_slot(VA_NL_CONFED_VT_SLOT69,  0x00C30580u, reinterpret_cast<void*>(&hook_nl_confed_s69),
+                               reinterpret_cast<void**>(&g_orig_nl_confed_s69));
+    bool ok73  = patch_vt_slot(VA_NL_CONFED_VT_SLOT73,  0x00C28570u, reinterpret_cast<void*>(&hook_nl_confed_s73),
+                               reinterpret_cast<void**>(&g_orig_nl_confed_s73));
+    bool ok108 = patch_vt_slot(VA_NL_CONFED_VT_SLOT108, 0x00C28790u, reinterpret_cast<void*>(&hook_nl_confed_s108),
+                               reinterpret_cast<void**>(&g_orig_nl_confed_s108));
 
     // 3. Companion UEFA Qualifier Compression: WC_EUROPE (100105) & EURO_QUAL (100109) slot[73]
     bool ok_wcq = patch_vt_slot(VA_NL_WC_EUR_VT_SLOT73, 0x00C3A5A0u, reinterpret_cast<void*>(&hook_nl_wc_eur_s73),
@@ -2426,11 +2621,11 @@ static void install_uefa_nations_league_hooks() {
         install_hook(VA_NL_COMP_HIST_GET_LIST, exp_hist_list, sizeof(exp_hist_list),
                      reinterpret_cast<void*>(&hook_nl_get_comp_hist_list), true));
 
-    g_nl_cfg.hooks_installed = (ok69 && ok73 && ok_wcq && ok_eq &&
+    g_nl_cfg.hooks_installed = (ok69 && ok73 && ok108 && ok_wcq && ok_eq &&
                                 g_orig_nl_fifa_get_imp != nullptr &&
                                 g_orig_nl_get_comp_hist_list != nullptr);
-    log_newgame_diag("Module 46 (UEFA Nations League v1): ACTIVE (ctor=%d/10 s69=%d s73=%d wcq73=%d eq73=%d fifa=%d hist=%d rus=%d)",
-                     ctor_patched, ok69 ? 1 : 0, ok73 ? 1 : 0, ok_wcq ? 1 : 0, ok_eq ? 1 : 0,
+    log_newgame_diag("Module 46 (UEFA Nations League v1): ACTIVE (ctor=%d/11 s69=%d s73=%d s108=%d wcq73=%d eq73=%d fifa=%d hist=%d rus=%d)",
+                     ctor_patched, ok69 ? 1 : 0, ok73 ? 1 : 0, ok108 ? 1 : 0, ok_wcq ? 1 : 0, ok_eq ? 1 : 0,
                      g_orig_nl_fifa_get_imp ? 1 : 0, g_orig_nl_get_comp_hist_list ? 1 : 0,
                      g_mf_cfg.include_russia_in_europe ? 1 : 0);
 }

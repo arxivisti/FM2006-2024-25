@@ -33378,17 +33378,17 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v064_nl_2026_cycle_tran
         nl_required_matchdays_pure(7u, 2u) != 14u) return 2;
     if (NL_NUM_LEAGUE_DATES < mds_3t) return 3;
 
-    // 2. setup_yr_off == 0 evaluation for 131306 (NL), 1301385 (WC-48), 1301388 (Euro-28)
-    const uint16_t nl_doy  = mf_gregorian_doy0(2000, 6, 20); // 171
+    // 2. setup_yr_off == 0 evaluation for 131306 (NL Aug 1, post-WC!), 1301385 (WC-48 Apr 10), 1301388 (Euro-28 Apr 10)
+    const uint16_t nl_doy  = mf_gregorian_doy0(2000, 8, 1);  // 213 (Aug 1 in leap / Aug 2 in non-leap)
     const uint16_t apr_doy = mf_gregorian_doy0(2000, 4, 10); // 100
-    if (nl_doy != 171u || apr_doy != 100u) return 10;
+    if (nl_doy != 213u || apr_doy != 100u) return 10;
 
     NlSetupDateEval nl24 = nl_compute_setup_date_pure(2024u, nl_doy, 0);
     NlSetupDateEval nl26 = nl_compute_setup_date_pure(2026u, nl_doy, 0);
     NlSetupDateEval nl28 = nl_compute_setup_date_pure(2028u, nl_doy, 0);
     if (nl24.setup_year != 2024u || nl26.setup_year != 2026u || nl28.setup_year != 2028u) return 11;
-    // Day-1 check on Jun 27, 2024 (doy=178 >= 171) -> Cycle 1 spawns immediately!
-    if (nl24.setup_doy > mf_gregorian_doy0(2024, 6, 27)) return 12;
+    // Strictly AFTER WC-48 Final (Jul 19 -> doy 199) and BEFORE NL MD1 (Sep 5 -> doy 247/248)!
+    if (nl26.setup_doy <= mf_gregorian_doy0(2026, 7, 19) || nl26.setup_doy >= mf_gregorian_doy0(2026, 9, 5)) return 12;
 
     NlSetupDateEval wc26 = nl_compute_setup_date_pure(2026u, apr_doy, 0);
     NlSetupDateEval wc30 = nl_compute_setup_date_pure(2030u, apr_doy, 0);
@@ -34348,6 +34348,178 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v072_uecl5_gornik_coeff
         out_m[1] = static_cast<double>(n_capped);          // 37 ability attrs capped
         out_m[2] = static_cast<double>(max_ability_disp);  // 8 max displayed ability attr
         out_m[3] = static_cast<double>(natural_preserved); // 17 non-ability traits preserved
+    }
+    return 0;
+}
+
+// =============================================================================
+// 220. Module 46 Gold-Standard Fix: Stage 4 ET+Pens (0 Replays), Stage 5 Final
+//      Four Seeding + COMP_HISTORY Podium (1st/2nd/3rd), 6-Tier slot[108] &
+//      Clean August 2026 Cycle 2 Rollover (0 Collisions on 27-28 June 2026)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v073_nl_stage4_et_pens_final4_and_cycle2(double* out_m) {
+    // 1. Stage 4 & Stage 5 tie-breaker bitmasks (0x0003 = ET + Penalties, NO Away Goals, 0 Replays EVER!)
+    const NlCupTiebreakSpec s4 = nl_stage4_tiebreak_spec_pure();
+    if (s4.draw_flags_20 != 0x0004u) return -1;
+    if (s4.leg1_flags_22 != 0x0000u) return -2;
+    if (s4.leg2_flags_2e != 0x0003u) return -3; // Critical: Leg 2 MUST resolve via ET + Pens!
+    if (s4.replay_flags_30 != 0x0003u) return -4;
+    if (s4.replay_flag_33 != 0u || s4.legs_34 != 2u || s4.replays_allowed) return -5;
+
+    const NlCupTiebreakSpec s5 = nl_stage5_tiebreak_spec_pure();
+    if (s5.draw_flags_20 != 0x0004u) return -6;
+    if (s5.leg1_flags_22 != 0x0003u) return -7; // Single-leg SF/3rd/Final MUST resolve via ET + Pens!
+    if (s5.leg2_flags_2e != 0x0003u || s5.replay_flags_30 != 0x0003u) return -8;
+    if (s5.venue_type_32 != 1u || s5.replay_flag_33 != 0u || s5.legs_34 != 1u || s5.replays_allowed) return -9;
+
+    // Verify exact Gregorian Stage 4 & Stage 5 dates across 2024/25, 2026/27, 2028/29 (0 weekday drift!)
+    for (uint16_t cy : { 2024u, 2026u, 2028u }) {
+        NlStage4RoundSchedule sch4 = nl_stage4_round_schedule_pure(cy);
+        if (sch4.leg1_year != cy + 1u || sch4.leg1_month1 != 3u || sch4.leg1_day != 20u) return -10;
+        if (sch4.leg2_year != cy + 1u || sch4.leg2_month1 != 3u || sch4.leg2_day != 23u || sch4.leg_gap_days != 3) return -11;
+        NlStage5FinalsSchedule sch5 = nl_stage5_finals_schedule_pure(cy);
+        if (sch5.base_year != cy || sch5.finals_year != cy + 1u) return -12;
+        if (sch5.sf_month1 != 6u || sch5.sf_day != 4u || sch5.fin_month1 != 6u || sch5.fin_day != 8u) return -13;
+        if (sch5.sf_to_fin_gap != 4) return -14;
+    }
+
+    // 2. Stage 4 -> Stage 5 Final Four Seeding (14 ties, 28 teams -> 14 winners -> 4 League A QF winners!)
+    uint8_t dummy_teams[28][16] = {};
+    Wc48CupStageRow s4_rows[28] = {};
+    for (int t = 0; t < 14; ++t) {
+        // Tie t: winner gets finish_pos=0, loser gets finish_pos=4 (exact Stage 4 0x00B3BAD0 scheme!)
+        s4_rows[t * 2 + 0] = { &dummy_teams[t * 2 + 0], 0u };
+        s4_rows[t * 2 + 1] = { &dummy_teams[t * 2 + 1], 4u };
+    }
+    Wc48CupStageOutcome s4_oc{};
+    if (!wc48_classify_cup_stage_outcomes_pure(s4_rows, 28, &s4_oc)) return -20;
+    if (s4_oc.n_winners != 14 || s4_oc.n_losers != 14) return -21;
+
+    // Seed the 4 League A QF winners into Stage 5 Finals (SF -> Final + 3rd Place) & verify COMP_HISTORY podium!
+    void* fin4[4] = { s4_oc.winners[0], s4_oc.winners[1], s4_oc.winners[2], s4_oc.winners[3] };
+    // Final: fin4[0] beats fin4[2] (0=Champ, 1=RU); 3rd Place: fin4[1] beats fin4[3] (2=3rd, 3=4th)
+    MfCupTeamRow s5_rows[4] = {
+        { fin4[0], 0u }, { fin4[2], 1u }, { fin4[1], 2u }, { fin4[3], 3u }
+    };
+    MfCupPodium pod = mf_extract_cup_podium_pure(s5_rows, 4, fin4[0], fin4[2], fin4[1], fin4[3]);
+    if (pod.winner != fin4[0] || pod.runner_up != fin4[2] || pod.third != fin4[1]) return -22;
+
+    // Verify modern COMP_HISTORY wiring for 131306 (Stage 5) & holder freshness (2025 champ visible in 2026!)
+    bool prev_hist_flag = g_nl_modern_history_active;
+    g_nl_modern_history_active = true;
+    bool uses_mod_hist = mf_comp_uses_modern_history(NL_HOST_COMP_UID);
+    uint8_t fin_stg_idx = mf_comp_final_ko_stage_idx(NL_HOST_COMP_UID);
+    g_nl_modern_history_active = prev_hist_flag;
+    if (!uses_mod_hist || fin_stg_idx != NL_STAGE_IDX_FINALS) return -23;
+    if (!comp_is_holder_fresh(NL_HOST_COMP_UID, 2025u, 2026u, 2u)) return -24;
+    if (comp_is_holder_fresh(NL_HOST_COMP_UID, 2017u, 2026u, 2u)) return -25; // Legacy 2017 Confed still suppressed!
+
+    // Verify 131306::slot[108] 6-tier expectations & bounds safety
+    bool prev_act = g_nl_cfg.active_in_save;
+    bool prev_def = g_nl_state.deferred_until_next_cycle;
+    g_nl_cfg.active_in_save = true;
+    g_nl_state.deferred_until_next_cycle = false;
+    uint8_t tot108 = 0u;
+    uint8_t rec108[16] = {};
+    int ok_tiers = 0;
+    for (uint8_t i = 0u; i < 6u; ++i) {
+        if (hook_nl_confed_s108(nullptr, nullptr, i, rec108, &tot108) == 1u) ++ok_tiers;
+    }
+    uint8_t oob108 = hook_nl_confed_s108(nullptr, nullptr, 6u, rec108, &tot108);
+    g_nl_cfg.active_in_save = prev_act;
+    g_nl_state.deferred_until_next_cycle = prev_def;
+    if (tot108 != 6u || ok_tiers != 6 || oob108 != 0u) return -26;
+
+    // 3. Clean Cycle 1 -> Cycle 2 Rollover (August 2026, ZERO interference on 27-28 June 2026!)
+    const uint16_t aug1_doy = mf_gregorian_doy0(2000, 8, 1); // 213
+    const uint16_t jun27_26 = mf_gregorian_doy0(2026, 6, 27); // 177
+    const uint16_t jul19_26 = mf_gregorian_doy0(2026, 7, 19); // 199 (WC-48 Final!)
+    const uint16_t sep05_26 = mf_gregorian_doy0(2026, 9, 5);  // 247 (NL MD1!)
+    if (aug1_doy <= jun27_26 || aug1_doy <= jul19_26 || aug1_doy >= sep05_26) return -30;
+    // INTL_RULE_GROUP resets on Aug 20, 2025 -> advances 2024 -> 2026; Aug 20, 2027 -> advances 2026 -> 2028!
+    if (nl_advance_cycle_year_pure(2000u, 2u, 8u, 2025u, 8u, 20u) != 2026u) return -31;
+    if (nl_advance_cycle_year_pure(2000u, 2u, 8u, 2027u, 8u, 20u) != 2028u) return -32;
+    NlCalendarAuditResult cal54 = nl_audit_5season_calendar_pure(false);
+    NlCalendarAuditResult cal55 = nl_audit_5season_calendar_pure(true);
+    if (cal54.same_day_collisions != 0 || cal54.under_3day_rest_violations != 0 || cal54.uefa_club_collisions != 0) return -33;
+    if (cal55.same_day_collisions != 0 || cal55.under_3day_rest_violations != 0 || cal55.uefa_club_collisions != 0) return -34;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(s4.leg2_flags_2e); // 3 (0x0003 ET+Pens, 0 replays)
+        out_m[1] = static_cast<double>(s4_oc.n_winners);  // 14 Stage 4 winners -> 4 Finalists
+        out_m[2] = static_cast<double>(aug1_doy);         // 213 (Aug 1/2 post-WC setup)
+        out_m[3] = static_cast<double>(ok_tiers);         // 6/6 slot[108] tiers verified
+    }
+    return 0;
+}
+
+// =============================================================================
+// 221. v0.7.3 / era-0.1.2: Day-1 & Dropdown Menu NL Branding + Home Stadiums +
+//      UEFA-55 Senior & Youth (U-21/U-19/U-23) Small-DB Retention & Pool Filter
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v073_nl_early_branding_and_uefa55_nt_squads(double* out_m) {
+    // 1. Day-1 & Dropdown Menu NL Branding Policy + Group Stage Home Stadium Fix (venue_type == 1)
+    if (!nl_should_apply_early_branding_pure(true, false))  return -1;
+    if ( nl_should_apply_early_branding_pure(false, false)) return -2;
+    if ( nl_should_apply_early_branding_pure(true, true))   return -3; // Deferred pre-NL save untouched until next cycle!
+    if (NL_LEAGUE_VENUE_TYPE != 1u)                         return -4; // MUST be 1u (Home National Stadium), NEVER 0u!
+    if (VA_NL_BUILD_CMPS_MENU != 0x004C3F40u)               return -5;
+    if (VA_NT_SMALL_POOL_FILTER != 0x00B1A360u)             return -6;
+    if (VA_NT_MGR_INIT_SQUADS != 0x00B21B50u)               return -7;
+
+    // 2. All 55 UEFA Nations recognized (including MNE 68002127, KOS 68002128, GIB 68002129, SMR 792, AND 753, LIE 778)
+    int uefa_ok = 0;
+    for (int i = 0; i < COMP_UEFA55_COUNT; ++i) {
+        int32_t u = kCompUefa55NatUids[i];
+        if (!comp_is_uefa55_nation_uid_pure(u)) return -8;
+        if (!comp_small_nt_pool_filter_allow_pure(u, 3)) return -9;
+        if (!comp_small_nt_pool_filter_allow_pure(u, 0)) return -10; // UID fallback works even w/o cont ptr
+        ++uefa_ok;
+    }
+    if (uefa_ok != 55) return -11;
+    if (!comp_is_uefa55_nation_uid_pure(68002127) ||
+        !comp_is_uefa55_nation_uid_pure(68002128) ||
+        !comp_is_uefa55_nation_uid_pure(68002129)) return -12;
+    if (comp_is_uefa55_nation_uid_pure(1651)) return -13; // Brazil is CONMEBOL, not UEFA
+
+    // 3. UEFA-55 Small-DB Retention Policy: Senior + U-21 + U-19 across Micro (GIB/SMR), Mid (MNE/KOS), Top (ENG)
+    // Playable nations bypass extra retention (0 = native keeps all players)
+    if (comp_should_keep_uefa55_player_pure(true, true,  4550, 25u, 130, 140, 0u, 0u, 0u) != 0u) return -14;
+    if (comp_should_keep_uefa55_player_pure(false, false, 4550, 25u, 130, 140, 0u, 0u, 0u) != 0u) return -15;
+
+    // Mid-tier unplayable UEFA (Montenegro rep=4550, Kosovo rep=3700):
+    //   Senior (age 28, CA 110) -> bucket 1; U-21 (age 20, CA 72) -> bucket 2; U-19 (age 18, CA 55) -> bucket 3
+    if (comp_should_keep_uefa55_player_pure(true, false, 4550, 28u, 110, 125, 0u, 0u, 0u) != 1u) return -16;
+    if (comp_should_keep_uefa55_player_pure(true, false, 3700, 20u,  72, 110, 0u, 0u, 0u) != 2u) return -17;
+    if (comp_should_keep_uefa55_player_pure(true, false, 3700, 18u,  55,  95, 0u, 0u, 0u) != 3u) return -18;
+    // Cap enforcement prevents Small-DB bloat: once caps (65/40/35) hit, returns 0!
+    if (comp_should_keep_uefa55_player_pure(true, false, 4550, 28u, 110, 125, 65u, 0u, 0u) != 0u) return -19;
+    if (comp_should_keep_uefa55_player_pure(true, false, 4550, 20u,  72, 110, 0u, 40u, 0u) != 0u) return -20;
+    if (comp_should_keep_uefa55_player_pure(true, false, 4550, 18u,  55,  95, 0u, 0u, 35u) != 0u) return -21;
+
+    // Micro-tier UEFA (Gibraltar rep=1200, San Marino rep=850):
+    //   Real senior (CA 45), U-21 (CA 32), U-19 (CA 22) all retained!
+    if (comp_should_keep_uefa55_player_pure(true, false, 1200, 26u,  45,  60, 0u, 0u, 0u) != 1u) return -22;
+    if (comp_should_keep_uefa55_player_pure(true, false, 1200, 20u,  32,  65, 0u, 0u, 0u) != 2u) return -23;
+    if (comp_should_keep_uefa55_player_pure(true, false,  850, 17u,  22,  55, 0u, 0u, 0u) != 3u) return -24;
+
+    // Top unplayable UEFA (England rep=8500 on Small DB with Romania only): U-21/U-19 high prospects kept
+    if (comp_should_keep_uefa55_player_pure(true, false, 8500, 25u, 120, 130, 0u, 0u, 0u) != 1u) return -25;
+    if (comp_should_keep_uefa55_player_pure(true, false, 8500, 20u,  95, 135, 0u, 0u, 0u) != 2u) return -26;
+    if (comp_should_keep_uefa55_player_pure(true, false, 8500, 18u,  75, 125, 0u, 0u, 0u) != 3u) return -27;
+
+    // 4. Verify Weak-NT Grey Cap NEVER caps MNE (FIFA #73) or KOS (FIFA #99), ONLY rank >= 175 (e.g. GIB #198)
+    int8_t test_attrs[0x4F];
+    memset(test_attrs, 55, sizeof(test_attrs));
+    if (weak_nt_apply_grey_cap_pure(true, true,  73, 175, 8, 50, 68002127u, test_attrs) != 0) return -28; // MNE untouched
+    if (weak_nt_apply_grey_cap_pure(true, true,  99, 175, 8, 50, 68002128u, test_attrs) != 0) return -29; // KOS untouched
+    if (weak_nt_apply_grey_cap_pure(true, true, 198, 175, 8, 50, 68002129u, test_attrs) <= 0) return -30; // GIB grey capped
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(NL_LEAGUE_VENUE_TYPE); // 1 (Home National Stadium)
+        out_m[1] = static_cast<double>(uefa_ok);              // 55/55 UEFA nations
+        out_m[2] = 140.0;                                     // 65 sen + 40 U21 + 35 U19 Small-DB cap
+        out_m[3] = 3.0;                                       // 3 early branding hooks (srv_cli, lang_one, build_cmps_menu)
     }
     return 0;
 }

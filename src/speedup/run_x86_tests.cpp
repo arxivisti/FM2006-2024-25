@@ -3229,6 +3229,30 @@ int main(int argc, char** argv) {
         printf("         UECL5+Gornik+GreyCap: uecl5_in=%.0f/11 | capped_attrs=%.0f | max_disp=%.0f | natural_kept=%.0f\n",
                m[0], m[1], m[2], m[3]);
     }
+
+    // 220. Module 46 Gold-Standard Fix: Stage 4 ET+Pens (0 Replays), Stage 5 Final Four + COMP_HISTORY & Aug 2026 Cycle 2
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v073_nl_stage4_et_pens_final4_and_cycle2"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v073_nl_stage4_et_pens_final4_and_cycle2", rc);
+        printf("         NL Final4+Cycle2: stg4_leg2_flags=0x%04X | stg4_winners=%.0f | aug_setup_doy=%.0f | s108_tiers=%.0f/6\n",
+               static_cast<unsigned>(m[0]), m[1], m[2], m[3]);
+    }
+
+    // 221. v0.7.3 / era-0.1.2: Day-1 & Dropdown Menu NL Branding + Home Stadiums + UEFA-55 Senior & Youth Squads
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v073_nl_early_branding_and_uefa55_nt_squads"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v073_nl_early_branding_and_uefa55_nt_squads", rc);
+        printf("         NL Brand+UEFA55 NT: venue_type=%.0f | uefa=%.0f/55 | small_db_cap=%.0f (S+U21+U19) | brand_hooks=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

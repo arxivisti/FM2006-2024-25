@@ -54,12 +54,84 @@ static constexpr uintptr_t VA_DATABASE_INST          = 0x014EAA20u;
 static constexpr uintptr_t VA_DB_MUST_KEEP_PERSON    = 0x009E5A90u; // 8B: 83 EC 18 56 8B 74 24 20 (__thiscall u8(db*, person*) ret 4)
 static constexpr uintptr_t VA_PERSON_GET_NT_TEAM_THK = 0x00A46F00u; // PERSON vt[+0xE0]: get_nt_team() -> TEAM*
 static constexpr uintptr_t VA_PERSON_GET_NT_JOB_THK  = 0x00A46F10u; // PERSON vt[+0xE4]: get_nt_job()  -> uint8_t
+static constexpr uintptr_t VA_NT_SMALL_POOL_FILTER   = 0x00B1A360u; // 5B: 57 8B 7C 24 0C (__thiscall u8(nt_mgr*, player*, nat*) ret 8)
+static constexpr uintptr_t VA_NT_MGR_INIT_SQUADS     = 0x00B21B50u; // 6B: 55 8B EC 83 E4 F8 (__thiscall void(nt_mgr*))
 
 static constexpr int32_t FM_TEAM_TYPE_SENIOR = 0;
 static constexpr int32_t FM_TEAM_TYPE_U23    = 9;
 static constexpr int32_t FM_TEAM_TYPE_U21    = 10;
 static constexpr int32_t FM_TEAM_TYPE_U19    = 11;
 static constexpr int32_t FM_TEAM_TYPE_U20    = 18;
+
+// Authoritative 55 UEFA Nation UIDs (includes MNE 68002127, KOS 68002128, GIB 68002129)
+static constexpr int COMP_UEFA55_COUNT = 55;
+static const int32_t kCompUefa55NatUids[COMP_UEFA55_COUNT] = {
+    119, 752, 753, 754, 755, 756, 757, 758, 759, 760,
+    761, 762, 763, 764, 765, 766, 767, 768, 769, 770,
+    771, 772, 773, 774, 775, 776, 777, 778, 779, 780,
+    781, 782, 783, 784, 785, 786, 787, 788, 789, 790,
+    791, 792, 793, 794, 795, 796, 797, 798, 799, 800,
+    801, 802, 68002127, 68002128, 68002129
+};
+
+static inline int comp_uefa55_nat_index_pure(int32_t nat_uid) {
+    for (int i = 0; i < COMP_UEFA55_COUNT; ++i) {
+        if (kCompUefa55NatUids[i] == nat_uid) return i;
+    }
+    return -1;
+}
+
+static inline bool comp_is_uefa55_nation_uid_pure(int32_t nat_uid) {
+    return comp_uefa55_nat_index_pure(nat_uid) >= 0;
+}
+
+// Pure unit-testable UEFA-55 Senior + Youth (U-21 / U-19 / U-23) Small-DB retention policy:
+// Prevents DATABASE::load_people (0x009E1870 nation_rep<5250 -> quota=0 on Small DB) from
+// starving unplayable UEFA nations (MNE, KOS, GIB, SMR, AND, LIE, FRO, MLT, MDA, etc.) and
+// their U-21/U-19 youth squads. Returns bucket: 0=no, 1=senior, 2=u21, 3=u19.
+static inline uint8_t comp_should_keep_uefa55_player_pure(
+    bool is_uefa55, bool is_playable_nat, int16_t nat_rep,
+    uint8_t age, int16_t ca, int16_t pa,
+    uint16_t kept_sen, uint16_t kept_u21, uint16_t kept_u19) {
+    if (!is_uefa55 || is_playable_nat) return 0u;
+    if (age < 15u || age > 39u) return 0u;
+
+    if (nat_rep < 2500) {
+        // Micro-nations (GIB, SMR, AND, LIE, MLT, FRO, MDA, etc.)
+        if (age <= 18u) {
+            if (kept_u19 < 35u && (ca >= 20 || pa >= 60 || pa <= -5 || kept_u19 < 25u)) return 3u;
+        } else if (age <= 21u) {
+            if (kept_u21 < 40u && (ca >= 30 || pa >= 70 || pa <= -5 || kept_u21 < 25u)) return 2u;
+        } else {
+            if (kept_sen < 65u && (ca >= 40 || (ca >= 1 && kept_sen < 28u))) return 1u;
+        }
+    } else if (nat_rep < 5800) {
+        // Mid-tier unplayable UEFA nations (MNE 4550, KOS 3700, BIH 4700, MKD, ALB, BLR, BUL, ISL, etc.)
+        if (age <= 18u) {
+            if (kept_u19 < 35u && (ca >= 50 || pa >= 85 || pa <= -6 || (ca >= 35 && kept_u19 < 25u))) return 3u;
+        } else if (age <= 21u) {
+            if (kept_u21 < 40u && (ca >= 65 || pa >= 95 || pa <= -6 || (ca >= 50 && kept_u21 < 25u))) return 2u;
+        } else {
+            if (kept_sen < 65u && (ca >= 85 || (ca >= 65 && kept_sen < 35u))) return 1u;
+        }
+    } else {
+        // Top unplayable UEFA nations when not selected as playable (preserves senior + U-21/U-19 stars)
+        if (age <= 18u) {
+            if (kept_u19 < 35u && (ca >= 70 || pa >= 110 || pa <= -7)) return 3u;
+        } else if (age <= 21u) {
+            if (kept_u21 < 40u && (ca >= 90 || pa >= 120 || pa <= -7)) return 2u;
+        } else {
+            if (kept_sen < 60u && ca >= 115) return 1u;
+        }
+    }
+    return 0u;
+}
+
+// Pure policy for 0x00B1A360 (small_nation_pool_filter): bypass restrictive rep/CA gate for all 55 UEFA nations
+// so Senior, U-21, U-19, and U-23 pools in [NATION + 0x1C0] NEVER drop real loaded players when count < 100.
+static inline bool comp_small_nt_pool_filter_allow_pure(int32_t nat_uid, int32_t cont_uid) {
+    return (cont_uid == 3 || comp_is_uefa55_nation_uid_pure(nat_uid));
+}
 
 struct CompAuditConfig {
     bool enabled              = true;
@@ -75,6 +147,22 @@ static bool g_comp_hooks_installed   = false;
 static bool g_comp_fill_hook_ok      = false;
 static bool g_comp_holders_hook_ok   = false;
 static bool g_comp_nt_staff_hook_ok  = false;
+static bool g_comp_nt_pool_hook_ok   = false;
+static bool g_comp_nt_init_hook_ok   = false;
+
+// Early DB-ready branding callback wired by Module 46 (uefa_nations_league_mod.h)
+static void (*g_comp_db_ready_nl_branding_cb)(const char* trigger) = nullptr;
+
+// Per-nation Small-DB retention counters (reset on each DB load / New Game)
+static uint16_t g_uefa55_kept_sen[COMP_UEFA55_COUNT] = {};
+static uint16_t g_uefa55_kept_u21[COMP_UEFA55_COUNT] = {};
+static uint16_t g_uefa55_kept_u19[COMP_UEFA55_COUNT] = {};
+
+static inline void comp_reset_uefa55_retention_counters() {
+    memset(g_uefa55_kept_sen, 0, sizeof(g_uefa55_kept_sen));
+    memset(g_uefa55_kept_u21, 0, sizeof(g_uefa55_kept_u21));
+    memset(g_uefa55_kept_u19, 0, sizeof(g_uefa55_kept_u19));
+}
 
 struct CompSuppressedHolderRec {
     uint32_t comp_uid;
@@ -101,6 +189,12 @@ struct CompIntegrityStats {
     uint32_t nation_ru_renames_applied;
     uint32_t lnc_v42_entries_found;
     uint32_t nt_staff_kept_count;
+    uint32_t uefa55_players_kept_sen;
+    uint32_t uefa55_players_kept_u21;
+    uint32_t uefa55_players_kept_u19;
+    uint32_t uefa55_pool_filter_bypasses;
+    uint32_t uefa55_nt_flags_repaired;
+    uint32_t uefa55_nt_stadiums_repaired;
     uint32_t suppressed_unique_cnt;
     CompSuppressedHolderRec suppressed_list[48];
 };
@@ -122,23 +216,76 @@ static DbMustKeepPersonFn g_orig_db_must_keep_person = nullptr;
 struct NtStaffKeepCtx {
     void*   person;
     uint8_t keep;
+    uint8_t uefa_bucket; // 0=none, 1=sen, 2=u21, 3=u19
 };
 
 static void __cdecl comp_nt_staff_must_keep_inner(void* raw) {
     auto* c = reinterpret_cast<NtStaffKeepCtx*>(raw);
     c->keep = 0u;
+    c->uefa_bucket = 0u;
     if (!is_plausible_ptr(c->person)) return;
     void** vt = *reinterpret_cast<void***>(c->person);
     if (!is_plausible_ptr(vt)) return;
+
+    // 1. Active National Team Staff retention (prevents unclickable '-' rows)
     uintptr_t fn_tm  = reinterpret_cast<uintptr_t>(vt[0xE0 / 4]);
     uintptr_t fn_job = reinterpret_cast<uintptr_t>(vt[0xE4 / 4]);
-    if (fn_tm < 0x00401000u || fn_tm > 0x01000000u || fn_job < 0x00401000u || fn_job > 0x01000000u) return;
-    using GetNtTeamFn = void*   (__thiscall*)(void*);
-    using GetNtJobFn  = uint8_t (__thiscall*)(void*);
-    void*   nt_team = reinterpret_cast<GetNtTeamFn>(fn_tm)(c->person);
-    uint8_t nt_job  = reinterpret_cast<GetNtJobFn>(fn_job)(c->person);
-    if (is_plausible_ptr(nt_team) && comp_should_keep_nt_staff_pure(nt_team, nt_job)) {
+    if (fn_tm >= 0x00401000u && fn_tm <= 0x01000000u && fn_job >= 0x00401000u && fn_job <= 0x01000000u) {
+        using GetNtTeamFn = void*   (__thiscall*)(void*);
+        using GetNtJobFn  = uint8_t (__thiscall*)(void*);
+        void*   nt_team = reinterpret_cast<GetNtTeamFn>(fn_tm)(c->person);
+        uint8_t nt_job  = reinterpret_cast<GetNtJobFn>(fn_job)(c->person);
+        if (is_plausible_ptr(nt_team) && comp_should_keep_nt_staff_pure(nt_team, nt_job)) {
+            c->keep = 1u;
+            return;
+        }
+    }
+
+    // 2. UEFA-55 Senior + Youth (U-21 / U-19 / U-23) Small-DB Player Retention
+    // Verified PERSON vtable offsets from 0x009E5FA6 (nat), 0x009E653E (PLAYING_DATA), 0x009E63BC (age):
+    uintptr_t fn_pd  = reinterpret_cast<uintptr_t>(vt[0x26C / 4]);
+    uintptr_t fn_nat = reinterpret_cast<uintptr_t>(vt[0xB0 / 4]);
+    uintptr_t fn_age = reinterpret_cast<uintptr_t>(vt[0x6C / 4]);
+    if (fn_pd < 0x00401000u || fn_pd > 0x01000000u ||
+        fn_nat < 0x00401000u || fn_nat > 0x01000000u ||
+        fn_age < 0x00401000u || fn_age > 0x01000000u) return;
+
+    using GetPtrFn = void*   (__thiscall*)(void*);
+    using GetAgeFn = uint8_t (__thiscall*)(void*, uint32_t);
+    void* pd = reinterpret_cast<GetPtrFn>(fn_pd)(c->person);
+    if (!is_plausible_ptr(pd)) return; // Not a player
+    void* nat = reinterpret_cast<GetPtrFn>(fn_nat)(c->person);
+    if (!is_plausible_ptr(nat)) return;
+
+    const uint8_t* nb = reinterpret_cast<const uint8_t*>(nat);
+    bool is_playable = (nb[0xFF] != 0u);
+    if (is_playable) return;
+    int32_t nat_uid = call_get_uid(nat);
+    int nidx = comp_uefa55_nat_index_pure(nat_uid);
+    if (nidx < 0) return;
+
+    void** pd_vt = *reinterpret_cast<void***>(pd);
+    if (!is_plausible_ptr(pd_vt)) return;
+    uintptr_t fn_ca = reinterpret_cast<uintptr_t>(pd_vt[0x00 / 4]);
+    uintptr_t fn_pa = reinterpret_cast<uintptr_t>(pd_vt[0x04 / 4]);
+    if (fn_ca < 0x00401000u || fn_ca > 0x01000000u ||
+        fn_pa < 0x00401000u || fn_pa > 0x01000000u) return;
+
+    using GetI16Fn = int16_t (__thiscall*)(void*);
+    int16_t ca  = reinterpret_cast<GetI16Fn>(fn_ca)(pd);
+    int16_t pa  = reinterpret_cast<GetI16Fn>(fn_pa)(pd);
+    uint8_t age = reinterpret_cast<GetAgeFn>(fn_age)(c->person, 0u);
+    int16_t nat_rep = *reinterpret_cast<const int16_t*>(nb + 0xFC);
+
+    uint8_t bkt = comp_should_keep_uefa55_player_pure(
+        true, false, nat_rep, age, ca, pa,
+        g_uefa55_kept_sen[nidx], g_uefa55_kept_u21[nidx], g_uefa55_kept_u19[nidx]);
+    if (bkt != 0u) {
+        if (bkt == 1u) ++g_uefa55_kept_sen[nidx];
+        else if (bkt == 2u) ++g_uefa55_kept_u21[nidx];
+        else if (bkt == 3u) ++g_uefa55_kept_u19[nidx];
         c->keep = 1u;
+        c->uefa_bucket = bkt;
     }
 }
 
@@ -146,13 +293,67 @@ static uint8_t __fastcall hook_db_must_keep_person(void* db, void* /*edx*/, void
     uint8_t orig = g_orig_db_must_keep_person ? g_orig_db_must_keep_person(db, person) : 0u;
     if (orig) return 1u;
     if (g_comp_cfg.enabled && g_comp_cfg.keep_nt_staff && is_plausible_ptr(person)) {
-        NtStaffKeepCtx ctx{ person, 0u };
+        NtStaffKeepCtx ctx{ person, 0u, 0u };
         if (run_guarded_call(&comp_nt_staff_must_keep_inner, &ctx) && ctx.keep) {
-            ++g_comp_stats.nt_staff_kept_count;
+            if (ctx.uefa_bucket == 0u)      ++g_comp_stats.nt_staff_kept_count;
+            else if (ctx.uefa_bucket == 1u) ++g_comp_stats.uefa55_players_kept_sen;
+            else if (ctx.uefa_bucket == 2u) ++g_comp_stats.uefa55_players_kept_u21;
+            else if (ctx.uefa_bucket == 3u) ++g_comp_stats.uefa55_players_kept_u19;
             return 1u;
         }
     }
     return 0u;
+}
+
+// Hook for NATIONAL_TEAM_MGR::small_nation_pool_filter (0x00B1A360, __thiscall u8(mgr*, player*, nat*) ret 8)
+// Allows ALL loaded UEFA-55 players (Senior, U-21, U-19, U-23) into [NATION + 0x1C0] even when loaded count < 100!
+using NtSmallPoolFilterFn = uint8_t (__thiscall*)(void* nt_mgr, void* player, void* nat);
+static NtSmallPoolFilterFn g_orig_nt_small_pool_filter = nullptr;
+
+struct NtSmallPoolCtx { void* nat; uint8_t allow; };
+static void __cdecl comp_nt_small_pool_check_inner(void* raw) {
+    auto* c = reinterpret_cast<NtSmallPoolCtx*>(raw);
+    c->allow = 0u;
+    if (!is_plausible_ptr(c->nat)) return;
+    const uint8_t* nb = reinterpret_cast<const uint8_t*>(c->nat);
+    int32_t cont_uid = 0;
+    void* cont = *reinterpret_cast<void* const*>(nb + 0xC8);
+    if (is_plausible_ptr(cont)) cont_uid = call_get_uid(cont);
+    int32_t nat_uid = call_get_uid(c->nat);
+    if (comp_small_nt_pool_filter_allow_pure(nat_uid, cont_uid)) {
+        c->allow = 1u;
+    }
+}
+
+static uint8_t __fastcall hook_nt_small_pool_filter(void* nt_mgr, void* /*edx*/, void* player, void* nat) {
+    if (g_comp_cfg.enabled && is_plausible_ptr(nat)) {
+        NtSmallPoolCtx ctx{ nat, 0u };
+        if (run_guarded_call(&comp_nt_small_pool_check_inner, &ctx) && ctx.allow) {
+            ++g_comp_stats.uefa55_pool_filter_bypasses;
+            return 1u;
+        }
+    }
+    return g_orig_nt_small_pool_filter ? g_orig_nt_small_pool_filter(nt_mgr, player, nat) : 1u;
+}
+
+// Forward declarations for pre-init NT hook
+static void __cdecl comp_ensure_all_youth_teams_inner(void* arg);
+static void __cdecl comp_audit_and_repair_uefa55_nt_inner(void* arg);
+
+using NtMgrInitSquadsFn = void (__thiscall*)(void* nt_mgr);
+static NtMgrInitSquadsFn g_orig_nt_mgr_init_squads = nullptr;
+
+// Hook for NATIONAL_TEAM_MGR::init (0x00B21B50): runs BEFORE rebuild_all_national_pools (0x00B1DBF0)
+// and initial select_squad loop so ALL 55 UEFA nations (Senior + U-21/U-19/U-23) exist, have clean
+// FIFA/call-up flags & valid home stadiums, and get full Day-1 squads!
+static void __fastcall hook_nt_mgr_init_squads(void* nt_mgr, void* /*edx*/) {
+    if (g_comp_cfg.enabled) {
+        if (g_comp_cfg.fix_youth_comp_teams) {
+            run_guarded_call(&comp_ensure_all_youth_teams_inner, nullptr);
+        }
+        run_guarded_call(&comp_audit_and_repair_uefa55_nt_inner, nullptr);
+    }
+    if (g_orig_nt_mgr_init_squads) g_orig_nt_mgr_init_squads(nt_mgr);
 }
 
 // ============================================================================
@@ -877,6 +1078,73 @@ static uint32_t count_v42_lnc_rules_on_disk() {
     return cnt;
 }
 
+// Audit & repair all 55 UEFA nations at runtime (ZERO .dat edits):
+//   - Clear any bogus FAKE_NATIONAL_TEAM bit (NATION+0x16A &= ~0x02) that blocks real call-ups at 0x00B2196E
+//   - Ensure FIFA full-member byte (NATION+0xE8 == 1)
+//   - Ensure valid non-NULL home stadium on NATION+0x100 and on Senior/U-21/U-19/U-23 TEAM_NAT+0x68
+static void __cdecl comp_audit_and_repair_uefa55_nt_inner(void* /*arg*/) {
+    DbTable* nat_tbl = *reinterpret_cast<DbTable**>(VA_NATION_DB_TABLE);
+    if (!is_plausible_ptr(nat_tbl) || !is_plausible_ptr(nat_tbl->arr)) return;
+    StepArray* sa = nat_tbl->arr;
+    if (!is_plausible_ptr(sa->data) || sa->count <= 0 || sa->count >= 2048) return;
+
+    auto get_fn = reinterpret_cast<TcGetTeamFn>(VA_TC_GET_TEAM);
+    uint32_t flags_fixed = 0u, stad_fixed = 0u;
+    for (int32_t i = 0; i < sa->count; ++i) {
+        void* nat = sa->data[i];
+        if (!is_plausible_ptr(nat)) continue;
+        int32_t nuid = call_get_uid(nat);
+        if (!comp_is_uefa55_nation_uid_pure(nuid)) continue;
+        uint8_t* nb = reinterpret_cast<uint8_t*>(nat);
+        if (nb[0x16A] & 0x02u) {
+            nb[0x16A] &= static_cast<uint8_t>(~0x02u);
+            ++flags_fixed;
+        }
+        if (nb[0xE8] == 0u) {
+            nb[0xE8] = 1u;
+            ++flags_fixed;
+        }
+        // Resolve nation home stadium: prefer NATION+0x100, else Senior TEAM_NAT+0x68
+        void* nat_stad = *reinterpret_cast<void**>(nb + 0x100);
+        void* sen_tm   = get_fn(nat, FM_TEAM_TYPE_SENIOR);
+        if (!is_plausible_ptr(nat_stad) && is_plausible_ptr(sen_tm)) {
+            void* s = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(sen_tm) + 0x68);
+            if (is_plausible_ptr(s)) {
+                *reinterpret_cast<void**>(nb + 0x100) = s;
+                nat_stad = s;
+                ++stad_fixed;
+            }
+        }
+        if (is_plausible_ptr(nat_stad)) {
+            static const int32_t kTypes[4] = {
+                FM_TEAM_TYPE_SENIOR, FM_TEAM_TYPE_U21, FM_TEAM_TYPE_U19, FM_TEAM_TYPE_U23
+            };
+            for (int32_t tt : kTypes) {
+                void* tm = get_fn(nat, tt);
+                if (!is_plausible_ptr(tm)) continue;
+                void** p_stad = reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(tm) + 0x68);
+                if (!is_plausible_ptr(*p_stad)) {
+                    *p_stad = nat_stad;
+                    ++stad_fixed;
+                }
+            }
+        }
+    }
+    if (flags_fixed > 0u) g_comp_stats.uefa55_nt_flags_repaired    += flags_fixed;
+    if (stad_fixed  > 0u) g_comp_stats.uefa55_nt_stadiums_repaired += stad_fixed;
+    static bool s_logged_nt_repair = false;
+    if (!s_logged_nt_repair || flags_fixed > 0u || stad_fixed > 0u) {
+        s_logged_nt_repair = true;
+        log_newgame_diag(
+            "UEFA55_NT_AUDIT: flags_fixed=%u stad_fixed=%u | kept_small_db(sen=%u u21=%u u19=%u) pool_bypasses=%u",
+            flags_fixed, stad_fixed,
+            g_comp_stats.uefa55_players_kept_sen,
+            g_comp_stats.uefa55_players_kept_u21,
+            g_comp_stats.uefa55_players_kept_u19,
+            g_comp_stats.uefa55_pool_filter_bypasses);
+    }
+}
+
 // Entry called on New Game DB init, Save Load, and before U-21 group stage setup
 static void comp_integrity_on_db_ready(const char* trigger) {
     if (!g_comp_cfg.enabled || !g_in_fm2006_host) return;
@@ -885,6 +1153,9 @@ static void comp_integrity_on_db_ready(const char* trigger) {
             log_newgame_diag("COMP_YOUTH_PRECHECK: VEH caught fault (%s)", trigger ? trigger : "?");
         }
     }
+    if (!run_guarded_call(&comp_audit_and_repair_uefa55_nt_inner, nullptr)) {
+        log_newgame_diag("UEFA55_NT_AUDIT: VEH caught fault (%s)", trigger ? trigger : "?");
+    }
     if (g_comp_cfg.fix_nation_ru_names) {
         if (!run_guarded_call(&comp_fix_ru_nation_names_inner, nullptr)) {
             log_newgame_diag("COMP_NAT_RU_RENAME: VEH caught fault (%s)", trigger ? trigger : "?");
@@ -892,6 +1163,9 @@ static void comp_integrity_on_db_ready(const char* trigger) {
     }
     if (!run_guarded_call(&comp_fix_ukr_druha_names_inner, nullptr)) {
         log_newgame_diag("COMP_UKR_DRUHA_RENAME: VEH caught fault (%s)", trigger ? trigger : "?");
+    }
+    if (g_comp_db_ready_nl_branding_cb) {
+        g_comp_db_ready_nl_branding_cb(trigger ? trigger : "DB_READY");
     }
     if (g_comp_stats.lnc_v42_entries_found == 0u) {
         g_comp_stats.lnc_v42_entries_found = count_v42_lnc_rules_on_disk();
@@ -1200,11 +1474,28 @@ static void install_comp_integrity_hooks() {
         g_comp_nt_staff_hook_ok = (g_orig_db_must_keep_person != nullptr);
     }
 
+    // UEFA-55 National Team Pool Filter (0x00B1A360, 5B: 57 8B 7C 24 0C) & Pre-Init Youth/Flag/Stadium Hook (0x00B21B50, 6B: 55 8B EC 83 E4 F8)
+    {
+        static const uint8_t exp_pool[5] = { 0x57, 0x8B, 0x7C, 0x24, 0x0C };
+        g_orig_nt_small_pool_filter = reinterpret_cast<NtSmallPoolFilterFn>(
+            install_hook(VA_NT_SMALL_POOL_FILTER, exp_pool, sizeof(exp_pool),
+                         reinterpret_cast<void*>(&hook_nt_small_pool_filter), true));
+        g_comp_nt_pool_hook_ok = (g_orig_nt_small_pool_filter != nullptr);
+
+        static const uint8_t exp_ntinit[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8 };
+        g_orig_nt_mgr_init_squads = reinterpret_cast<NtMgrInitSquadsFn>(
+            install_hook(VA_NT_MGR_INIT_SQUADS, exp_ntinit, sizeof(exp_ntinit),
+                         reinterpret_cast<void*>(&hook_nt_mgr_init_squads), true));
+        g_comp_nt_init_hook_ok = (g_orig_nt_mgr_init_squads != nullptr);
+    }
+
     log_newgame_diag(
-        "CompAudit (Module 21 v42+beta3) installed: youth_fill=%d stale_holders=%d keep_nt_staff=%d nat_ru=%d audit=%d lnc_v42=%u",
+        "CompAudit (Module 21 v42+v073) installed: youth_fill=%d stale_holders=%d keep_nt_staff=%d nt_pool=%d nt_init=%d nat_ru=%d audit=%d lnc_v42=%u",
         g_comp_fill_hook_ok ? 1 : 0,
         g_comp_holders_hook_ok ? 1 : 0,
         g_comp_nt_staff_hook_ok ? 1 : 0,
+        g_comp_nt_pool_hook_ok ? 1 : 0,
+        g_comp_nt_init_hook_ok ? 1 : 0,
         g_comp_cfg.fix_nation_ru_names ? 1 : 0,
         g_comp_cfg.comp_audit_log ? 1 : 0,
         g_comp_stats.lnc_v42_entries_found);
