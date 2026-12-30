@@ -105,11 +105,14 @@ static constexpr uintptr_t VA_TM_PLAYER_IS_LISTED   = 0x00A447F0u; // u8 __thisc
 static constexpr uintptr_t VA_TM_TEAM_GET_CLUB      = 0x00A18CD0u; // CLUB* __thiscall(TEAM*)
 static constexpr uintptr_t VA_TM_VT_ACTUAL_PLAYER   = 0x010F12F4u;
 static constexpr uintptr_t VA_TM_VT_ACTUAL_PL_NP    = 0x0110AFECu;
+static constexpr uintptr_t VA_TM_VT_ACTUAL_PL_PERS  = 0x010F1034u;
+static constexpr uintptr_t VA_TM_VT_ACTUAL_PLNP_PER = 0x0110ABF4u;
 static constexpr uintptr_t VA_TM_VT_CLUB            = 0x010EFFCCu;
 static constexpr uintptr_t VA_TM_VT_ACTUAL_CF       = 0x010EFE14u;
 static constexpr uintptr_t VA_TM_VT_LOAN_OFFER      = 0x00EB4814u;
 static constexpr uintptr_t VA_TM_VT_FULL_XFER_OFFER = 0x00EB4E24u;
 static constexpr uintptr_t VA_TM_VT_FULL_CONTRACT   = 0x00EB3954u;
+static constexpr uintptr_t VA_TM_VT_CLAUSE_STEP_ARR = 0x00EB391Cu;
 
 static constexpr int32_t   TM_SAFE_RAW_GBP_MAX      = 300000000; // <= 300M raw GBP (<< INT32_MAX even after 3.5x display)
 
@@ -616,6 +619,7 @@ static inline int tm_read_club_rep_raw(const void* club) {
     int8_t nt = static_cast<int8_t>(cb[0x6Cu]);
     if (nt <= 0 || nt > 16) return 0;
     StepArray* tarr = reinterpret_cast<StepArray*>(const_cast<uint8_t*>(cb + 0x64u));
+    if (!is_plausible_ptr(tarr->data)) return 0;
     const uint8_t* tm0 = reinterpret_cast<const uint8_t*>(get_array_elem(tarr, 0));
     if (!is_plausible_ptr(tm0)) return 0;
     int16_t r = *reinterpret_cast<const int16_t*>(tm0 + 0x6Cu);
@@ -629,9 +633,20 @@ static inline bool tm_is_club_human_raw(const void* club) {
     int8_t nt = static_cast<int8_t>(cb[0x6Cu]);
     if (nt <= 0 || nt > 16) return false;
     StepArray* tarr = reinterpret_cast<StepArray*>(const_cast<uint8_t*>(cb + 0x64u));
+    if (!is_plausible_ptr(tarr->data)) return false;
     const uint8_t* tm0 = reinterpret_cast<const uint8_t*>(get_array_elem(tarr, 0));
     if (!is_plausible_ptr(tm0)) return false;
     return ((tm0[0x52u] & 1u) != 0u);
+}
+
+static inline void* tm_read_team_club_raw(const void* team) {
+    if (!is_plausible_ptr(team)) return nullptr;
+    const uint8_t* tb = reinterpret_cast<const uint8_t*>(team);
+    // Binary-verified TEAM::get_club (0x00A18CD0): if tb[0x40] != 0 -> NULL, else *(void**)(tb + 0x38)
+    if (tb[0x40u] != 0u) return nullptr;
+    void* clb = *reinterpret_cast<void* const*>(tb + 0x38u);
+    if (!is_plausible_ptr(clb)) return nullptr;
+    return (*reinterpret_cast<const uintptr_t*>(clb) == VA_TM_VT_CLUB) ? clb : nullptr;
 }
 
 static inline int32_t tm_read_club_budget_raw(const void* club) {
@@ -643,14 +658,76 @@ static inline int32_t tm_read_club_budget_raw(const void* club) {
     return (bud > 0 && bud < 1000000000) ? bud : 0;
 }
 
+// Zero-vtable-call unified resolver for BOTH ACTUAL_PLAYER* (0x010F12F4 / 0x0110AFEC)
+// AND PERSON-subobject* (0x010F1034 / 0x0110ABF4).
+// NEVER calls pvt[0x278/4] on an ACTUAL_PLAYER* (whose vtable ends before +0x1E8;
+// +0x278 past 0x010F12F4 lands on ARRAY<float,uint8>::operator[] 0x00A4BD90!).
+// Returns the true PERSON data anchor p = iface - *(int32*)(iface - 4) + 0x100
+// (matches ACTUAL_PLAYER::PERSON[+0xF4] 0x00A46F50 & dof_resolve_person_layout).
+static inline bool tm_resolve_player_and_person(const void*     obj,
+                                                const uint8_t** out_pl,
+                                                const uint8_t** out_p) {
+    if (out_pl) *out_pl = nullptr;
+    if (out_p)  *out_p  = nullptr;
+    if (!is_plausible_ptr(obj)) return false;
+    const uint8_t* raw = reinterpret_cast<const uint8_t*>(obj);
+    uintptr_t vt = *reinterpret_cast<const uintptr_t*>(raw);
+
+    if (vt == VA_TM_VT_ACTUAL_PLAYER || vt == VA_TM_VT_ACTUAL_PL_NP) {
+        const int32_t* vb = *reinterpret_cast<const int32_t* const*>(raw + 4u);
+        if (!is_plausible_ptr(vb)) return false;
+        int32_t vb1 = vb[1];
+        if (vb1 < 0x20 || vb1 > 0x400) return false;
+        const uint8_t* iface = raw + 4 + vb1;
+        if (!is_plausible_ptr(iface)) return false;
+        uintptr_t ivt = *reinterpret_cast<const uintptr_t*>(iface);
+        if (vt == VA_TM_VT_ACTUAL_PLAYER && ivt != VA_TM_VT_ACTUAL_PL_PERS)  return false;
+        if (vt == VA_TM_VT_ACTUAL_PL_NP  && ivt != VA_TM_VT_ACTUAL_PLNP_PER) return false;
+        int32_t vd = *reinterpret_cast<const int32_t*>(iface - 4);
+        if (vd < -0x400 || vd > 0x400) return false;
+        const uint8_t* p = iface - vd + 0x100;
+        if (!is_plausible_ptr(p)) return false;
+        if (out_pl) *out_pl = raw;
+        if (out_p)  *out_p  = p;
+        return true;
+    }
+    if (vt == VA_TM_VT_ACTUAL_PL_PERS) {
+        const uint8_t* iface = raw;
+        int32_t vd = *reinterpret_cast<const int32_t*>(iface - 4);
+        if (vd < -0x400 || vd > 0x400) return false;
+        const uint8_t* p = iface - vd + 0x100;
+        const uint8_t* pl = p - 0x1CC;
+        if (!is_plausible_ptr(p) || !is_plausible_ptr(pl)) return false;
+        if (*reinterpret_cast<const uintptr_t*>(pl) != VA_TM_VT_ACTUAL_PLAYER) return false;
+        if (out_pl) *out_pl = pl;
+        if (out_p)  *out_p  = p;
+        return true;
+    }
+    if (vt == VA_TM_VT_ACTUAL_PLNP_PER) {
+        const uint8_t* iface = raw;
+        int32_t vd = *reinterpret_cast<const int32_t*>(iface - 4);
+        if (vd < -0x400 || vd > 0x400) return false;
+        const uint8_t* p = iface - vd + 0x100;
+        const uint8_t* pl = p - 0x214;
+        if (!is_plausible_ptr(p) || !is_plausible_ptr(pl)) return false;
+        if (*reinterpret_cast<const uintptr_t*>(pl) != VA_TM_VT_ACTUAL_PL_NP) return false;
+        if (out_pl) *out_pl = pl;
+        if (out_p)  *out_p  = p;
+        return true;
+    }
+    return false;
+}
+
 static inline const uint8_t* tm_resolve_person_base_from_player(const void* player) {
-    if (!is_plausible_ptr(player)) return nullptr;
-    const int32_t* vb = *reinterpret_cast<const int32_t* const*>(reinterpret_cast<const uint8_t*>(player) + 4u);
-    if (!is_plausible_ptr(vb)) return nullptr;
-    int32_t disp = vb[1];
-    if (disp < -4096 || disp > 4096) return nullptr;
-    const uint8_t* p = reinterpret_cast<const uint8_t*>(player) + 4 + disp;
-    return is_plausible_ptr(p) ? p : nullptr;
+    const uint8_t* p = nullptr;
+    return tm_resolve_player_and_person(player, nullptr, &p) ? p : nullptr;
+}
+
+// Binary-verified PERSON::get_club (0x00A52840): cur_team = *(void**)(pbase - 0x8C) -> TEAM::get_club
+static inline void* tm_read_person_club_raw(const uint8_t* pbase) {
+    if (!is_plausible_ptr(pbase)) return nullptr;
+    const void* cur_tm = *reinterpret_cast<const void* const*>(pbase - 0x8C);
+    return tm_read_team_club_raw(cur_tm);
 }
 
 // Compute player age directly from PERSON dob_year/dob_doy (p - 0xB6 / p - 0xB8)
@@ -751,8 +828,11 @@ static void __cdecl tm_ask_post_inner(void* raw) {
     int age = tm_read_player_age_raw(pbase, cur_yr, cur_doy);
     int months_left = tm_read_contract_months_left_raw(pbase, c->sell_club, cur_yr, cur_doy);
 
-    using IsListedFn = uint8_t (__thiscall*)(void*);
-    bool listed = (reinterpret_cast<IsListedFn>(VA_TM_PLAYER_IS_LISTED)(c->pl) != 0u);
+    bool listed = false;
+    if (g_in_fm2006_host) {
+        using IsListedFn = uint8_t (__thiscall*)(void*);
+        listed = (reinterpret_cast<IsListedFn>(VA_TM_PLAYER_IS_LISTED)(c->pl) != 0u);
+    }
 
     TmAskParams ap{};
     ap.base_asking_gbp    = c->base_ask;
@@ -799,20 +879,12 @@ static void __cdecl tm_sell_eval_post_inner(void* raw) {
     c->out_val = c->base_val;
     if (!c || c->base_val <= 0 || !is_plausible_ptr(c->offer)) return;
     const uint8_t* ob = reinterpret_cast<const uint8_t*>(c->offer);
-    void* person = *reinterpret_cast<void* const*>(ob + 0x04u);
-    if (!is_plausible_ptr(person)) return;
-    void** pvt = *reinterpret_cast<void***>(person);
-    if (!is_plausible_ptr(pvt)) return;
-    using GetPtrFn = void* (__thiscall*)(void*);
-    uintptr_t fn_pl  = reinterpret_cast<uintptr_t>(pvt[0x278 / 4]);
-    uintptr_t fn_clb = reinterpret_cast<uintptr_t>(pvt[0xF4 / 4]);
-    if (fn_pl < 0x00401000u || fn_pl > 0x01000000u || fn_clb < 0x00401000u || fn_clb > 0x01000000u) return;
-    void* pl        = reinterpret_cast<GetPtrFn>(fn_pl)(person);
-    void* sell_club = reinterpret_cast<GetPtrFn>(fn_clb)(person);
-    if (!is_plausible_ptr(pl) || !tm_is_actual_player_vt(*reinterpret_cast<const uintptr_t*>(pl))) return;
+    const void* person = *reinterpret_cast<const void* const*>(ob + 0x04u);
+    const uint8_t* plb = nullptr;
+    const uint8_t* pbase = nullptr;
+    if (!tm_resolve_player_and_person(person, &plb, &pbase)) return;
+    void* sell_club = tm_read_person_club_raw(pbase);
 
-    const uint8_t* pbase = tm_resolve_person_base_from_player(pl);
-    if (!pbase) return;
     uint16_t cur_yr = 2024u, cur_doy = 180u;
     uint8_t cur_mon = 7u, cur_day = 1u;
     tm_get_live_ymd(&cur_yr, &cur_mon, &cur_day);
@@ -823,9 +895,9 @@ static void __cdecl tm_sell_eval_post_inner(void* raw) {
         int mleft = tm_read_contract_months_left_raw(pbase, sell_club, cur_yr, cur_doy);
         m *= tm_final_year_offer_eval_mult_pure(mleft);
     }
-    if (g_tm_cfg.deadline_day) {
+    if (g_tm_cfg.deadline_day && g_in_fm2006_host) {
         using IsListedFn = uint8_t (__thiscall*)(void*);
-        bool listed = (reinterpret_cast<IsListedFn>(VA_TM_PLAYER_IS_LISTED)(pl) != 0u);
+        bool listed = (reinterpret_cast<IsListedFn>(VA_TM_PLAYER_IS_LISTED)(const_cast<uint8_t*>(plb)) != 0u);
         m *= tm_deadline_offer_eval_mult_pure(cur_mon, cur_day, listed);
     }
     if (m > 1.001) {
@@ -859,28 +931,20 @@ static void __cdecl tm_submit_offer_pre_inner(void* raw_offer) {
     void* person   = *reinterpret_cast<void* const*>(ob + 0x04u);
     if (!is_plausible_ptr(buy_team) || !is_plausible_ptr(person)) return;
 
-    using TeamGetClubFn = void* (__thiscall*)(void*);
-    void* buy_club = reinterpret_cast<TeamGetClubFn>(VA_TM_TEAM_GET_CLUB)(buy_team);
+    void* buy_club = tm_read_team_club_raw(buy_team);
     if (!is_plausible_ptr(buy_club) || tm_is_club_human_raw(buy_club)) return; // NEVER alter human offers!
 
-    void** pvt = *reinterpret_cast<void***>(person);
-    if (!is_plausible_ptr(pvt)) return;
-    using GetPtrFn = void* (__thiscall*)(void*);
-    uintptr_t fn_pl  = reinterpret_cast<uintptr_t>(pvt[0x278 / 4]);
-    uintptr_t fn_clb = reinterpret_cast<uintptr_t>(pvt[0xF4 / 4]);
-    if (fn_pl < 0x00401000u || fn_pl > 0x01000000u || fn_clb < 0x00401000u || fn_clb > 0x01000000u) return;
-    void* pl        = reinterpret_cast<GetPtrFn>(fn_pl)(person);
-    void* sell_club = reinterpret_cast<GetPtrFn>(fn_clb)(person);
-    if (!is_plausible_ptr(pl) || !tm_is_actual_player_vt(*reinterpret_cast<const uintptr_t*>(pl))) return;
+    const uint8_t* plb = nullptr;
+    const uint8_t* pbase = nullptr;
+    if (!tm_resolve_player_and_person(person, &plb, &pbase)) return;
+    void* sell_club = tm_read_person_club_raw(pbase);
+    void* pl = const_cast<uint8_t*>(plb);
 
-    const uint8_t* pbase = tm_resolve_person_base_from_player(pl);
-    if (!pbase) return;
     uint16_t cur_yr = 2024u, cur_doy = 180u;
     uint8_t cur_mon = 7u, cur_day = 1u;
     tm_get_live_ymd(&cur_yr, &cur_mon, &cur_day);
     if (g_in_fm2006_host) cur_doy = *reinterpret_cast<const volatile uint16_t*>(0x014EAB38u);
 
-    const uint8_t* plb = reinterpret_cast<const uint8_t*>(pl);
     int ca = static_cast<int>(*reinterpret_cast<const int16_t*>(plb + 0x14u));
     int pa = static_cast<int>(*reinterpret_cast<const int16_t*>(plb + 0x16u));
     int age = tm_read_player_age_raw(pbase, cur_yr, cur_doy);
@@ -934,19 +998,18 @@ static void __cdecl tm_loan_accept_post_inner(void* raw) {
     if (!c || !is_plausible_ptr(c->sell_team) || !is_plausible_ptr(c->pl)) return;
     if (!tm_is_actual_player_vt(*reinterpret_cast<const uintptr_t*>(c->pl))) return;
 
-    using TeamGetClubFn = void* (__thiscall*)(void*);
-    void* sell_club = reinterpret_cast<TeamGetClubFn>(VA_TM_TEAM_GET_CLUB)(c->sell_team);
+    void* sell_club = tm_read_team_club_raw(c->sell_team);
     if (!is_plausible_ptr(sell_club) || tm_is_club_human_raw(sell_club)) return; // Human decides own loans!
 
     const uint8_t* sell_tb = reinterpret_cast<const uint8_t*>(c->sell_team);
     int16_t sell_sq_n = *reinterpret_cast<const int16_t*>(sell_tb + 0x88u);
     if (sell_sq_n < 19 || sell_sq_n > 128) return;
 
-    const uint8_t* plb = reinterpret_cast<const uint8_t*>(c->pl);
+    const uint8_t* plb = nullptr;
+    const uint8_t* pbase = nullptr;
+    if (!tm_resolve_player_and_person(c->pl, &plb, &pbase)) return;
     int ca = static_cast<int>(*reinterpret_cast<const int16_t*>(plb + 0x14u));
     int pa = static_cast<int>(*reinterpret_cast<const int16_t*>(plb + 0x16u));
-    const uint8_t* pbase = tm_resolve_person_base_from_player(c->pl);
-    if (!pbase) return;
 
     uint16_t cur_yr = 2024u, cur_doy = 180u;
     uint8_t cur_mon = 7u, cur_day = 1u;
@@ -957,19 +1020,13 @@ static void __cdecl tm_loan_accept_post_inner(void* raw) {
     // Check if player is a key starter (CA within top 11 of club)
     int higher_ca = 0;
     StepArray* sarr = reinterpret_cast<StepArray*>(const_cast<uint8_t*>(sell_tb + 0x80u));
+    if (!is_plausible_ptr(sarr->data)) return;
     for (int16_t i = 0; i < sell_sq_n && i < 45; ++i) {
         void* pers = get_array_elem(sarr, i);
-        if (!is_plausible_ptr(pers)) continue;
-        void** pvt = *reinterpret_cast<void***>(pers);
-        if (!is_plausible_ptr(pvt)) continue;
-        uintptr_t fn_pl = reinterpret_cast<uintptr_t>(pvt[0x278 / 4]);
-        if (fn_pl < 0x00401000u || fn_pl > 0x01000000u) continue;
-        using AsPlFn = void* (__thiscall*)(void*);
-        void* other_pl = reinterpret_cast<AsPlFn>(fn_pl)(pers);
-        if (is_plausible_ptr(other_pl) && tm_is_actual_player_vt(*reinterpret_cast<const uintptr_t*>(other_pl))) {
-            int oca = static_cast<int>(*reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(other_pl) + 0x14u));
-            if (oca > ca) ++higher_ca;
-        }
+        const uint8_t* other_pl = nullptr;
+        if (!tm_resolve_player_and_person(pers, &other_pl, nullptr)) continue;
+        int oca = static_cast<int>(*reinterpret_cast<const int16_t*>(other_pl + 0x14u));
+        if (oca > ca) ++higher_ca;
     }
     bool is_key_starter = (higher_ca < 11);
 
@@ -985,7 +1042,9 @@ static void __cdecl tm_loan_accept_post_inner(void* raw) {
     }
 
     if (c->promote_accept) {
-        if (is_plausible_ptr(c->out_reason)) *c->out_reason = 0u;
+        // out_reason is a uint8_t* (often an unaligned stack byte!) — check address range without 4B alignment!
+        uintptr_t rp = reinterpret_cast<uintptr_t>(c->out_reason);
+        if (rp >= 0x00010000u && rp < 0xF0000000u) *c->out_reason = 0u;
         g_tm_stat_youth_loan_accepts.fetch_add(1u, std::memory_order_relaxed);
     }
 }
@@ -1019,28 +1078,10 @@ static void __cdecl tm_on_player_contract_init_inner(void* raw) {
     if (*reinterpret_cast<const uintptr_t*>(c->club_org) != VA_TM_VT_CLUB) return;
     if (*reinterpret_cast<const uintptr_t*>(c->contract_this) != VA_TM_VT_FULL_CONTRACT) return;
 
-    // Resolve ACTUAL_PLAYER* from person_arg (skip non-players / human managers!)
-    const uint8_t* pl_raw = reinterpret_cast<const uint8_t*>(c->person_arg);
-    const void* pl = nullptr;
+    // Resolve ACTUAL_PLAYER* & PERSON data anchor without indirect virtual calls (skip non-players / human managers!)
+    const uint8_t* plb = nullptr;
     const uint8_t* pbase = nullptr;
-    if (tm_is_actual_player_vt(*reinterpret_cast<const uintptr_t*>(pl_raw))) {
-        pl = pl_raw;
-        pbase = tm_resolve_person_base_from_player(pl);
-    } else {
-        void** pvt = *reinterpret_cast<void***>(c->person_arg);
-        if (is_plausible_ptr(pvt)) {
-            uintptr_t fn_pl = reinterpret_cast<uintptr_t>(pvt[0x278 / 4]);
-            if (fn_pl >= 0x00401000u && fn_pl <= 0x01000000u) {
-                using AsPlFn = void* (__thiscall*)(void*);
-                void* ap = reinterpret_cast<AsPlFn>(fn_pl)(c->person_arg);
-                if (is_plausible_ptr(ap) && tm_is_actual_player_vt(*reinterpret_cast<const uintptr_t*>(ap))) {
-                    pl = ap;
-                    pbase = tm_resolve_person_base_from_player(pl);
-                }
-            }
-        }
-    }
-    if (!pl || !pbase) return;
+    if (!tm_resolve_player_and_person(c->person_arg, &plb, &pbase)) return;
 
     uint16_t cur_yr = 2024u, cur_doy = 180u;
     uint8_t cur_mon = 7u, cur_day = 1u;
@@ -1066,20 +1107,22 @@ static void __cdecl tm_on_player_contract_init_inner(void* raw) {
     }
 
     // 5B. Realistic Minimum Fee Release Clauses (CONTRACT_CLAUSE type=0 in ESP / POR / BRA)
+    // Binary-verified FULL_CONTRACT+0x5C = STEP_ARRAY<CONTRACT_CLAUSE, int8, 3> (vtable 0x00EB391C):
+    //   +0x60 = inline CONTRACT_CLAUSE[cl_cnt] (12-byte stride: +0x00 vtable, +0x04 uint8 type, +0x08 int32 value)
+    //   +0x64 = int8 cl_cnt
     if (g_tm_cfg.sell_on_and_clauses) {
         uint32_t cnat = tm_read_club_nat_uid_raw(c->club_org);
         if (cnat == TM_NAT_ESP || cnat == TM_NAT_POR || cnat == TM_NAT_BRA) {
-            uint8_t cl_cnt = ctb[0x64u];
-            uint8_t* const* cl_arr = *reinterpret_cast<uint8_t* const* const*>(ctb + 0x60u);
-            if (cl_cnt > 0u && cl_cnt <= 8u && is_plausible_ptr(cl_arr)) {
-                const uint8_t* plb = reinterpret_cast<const uint8_t*>(pl);
+            uintptr_t arr_vt = *reinterpret_cast<const uintptr_t*>(ctb + 0x5Cu);
+            int8_t cl_cnt = *reinterpret_cast<const int8_t*>(ctb + 0x64u);
+            uint8_t* cl_data = *reinterpret_cast<uint8_t* const*>(ctb + 0x60u);
+            if (arr_vt == VA_TM_VT_CLAUSE_STEP_ARR && cl_cnt > 0 && cl_cnt <= 8 && is_plausible_ptr(cl_data)) {
                 int ca = static_cast<int>(*reinterpret_cast<const int16_t*>(plb + 0x14u));
                 int pa = static_cast<int>(*reinterpret_cast<const int16_t*>(plb + 0x16u));
                 int32_t val = *reinterpret_cast<const int32_t*>(plb + 0x1Cu);
                 int crep = tm_read_club_rep_raw(c->club_org);
-                for (uint8_t i = 0u; i < cl_cnt; ++i) {
-                    uint8_t* cl_obj = cl_arr[i];
-                    if (!is_plausible_ptr(cl_obj)) continue;
+                for (int8_t i = 0; i < cl_cnt; ++i) {
+                    uint8_t* cl_obj = cl_data + static_cast<size_t>(i) * 12u;
                     if (cl_obj[0x04u] == 0u) { // Binary-verified type 0 = Minimum Fee Release Clause
                         int32_t cur_rc = *reinterpret_cast<const int32_t*>(cl_obj + 0x08u);
                         int32_t new_rc = tm_compute_release_clause_pure(cnat, cur_rc, val, age, ca, pa, crep);
@@ -1145,6 +1188,7 @@ static void __cdecl tm_club_wants_post_inner(void* raw) {
     int8_t nt = static_cast<int8_t>(cb[0x6Cu]);
     if (nt <= 0 || nt > 16) return;
     StepArray* tarr = reinterpret_cast<StepArray*>(const_cast<uint8_t*>(cb + 0x64u));
+    if (!is_plausible_ptr(tarr->data)) return;
     const uint8_t* tm0 = reinterpret_cast<const uint8_t*>(get_array_elem(tarr, 0));
     if (!is_plausible_ptr(tm0)) return;
     int16_t sq_n = *reinterpret_cast<const int16_t*>(tm0 + 0x88u);
@@ -1156,19 +1200,14 @@ static void __cdecl tm_club_wants_post_inner(void* raw) {
     int ca_floor = (target_ca > 8) ? (target_ca - 8) : 0;
 
     StepArray* sarr = reinterpret_cast<StepArray*>(const_cast<uint8_t*>(tm0 + 0x80u));
+    if (!is_plausible_ptr(sarr->data)) return;
     for (int16_t i = 0; i < sq_n && i < 40; ++i) {
         void* pers = get_array_elem(sarr, i);
-        if (!is_plausible_ptr(pers)) continue;
-        void** pvt = *reinterpret_cast<void***>(pers);
-        if (!is_plausible_ptr(pvt)) continue;
-        uintptr_t fn_pl = reinterpret_cast<uintptr_t>(pvt[0x278 / 4]);
-        if (fn_pl < 0x00401000u || fn_pl > 0x01000000u) continue;
-        using AsPlFn = void* (__thiscall*)(void*);
-        void* other = reinterpret_cast<AsPlFn>(fn_pl)(pers);
-        if (!is_plausible_ptr(other) || other == c->player) continue;
-        if (!tm_is_actual_player_vt(*reinterpret_cast<const uintptr_t*>(other))) continue;
+        const uint8_t* other = nullptr;
+        if (!tm_resolve_player_and_person(pers, &other, nullptr)) continue;
+        if (other == reinterpret_cast<const uint8_t*>(c->player)) continue;
         if (tm_read_player_primary_bucket_raw(other) != want_bkt) continue;
-        int oca = static_cast<int>(*reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(other) + 0x14u));
+        int oca = static_cast<int>(*reinterpret_cast<const int16_t*>(other + 0x14u));
         if (oca > max_ca) max_ca = oca;
         if (oca >= ca_floor) ++strong_cnt;
     }
@@ -1204,25 +1243,22 @@ static void __cdecl tm_adjust_interest_inner(void* raw) {
     if (cur_yr < 2023u) return; // STRICT YEAR GATE!
     if (g_in_fm2006_host) cur_doy = *reinterpret_cast<const volatile uint16_t*>(0x014EAB38u);
 
-    if (!tm_is_actual_player_vt(*reinterpret_cast<const uintptr_t*>(c->player))) return;
-    const uint8_t* pbase = tm_resolve_person_base_from_player(c->player);
-    if (!pbase) return;
+    const uint8_t* plb = nullptr;
+    const uint8_t* pbase = nullptr;
+    if (!tm_resolve_player_and_person(c->player, &plb, &pbase)) return;
 
-    const uint8_t* plb = reinterpret_cast<const uint8_t*>(c->player);
     int ca   = static_cast<int>(*reinterpret_cast<const int16_t*>(plb + 0x14u));
     int pa   = static_cast<int>(*reinterpret_cast<const int16_t*>(plb + 0x16u));
-    int prep = static_cast<int>(*reinterpret_cast<const int16_t*>(plb + 0x12u));
-    int age  = tm_read_player_age_raw(pbase, cur_yr, cur_doy);
+    // Binary-verified ACTUAL_PLAYER rep getters: +0x0E = rep_world (0x00A5E6C0), +0x10 = rep_cur (0x00A5E6D0)
+    int rep_w = static_cast<int>(*reinterpret_cast<const int16_t*>(plb + 0x0Eu));
+    int rep_c = static_cast<int>(*reinterpret_cast<const int16_t*>(plb + 0x10u));
+    int prep  = (rep_w > rep_c) ? rep_w : rep_c;
+    int age   = tm_read_player_age_raw(pbase, cur_yr, cur_doy);
 
     uint32_t buy_nat = tm_read_club_nat_uid_raw(c->club);
     int buy_rep      = tm_read_club_rep_raw(c->club);
-    uint32_t sell_nat = 0u;
-    const void* cur_tm = *reinterpret_cast<const void* const*>(pbase - 0x8C);
-    if (is_plausible_ptr(cur_tm)) {
-        using TeamGetClubFn = void* (__thiscall*)(void*);
-        void* sclb = reinterpret_cast<TeamGetClubFn>(VA_TM_TEAM_GET_CLUB)(const_cast<void*>(cur_tm));
-        sell_nat = tm_read_club_nat_uid_raw(sclb);
-    }
+    void* sclb       = tm_read_person_club_raw(pbase);
+    uint32_t sell_nat = tm_read_club_nat_uid_raw(sclb);
 
     int32_t delta = tm_modern_flow_interest_delta_pure(
         cur_yr, sell_nat, buy_nat, age, tm_effective_pa_pure(pa, ca), prep, buy_rep);

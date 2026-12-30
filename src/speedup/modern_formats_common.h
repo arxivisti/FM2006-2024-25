@@ -2312,16 +2312,123 @@ static void mf_on_db_ready_heal_group_stages(const char* trigger) {
 }
 
 struct MfSiosWarnCtx {
-    int32_t     sev;
-    const char* msg;
-    const void* fm_str;
-    int32_t     flag;
-    uintptr_t   ra0;
-    uintptr_t   ebp_hint;
+    int32_t          sev;
+    const char*      msg;
+    const void*      fm_str;
+    int32_t          flag;
+    uintptr_t        ra0;
+    uintptr_t        ebp_hint;
+    uintptr_t        entry_ecx;
+    uintptr_t        entry_eax;
+    const uintptr_t* raw_esp; // points to [0]=ra0, [1]=sev, [2]=msg, [3]=flag, [4]=caller_ret (for FPO wrappers), [5]=idx
 };
+
+static inline bool mf_is_fpo_array_oob_ra_pure(uintptr_t ra) {
+    return (ra == 0x006ACBC4u || ra == 0x006ACB64u || ra == 0x006ACB94u);
+}
+
+static inline bool mf_is_call_ret_site_pure(const uint8_t prev7[7]) {
+    if (!prev7) return false;
+    if (prev7[2] == 0xE8u) return true; // CALL rel32 (5B)
+    if (prev7[5] == 0xFFu && (prev7[6] & 0x38u) == 0x10u) return true; // CALL reg / [reg] (2B)
+    if (prev7[4] == 0xFFu && (prev7[5] & 0x38u) == 0x10u) return true; // CALL [reg+disp8] / [sib] (3B)
+    if (prev7[3] == 0xFFu && (prev7[4] & 0x38u) == 0x10u) return true; // CALL [sib+disp8] (4B)
+    if (prev7[1] == 0xFFu && (prev7[2] & 0x38u) == 0x10u) return true; // CALL [reg+disp32] / [abs32] (6B)
+    if (prev7[0] == 0xFFu && (prev7[1] & 0x38u) == 0x10u) return true; // CALL [sib+disp32] (7B)
+    return false;
+}
+
+using MfReadPrev7Fn = bool (*)(uintptr_t va, uint8_t out_prev7[7]);
+
+static inline int mf_scan_raw_esp_ret_addrs_pure(const uintptr_t* slots, int n_slots,
+                                                 uintptr_t exe_lo, uintptr_t exe_hi,
+                                                 uintptr_t dll_lo, uintptr_t dll_hi,
+                                                 MfReadPrev7Fn read_prev7,
+                                                 uintptr_t out_ret[8]) {
+    if (!out_ret) return 0;
+    for (int i = 0; i < 8; ++i) out_ret[i] = 0u;
+    if (!slots || n_slots <= 0 || !read_prev7) return 0;
+    int found = 0;
+    for (int i = 0; i < n_slots && found < 8; ++i) {
+        uintptr_t v = slots[i];
+        bool in_exe = (v >= exe_lo && v < exe_hi);
+        bool in_dll = (dll_lo != 0u && v >= dll_lo && v < dll_hi);
+        if (!in_exe && !in_dll) continue;
+        uint8_t prev7[7] = {};
+        if (!read_prev7(v, prev7)) continue;
+        if (!mf_is_call_ret_site_pure(prev7)) continue;
+        out_ret[found++] = v;
+    }
+    return found;
+}
+
+static uintptr_t g_mf_self_dll_lo = 0u;
+static uintptr_t g_mf_self_dll_hi = 0u;
+
+static void mf_init_self_dll_bounds_once() {
+    if (g_mf_self_dll_lo != 0u) return;
+    HMODULE hm = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&mf_init_self_dll_bounds_once), &hm) && hm) {
+        uintptr_t base = reinterpret_cast<uintptr_t>(hm);
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if (dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew > 0 && dos->e_lfanew < 0x1000) {
+            const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + static_cast<size_t>(dos->e_lfanew));
+            if (nt->Signature == IMAGE_NT_SIGNATURE && nt->OptionalHeader.SizeOfImage > 0x1000u) {
+                g_mf_self_dll_lo = base + 0x1000u;
+                g_mf_self_dll_hi = base + nt->OptionalHeader.SizeOfImage;
+            }
+        }
+    }
+}
+
+static void __cdecl mf_live_read_prev7_inner(void* raw) {
+    struct Arg { uintptr_t va; uint8_t* dst; bool ok; };
+    auto* a = reinterpret_cast<Arg*>(raw);
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(a->va - 7u);
+    for (int i = 0; i < 7; ++i) a->dst[i] = p[i];
+    a->ok = true;
+}
+
+static bool mf_live_read_prev7(uintptr_t va, uint8_t out_prev7[7]) {
+    if (va < 0x00401007u || !out_prev7) return false;
+    struct Arg { uintptr_t va; uint8_t* dst; bool ok; } arg{ va, out_prev7, false };
+    return run_guarded_call(&mf_live_read_prev7_inner, &arg) && arg.ok;
+}
+
+static void mf_try_read_msvc_rtti(uintptr_t vt_va, char* out_buf, size_t out_sz);
+
+static void __cdecl mf_probe_oob_array_inner(void* raw) {
+    struct Arg { uintptr_t arr_ptr; uintptr_t vt; int32_t cnt; int32_t cap; char rtti[96]; };
+    auto* a = reinterpret_cast<Arg*>(raw);
+    a->vt  = *reinterpret_cast<const uintptr_t*>(a->arr_ptr + 0u);
+    a->cnt = *reinterpret_cast<const int32_t*>(a->arr_ptr + 8u);
+    a->cap = *reinterpret_cast<const int32_t*>(a->arr_ptr + 12u);
+    mf_try_read_msvc_rtti(a->vt, a->rtti, sizeof(a->rtti));
+}
+
+static void mf_try_read_msvc_rtti(uintptr_t vt_va, char* out_buf, size_t out_sz) {
+    if (!out_buf || out_sz < 8) return;
+    out_buf[0] = '\0';
+    if (vt_va < 0x00E00000u || vt_va >= 0x01350000u || (vt_va & 3u) != 0u) return;
+    uintptr_t col_va = *reinterpret_cast<const uintptr_t*>(vt_va - 4u);
+    if (col_va < 0x00E00000u || col_va >= 0x01350000u || (col_va & 3u) != 0u) return;
+    uintptr_t td_va = *reinterpret_cast<const uintptr_t*>(col_va + 12u);
+    if (td_va < 0x00E00000u || td_va >= 0x01550000u) return;
+    const char* s = reinterpret_cast<const char*>(td_va + 8u);
+    size_t i = 0;
+    for (; i + 1 < out_sz && s[i]; ++i) {
+        char ch = s[i];
+        if (ch < 32 || ch >= 127) break;
+        out_buf[i] = ch;
+    }
+    out_buf[i] = '\0';
+}
 
 static void __cdecl mf_sios_warn_log_inner(void* raw) {
     auto* c = reinterpret_cast<MfSiosWarnCtx*>(raw);
+    mf_init_self_dll_bounds_once();
     char safe_msg[192] = "<null>";
     if (is_plausible_ptr(c->msg)) {
         size_t i = 0;
@@ -2350,19 +2457,85 @@ static void __cdecl mf_sios_warn_log_inner(void* raw) {
                      c->sev, c->flag, static_cast<unsigned>(yr), static_cast<unsigned>(doy), safe_msg,
                      static_cast<unsigned>(bt[0]), static_cast<unsigned>(bt[1]),
                      static_cast<unsigned>(bt[2]), static_cast<unsigned>(bt[3]));
+
+    // FPO-immune raw ESP scan + cold OOB ARRAY<T*, long> state (caller_ret, idx, count, cap, vtable & MSVC RTTI!)
+    bool is_fpo_arr = mf_is_fpo_array_oob_ra_pure(c->ra0);
+    bool is_oob_msg = (strstr(safe_msg, "out of bounds") != nullptr);
+    uintptr_t caller_ret = 0u;
+    int32_t   stack_idx  = 0;
+    uintptr_t arr_ptr    = c->entry_ecx;
+    uintptr_t arr_vt     = 0u;
+    int32_t   arr_cnt    = -1;
+    int32_t   arr_cap    = -1;
+    char      rtti[96]   = "-";
+    uintptr_t esp_ret[8] = {};
+
+    if (is_plausible_ptr(c->raw_esp)) {
+        if (is_fpo_arr) {
+            caller_ret = c->raw_esp[4];
+            stack_idx  = static_cast<int32_t>(c->raw_esp[5]);
+        }
+        mf_scan_raw_esp_ret_addrs_pure(c->raw_esp + 4, 64,
+                                       0x00401000u, 0x00DF0000u,
+                                       g_mf_self_dll_lo, g_mf_self_dll_hi,
+                                       &mf_live_read_prev7, esp_ret);
+    }
+    if ((is_fpo_arr || is_oob_msg) && is_plausible_ptr(reinterpret_cast<const void*>(arr_ptr))) {
+        struct Arg { uintptr_t arr_ptr; uintptr_t vt; int32_t cnt; int32_t cap; char rtti[96]; } pa{ arr_ptr, 0u, -1, -1, "" };
+        if (run_guarded_call(&mf_probe_oob_array_inner, &pa)) {
+            arr_vt  = pa.vt;
+            arr_cnt = pa.cnt;
+            arr_cap = pa.cap;
+            if (pa.rtti[0]) { strncpy(rtti, pa.rtti, sizeof(rtti) - 1); rtti[sizeof(rtti) - 1] = '\0'; }
+            else strcpy(rtti, "?");
+        }
+    }
+    uintptr_t dll_base = (g_mf_self_dll_lo >= 0x1000u) ? (g_mf_self_dll_lo - 0x1000u) : 0u;
+    log_newgame_diag("  SIOS_OOB_ESP: fpo=%d caller=0x%08X idx=%d eax=%d arr=0x%08X vt=0x%08X cnt=%d cap=%d rtti='%s' dll=0x%08X esp_ret=[0x%08X, 0x%08X, 0x%08X, 0x%08X, 0x%08X, 0x%08X, 0x%08X, 0x%08X]",
+                     is_fpo_arr ? 1 : 0,
+                     static_cast<unsigned>(caller_ret),
+                     stack_idx,
+                     static_cast<int32_t>(c->entry_eax),
+                     static_cast<unsigned>(arr_ptr),
+                     static_cast<unsigned>(arr_vt),
+                     arr_cnt, arr_cap, rtti,
+                     static_cast<unsigned>(dll_base),
+                     static_cast<unsigned>(esp_ret[0]), static_cast<unsigned>(esp_ret[1]),
+                     static_cast<unsigned>(esp_ret[2]), static_cast<unsigned>(esp_ret[3]),
+                     static_cast<unsigned>(esp_ret[4]), static_cast<unsigned>(esp_ret[5]),
+                     static_cast<unsigned>(esp_ret[6]), static_cast<unsigned>(esp_ret[7]));
 }
 
-static void __cdecl hook_mf_sios_warning(int32_t sev, const char* msg, int32_t flag) {
+extern "C" void __cdecl mf_sios_warn_cdecl_entry(uintptr_t entry_ecx, uintptr_t entry_eax, const uintptr_t* entry_esp) {
+    int32_t     sev  = entry_esp ? static_cast<int32_t>(entry_esp[1]) : 0;
+    const char* msg  = entry_esp ? reinterpret_cast<const char*>(entry_esp[2]) : nullptr;
+    int32_t     flag = entry_esp ? static_cast<int32_t>(entry_esp[3]) : 0;
     uint32_t n = g_mf_sios_warn_log_cnt.fetch_add(1u, std::memory_order_relaxed) + 1u;
-    if (n <= 16u) {
-        uintptr_t ra = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+    if (n <= 16u && entry_esp) {
+        uintptr_t ra = entry_esp[0];
         uintptr_t fp = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
-        MfSiosWarnCtx ctx{ sev, msg, nullptr, flag, ra, fp };
+        MfSiosWarnCtx ctx{ sev, msg, nullptr, flag, ra, fp, entry_ecx, entry_eax, entry_esp };
         run_guarded_call(&mf_sios_warn_log_inner, &ctx);
     }
     ++g_mf_in_sios_char_warn;
     if (g_orig_mf_sios_warn) g_orig_mf_sios_warn(sev, msg, flag);
     --g_mf_in_sios_char_warn;
+}
+
+__attribute__((naked)) static void hook_mf_sios_warning() {
+    __asm__ volatile(
+        "pushl %%ebp\n\t"
+        "movl %%esp, %%ebp\n\t"
+        "leal 4(%%ebp), %%edx\n\t"
+        "pushl %%edx\n\t"
+        "pushl %%eax\n\t"
+        "pushl %%ecx\n\t"
+        "call _mf_sios_warn_cdecl_entry\n\t"
+        "addl $12, %%esp\n\t"
+        "popl %%ebp\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
 }
 
 static void __cdecl hook_mf_sios_warning_fmstr(int32_t sev, const void* fm_str, int32_t flag) {
@@ -2371,7 +2544,8 @@ static void __cdecl hook_mf_sios_warning_fmstr(int32_t sev, const void* fm_str, 
         if (n <= 16u) {
             uintptr_t ra = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
             uintptr_t fp = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
-            MfSiosWarnCtx ctx{ sev, nullptr, fm_str, flag, ra, fp };
+            const uintptr_t* raw_sp = reinterpret_cast<const uintptr_t*>(&sev) - 1;
+            MfSiosWarnCtx ctx{ sev, nullptr, fm_str, flag, ra, fp, 0u, 0u, raw_sp };
             run_guarded_call(&mf_sios_warn_log_inner, &ctx);
         }
     }

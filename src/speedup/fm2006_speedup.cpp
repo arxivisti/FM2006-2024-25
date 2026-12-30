@@ -36258,8 +36258,53 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v075_oob_old_save_heal_
     SetFilePointer(hf, static_cast<LONG>(VA_MF_SIOS_WARNING_FMSTR - 0x00400000u), nullptr, FILE_BEGIN);
     bool ok_fm = ReadFile(hf, b_fm, 7u, &rd, nullptr) && rd == 7u;
     static const uint8_t e_fm[7] = { 0x6A, 0xFF, 0x68, 0x10, 0xD5, 0xDF, 0x00 };
+
+    // 4. Verify FPO-immune raw ESP OOB forensic helpers & cold OOB branches at 0x006ACB56 / 0x006ACB86 / 0x006ACBB6
+    static const uint8_t e_oob_cold[9] = { 0x6A, 0x00, 0x68, 0xC0, 0x1B, 0xE3, 0x00, 0x6A, 0x01 };
+    auto chk_off = [&](uintptr_t va, const uint8_t* exp, DWORD len) -> bool {
+        uint8_t buf[16] = {}; DWORD r2 = 0;
+        SetFilePointer(hf, static_cast<LONG>(va - 0x00400000u), nullptr, FILE_BEGIN);
+        return ReadFile(hf, buf, len, &r2, nullptr) && r2 == len && memcmp(buf, exp, len) == 0;
+    };
+    bool ok_fpo_bin = chk_off(0x006ACB56u, e_oob_cold, 9u) &&
+                      chk_off(0x006ACB86u, e_oob_cold, 9u) &&
+                      chk_off(0x006ACBB6u, e_oob_cold, 9u);
     CloseHandle(hf);
     if (!ok_fm || memcmp(b_fm, e_fm, 7u) != 0) return -21;
+    if (!ok_fpo_bin) return -22;
+
+    if (!mf_is_fpo_array_oob_ra_pure(0x006ACBC4u) || !mf_is_fpo_array_oob_ra_pure(0x006ACB64u) ||
+        !mf_is_fpo_array_oob_ra_pure(0x006ACB94u) ||  mf_is_fpo_array_oob_ra_pure(0x00B5A3C0u)) return -23;
+
+    // Raw ESP call-site scanner unit test: filters non-code & non-call words, captures EXE + DLL call returns!
+    uintptr_t fake_sp[10] = {
+        0x00000005u, // bad index / scalar -> skip
+        0x00B5812Du, // EXE call [edx+0x28] (3B: FF 52 28) -> KEEP!
+        0x00600000u, // EXE non-call word -> skip
+        0x00B5A3C0u, // EXE call [edx+0x1C] (3B: FF 52 1C) -> KEEP!
+        0x10051234u, // DLL CALL rel32 (5B: E8 ...) -> KEEP!
+        0x00000000u,
+        0x00AC7F4Au, // EXE CALL rel32 -> KEEP!
+        0x77001234u, // OS DLL out of range -> skip
+        0x00501234u, // EXE CALL [eax] (2B: FF 10) -> KEEP!
+        0x00502234u, // EXE CALL [abs32] (6B: FF 15 ...) -> KEEP!
+    };
+    auto mock_prev7 = [](uintptr_t va, uint8_t out[7]) -> bool {
+        memset(out, 0x90, 7);
+        if (va == 0x00B5812Du) { out[4] = 0xFFu; out[5] = 0x52u; out[6] = 0x28u; return true; }
+        if (va == 0x00B5A3C0u) { out[4] = 0xFFu; out[5] = 0x52u; out[6] = 0x1Cu; return true; }
+        if (va == 0x10051234u) { out[2] = 0xE8u; return true; }
+        if (va == 0x00AC7F4Au) { out[2] = 0xE8u; return true; }
+        if (va == 0x00501234u) { out[5] = 0xFFu; out[6] = 0x10u; return true; }
+        if (va == 0x00502234u) { out[1] = 0xFFu; out[2] = 0x15u; return true; }
+        return true; // 0x00600000 -> all 0x90 NOPs -> rejected!
+    };
+    uintptr_t scanned[8] = {};
+    int nf = mf_scan_raw_esp_ret_addrs_pure(fake_sp, 10, 0x00401000u, 0x00DF0000u,
+                                            0x10001000u, 0x10400000u, mock_prev7, scanned);
+    if (nf != 6) return -24;
+    if (scanned[0] != 0x00B5812Du || scanned[1] != 0x00B5A3C0u || scanned[2] != 0x10051234u ||
+        scanned[3] != 0x00AC7F4Au || scanned[4] != 0x00501234u || scanned[5] != 0x00502234u) return -25;
 
     if (out_m) { out_m[0] = 3.0; out_m[1] = 1.0; out_m[2] = 2.0; out_m[3] = 0.0; }
     return 0;
@@ -36695,16 +36740,141 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v088_transfer_market_mo
     static const uint8_t e_sell[7] = { 0x6A, 0xFF, 0x68, 0x58, 0x8D, 0xDD, 0x00 };
     static const uint8_t e_sub[7]  = { 0x6A, 0xFF, 0x68, 0x50, 0xA4, 0xDC, 0x00 };
     static const uint8_t e_loan[7] = { 0x55, 0x8B, 0x6C, 0x24, 0x0C, 0x85, 0xED };
+    // Also verify binary prologues of 0x00A4BD90 (ARRAY<float,u8>::op[]) & 0x007305E0 (STEP_ARRAY<CONTRACT_CLAUSE,i8,3>::op[])
+    static const uint8_t e_oob[7]  = { 0x8A, 0x44, 0x24, 0x04, 0x3A, 0x41, 0x08 };
+    static const uint8_t e_cls[7]  = { 0x8A, 0x44, 0x24, 0x04, 0x84, 0xC0, 0x7C };
     bool ok_bin = chk(VA_TM_GET_ASKING_PRICE, e_ask, 6) && chk(VA_TM_OFFER_VAL_SELLING, e_sell, 7) &&
-                  chk(VA_TM_SUBMIT_OFFER, e_sub, 7) && chk(VA_TM_WILL_ACCEPT_LOAN, e_loan, 7);
+                  chk(VA_TM_SUBMIT_OFFER, e_sub, 7) && chk(VA_TM_WILL_ACCEPT_LOAN, e_loan, 7) &&
+                  chk(0x00A4BD90u, e_oob, 7) && chk(0x007305E0u, e_cls, 7);
     CloseHandle(hf);
     if (!ok_bin) return -41;
+
+    // 10. Regression test for New-Game OOB (TEAM+0x80 ACTUAL_PLAYER* must NEVER call pvt[+0x278]),
+    //     true PERSON data anchor (p = iface - vd + 0x100), and inline 12-byte CONTRACT_CLAUSE array!
+    struct MockActualPlayer {
+        alignas(16) uint8_t buf[0x240];
+        int32_t vb[4];
+        uint8_t pdata[0x80];
+    };
+    auto init_mock_pl = [](MockActualPlayer& m, bool is_plnp, int16_t ca, int16_t pa,
+                           int32_t val, uint16_t dob_yr, uint16_t dob_doy, uint8_t pos_idx,
+                           void* cur_tm, void** ct_arr, int8_t ct_cnt) {
+        memset(&m, 0, sizeof(m));
+        uintptr_t vt_pl   = is_plnp ? VA_TM_VT_ACTUAL_PL_NP    : VA_TM_VT_ACTUAL_PLAYER;
+        uintptr_t vt_pers = is_plnp ? VA_TM_VT_ACTUAL_PLNP_PER : VA_TM_VT_ACTUAL_PL_PERS;
+        int32_t iface_off = is_plnp ? 0x114 : 0xCC;
+        m.vb[0] = -4;
+        m.vb[1] = iface_off - 4; // pl + 4 + vb[1] == pl + iface_off
+        *reinterpret_cast<uintptr_t*>(m.buf + 0x00) = vt_pl;
+        *reinterpret_cast<int32_t**>(m.buf + 0x04)  = m.vb;
+        *reinterpret_cast<int16_t*>(m.buf + 0x0E)   = 7500; // rep_world
+        *reinterpret_cast<int16_t*>(m.buf + 0x10)   = 7200; // rep_cur
+        *reinterpret_cast<int16_t*>(m.buf + 0x14)   = ca;
+        *reinterpret_cast<int16_t*>(m.buf + 0x16)   = pa;
+        *reinterpret_cast<int32_t*>(m.buf + 0x1C)   = val;
+        *reinterpret_cast<uint8_t**>(m.buf + 0xAC)  = m.pdata;
+        m.pdata[0x1C + pos_idx] = 20u;
+        // PERSON subobject at iface_off (vd at iface_off - 4 == 0), data anchor p = iface + 0x100
+        *reinterpret_cast<int32_t*>(m.buf + iface_off - 4) = 0;
+        *reinterpret_cast<uintptr_t*>(m.buf + iface_off)   = vt_pers;
+        uint8_t* p = m.buf + iface_off + 0x100;
+        *reinterpret_cast<uint16_t*>(p - 0xB8) = dob_doy;
+        *reinterpret_cast<uint16_t*>(p - 0xB6) = dob_yr;
+        *reinterpret_cast<void**>(p - 0x8C)    = cur_tm;
+        *reinterpret_cast<void***>(p - 0x68)   = ct_arr;
+        *reinterpret_cast<int8_t*>(p - 0x64)   = ct_cnt;
+    };
+
+    alignas(16) uint8_t mock_nat[0x40]  = {};
+    *reinterpret_cast<int32_t*>(mock_nat + 0x14) = static_cast<int32_t>(TM_NAT_ESP);
+    alignas(16) uint8_t mock_club[0x140] = {};
+    alignas(16) uint8_t mock_team[0x100] = {};
+    void* team_ptrs[2] = { mock_team, nullptr };
+    *reinterpret_cast<uintptr_t*>(mock_club + 0x00) = VA_TM_VT_CLUB;
+    *reinterpret_cast<void**>(mock_club + 0x68)     = team_ptrs; // StepArray::data at cb + 0x64 + 4
+    mock_club[0x6C]                                 = 1u;        // nt = 1
+    *reinterpret_cast<void**>(mock_club + 0xDC)     = mock_nat;  // ESP
+
+    *reinterpret_cast<void**>(mock_team + 0x38)     = mock_club; // TEAM::get_club -> mock_club
+    mock_team[0x40]                                 = 0u;        // not national team
+    mock_team[0x52]                                 = 0u;        // AI club (not human)
+    *reinterpret_cast<int16_t*>(mock_team + 0x6C)   = 8500;      // club rep
+
+    // Build 20-player mock squad in TEAM+0x80 with ACTUAL_PLAYER*, ACTUAL_PL_NP*, PERSON*, and a non-player decoy
+    MockActualPlayer sq_pl[20];
+    void* sq_ptrs[20] = {};
+    alignas(16) uint8_t mock_ct[0x80] = {};
+    *reinterpret_cast<uintptr_t*>(mock_ct + 0x00) = VA_TM_VT_FULL_CONTRACT;
+    *reinterpret_cast<void**>(mock_ct + 0x08)     = mock_club;
+    *reinterpret_cast<int32_t*>(mock_ct + 0x10)   = 50000;
+    *reinterpret_cast<uint16_t*>(mock_ct + 0x20)  = 180u;
+    *reinterpret_cast<uint16_t*>(mock_ct + 0x22)  = 2025u;
+    void* ct_list[1] = { mock_ct };
+
+    for (int i = 0; i < 20; ++i) {
+        uint8_t pos = (i < 2) ? 0u : 7u; // 2 strong GKs (CA=155, 152) + 18 outfielders (CA=145..128)
+        int16_t ca_i = (i == 0) ? 155 : ((i == 1) ? 152 : static_cast<int16_t>(148 - i));
+        init_mock_pl(sq_pl[i], (i == 1), ca_i, 165, 12000000, 1998u, 100u, pos, mock_team, ct_list, 1);
+        // Mix ACTUAL_PLAYER* (0x010F12F4), ACTUAL_PL_NP* (0x0110AFEC), and PERSON* (0x010F1034)
+        sq_ptrs[i] = (i == 2) ? static_cast<void*>(sq_pl[i].buf + 0xCC) : static_cast<void*>(sq_pl[i].buf);
+    }
+    alignas(16) uint8_t mock_non_player[0x40] = {};
+    *reinterpret_cast<uintptr_t*>(mock_non_player) = 0x010F851Cu; // ACTUAL_NON_PLAYER::PERSON
+    sq_ptrs[19] = mock_non_player;
+
+    *reinterpret_cast<void**>(mock_team + 0x84)   = sq_ptrs; // StepArray::data at tm + 0x80 + 4
+    *reinterpret_cast<int16_t*>(mock_team + 0x88) = 20;      // sq_n = 20
+
+    // 10A. Verify unified zero-vtable resolver on ALL 4 valid vtables + rejection of NON_PLAYER
+    const uint8_t *r_pl = nullptr, *r_p = nullptr;
+    if (!tm_resolve_player_and_person(sq_pl[0].buf, &r_pl, &r_p) || r_pl != sq_pl[0].buf || r_p != sq_pl[0].buf + 0x1CC) return -50;
+    if (!tm_resolve_player_and_person(sq_pl[0].buf + 0xCC, &r_pl, &r_p) || r_pl != sq_pl[0].buf || r_p != sq_pl[0].buf + 0x1CC) return -51;
+    if (!tm_resolve_player_and_person(sq_pl[1].buf, &r_pl, &r_p) || r_pl != sq_pl[1].buf || r_p != sq_pl[1].buf + 0x214) return -52;
+    if (!tm_resolve_player_and_person(sq_pl[1].buf + 0x114, &r_pl, &r_p) || r_pl != sq_pl[1].buf || r_p != sq_pl[1].buf + 0x214) return -53;
+    if (tm_resolve_player_and_person(mock_non_player, &r_pl, &r_p)) return -54;
+    if (tm_read_player_age_raw(sq_pl[0].buf + 0x1CC, 2024u, 180u) != 26) return -55;
+    if (tm_read_contract_months_left_raw(sq_pl[0].buf + 0x1CC, mock_club, 2024u, 180u) != 12) return -56;
+    if (tm_read_person_club_raw(sq_pl[0].buf + 0x1CC) != mock_club) return -57;
+
+    // 10B. Live tm_club_wants_post_inner on TEAM+0x80 with ACTUAL_PLAYER* -> MUST block 3rd GK with ZERO OOB!
+    TransferMarketConfig saved_cfg = g_tm_cfg;
+    g_tm_cfg = all_on;
+    MockActualPlayer target_gk;
+    init_mock_pl(target_gk, false, 150, 154, 10000000, 1998u, 100u, 0u, nullptr, nullptr, 0);
+    TmClubWantsCtx wants_ctx{ mock_club, target_gk.buf, 1u, 1u };
+    tm_club_wants_post_inner(&wants_ctx);
+    if (wants_ctx.out_rc != 0u) { g_tm_cfg = saved_cfg; return -58; }
+
+    // 10C. Live tm_loan_accept_post_inner on TEAM+0x80 with ACTUAL_PLAYER* -> MUST accept 19yo youth loan!
+    MockActualPlayer youth_pl;
+    init_mock_pl(youth_pl, false, 115, 160, 4000000, 2005u, 100u, 7u, mock_team, ct_list, 1);
+    uint8_t loan_reason = 9u;
+    TmLoanAcceptCtx loan_ctx{ mock_team, mock_team, youth_pl.buf, &loan_reason, false };
+    tm_loan_accept_post_inner(&loan_ctx);
+    if (!loan_ctx.promote_accept || loan_reason != 0u) { g_tm_cfg = saved_cfg; return -59; }
+
+    // 10D. Live tm_on_player_contract_init_inner with inline 12-byte STEP_ARRAY<CONTRACT_CLAUSE,int8,3> (0x00EB391C)
+    alignas(16) uint8_t clause_buf[24] = {}; // 2 inline 12-byte CONTRACT_CLAUSE structs!
+    clause_buf[0x04] = 1u;                                        // slot 0: non-release clause (must stay untouched)
+    *reinterpret_cast<int32_t*>(clause_buf + 0x08) = 123456;
+    clause_buf[12 + 0x04] = 0u;                                   // slot 1 (+12B): Minimum Fee Release Clause (type=0)
+    *reinterpret_cast<int32_t*>(clause_buf + 12 + 0x08) = 8000000;
+    *reinterpret_cast<uintptr_t*>(mock_ct + 0x5C) = VA_TM_VT_CLAUSE_STEP_ARR;
+    *reinterpret_cast<uint8_t**>(mock_ct + 0x60)  = clause_buf;
+    *reinterpret_cast<int8_t*>(mock_ct + 0x64)    = 2;
+    MockActualPlayer esp_wk;
+    init_mock_pl(esp_wk, false, 145, 175, 15000000, 2004u, 100u, 7u, mock_team, ct_list, 1);
+    TmContractInitCtx ci_ctx{ mock_ct, esp_wk.buf, mock_club };
+    tm_on_player_contract_init_inner(&ci_ctx);
+    g_tm_cfg = saved_cfg;
+    if (*reinterpret_cast<int32_t*>(clause_buf + 0x08) != 123456) return -60;
+    if (*reinterpret_cast<int32_t*>(clause_buf + 12 + 0x08) < 50000000) return -61;
 
     if (out_m) {
         out_m[0] = static_cast<double>(ask_05) / 1000000.0; // ~20.3M raw GBP (2005)
         out_m[1] = static_cast<double>(ask_24) / 1000000.0; // ~26.2M raw GBP (2024 pre-display)
         out_m[2] = static_cast<double>(ask_fyd5) / 1000000.0; // ~13.3M (-33%)
-        out_m[3] = 4.0; // 4/4 binary prologues verified
+        out_m[3] = 6.0; // 6/6 binary prologues + live mock layout/OOB/clause regression verified
     }
     return 0;
 }
