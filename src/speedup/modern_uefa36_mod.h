@@ -1163,7 +1163,8 @@ static inline bool uefa_is_valid_euro_team_pure(const UefaTeamEligibility& e,
                                                 int tier,
                                                 bool allow_cup_winner_d2,
                                                 bool suspend_rus = g_mf_cfg.suspend_russian_clubs_uefa,
-                                                bool allow_s1_whitelist = false) {
+                                                bool allow_s1_whitelist = false,
+                                                bool is_live_dropdown = false) {
     if (e.is_national) return false;
     if (e.team_type != 0) return false;
     if (e.is_extinct) return false;
@@ -1174,28 +1175,22 @@ static inline bool uefa_is_valid_euro_team_pure(const UefaTeamEligibility& e,
     // Liechtenstein UEFA statute: 0 UCL / 0 UEL / 1 UECL (Cup winner, e.g. FC Vaduz in Swiss D2 div_level==1!)
     if (e.nat_uid == MF_NAT_LIE) {
         if (tier != 2) return false;
-        // Swiss Super League (0) or Swiss Challenge League (1) -> FC Vaduz (rep 4900);
-        // Swiss Lower Division (2, Eschen/Mauren & Schaan) ONLY allowed as fallback cup winner if no D1/D2 LIE club!
-        return (e.div_level <= 1u) || (allow_cup_winner_d2 && e.div_level <= 2u);
+        return (e.div_level <= 1u) || (allow_cup_winner_d2 && e.div_level <= 2u) || is_live_dropdown;
     }
 
-    // v0.4.1.4 Fix: San Marino (UID 792, UEFA #55) has no separate domestic D1 table in server_db.dat —
-    // all 15 active Sammarinese clubs live in global Lower Division (uid 1300021, div_level == 0x64).
-    // Allow active non-extinct non-reserve SMR clubs in UCL Q1 & UECL Q1 (never blocked by div_level == 0x64)!
+    // San Marino (UID 792, UEFA #55) clubs live in global Lower Division (uid 1300021, div_level == 0x64).
     if (e.nat_uid == 792 /* MF_NAT_SMR */) {
         return (e.div_level == 0u || e.div_level == 0x64u || e.div_level == 0xFFu);
     }
 
-    // v0.6.1 Fix: Explicitly whitelisted Season 1 (2024/25) UEFA entrants (e.g. Sheriff Tiraspol 478105
-    // in older saves where it sat in legacy lower division 1300021 lvl=0x64) stay eligible for their exact S1 slot!
-    if (allow_s1_whitelist) {
+    // Explicitly whitelisted Season 1 UEFA entrants OR clubs ALREADY actively dropping down from UCL/UEL
+    // (e.g. D2/relegated domestic cup winners like SKN St. Polten dropping from UEL Q3/PO -> UECL!):
+    // they already earned continental entry legally and MUST NEVER be silently dropped on div_level!
+    if (allow_s1_whitelist || is_live_dropdown) {
         return true;
     }
 
     // Strict 0-based division level gate (verified COMP::load_server_db @ 0x00A8C241: b16 -> COMP+0x74!):
-    //   UCL (tier 0): strictly D1 (div_level == 0)!
-    //   UEL/UECL (tier 1/2): D1 (div_level == 0), or D2 (div_level == 1) ONLY when explicitly flagged as domestic cup winner!
-    //   NEVER D2 non-cup-winners, NEVER D3/D4 (div_level >= 2), NEVER non-league/cup (0xFF)!
     if (e.div_level == 0u) return true;
     if (tier != 0 && allow_cup_winner_d2 && e.div_level == 1u) return true;
     return false;
@@ -1278,10 +1273,12 @@ static inline bool uefa_extract_live_eligibility(void* team, UefaTeamEligibility
     return true;
 }
 
-static inline bool uefa_is_valid_euro_team_live(void* team, int tier, bool allow_cup_winner_d2) {
+static inline bool uefa_is_valid_euro_team_live(void* team, int tier, bool allow_cup_winner_d2,
+                                                bool is_live_dropdown = false) {
     UefaTeamEligibility e{};
     if (!uefa_extract_live_eligibility(team, e)) return false;
-    return uefa_is_valid_euro_team_pure(e, tier, allow_cup_winner_d2);
+    return uefa_is_valid_euro_team_pure(e, tier, allow_cup_winner_d2,
+                                        g_mf_cfg.suspend_russian_clubs_uefa, false, is_live_dropdown);
 }
 
 // =============================================================================
@@ -2722,6 +2719,16 @@ static inline bool uefa_ucl52_slot_is_cp_pure(int slot_idx) {
     return (slot_idx >= 0 && slot_idx <= 37) || (slot_idx >= 48 && slot_idx <= 51);
 }
 
+// Pure Save/Load-invariant UEL Stage 0 (52-club) Champions Path vs Main Path classifier:
+//   Slots  0..26 (27): Q1 (12) + Q2 (12) + Q3 direct (3) -> Main Path
+//   Slots 27..38 (12): Q3 UCL Q2 CP drop-downs           -> Champions Path
+//   Slots 39..40 ( 2): Q3 UCL Q2 LP drop-downs           -> Main Path
+//   Slots 41..45 ( 5): PO direct                         -> Main Path
+//   Slots 46..51 ( 6): PO UCL Q3 CP drop-downs           -> Champions Path
+static inline bool uefa_uel52_slot_is_cp_pure(int slot_idx) {
+    return (slot_idx >= 27 && slot_idx <= 38) || (slot_idx >= 46 && slot_idx <= 51);
+}
+
 // Builds modern 4-round seeded UCL Stage 0 Qualifying CUP_STAGE_SETTINGS (52 clubs -> EXACTLY 7 qualifiers!):
 //   * Q1 (0x95, Tue Jul  9/16, dow=3): 28 teams (14 CP ties, 28 new)       -> 14 winners (14 losers -> UECL Q2 CP)
 //   * Q2 (0x96, Tue Jul 23/30, dow=3): 28 teams (12 CP + 2 LP, 14 new)     -> 14 winners (14 losers -> UEL Q3)
@@ -3396,6 +3403,7 @@ static inline int uefa36_extract_round_losers(void* src_comp, int src_round_idx,
 
     int32_t src_cuid = safe_get_uid(src_comp);
     bool is_ucl52 = (src_cuid == MF_UID_UCL && nt == 52);
+    bool is_uel52 = (src_cuid == MF_UID_UEL && nt == 52);
 
     int n_out = 0;
     for (int m = 0; m < nm && n_out < max_out; ++m) {
@@ -3417,10 +3425,10 @@ static inline int uefa36_extract_round_losers(void* src_comp, int src_round_idx,
             if (!is_plausible_ptr(tm)) continue;
             void* cl = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(tm) + 0x38);
             int32_t cuid = is_plausible_ptr(cl) ? safe_get_uid(cl) : safe_get_uid(tm);
-            // v0.4.1.4 Save/Load-Invariant Path Classification:
-            // For 52-club UCL Stage 0, slot index ALONE identifies CP vs LP (never lost on Save/Load!).
+            // Save/Load-Invariant Path Classification for BOTH 52-club UCL AND 52-club UEL Stage 0!
             bool slot_is_cp = is_ucl52 ? uefa_ucl52_slot_is_cp_pure(static_cast<int>(slot))
-                                       : (uefa_qreg_is_cp(cuid) || (src_cuid == MF_UID_UEL && static_cast<int>(slot) >= 46));
+                                       : (is_uel52 ? uefa_uel52_slot_is_cp_pure(static_cast<int>(slot))
+                                                   : uefa_qreg_is_cp(cuid));
             if (path_filter == 1 && !slot_is_cp) continue;
             if (path_filter == 2 &&  slot_is_cp) continue;
             bool dup = false;
@@ -3450,7 +3458,8 @@ static inline int uefa36_inject_live_dropdowns_into_slots(void* dst_comp, void* 
     for (int i = 0; i < n_drops && injected < slot_count; ++i) {
         void* dtm = drops[i];
         if (!is_plausible_ptr(dtm)) continue;
-        if (!uefa_is_valid_euro_team_live(dtm, dst_tier, true)) continue;
+        // Live drop-downs from UCL/UEL already qualified legally (never reject D2/relegated cup winners like SKN St. Polten!)
+        if (!uefa_is_valid_euro_team_live(dtm, dst_tier, true, true)) continue;
         // Skip if already present in dst_st0
         bool exists = false;
         for (int k = 0; k < static_cast<int>(nt); ++k) {
@@ -4442,12 +4451,16 @@ static void __cdecl uel36_slot115_inner(void* raw) {
             ? reinterpret_cast<void* (__thiscall*)(void*, int32_t)>(0x00582440u)(comp_mgr, MF_UID_UCL)
             : nullptr;
         if (is_plausible_ptr(ucl_comp) && r_idx == 2) {
-            void* ucl_q2_l[24] = {};
-            int nd = uefa36_extract_round_losers(ucl_comp, 1 /*UCL Q2*/, 0 /*all: 12CP+2LP*/, ucl_q2_l, 14);
-            int inj = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, 27, 14, ucl_q2_l, nd, false, 1);
+            // Split UCL Q2 losers cleanly by path: 12 CP -> slots[27..38] (mark_as_cp=true!) + 2 LP -> slots[39..40] (MP!)
+            void* ucl_q2_cp[16] = {};
+            void* ucl_q2_lp[8]  = {};
+            int nd_cp  = uefa36_extract_round_losers(ucl_comp, 1 /*UCL Q2*/, 1 /*CP only: 12!*/, ucl_q2_cp, 12);
+            int nd_lp  = uefa36_extract_round_losers(ucl_comp, 1 /*UCL Q2*/, 2 /*LP only:  2!*/, ucl_q2_lp,  2);
+            int inj_cp = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, 27, 12, ucl_q2_cp, nd_cp, true,  1);
+            int inj_lp = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, 39,  2, ucl_q2_lp, nd_lp, false, 1);
             if (g_mf_cfg.log_events) {
-                log_newgame_diag("UEL36_DROPDOWN_Q3: yr=%u injected %d/%d live UCL Q2 losers into UEL Q3 slots[27..40]",
-                                 static_cast<unsigned>(mf_comp_year(c->comp)), inj, nd);
+                log_newgame_diag("UEL36_DROPDOWN_Q3: yr=%u injected cp=%d/%d into [27..38] + lp=%d/%d into [39..40]",
+                                 static_cast<unsigned>(mf_comp_year(c->comp)), inj_cp, nd_cp, inj_lp, nd_lp);
             }
         } else if (is_plausible_ptr(ucl_comp) && r_idx == 3) {
             void* ucl_q3_cpl[12] = {};
@@ -5081,6 +5094,9 @@ static inline void uefa36_pay_tv_pool(void* comp, int tier) {
     }
 }
 
+using UeclDeferredStage1FlushFn = void (*)(void* uel_comp);
+static UeclDeferredStage1FlushFn g_uecl_flush_deferred_stage1_cb = nullptr;
+
 using UefaSlot72Fn = void (__thiscall*)(void* comp, void* stage);
 static UefaSlot72Fn g_orig_ucl_slot72  = nullptr;
 static UefaSlot72Fn g_orig_uel_slot72  = nullptr;
@@ -5101,6 +5117,14 @@ static void __cdecl uefa36_post_stage_done_inner(void* raw) {
                 log_newgame_diag("UCL36_SLOT72_RESCUE: yr=%u stage0 finished -> forced Stage 1 League Phase (ok=%d)",
                                  static_cast<unsigned>(mf_comp_year(c->comp)), s1.handled ? 1 : 0);
             }
+        }
+        return;
+    }
+    if (sidx == 0u && c->tier == 1) {
+        // UEL Stage 0 (Play-Offs) just finished: immediately flush any deferred UECL Stage 1 launch
+        // so all 12 UEL PO losers drop into UECL League Phase with ZERO race loss!
+        if (g_uecl_flush_deferred_stage1_cb) {
+            g_uecl_flush_deferred_stage1_cb(c->comp);
         }
         return;
     }
@@ -5216,7 +5240,9 @@ static void __cdecl uefa36_post_cup_draw_seeded_inner(void* raw) {
             de.uefa_coeff        = uefa36_get_club_coeff(tm);
             de.is_champions_path = (tier == 0 && nt == 52)
                 ? uefa_ucl52_slot_is_cp_pure(static_cast<int>(slot))
-                : uefa_qreg_is_cp(club_uid);
+                : ((tier == 1 && nt == 52)
+                    ? uefa_uel52_slot_is_cp_pure(static_cast<int>(slot))
+                    : uefa_qreg_is_cp(club_uid));
             ents[n_ents++] = de;
         }
     }

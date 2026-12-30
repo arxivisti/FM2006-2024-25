@@ -448,6 +448,61 @@ static void __fastcall hook_e24_slot72_on_stage_done(void* ec, void* /*edx*/, vo
     if (g_orig_e24_slot72) g_orig_e24_slot72(ec, stage);
 }
 
+// Native FM 2006 per-match slot descriptor for EURO-24/28 Knockout Stage ([cb + 0x58]):
+//   * R16 (r=0, 8 matches): 4 matchdays x 2 matches/day (day_offset 0,0,1,1,2,2,3,3)
+//   * QF  (r=1, 4 matches): 2 matchdays x 2 matches/day (day_offset 0,0,1,1)
+//   * SF  (r=2, 2 matches): 2 matchdays x 1 match/day   (day_offset 0,1)
+//   * Fin (r=3, 1 match)  : single matchday             (day_offset 0)
+struct Euro24KoMatchSlot {
+    uint8_t  venue_type;
+    int8_t   day_offset;
+    uint16_t hhmm;
+};
+
+static inline uint32_t euro24_pack_match_slot_pure(const Euro24KoMatchSlot& s) {
+    return static_cast<uint32_t>(s.venue_type) |
+           (static_cast<uint32_t>(static_cast<uint8_t>(s.day_offset)) << 8) |
+           (static_cast<uint32_t>(s.hhmm) << 16);
+}
+
+static inline int euro24_get_ko_round_match_slots_pure(int round_idx, Euro24KoMatchSlot out_slots[8]) {
+    if (!out_slots || round_idx < 0 || round_idx >= 4) return 0;
+    if (round_idx == 0) {
+        static const int8_t   kDays[8]  = { 0, 0, 1, 1, 2, 2, 3, 3 };
+        static const uint16_t kTimes[8] = { 1700, 2000, 1700, 2000, 1700, 2000, 1700, 2000 };
+        for (int m = 0; m < 8; ++m) {
+            out_slots[m].venue_type = static_cast<uint8_t>(6u + m);
+            out_slots[m].day_offset = kDays[m];
+            out_slots[m].hhmm       = kTimes[m];
+        }
+        return 8;
+    }
+    if (round_idx == 1) {
+        static const int8_t   kDays[4]  = { 0, 0, 1, 1 };
+        static const uint16_t kTimes[4] = { 1700, 2000, 1700, 2000 };
+        for (int m = 0; m < 4; ++m) {
+            out_slots[m].venue_type = static_cast<uint8_t>(6u + m);
+            out_slots[m].day_offset = kDays[m];
+            out_slots[m].hhmm       = kTimes[m];
+        }
+        return 4;
+    }
+    if (round_idx == 2) {
+        out_slots[0] = { 6u, 0, 2000u };
+        out_slots[1] = { 7u, 1, 2000u };
+        return 2;
+    }
+    out_slots[0] = { 6u, 0, 2000u };
+    return 1;
+}
+
+static inline uint32_t euro24_slot108_total_teams_pure() {
+    static const uint16_t kCnts[7] = { 1u, 1u, 2u, 4u, 8u, 2u, 6u };
+    uint32_t sum = 0u;
+    for (int i = 0; i < 7; ++i) sum += kCnts[i];
+    return sum;
+}
+
 // --- D. EURO_CH::slot[71] (0x00C31CF0): 6-group GROUP_STAGE_SETTINGS + 16-team 4-round CUP_STAGE_SETTINGS ---
 struct E24Slot71Ctx {
     void*     ec;
@@ -599,6 +654,21 @@ static void __cdecl e24_slot71_inner(void* raw) {
             uint8_t rmon0 = (dnum <= 30) ? 5u : 6u;
             uint8_t rday  = static_cast<uint8_t>((dnum <= 30) ? dnum : (dnum - 30));
             reinterpret_cast<CsSetDateFn>(VA_CS_SET_ROUND_DATE)(cb, kr.hhmm, rday, rmon0, yr, 0u, 0u);
+            // Populate native FM 2006 per-match slot vector [cb + 0x58] so EURO knockout rounds spread
+            // realistically across multiple days (R16: 4d x 2/d, QF: 2d x 2/d, SF: 2d x 1/d)!
+            if (r <= 2) {
+                Euro24KoMatchSlot mslots[8]{};
+                int n_ms = euro24_get_ko_round_match_slots_pure(r, mslots);
+                void* slot_vec = cb + 0x58;
+                void** sv_vt = *reinterpret_cast<void***>(slot_vec);
+                if (is_plausible_ptr(sv_vt)) {
+                    using PushSlotFn = void (__thiscall*)(void*, uint32_t);
+                    auto push_slot = reinterpret_cast<PushSlotFn>(sv_vt[0]);
+                    for (int m = 0; m < n_ms; ++m) {
+                        push_slot(slot_vec, euro24_pack_match_slot_pure(mslots[m]));
+                    }
+                }
+            }
             *reinterpret_cast<uint16_t*>(cb + 0x26) = kr.n_teams;
             *reinterpret_cast<uint16_t*>(cb + 0x28) = kr.n_matches;
             *reinterpret_cast<uint16_t*>(cb + 0x2A) = kr.new_teams;
@@ -647,13 +717,13 @@ static uint8_t __fastcall hook_e24_slot108(void* ec, void* /*edx*/,
     uint8_t* r = reinterpret_cast<uint8_t*>(out_rec);
     struct Meta { uint16_t cnt; uint32_t stage_id; uint8_t a8; uint8_t a9; };
     static const Meta kMeta[7] = {
-        { 1u, 0x14u, 0u, 0u }, // Winner
-        { 1u, 0x14u, 1u, 0u }, // Finalist
-        { 2u, 0x12u, 1u, 0u }, // Semi-Final
-        { 4u, 0x11u, 1u, 0u }, // Quarter-Final
-        { 8u, static_cast<uint32_t>(MF_STAGE_ID_R16), 1u, 0u }, // Round of 16 (NEW for Euro-24!)
-        { 6u, 0x49u, 0x0Cu, 0u }, // Group Stage (6 groups)
-        { 6u, 0x49u, 0x0Cu, 0u }, // Group Stage
+        { 1u, 0x14u, 0u, 0u }, // Winner (1)
+        { 1u, 0x14u, 1u, 0u }, // Finalist (1)
+        { 2u, 0x12u, 1u, 0u }, // Semi-Final (2)
+        { 4u, 0x11u, 1u, 0u }, // Quarter-Final (4)
+        { 8u, static_cast<uint32_t>(MF_STAGE_ID_R16), 1u, 0u }, // Round of 16 (8)
+        { 2u, 0x49u, 0x0Cu, 0u }, // Group Stage: 2 eliminated 3rd-placed teams (exact sum = 24!)
+        { 6u, 0x49u, 0x0Cu, 0u }, // Group Stage: 6 4th-placed teams (1+1+2+4+8+2+6 = 24!)
     };
     if (idx >= 7u) return 0u;
     *reinterpret_cast<uint16_t*>(r + 0x00) = kMeta[idx].cnt;

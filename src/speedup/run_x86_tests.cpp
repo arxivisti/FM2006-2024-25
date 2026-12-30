@@ -3241,6 +3241,66 @@ int main(int argc, char** argv) {
         printf("         NT Flag52+Day1: corrupt_caught=%.0f/4 | healthy_ok=%.0f/3 | uefa=%.0f/55 | ned_backfill=%.0f\n",
                m[0], m[1], m[2], m[3]);
     }
+
+    // 224. v0.7.4 / v0.4.9: Active-League CLUB+0xDC NULL Auto-Heal & 0x0089651E Guard
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v074_club_nation_null_heal_and_guard"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v074_club_nation_null_heal_and_guard", rc);
+        printf("         Club+0xDC Fix: div_heal_paths=%.0f | zero_team_safe=%.0f | sig_89651E=%.0f | crashes=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 225. v0.7.4 / v0.4.9: Even-Year Late-June OOB Guard (0x00B5A2E0) + slot[108] Exact 48/24 Sums
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v074_oob_best_placed_and_slot108"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v074_oob_best_placed_and_slot108", rc);
+        printf("         OOB & slot[108]: WC=%.0f/48 | EURO=%.0f/24 | prologues=%.0f/2 | re-entry_oob=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 226. v0.7.4 / v0.4.9: EL Q3/PO -> UECL Drop-Down Zero-Loss
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v074_uel_uecl_dropdown_zero_loss"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v074_uel_uecl_dropdown_zero_loss", rc);
+        printf("         EL->UECL Drops: UEL52 CP=%.0f MP=%.0f | D2_dropdown_bypass=%.0f | Stage1_defer=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 227. v0.7.4 / v0.4.9: WC 2026 & EURO 2028 Venues + EURO KO Multi-Day Spread
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v074_wc26_euro28_venues_and_ko_spread"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v074_wc26_euro28_venues_and_ko_spread", rc);
+        printf("         WC26+EURO28 Venues: WC26_Final_uid=%.0f | USA_GS=%.0f/80 | EURO28_SF_minCap=%.0f | EURO_KO_slots=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 228. v0.7.4 / v0.4.9: Residual Role-Less (JOB_NONE) NT Staff Sanitizer
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v074_roleless_nt_staff_sanitizer"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v074_roleless_nt_staff_sanitizer", rc);
+        printf("         NT Staff Sanitizer: roleless_detect=%.0f | job14_keep=%.0f | nt_team=+0x%X | nt_job=+0x%X\n",
+               m[0], m[1], static_cast<unsigned>(m[2]), static_cast<unsigned>(m[3]));
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

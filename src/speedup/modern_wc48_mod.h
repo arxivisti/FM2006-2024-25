@@ -2489,6 +2489,14 @@ static void* __fastcall hook_wc48_slot71(void* wc, void* /*edx*/, uint8_t stg_id
     return g_orig_wc48_slot71 ? g_orig_wc48_slot71(wc, stg_idx, p_cnt) : nullptr;
 }
 
+// Pure WC-48 board-expectation slot sum helper (MUST equal exact 48 entrants for 0x00ACD81F!)
+static inline uint32_t wc48_slot108_total_teams_pure() {
+    static const uint16_t kCnts[9] = { 1u, 1u, 1u, 1u, 4u, 8u, 16u, 4u, 12u };
+    uint32_t sum = 0u;
+    for (int i = 0; i < 9; ++i) sum += kCnts[i];
+    return sum;
+}
+
 // --- E. WC_WORLD_CUP::slot[108] (0x00C3EE60): adds Round of 32 (0x06) to board expectations ---
 static uint8_t __fastcall hook_wc48_slot108(void* wc, void* /*edx*/,
                                             uint8_t idx, void* out_rec, uint8_t* out_tot) {
@@ -2500,15 +2508,15 @@ static uint8_t __fastcall hook_wc48_slot108(void* wc, void* /*edx*/,
     uint8_t* r = reinterpret_cast<uint8_t*>(out_rec);
     struct Meta { uint16_t cnt; uint32_t stage_id; uint8_t a8; uint8_t a9; };
     static const Meta kMeta[9] = {
-        {  1u, 0x14u, 0u, 0u },   // Winner
-        {  1u, 0x14u, 1u, 0u },   // Finalist
-        {  1u, 0x12u, 1u, 0u },   // Semi-Final (3rd)
-        {  1u, 0x12u, 1u, 0u },   // Semi-Final (4th)
-        {  4u, 0x11u, 1u, 0u },   // Quarter-Final
-        {  8u, static_cast<uint32_t>(MF_STAGE_ID_R16), 1u, 0u }, // Round of 16
-        { 16u, 0x06u, 1u, 0u },   // Round of 32 (NEW for WC-48!)
-        { 12u, 0x49u, 0x0Cu, 0u },// Group Stage (12 groups)
-        { 12u, 0x49u, 0x0Cu, 0u },// Group Stage
+        {  1u, 0x14u, 0u, 0u },   // Winner (1)
+        {  1u, 0x14u, 1u, 0u },   // Finalist (1)
+        {  1u, 0x12u, 1u, 0u },   // Semi-Final 3rd (1)
+        {  1u, 0x12u, 1u, 0u },   // Semi-Final 4th (1)
+        {  4u, 0x11u, 1u, 0u },   // Quarter-Final (4)
+        {  8u, static_cast<uint32_t>(MF_STAGE_ID_R16), 1u, 0u }, // Round of 16 (8)
+        { 16u, 0x06u, 1u, 0u },   // Round of 32 (16)
+        {  4u, 0x49u, 0x0Cu, 0u },// Group Stage: 4 eliminated 3rd-placed teams (exact sum = 48!)
+        { 12u, 0x49u, 0x0Cu, 0u },// Group Stage: 12 4th-placed teams (1+1+1+1+4+8+16+4+12 = 48!)
     };
     if (idx >= 9u) return 0u;
     *reinterpret_cast<uint16_t*>(r + 0x00) = kMeta[idx].cnt;

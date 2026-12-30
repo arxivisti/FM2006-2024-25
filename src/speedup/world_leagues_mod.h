@@ -2690,6 +2690,7 @@ static uint32_t __fastcall hook_ls_sort_table(void* stg, void* /*edx*/, uint32_t
 }
 
 static void* __fastcall hook_team_get_nation(void* team);
+static bool install_club_nation_89651e_guard();
 static void install_germany_pyramid();
 static void install_italy_pyramid();
 static void install_serbia_pyramid();
@@ -2729,8 +2730,9 @@ static void install_league_stage_sanitizer() {
     g_orig_nat_adj = reinterpret_cast<NatAdjFn>(
         install_hook(0x00A7B300u, exp_nat_adj, sizeof(exp_nat_adj),
                      reinterpret_cast<void*>(&hook_nat_adj), true));
-    log_newgame_diag("CLUB null guard installed: 0x00A29E90=%d | nation-adjust guard 0x00A7B300=%d",
-                     g_orig_club_flag != nullptr, g_orig_nat_adj != nullptr);
+    bool ok_89651e = install_club_nation_89651e_guard();
+    log_newgame_diag("CLUB null guard installed: 0x00A29E90=%d | nation-adjust guard 0x00A7B300=%d | club+0xDC guard 0x0089651E=%d",
+                     g_orig_club_flag != nullptr, g_orig_nat_adj != nullptr, ok_89651e ? 1 : 0);
     static const uint8_t exp_team_nat[7] = { 0x80, 0x79, 0x40, 0x00, 0x8B, 0x41, 0x38 };
     void* tn_ok = install_hook(0x00A18CE0u, exp_team_nat, sizeof(exp_team_nat),
                                reinterpret_cast<void*>(&hook_team_get_nation), false);
@@ -5715,15 +5717,73 @@ static void* lookup_cleared_club_nation(const void* club) {
     }
     return (lo < g_cleared_nat_cnt && g_cleared_nat[lo].club == key) ? g_cleared_nat[lo].nat : nullptr;
 }
+// Pure policy helper: heal [club+0xDC] ONLY for live playing clubs (team_count > 0) whose real nation
+// comes from their active/previous division (fb_src == 2). NEVER undo 0-team sanitizer clears (fb_src == 1)!
+static inline bool club_should_heal_null_nation_pure(const void* cur_nat, int8_t team_count,
+                                                     const void* resolved_nat, int fb_src) {
+    return (cur_nat == nullptr && resolved_nat != nullptr && fb_src == 2 && team_count > 0);
+}
+
+// Binary NULL-guard trampoline at 0x0089651E (5 bytes: 8B 01 FF 50 10 = mov eax,[ecx]; call [eax+0x10]):
+// Guards direct [ebx+0xDC]->get_uid() dereference (e.g. club_uid=1451 when club+0xDC is NULL).
+// If ECX == NULL, skips the 4 Nordic nation-UID checks cleanly to 0x00896594.
+static bool g_club_nat_89651e_patched = false;
+static bool install_club_nation_89651e_guard() {
+    if (!g_in_fm2006_host) return false;
+    if (g_club_nat_89651e_patched) return true;
+    static constexpr uintptr_t VA_SITE = 0x0089651Eu;
+    static constexpr uintptr_t VA_CONT = 0x00896523u;
+    static constexpr uintptr_t VA_SKIP = 0x00896594u;
+    static const uint8_t exp5[5] = { 0x8B, 0x01, 0xFF, 0x50, 0x10 };
+    if (!verify_bytes(VA_SITE, exp5, sizeof(exp5))) return false;
+    if (!g_tramp_page) {
+        g_tramp_page = reinterpret_cast<uint8_t*>(
+            VirtualAlloc(nullptr, TRAMP_PAGE_SIZE, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+        if (!g_tramp_page) return false;
+    }
+    if (g_tramp_used + 32u > TRAMP_PAGE_SIZE) return false;
+    uint8_t* stub = g_tramp_page + g_tramp_used;
+    size_t p = 0u;
+    // test ecx, ecx
+    stub[p++] = 0x85; stub[p++] = 0xC9;
+    // jz VA_SKIP (0F 84 rel32)
+    stub[p++] = 0x0F; stub[p++] = 0x84;
+    int32_t rel_skip = static_cast<int32_t>(VA_SKIP - (reinterpret_cast<uintptr_t>(stub + p) + 4u));
+    memcpy(stub + p, &rel_skip, 4u); p += 4u;
+    // mov eax, [ecx]; call dword ptr [eax + 0x10]
+    stub[p++] = 0x8B; stub[p++] = 0x01;
+    stub[p++] = 0xFF; stub[p++] = 0x50; stub[p++] = 0x10;
+    // jmp VA_CONT (E9 rel32)
+    stub[p++] = 0xE9;
+    int32_t rel_cont = static_cast<int32_t>(VA_CONT - (reinterpret_cast<uintptr_t>(stub + p) + 4u));
+    memcpy(stub + p, &rel_cont, 4u); p += 4u;
+    g_tramp_used += (p + 15u) & ~static_cast<size_t>(15u);
+
+    uint8_t jmp5[5] = { 0xE9, 0, 0, 0, 0 };
+    int32_t rel_to_stub = static_cast<int32_t>(reinterpret_cast<uintptr_t>(stub) - (VA_SITE + 5u));
+    memcpy(jmp5 + 1, &rel_to_stub, 4u);
+    DWORD old_p = 0u;
+    void* site_ptr = reinterpret_cast<void*>(VA_SITE);
+    if (!VirtualProtect(site_ptr, sizeof(jmp5), PAGE_EXECUTE_READWRITE, &old_p)) return false;
+    memcpy(site_ptr, jmp5, sizeof(jmp5));
+    VirtualProtect(site_ptr, sizeof(jmp5), old_p, &old_p);
+    FlushInstructionCache(GetCurrentProcess(), site_ptr, sizeof(jmp5));
+    g_club_nat_89651e_patched = true;
+    return true;
+}
+
 // Nation of a club team whose club has none: 1) the nation the sanitizer removed, 2) the nation of the team's
-// league ([team+0x54] = competition, nation at +0x58). Both are the club's real country, never a guess.
+// active division ([team+0x54]) or previous division ([team+0x58], comp nation at +0x58). Never a guess.
 static void* club_team_nation_fallback(const uint8_t* tb, const uint8_t* club, int* src) {
     *src = 0;
     if (club) { void* n = lookup_cleared_club_nation(club); if (n) { *src = 1; return n; } }
-    const uint8_t* div = *reinterpret_cast<const uint8_t* const*>(tb + 0x54);
-    if (is_plausible_ptr(div) && team_vtable_or_zero(const_cast<uint8_t*>(div)) != 0) {
-        void* n = *reinterpret_cast<void* const*>(div + 0x58);
-        if (is_plausible_ptr(n) && team_vtable_or_zero(n) != 0) { *src = 2; return n; }
+    static const size_t kDivOffs[2] = { 0x54u, 0x58u };
+    for (int di = 0; di < 2; ++di) {
+        const uint8_t* div = *reinterpret_cast<const uint8_t* const*>(tb + kDivOffs[di]);
+        if (is_plausible_ptr(div) && team_vtable_or_zero(const_cast<uint8_t*>(div)) != 0) {
+            void* n = *reinterpret_cast<void* const*>(div + 0x58);
+            if (is_plausible_ptr(n) && team_vtable_or_zero(n) != 0) { *src = 2; return n; }
+        }
     }
     return nullptr;
 }
@@ -5733,11 +5793,17 @@ static void* club_team_nation_fallback(const uint8_t* tb, const uint8_t* club, i
 // frameless ~6-instruction leaf (zero callee-saved register spills on hundreds of millions of calls).
 static uint32_t g_team_nat_fb_cnt = 0;
 static uint32_t g_team_nat_null_cnt = 0;
+static uint32_t g_team_nat_healed_cnt = 0;
 __attribute__((noinline))
 static void* __fastcall hook_team_get_nation_slow(uint8_t* tb, uint8_t* club, void* ret_addr) {
     int src = 0;
     void* nat = club_team_nation_fallback(tb, club, &src);
     if (nat) {
+        if (club && club_should_heal_null_nation_pure(*reinterpret_cast<void* const*>(club + 0xDC),
+                                                      static_cast<int8_t>(club[0x6C]), nat, src)) {
+            *reinterpret_cast<void**>(club + 0xDC) = nat;
+            ++g_team_nat_healed_cnt;
+        }
         if (++g_team_nat_fb_cnt <= 20u) {
             log_newgame_diag("TEAM_NATION_FALLBACK #%u: team=%p club=%p club_uid=%d -> nation_uid=%u (%s) from 0x%08X",
                              static_cast<unsigned>(g_team_nat_fb_cnt), tb, club,
@@ -5768,14 +5834,17 @@ static void* __fastcall hook_team_get_nation(void* team) {
     return hook_team_get_nation_slow(tb, club, __builtin_return_address(0));
 }
 
-// v16 audit: club TEAMs whose club is missing or has no nation (TEAM::get_nation would return NULL).
+// v16 audit + v0.8.4 active-league CLUB+0xDC heal:
+// Stock FM 2006 / classic DBs have ~337-385 clubs playing in real divisions whose [club+0xDC] was left NULL
+// (e.g. club_uid=1451 in Poland). Direct [club+0xDC] callers (0x0089651E etc.) bypass TEAM::get_nation and
+// crash with 0xC0000005 unless [club+0xDC] is healed for live playing clubs (team_count > 0, fb_src == 2).
 static void __cdecl audit_teams_without_nation_inner(void* /*raw_db*/) {
     DbTable* team_db = *reinterpret_cast<DbTable**>(VA_TEAM_DB_PTR);
     if (!is_plausible_ptr(team_db) || !is_plausible_ptr(team_db->arr) || !is_plausible_ptr(team_db->arr->data)) return;
     StepArray* tarr = team_db->arr;
     int32_t t_cnt = tarr->count;
     if (t_cnt <= 0 || t_cnt > 500000) return;
-    uint32_t no_club = 0, no_nation = 0, logged = 0, covered = 0;
+    uint32_t no_club = 0, no_nation = 0, logged = 0, covered = 0, healed = 0;
     for (int32_t i = 0; i < t_cnt; ++i) {
         uint8_t* tb = reinterpret_cast<uint8_t*>(get_array_elem(tarr, i));
         if (!is_plausible_ptr(tb) || tb[0x40] != 0) continue;
@@ -5784,7 +5853,15 @@ static void __cdecl audit_teams_without_nation_inner(void* /*raw_db*/) {
         if (*reinterpret_cast<void**>(club + 0xDC) != nullptr) continue;
         ++no_nation;
         int src = 0;
-        if (club_team_nation_fallback(tb, club, &src)) ++covered;
+        void* nat = club_team_nation_fallback(tb, club, &src);
+        if (nat) {
+            ++covered;
+            if (club_should_heal_null_nation_pure(nullptr, static_cast<int8_t>(club[0x6C]), nat, src)) {
+                *reinterpret_cast<void**>(club + 0xDC) = nat;
+                ++healed;
+                continue;
+            }
+        }
         if (logged < 12u) {
             ++logged;
             char nm[96] = {0};
@@ -5796,8 +5873,8 @@ static void __cdecl audit_teams_without_nation_inner(void* /*raw_db*/) {
                              is_plausible_ptr(div) ? static_cast<unsigned>(call_get_uid(div)) : 0u);
         }
     }
-    log_newgame_diag("team_nation_audit: club_teams_without_club=%u club_teams_whose_club_has_no_nation=%u (real nation known for %u)",
-                     no_club, no_nation, covered);
+    log_newgame_diag("team_nation_audit: club_teams_without_club=%u club_teams_whose_club_has_no_nation=%u (real nation known for %u, healed_club_dc=%u, runtime_healed=%u)",
+                     no_club, no_nation, covered, healed, static_cast<unsigned>(g_team_nat_healed_cnt));
     g_team_nat_null_cnt = 0;   // v17: log the in-game cases too (load-time ones used up the limit in v16)
     g_team_nat_fb_cnt = 0;
 }

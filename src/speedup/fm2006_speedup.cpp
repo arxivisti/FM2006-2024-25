@@ -4579,10 +4579,12 @@ static void __cdecl check_stale_qual_deadlock_inner(void* raw_arg) {
 }
 
 static void (*g_hook_comp_day_tick_cb)() = nullptr;
+static void (*g_hook_uecl_day_tick_cb)() = nullptr;
 
 static uint8_t __fastcall hook_comp_is_finished(void* comp, void* /*edx*/,
                                                 uint8_t a1, uint8_t a2, int8_t a3, uint8_t a4) {
     if (g_hook_comp_day_tick_cb) g_hook_comp_day_tick_cb();
+    if (g_hook_uecl_day_tick_cb) g_hook_uecl_day_tick_cb();
     if (!g_no_uefa_qual && a2 != 0u && a4 != 0u && a3 == -1 && is_plausible_ptr(comp)) {
         StaleQualCheckCtx ctx{ comp, false };
         if (run_guarded_call(&check_stale_qual_deadlock_inner, &ctx) && ctx.deadlocked) {
@@ -16025,13 +16027,13 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v65_phase2_wc48_multiho
         if (mh_pick_stadium_host_uid(c, MF_NAT_BRA, MF_NAT_FRA, true, 123u) != c.host_uids[0]) return 9;
     }
 
-    // Verify 2026 neutral stadiums rotate across USA, MEX, CAN evenly & host plays at home
+    // Verify 2026 neutral stadiums distribute across USA (75%), MEX (12.5%), CAN (12.5%) & host plays at home
     int hit3[3] = {};
-    for (uint32_t h = 0; h < 30u; ++h) {
+    for (uint32_t h = 0; h < 32u; ++h) {
         int32_t st = mh_pick_stadium_host_uid(w26, MF_NAT_BRA, MF_NAT_GER, false, h);
         for (int k = 0; k < 3; ++k) if (st == w26.host_uids[k]) hit3[k]++;
     }
-    if (hit3[0] != 10 || hit3[1] != 10 || hit3[2] != 10) return 10;
+    if (hit3[0] != 24 || hit3[1] != 4 || hit3[2] != 4) return 10;
     if (mh_pick_stadium_host_uid(w26, MF_NAT_CAN, MF_NAT_FRA, false, 5u) != MF_NAT_CAN) return 11;
 
     // 2. Verify 48-team Pot seeding (4 pots x 12, ALL 3 hosts in Pot 1!)
@@ -32432,7 +32434,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v062_wc48_ipo2_and_full
 // Test 204: v0.6.2 Fix #3 — Locked World Cup Final Stadiums (2026/2030/2034 + 2038+ Fallback)
 // =============================================================================
 extern "C" __declspec(dllexport) int __cdecl fm2006_test_v062_wc48_locked_final_stadiums(double* out_m) {
-    if (mh_locked_wc_final_stadium_uid_pure(2026u) != 1354)   return -1; // Giants / MetLife East Rutherford NJ
+    if (mh_locked_wc_final_stadium_uid_pure(2026u) != 103144) return -1; // Rose Bowl Pasadena (cap 92,542 >= 70k!)
     if (mh_locked_wc_final_stadium_uid_pure(2030u) != 1056)   return -2; // Santiago Bernabeu Madrid
     if (mh_locked_wc_final_stadium_uid_pure(2034u) != 136608) return -3; // King Fahd Riyadh
     if (mh_locked_wc_final_stadium_uid_pure(2038u) != 0)      return -4; // Largest stadium in primary host
@@ -32440,7 +32442,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v062_wc48_locked_final_
 
     struct Case { uint16_t yr; int32_t host0; int32_t locked_uid; };
     static const Case kCases[4] = {
-        { 2026u, MF_NAT_USA, 1354   },
+        { 2026u, MF_NAT_USA, 103144 },
         { 2030u, MF_NAT_ESP, 1056   },
         { 2034u, MF_NAT_KSA, 136608 },
         { 2038u, MF_NAT_ARG, 0      },
@@ -32474,7 +32476,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v062_wc48_locked_final_
     if (distinct_usa_ranks < 5) return -13;
 
     if (out_m) {
-        out_m[0] = 1354.0;
+        out_m[0] = 103144.0;
         out_m[1] = 1056.0;
         out_m[2] = 136608.0;
         out_m[3] = static_cast<double>(jumps);
@@ -34139,6 +34141,237 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v073_balkan_team_nat_fl
         out_m[2] = 55.0;
         out_m[3] = 1.0;
     }
+    return 0;
+}
+
+// =============================================================================
+// 224. v0.7.4 / v0.4.9: Active-League CLUB+0xDC NULL Auto-Heal & 0x0089651E Guard
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v074_club_nation_null_heal_and_guard(double* out_m) {
+    int dummy_nat = 787;
+    if (!club_should_heal_null_nation_pure(nullptr, 1, &dummy_nat, 2)) return -1;
+    if ( club_should_heal_null_nation_pure(&dummy_nat, 1, &dummy_nat, 2)) return -2;
+    if ( club_should_heal_null_nation_pure(nullptr, 0, &dummy_nat, 2)) return -3;
+    if ( club_should_heal_null_nation_pure(nullptr, 1, &dummy_nat, 1)) return -4;
+    if ( club_should_heal_null_nation_pure(nullptr, 1, nullptr,    2)) return -5;
+
+    alignas(16) uint8_t syn_nat[0x40]  = {};
+    alignas(16) uint8_t syn_comp[0x80] = {};
+    alignas(16) uint8_t syn_club[0x100] = {};
+    alignas(16) uint8_t syn_team[0x80]  = {};
+    uintptr_t fake_vt = 0x01100000u;
+    memcpy(syn_nat,  &fake_vt, sizeof(fake_vt));
+    memcpy(syn_comp, &fake_vt, sizeof(fake_vt));
+    *reinterpret_cast<void**>(syn_comp + 0x58) = syn_nat;
+    syn_club[0x6C] = 1u;
+    *reinterpret_cast<void**>(syn_club + 0xDC) = nullptr;
+    syn_team[0x40] = 0u;
+    *reinterpret_cast<void**>(syn_team + 0x38) = syn_club;
+    *reinterpret_cast<void**>(syn_team + 0x54) = syn_comp;
+
+    void* got1 = hook_team_get_nation(syn_team);
+    if (got1 != syn_nat || *reinterpret_cast<void**>(syn_club + 0xDC) != syn_nat) return -10;
+
+    *reinterpret_cast<void**>(syn_club + 0xDC) = nullptr;
+    *reinterpret_cast<void**>(syn_team + 0x54) = nullptr;
+    *reinterpret_cast<void**>(syn_team + 0x58) = syn_comp;
+    void* got2 = hook_team_get_nation(syn_team);
+    if (got2 != syn_nat || *reinterpret_cast<void**>(syn_club + 0xDC) != syn_nat) return -11;
+
+    wchar_t exe_path[MAX_PATH] = {};
+    HMODULE hm = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&fm2006_test_v074_club_nation_null_heal_and_guard), &hm) && hm) {
+        GetModuleFileNameW(hm, exe_path, MAX_PATH);
+        wchar_t* sl = wcsrchr(exe_path, L'\\');
+        if (sl) wcscpy(sl + 1, L"fm2006_2024.exe");
+    }
+    HANDLE hf = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return -20;
+    uint8_t sig5[5] = {};
+    DWORD rd = 0u;
+    SetFilePointer(hf, 0x0089651Eu - 0x00400000u, nullptr, FILE_BEGIN);
+    BOOL ok_r = ReadFile(hf, sig5, 5u, &rd, nullptr);
+    CloseHandle(hf);
+    static const uint8_t exp5[5] = { 0x8B, 0x01, 0xFF, 0x50, 0x10 };
+    if (!ok_r || rd != 5u || memcmp(sig5, exp5, 5u) != 0) return -21;
+
+    if (out_m) { out_m[0] = 2.0; out_m[1] = 1.0; out_m[2] = 1.0; out_m[3] = 0.0; }
+    return 0;
+}
+
+// =============================================================================
+// 225. v0.7.4 / v0.4.9: Even-Year Late-June OOB Guard (0x00B5A2E0) + slot[108]
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v074_oob_best_placed_and_slot108(double* out_m) {
+    uint8_t nt12[12], nq12[12];
+    for (int i = 0; i < 12; ++i) { nt12[i] = 4u; nq12[i] = 2u; }
+    if (!mf_group_stage_best_placed_can_run_pure(false, 12, nt12, nq12)) return -1;
+    if ( mf_group_stage_best_placed_can_run_pure(true,  12, nt12, nq12)) return -2;
+    nq12[3] = 3u;
+    if ( mf_group_stage_best_placed_can_run_pure(false, 12, nt12, nq12)) return -3;
+    uint8_t nt6[6] = { 4,4,4,4,4,4 }, nq6[6] = { 2,2,2,2,2,2 };
+    if (!mf_group_stage_best_placed_can_run_pure(false, 6, nt6, nq6)) return -4;
+    nq6[0] = 3u;
+    if ( mf_group_stage_best_placed_can_run_pure(false, 6, nt6, nq6)) return -5;
+
+    uint32_t wc_tot   = wc48_slot108_total_teams_pure();
+    uint32_t euro_tot = euro24_slot108_total_teams_pure();
+    if (wc_tot != 48u || euro_tot != 24u) return -10;
+
+    wchar_t exe_path[MAX_PATH] = {};
+    HMODULE hm = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&fm2006_test_v074_oob_best_placed_and_slot108), &hm) && hm) {
+        GetModuleFileNameW(hm, exe_path, MAX_PATH);
+        wchar_t* sl = wcsrchr(exe_path, L'\\');
+        if (sl) wcscpy(sl + 1, L"fm2006_2024.exe");
+    }
+    HANDLE hf = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return -20;
+    auto chk = [&](uintptr_t va, const uint8_t* exp, DWORD len) -> bool {
+        uint8_t buf[16] = {}; DWORD rd = 0;
+        SetFilePointer(hf, static_cast<LONG>(va - 0x00400000u), nullptr, FILE_BEGIN);
+        return ReadFile(hf, buf, len, &rd, nullptr) && rd == len && memcmp(buf, exp, len) == 0;
+    };
+    static const uint8_t e_bp[7]   = { 0x6A, 0xFF, 0x68, 0x68, 0x01, 0xDF, 0x00 };
+    static const uint8_t e_swrn[7] = { 0x6A, 0xFF, 0x68, 0x28, 0xD5, 0xDF, 0x00 };
+    bool sigs_ok = chk(VA_MF_GS_EVAL_BEST_PLACED, e_bp, 7) && chk(VA_MF_SIOS_WARNING, e_swrn, 7);
+    CloseHandle(hf);
+    if (!sigs_ok) return -21;
+
+    if (out_m) { out_m[0] = static_cast<double>(wc_tot); out_m[1] = static_cast<double>(euro_tot); out_m[2] = 2.0; out_m[3] = 0.0; }
+    return 0;
+}
+
+// =============================================================================
+// 226. v0.7.4 / v0.4.9: EL Q3/PO -> UECL Drop-Down Zero-Loss
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v074_uel_uecl_dropdown_zero_loss(double* out_m) {
+    int cp_cnt = 0, mp_cnt = 0;
+    for (int s = 0; s < 52; ++s) {
+        if (uefa_uel52_slot_is_cp_pure(s)) ++cp_cnt; else ++mp_cnt;
+    }
+    if (cp_cnt != 18 || mp_cnt != 34) return -1;
+    if ( uefa_uel52_slot_is_cp_pure(26)) return -2;
+    if (!uefa_uel52_slot_is_cp_pure(27) || !uefa_uel52_slot_is_cp_pure(38)) return -3;
+    if ( uefa_uel52_slot_is_cp_pure(39) ||  uefa_uel52_slot_is_cp_pure(40)) return -4;
+    if ( uefa_uel52_slot_is_cp_pure(45)) return -5;
+    if (!uefa_uel52_slot_is_cp_pure(46) || !uefa_uel52_slot_is_cp_pure(51)) return -6;
+
+    UefaTeamEligibility d2_releg{};
+    d2_releg.cont_uid  = MF_CONT_UEFA;
+    d2_releg.nat_uid   = MF_NAT_AUT;
+    d2_releg.div_level = 2u;
+    if ( uefa_is_valid_euro_team_pure(d2_releg, 2, true, true, false, false)) return -10;
+    if (!uefa_is_valid_euro_team_pure(d2_releg, 2, true, true, false, true))  return -11;
+    d2_releg.is_b_or_reserve = true;
+    if ( uefa_is_valid_euro_team_pure(d2_releg, 2, true, true, false, true))  return -12;
+
+    if (!uecl36_should_defer_stage1_pure(0,  238u)) return -20;
+    if (!uecl36_should_defer_stage1_pure(11, 240u)) return -21;
+    if ( uecl36_should_defer_stage1_pure(12, 238u)) return -22;
+    if ( uecl36_should_defer_stage1_pure(0,  243u)) return -23;
+
+    if (out_m) { out_m[0] = static_cast<double>(cp_cnt); out_m[1] = static_cast<double>(mp_cnt); out_m[2] = 1.0; out_m[3] = 1.0; }
+    return 0;
+}
+
+// =============================================================================
+// 227. v0.7.4 / v0.4.9: WC 2026 & EURO 2028 Venues + EURO KO Multi-Day Spread
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v074_wc26_euro28_venues_and_ko_spread(double* out_m) {
+    if (mh_classify_fixture_round_pure(MF_UID_WORLD_CUP, 2026u, 0u, 0x14u) != MH_RND_FINAL) return -1;
+    if (mh_classify_fixture_round_pure(MF_UID_WORLD_CUP, 2026u, 0u, 0x13u) != MH_RND_3RD)   return -2;
+    if (mh_classify_fixture_round_pure(MF_UID_WORLD_CUP, 2026u, 0u, 0x12u) != MH_RND_SF)    return -3;
+    if (mh_classify_fixture_round_pure(MF_UID_WORLD_CUP, 2026u, 0u, 0x11u) != MH_RND_QF)    return -4;
+    if (mh_classify_fixture_round_pure(MF_UID_EURO_CHAMP,2028u, 0u, 0xA5u) != MH_RND_R16)   return -5;
+    if (mh_classify_fixture_round_pure(MF_UID_WORLD_CUP, 2026u, 0u, 0x06u) != MH_RND_R32)   return -6;
+    uint16_t wc26_fin_doy = mf_gregorian_doy0(2026, 7, static_cast<int>(mf_wc48_final_jul_day(2026u)));
+    if (mh_classify_fixture_round_pure(MF_UID_WORLD_CUP, 2026u, wc26_fin_doy, 0u) != MH_RND_FINAL) return -7;
+    if (mh_classify_fixture_round_pure(MF_UID_WORLD_CUP, 2026u, static_cast<uint16_t>(wc26_fin_doy - 1u), 0u) != MH_RND_3RD) return -8;
+
+    if (mh_min_capacity_for_round_pure(MF_UID_WORLD_CUP,  MH_RND_GROUP) != 40000) return -10;
+    if (mh_min_capacity_for_round_pure(MF_UID_WORLD_CUP,  MH_RND_QF)    != 50000) return -11;
+    if (mh_min_capacity_for_round_pure(MF_UID_WORLD_CUP,  MH_RND_FINAL) != 70000) return -12;
+    if (mh_min_capacity_for_round_pure(MF_UID_EURO_CHAMP, MH_RND_GROUP) != 30000) return -13;
+    if (mh_min_capacity_for_round_pure(MF_UID_EURO_CHAMP, MH_RND_QF)    != 40000) return -14;
+    if (mh_min_capacity_for_round_pure(MF_UID_EURO_CHAMP, MH_RND_FINAL) != 55000) return -15;
+
+    MultiHostCycle wc26 = mh_resolve_cycle(MF_UID_WORLD_CUP, 2026u);
+    MhFixtureVenueDecision dec_fin = mh_resolve_fixture_venue_pure(wc26, MF_NAT_FRA, MF_NAT_BRA, true, false, 77u, MH_RND_FINAL);
+    if (dec_fin.host_nat_uid != MF_NAT_USA || dec_fin.locked_stadium_uid != 103144 || dec_fin.min_capacity != 70000) return -20;
+    for (uint32_t h = 0; h < 32u; ++h) {
+        MhFixtureVenueDecision dqf = mh_resolve_fixture_venue_pure(wc26, MF_NAT_MEX, MF_NAT_ARG, false, false, h, MH_RND_QF);
+        if (dqf.host_nat_uid != MF_NAT_USA) return -21;
+    }
+    int usa_gs = 0, mex_gs = 0, can_gs = 0;
+    for (uint32_t h = 0; h < 80u; ++h) {
+        int32_t hn = mh_pick_stadium_host_uid(wc26, MF_NAT_ESP, MF_NAT_JPN, false, h, false, MH_RND_GROUP);
+        if (hn == MF_NAT_USA) ++usa_gs; else if (hn == MF_NAT_MEX) ++mex_gs; else if (hn == MF_NAT_CAN) ++can_gs;
+    }
+    if (usa_gs != 60 || mex_gs != 10 || can_gs != 10) return -22;
+
+    MultiHostCycle e28 = mh_resolve_cycle(MF_UID_EURO_CHAMP, 2028u);
+    MhFixtureVenueDecision esf = mh_resolve_fixture_venue_pure(e28, MF_NAT_IRL, MF_NAT_FRA, false, false, 13u, MH_RND_SF);
+    if (esf.host_nat_uid != MF_NAT_ENG || esf.min_capacity != 55000) return -30;
+    Euro24KoMatchSlot s_r16[8]{}, s_qf[8]{}, s_sf[8]{};
+    int n_r16 = euro24_get_ko_round_match_slots_pure(0, s_r16);
+    int n_qf  = euro24_get_ko_round_match_slots_pure(1, s_qf);
+    int n_sf  = euro24_get_ko_round_match_slots_pure(2, s_sf);
+    if (n_r16 != 8 || n_qf != 4 || n_sf != 2) return -31;
+    if (s_r16[0].day_offset != 0 || s_r16[2].day_offset != 1 || s_r16[4].day_offset != 2 || s_r16[7].day_offset != 3) return -32;
+    if (s_qf[0].day_offset != 0 || s_qf[2].day_offset != 1) return -33;
+    if (s_sf[0].day_offset != 0 || s_sf[1].day_offset != 1) return -34;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(dec_fin.locked_stadium_uid);
+        out_m[1] = static_cast<double>(usa_gs);
+        out_m[2] = static_cast<double>(esf.min_capacity);
+        out_m[3] = static_cast<double>(n_r16 + n_qf + n_sf);
+    }
+    return 0;
+}
+
+// =============================================================================
+// 228. v0.7.4 / v0.4.9: Residual Role-Less (JOB_NONE) NT Staff Sanitizer
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v074_roleless_nt_staff_sanitizer(double* out_m) {
+    int dummy_team = 1;
+    if (!comp_is_roleless_nt_staff_pure(&dummy_team, 0u)) return -1;
+    if ( comp_is_roleless_nt_staff_pure(&dummy_team, 1u)) return -2;
+    if ( comp_is_roleless_nt_staff_pure(&dummy_team, 14u)) return -3;
+    if ( comp_is_roleless_nt_staff_pure(nullptr, 0u))     return -4;
+    if (!comp_should_keep_nt_staff_pure(&dummy_team, 14u)) return -5;
+    if ( comp_should_keep_nt_staff_pure(&dummy_team, 0u))  return -6;
+
+    wchar_t exe_path[MAX_PATH] = {};
+    HMODULE hm = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&fm2006_test_v074_roleless_nt_staff_sanitizer), &hm) && hm) {
+        GetModuleFileNameW(hm, exe_path, MAX_PATH);
+        wchar_t* sl = wcsrchr(exe_path, L'\\');
+        if (sl) wcscpy(sl + 1, L"fm2006_2024.exe");
+    }
+    HANDLE hf = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return -10;
+    uint8_t b1[7] = {}, b2[7] = {}; DWORD rd = 0;
+    SetFilePointer(hf, static_cast<LONG>(0x00A025E0u - 0x00400000u), nullptr, FILE_BEGIN);
+    bool ok1 = ReadFile(hf, b1, 7u, &rd, nullptr) && rd == 7u;
+    SetFilePointer(hf, static_cast<LONG>(0x00A02600u - 0x00400000u), nullptr, FILE_BEGIN);
+    bool ok2 = ReadFile(hf, b2, 7u, &rd, nullptr) && rd == 7u;
+    CloseHandle(hf);
+    static const uint8_t exp1[7] = { 0x8B, 0x81, 0x64, 0xFF, 0xFF, 0xFF, 0xC3 };
+    static const uint8_t exp2[7] = { 0x8A, 0x81, 0x68, 0xFF, 0xFF, 0xFF, 0xC3 };
+    if (!ok1 || !ok2 || memcmp(b1, exp1, 7u) != 0 || memcmp(b2, exp2, 7u) != 0) return -11;
+
+    if (out_m) { out_m[0] = 1.0; out_m[1] = 1.0; out_m[2] = 0x64; out_m[3] = 0x68; }
     return 0;
 }
 

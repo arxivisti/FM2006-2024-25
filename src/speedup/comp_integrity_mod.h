@@ -285,6 +285,52 @@ static inline bool comp_should_keep_nt_staff_pure(const void* nt_team, uint8_t n
     return (nt_team != nullptr && nt_job > 0u);
 }
 
+// Pure detector for residual role-less National Team staff entries (nt_team != nullptr && nt_job == 0):
+// e.g. stock FM06 2005/06 DB carries 34 staff with a stale nt_team ref but nt_job == JOB_NONE (0),
+// rendering blank '-' job rows on national team staff screens.
+static inline bool comp_is_roleless_nt_staff_pure(const void* nt_team, uint8_t nt_job) {
+    return (nt_team != nullptr && nt_job == 0u);
+}
+
+// Runtime sanitizer invoked on DB ready / save load: clears stale PERSON nt_team pointer whenever
+// PERSON::vt[+0xE0] != nullptr && PERSON::vt[+0xE4] == 0 (binary-verified via 0x00A46F00 -> 0x00A025E0:
+// base = p - *(int32_t*)(p - 4), nt_team = *(void**)(base + 0x64), nt_job = *(uint8_t*)(base + 0x68)!).
+static void __cdecl comp_sanitize_roleless_nt_staff_inner(void* /*unused*/) {
+    uint8_t* db_base = reinterpret_cast<uint8_t*>(VA_DATABASE_INST);
+    DbTable* pers_db = *reinterpret_cast<DbTable**>(db_base + 0x34);
+    if (!is_plausible_ptr(pers_db) || !is_plausible_ptr(pers_db->arr) || !is_plausible_ptr(pers_db->arr->data)) return;
+    StepArray* parr = pers_db->arr;
+    int32_t p_cnt = parr->count;
+    if (p_cnt <= 0 || p_cnt > 2000000) return;
+
+    using GetPtrFn = void*   (__thiscall*)(void*);
+    using GetU8Fn  = uint8_t (__thiscall*)(void*);
+    uint32_t cleaned = 0u;
+    for (int32_t rid = 0; rid < p_cnt; ++rid) {
+        void* p = get_array_elem(parr, rid);
+        if (!is_plausible_ptr(p)) continue;
+        void** vt = *reinterpret_cast<void***>(p);
+        if (!is_plausible_ptr(vt)) continue;
+        uintptr_t f_tm  = reinterpret_cast<uintptr_t>(vt[0xE0 / 4]);
+        uintptr_t f_job = reinterpret_cast<uintptr_t>(vt[0xE4 / 4]);
+        if (f_tm < 0x00401000u || f_tm > 0x01000000u || f_job < 0x00401000u || f_job > 0x01000000u) continue;
+        void*   nt_tm  = reinterpret_cast<GetPtrFn>(f_tm)(p);
+        uint8_t nt_job = reinterpret_cast<GetU8Fn>(f_job)(p);
+        if (!comp_is_roleless_nt_staff_pure(nt_tm, nt_job)) continue;
+        // Double-verify exact PERSON base offset before clearing (mirrors 0x00A46F00 thunk + 0x00A025E0!)
+        int32_t adj = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(p) - 4);
+        if (adj < -0x400 || adj > 0x400) continue;
+        uint8_t* base = reinterpret_cast<uint8_t*>(p) - adj;
+        if (*reinterpret_cast<void**>(base + 0x64) == nt_tm && base[0x68] == 0u) {
+            *reinterpret_cast<void**>(base + 0x64) = nullptr;
+            ++cleaned;
+        }
+    }
+    if (cleaned > 0u) {
+        log_newgame_diag("COMP_NT_STAFF_SANITIZE: cleared %u residual JOB_NONE (nt_job=0) nt_team pointers", cleaned);
+    }
+}
+
 using DbMustKeepPersonFn = uint8_t (__thiscall*)(void* db, void* person);
 static DbMustKeepPersonFn g_orig_db_must_keep_person = nullptr;
 
@@ -1293,6 +1339,9 @@ static void comp_integrity_on_db_ready(const char* trigger) {
     }
     if (!run_guarded_call(&comp_audit_and_repair_uefa55_nt_inner, nullptr)) {
         log_newgame_diag("UEFA55_NT_AUDIT: VEH caught fault (%s)", trigger ? trigger : "?");
+    }
+    if (!run_guarded_call(&comp_sanitize_roleless_nt_staff_inner, nullptr)) {
+        log_newgame_diag("COMP_NT_STAFF_SANITIZE: VEH caught fault (%s)", trigger ? trigger : "?");
     }
     if (g_comp_cfg.fix_nation_ru_names) {
         if (!run_guarded_call(&comp_fix_ru_nation_names_inner, nullptr)) {

@@ -111,6 +111,8 @@ static constexpr uintptr_t VA_MF_COMP_GET_STAGE_RAW = 0x00AC7280u; // void* __th
 static constexpr uintptr_t VA_MF_COMP_REC_HIST      = 0x00AC7590u; // void  __thiscall(comp*) — COMP::record_season_history (6B: 83 EC 14 53 55 56)
 static constexpr uintptr_t VA_MF_COMP_HIST_MGR_PTR  = 0x014EB678u; // COMP_HISTORY_MGR**
 static constexpr uintptr_t VA_MF_COMP_HIST_RECORD   = 0x00AF9D90u; // void __thiscall(mgr*, comp*, u32 yr, w*, ru*, 3rd*, a5, a6, a7) ret 0x20
+static constexpr uintptr_t VA_MF_GS_EVAL_BEST_PLACED= 0x00B5A2E0u; // void __thiscall(GROUP_STAGE*) — best-3rd evaluator (7B: 6A FF 68 68 01 DF 00)
+static constexpr uintptr_t VA_MF_SIOS_WARNING       = 0x00C61F60u; // void __cdecl(int sev, const char* msg, int flag) (7B: 6A FF 68 28 D5 DF 00)
 static constexpr uintptr_t VA_MF_TEAM_BASE_VT       = 0x010E16DCu; // TEAM_BASE primary vtable
 static constexpr uintptr_t VA_MF_CLUB_VT            = 0x010EFFCCu; // CLUB primary vtable
 static constexpr uintptr_t VA_MF_LEAGUE_BODY_CLUB_VT= 0x0110C764u; // LEAGUE_BODY_CLUB primary vtable
@@ -605,31 +607,100 @@ static inline uint8_t mf_euro24_final_jul_day(uint16_t yr) {
     return 14u;
 }
 
+enum MhFixtureRoundTier : uint8_t {
+    MH_RND_GROUP = 0u,
+    MH_RND_R32   = 1u,
+    MH_RND_R16   = 2u,
+    MH_RND_QF    = 3u,
+    MH_RND_SF    = 4u,
+    MH_RND_3RD   = 5u,
+    MH_RND_FINAL = 6u,
+};
+
+// Pure fixture round classifier: uses STAGE_NAME ID ([fx + 0x5C]) FIRST, then exact Gregorian date ([fx + 0x3C]/[fx + 0x3E])!
+static inline MhFixtureRoundTier mh_classify_fixture_round_pure(int32_t  cuid,
+                                                                uint16_t yr,
+                                                                uint16_t f_doy,
+                                                                uint32_t stage_name_id) {
+    if (stage_name_id == 0x14u) return MH_RND_FINAL;
+    if (stage_name_id == 0x13u) return MH_RND_3RD;
+    if (stage_name_id == 0x12u) return MH_RND_SF;
+    if (stage_name_id == 0x11u) return MH_RND_QF;
+    if (stage_name_id == 0xA5u || stage_name_id == 0x07u) return MH_RND_R16;
+    if (stage_name_id == 0x06u) return MH_RND_R32;
+
+    if (cuid == MF_UID_WORLD_CUP && f_doy > 0u) {
+        uint16_t fin_doy = mf_gregorian_doy0(static_cast<int>(yr), 7, static_cast<int>(mf_wc48_final_jul_day(yr)));
+        if (f_doy == fin_doy)           return MH_RND_FINAL;
+        if (f_doy + 1u == fin_doy)      return MH_RND_3RD;
+        if (f_doy + 5u >= fin_doy && f_doy + 3u <= fin_doy) return MH_RND_SF;
+        if (f_doy + 10u >= fin_doy && f_doy + 7u <= fin_doy) return MH_RND_QF;
+        if (f_doy + 15u >= fin_doy && f_doy + 12u <= fin_doy) return MH_RND_R16;
+        if (f_doy + 22u >= fin_doy && f_doy + 17u <= fin_doy) return MH_RND_R32;
+    } else if (cuid == MF_UID_EURO_CHAMP && f_doy > 0u) {
+        uint16_t fin_doy = mf_gregorian_doy0(static_cast<int>(yr), 7, static_cast<int>(mf_euro24_final_jul_day(yr)));
+        if (f_doy == fin_doy)           return MH_RND_FINAL;
+        if (f_doy + 5u >= fin_doy && f_doy + 3u <= fin_doy) return MH_RND_SF;
+        if (f_doy + 9u >= fin_doy && f_doy + 7u <= fin_doy) return MH_RND_QF;
+        if (f_doy + 15u >= fin_doy && f_doy + 11u <= fin_doy) return MH_RND_R16;
+    }
+    return MH_RND_GROUP;
+}
+
+// Round-tiered minimum stadium capacity floor (eliminates tiny arenas like Tolka Park 9,680 in EURO 2028
+// and guarantees 70k+ US mega-arenas for WC 2026 SF/Final & 55k+ mega-arenas for EURO 2028 SF/Final!).
+static inline int32_t mh_min_capacity_for_round_pure(int32_t comp_uid, MhFixtureRoundTier rtier) {
+    if (comp_uid == MF_UID_WORLD_CUP) {
+        if (rtier == MH_RND_FINAL || rtier == MH_RND_SF) return 70000;
+        if (rtier == MH_RND_QF || rtier == MH_RND_R16 || rtier == MH_RND_R32 || rtier == MH_RND_3RD) return 50000;
+        return 40000;
+    }
+    if (comp_uid == MF_UID_EURO_CHAMP) {
+        if (rtier == MH_RND_FINAL || rtier == MH_RND_SF) return 55000;
+        if (rtier == MH_RND_QF || rtier == MH_RND_R16) return 40000;
+        return 30000;
+    }
+    return 25000;
+}
+
 // Pure stadium host selector for any match in a multi-host finals tournament:
 //   - Final match -> always primary host (host_uids[0])
-//   - 3rd Place Playoff -> secondary host if multi-host, else primary host (NEVER a foreign non-host!)
-//   - Match involving a co-host nation -> played on THAT host nation's soil
-//   - Neutral match -> balanced deterministic distribution across all total_hosts
+//   - WC 2026 (USA+MEX+CAN): 100% USA from Quarter-Finals onward (QF/SF/3rd/Final),
+//     and realistic ~75% USA / 12.5% MEX / 12.5% CAN neutral weighting in GS/R32/R16!
+//   - EURO 2028 (ENG+SCO+WAL+IRL+NIR): SF & Final locked to England (Wembley / 55k+ arenas)!
+//   - Match involving a co-host nation -> played on THAT host nation's soil (GS/early KO)
 static inline int32_t mh_pick_stadium_host_uid(const MultiHostCycle& c,
                                                int32_t home_nat_uid,
                                                int32_t away_nat_uid,
                                                bool is_final,
                                                uint32_t fixture_hash,
-                                               bool is_3rd_place = false) {
+                                               bool is_3rd_place = false,
+                                               MhFixtureRoundTier rtier = MH_RND_GROUP) {
     if (c.total_hosts == 0u) return 0;
-    if (is_final || c.total_hosts == 1u) return c.host_uids[0];
-    if (is_3rd_place) return (c.total_hosts >= 2u) ? c.host_uids[1] : c.host_uids[0];
+    if (is_final || rtier == MH_RND_FINAL || c.total_hosts == 1u) return c.host_uids[0];
+    if (c.comp_uid == MF_UID_WORLD_CUP && c.year == 2026u && c.total_hosts == 3u) {
+        // Real FIFA 2026 schedule: ALL matches from Quarter-Finals onward (QF, SF, 3rd, Final) are in the USA!
+        if (is_3rd_place || rtier >= MH_RND_QF) return c.host_uids[0]; // USA (390)
+        if (mh_is_any_stadium_host_uid(c, home_nat_uid)) return home_nat_uid;
+        if (mh_is_any_stadium_host_uid(c, away_nat_uid)) return away_nat_uid;
+        uint32_t w = (fixture_hash ^ (fixture_hash >> 13) ^ (fixture_hash >> 21)) & 7u; // 6/8 USA (75%), 1/8 MEX (12.5%), 1/8 CAN (12.5%)
+        return (w < 6u) ? c.host_uids[0] : ((w == 6u) ? c.host_uids[1] : c.host_uids[2]);
+    }
+    if (c.comp_uid == MF_UID_EURO_CHAMP && c.year == 2028u && rtier >= MH_RND_SF) {
+        return c.host_uids[0]; // England (Wembley / 55k+ venues for SF & Final)
+    }
+    if (is_3rd_place || rtier == MH_RND_3RD) return (c.total_hosts >= 2u) ? c.host_uids[1] : c.host_uids[0];
     if (mh_is_any_stadium_host_uid(c, home_nat_uid)) return home_nat_uid;
     if (mh_is_any_stadium_host_uid(c, away_nat_uid)) return away_nat_uid;
     return c.host_uids[fixture_hash % c.total_hosts];
 }
 
-// v0.6.2: Verified server_db.dat World Cup Final stadium UIDs (100% deterministic per cycle!):
-//   - 2026 (USA):          uid=1354   -> Giants Stadium / MetLife site (East Rutherford, NJ, cap 66,500)
+// Verified server_db.dat World Cup Final stadium UIDs (100% deterministic per cycle!):
+//   - 2026 (USA):          uid=103144 -> Rose Bowl (Pasadena, cap 92,542 — verified >= 70k US mega-arena!)
 //   - 2030 (Spain):        uid=1056   -> Santiago Bernabeu (Madrid, cap 81,044)
 //   - 2034 (Saudi Arabia): uid=136608 -> King Fahd International Stadium (Riyadh, cap 68,752)
 //   - 2038+:               0 -> largest-capacity stadium (rank 0) in primary host nation!
-static constexpr int32_t MF_STAD_WC2026_FINAL = 1354;
+static constexpr int32_t MF_STAD_WC2026_FINAL = 103144;
 static constexpr int32_t MF_STAD_WC2030_FINAL = 1056;
 static constexpr int32_t MF_STAD_WC2034_FINAL = 136608;
 
@@ -641,17 +712,16 @@ static inline int32_t mh_locked_wc_final_stadium_uid_pure(uint16_t year) {
 }
 
 struct MhFixtureVenueDecision {
-    int32_t  host_nat_uid;
-    uint8_t  forced_venue_type; // Always in [6..15] so 0x00B4E730 bypasses home-stadium branch!
-    uint32_t stadium_rank;      // 0 for Final, 0/1 for 3rd Place, 0..N-1 deterministic spread for others
-    bool     force_neutral;     // Always true (fx[0x14]=1) across ALL WC-48 & Euro-24 stages!
-    int32_t  locked_stadium_uid;// Non-zero for WC 2026/2030/2034 Final -> unconditionally enforced!
+    int32_t            host_nat_uid;
+    uint8_t            forced_venue_type; // Always in [6..15] so 0x00B4E730 bypasses home-stadium branch!
+    uint32_t           stadium_rank;      // 0 for Final, 0/1 for 3rd Place, 0..N-1 deterministic spread for others
+    bool               force_neutral;     // Always true (fx[0x14]=1) across ALL WC-48 & Euro-24 stages!
+    int32_t            locked_stadium_uid;// Non-zero for WC 2026/2030/2034 Final -> unconditionally enforced!
+    int32_t            min_capacity;      // Round-tiered capacity floor (WC 40k/50k/70k, EURO 30k/40k/55k!)
+    MhFixtureRoundTier round_tier;
 };
 
 static inline uint32_t mh_host_stadium_pool_size_pure(int32_t host_nat_uid) {
-    // Rich multi-stadium pool per host nation (prevents Rose Bowl / single-venue monopoly!):
-    //   WC 2026: USA=10 major arenas, Mexico=3 (Azteca/Akron/BBVA), Canada=2..3
-    //   Large European / South American hosts: 6..8 venues
     switch (host_nat_uid) {
         case MF_NAT_USA: return 10u;
         case MF_NAT_MEX: return 3u;
@@ -666,23 +736,28 @@ static inline MhFixtureVenueDecision mh_resolve_fixture_venue_pure(const MultiHo
                                                                    int32_t away_nat_uid,
                                                                    bool is_final,
                                                                    bool is_3rd_place,
-                                                                   uint32_t fixture_hash) {
+                                                                   uint32_t fixture_hash,
+                                                                   MhFixtureRoundTier rtier = MH_RND_GROUP) {
+    if (is_final) rtier = MH_RND_FINAL;
+    else if (is_3rd_place) rtier = MH_RND_3RD;
     MhFixtureVenueDecision d{};
-    d.host_nat_uid       = mh_pick_stadium_host_uid(c, home_nat_uid, away_nat_uid, is_final, fixture_hash, is_3rd_place);
+    d.round_tier         = rtier;
+    d.host_nat_uid       = mh_pick_stadium_host_uid(c, home_nat_uid, away_nat_uid, is_final, fixture_hash, is_3rd_place, rtier);
     d.force_neutral      = true;
     d.locked_stadium_uid = 0;
+    d.min_capacity       = mh_min_capacity_for_round_pure(c.comp_uid, rtier);
     uint32_t pool_sz     = mh_host_stadium_pool_size_pure(d.host_nat_uid);
-    // Independent secondary hash mix so (fixture_hash % host_weight) NEVER correlates with (rank_hash % pool_sz)!
+    if (rtier == MH_RND_SF && pool_sz > 4u) pool_sz = 4u;
     uint32_t rank_hash   = ((fixture_hash >> 7) ^ (fixture_hash * 2246822519u) ^ 0x9E3779B1u);
-    if (is_final) {
+    if (is_final || rtier == MH_RND_FINAL) {
         d.forced_venue_type  = 6u;
         d.stadium_rank       = 0u; // Biggest stadium in primary host nation (or locked Final arena!)
         if (c.comp_uid == MF_UID_WORLD_CUP) {
             d.locked_stadium_uid = mh_locked_wc_final_stadium_uid_pure(c.year);
         }
-    } else if (is_3rd_place) {
+    } else if (is_3rd_place || rtier == MH_RND_3RD) {
         d.forced_venue_type = 7u;
-        d.stadium_rank      = (c.total_hosts >= 2u) ? 0u : 1u;
+        d.stadium_rank      = (c.total_hosts >= 2u && d.host_nat_uid != c.host_uids[0]) ? 0u : 1u;
     } else {
         d.forced_venue_type = static_cast<uint8_t>(6u + (rank_hash % 10u));
         d.stadium_rank      = (pool_sz > 1u) ? (rank_hash % pool_sz) : 0u;
@@ -986,10 +1061,14 @@ static inline void* mf_find_stadium_by_uid(int32_t stad_uid) {
     return st;
 }
 
-// Fallback direct STADIUM DB scanner when native 0x00B4DB60 returns NULL or a non-host venue:
-// picks the rank-th largest-capacity stadium belonging to target_nat_uid (zero foreign stadiums possible!).
-static void* mf_find_host_stadium_in_db(int32_t target_nat_uid, uint32_t rank) {
-    if (target_nat_uid <= 0) return nullptr;
+// Direct STADIUM DB scanner enforcing round-tiered minimum capacity floors + combined co-host fallback:
+//   1. First scans target_nat_uid stadiums with cap >= min_cap (top-12 descending).
+//   2. If target_nat_uid lacks arenas >= min_cap (e.g. NIR/IRL in EURO 2028 SF/Final or small co-hosts),
+//      falls back to the combined pool of ALL co-hosts in cyc with cap >= min_cap!
+//   3. Only relaxes min_cap -> 15000 if no co-host has any arena >= min_cap (never picks < 15k tiny grounds!).
+static void* mf_find_host_stadium_in_db_ex(const MultiHostCycle* cyc, int32_t target_nat_uid,
+                                           uint32_t rank, int32_t min_cap) {
+    if (target_nat_uid <= 0 && (!cyc || cyc->total_hosts == 0u)) return nullptr;
     DbTable* st_db = *reinterpret_cast<DbTable**>(VA_MF_STADIUM_DB_TABLE);
     if (!is_plausible_ptr(st_db) || !is_plausible_ptr(st_db->arr)) return nullptr;
     int32_t total = st_db->arr->count;
@@ -1000,46 +1079,77 @@ static void* mf_find_host_stadium_in_db(int32_t target_nat_uid, uint32_t rank) {
     auto arr_at = reinterpret_cast<GetIdxFn>(arr_vt[10]);
 
     struct Cand { void* st; int32_t cap; };
-    Cand top[12]{};
-    int nt = 0;
-    for (int32_t i = 0; i < total; ++i) {
-        void* st = arr_at(st_db->arr, i);
-        if (!is_plausible_ptr(st)) continue;
-        if (*reinterpret_cast<const uintptr_t*>(st) != VA_MF_STADIUM_VT) continue;
-        if (mf_get_stadium_nation_uid(st) != target_nat_uid) continue;
-        int32_t cap = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(st) + 0x34u);
-        if (cap < 5000 || cap > 250000) continue;
-        // Insert into top-12 descending by capacity
-        int pos = nt;
-        if (nt < 12) {
-            ++nt;
-        } else if (cap <= top[11].cap) {
-            continue;
-        } else {
-            pos = 11;
+    auto scan_pool = [&](bool combined_cohosts, int32_t floor_cap) -> void* {
+        Cand top[12]{};
+        int nt = 0;
+        for (int32_t i = 0; i < total; ++i) {
+            void* st = arr_at(st_db->arr, i);
+            if (!is_plausible_ptr(st)) continue;
+            if (*reinterpret_cast<const uintptr_t*>(st) != VA_MF_STADIUM_VT) continue;
+            int32_t snat = mf_get_stadium_nation_uid(st);
+            if (!combined_cohosts) {
+                if (snat != target_nat_uid) continue;
+            } else {
+                if (!cyc || !mh_is_any_stadium_host_uid(*cyc, snat)) continue;
+            }
+            int32_t cap = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(st) + 0x34u);
+            if (cap < floor_cap || cap > 250000) continue;
+            int pos = nt;
+            if (nt < 12) {
+                ++nt;
+            } else if (cap <= top[11].cap) {
+                continue;
+            } else {
+                pos = 11;
+            }
+            while (pos > 0 && cap > top[pos - 1].cap) {
+                top[pos] = top[pos - 1];
+                --pos;
+            }
+            top[pos] = { st, cap };
         }
-        while (pos > 0 && cap > top[pos - 1].cap) {
-            top[pos] = top[pos - 1];
-            --pos;
-        }
-        top[pos] = { st, cap };
+        return (nt > 0) ? top[rank % static_cast<uint32_t>(nt)].st : nullptr;
+    };
+
+    int32_t eff_floor = (min_cap > 5000) ? min_cap : 5000;
+    if (void* st = scan_pool(false, eff_floor)) return st;
+    if (cyc && cyc->total_hosts > 1u) {
+        if (void* st = scan_pool(true, eff_floor)) return st;
     }
-    if (nt <= 0) return nullptr;
-    return top[rank % static_cast<uint32_t>(nt)].st;
+    if (eff_floor > 15000) {
+        if (void* st = scan_pool(false, 15000)) return st;
+        if (cyc && cyc->total_hosts > 1u) {
+            if (void* st = scan_pool(true, 15000)) return st;
+        }
+    }
+    return scan_pool(false, 5000);
+}
+
+static void* mf_find_host_stadium_in_db(int32_t target_nat_uid, uint32_t rank) {
+    return mf_find_host_stadium_in_db_ex(nullptr, target_nat_uid, rank, 5000);
+}
+
+static inline uint32_t mf_read_fixture_stage_name_id(const uint8_t* fx) {
+    if (!is_plausible_ptr(fx)) return 0u;
+    void* stg_nm = *reinterpret_cast<void* const*>(fx + 0x5Cu);
+    if (!is_plausible_ptr(stg_nm)) return 0u;
+    int32_t id = safe_get_uid(stg_nm);
+    return (id > 0) ? static_cast<uint32_t>(id) : 0u;
+}
+
+static inline int32_t mf_get_stadium_capacity(const void* st) {
+    if (!is_plausible_ptr(st)) return 0;
+    if (*reinterpret_cast<const uintptr_t*>(st) != VA_MF_STADIUM_VT) return 0;
+    return *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(st) + 0x34u);
 }
 
 static inline void mh_classify_finals_date(int32_t cuid, uint16_t yr, uint16_t f_doy,
                                            bool& out_is_final, bool& out_is_3rd) {
     out_is_final = false;
     out_is_3rd   = false;
-    if (cuid == MF_UID_WORLD_CUP) {
-        uint16_t fin_doy = mf_gregorian_doy0(static_cast<int>(yr), 7, static_cast<int>(mf_wc48_final_jul_day(yr)));
-        if (f_doy == fin_doy)      out_is_final = true;
-        else if (f_doy + 1u == fin_doy) out_is_3rd = true;
-    } else if (cuid == MF_UID_EURO_CHAMP) {
-        uint16_t fin_doy = mf_gregorian_doy0(static_cast<int>(yr), 7, static_cast<int>(mf_euro24_final_jul_day(yr)));
-        if (f_doy == fin_doy) out_is_final = true;
-    }
+    MhFixtureRoundTier rt = mh_classify_fixture_round_pure(cuid, yr, f_doy, 0u);
+    if (rt == MH_RND_FINAL) out_is_final = true;
+    else if (rt == MH_RND_3RD) out_is_3rd = true;
 }
 
 struct MhStadiumCtx {
@@ -1070,22 +1180,24 @@ static void __cdecl mh_stadium_pick_inner(void* raw) {
     void* away_tm = *reinterpret_cast<void* const*>(fx + 0x28); // binary-verified via FIXTURE::get_team (0x00AD6240)
     int32_t h_nat = mf_get_team_nation_uid(home_tm);
     int32_t a_nat = mf_get_team_nation_uid(away_tm);
-    uint16_t f_doy = *reinterpret_cast<const uint16_t*>(fx + 0x38);
-    uint16_t f_yr  = *reinterpret_cast<const uint16_t*>(fx + 0x3A);
+    // Binary-verified FIXTURE_CORE offsets: +0x38 is SI_DATE_TIME vtable; +0x3C = doy, +0x3E = year, +0x5C = STAGE_NAME*!
+    uint16_t f_doy = *reinterpret_cast<const uint16_t*>(fx + 0x3Cu);
+    uint16_t f_yr  = *reinterpret_cast<const uint16_t*>(fx + 0x3Eu);
     uint16_t eff_yr = (f_yr >= 2024u && f_yr <= 2200u) ? f_yr : yr;
-    bool is_final = false, is_3rd = false;
-    mh_classify_finals_date(cuid, eff_yr, f_doy, is_final, is_3rd);
+    uint32_t stg_nm_id = mf_read_fixture_stage_name_id(fx);
+    MhFixtureRoundTier rtier = mh_classify_fixture_round_pure(cuid, eff_yr, f_doy, stg_nm_id);
+    bool is_final = (rtier == MH_RND_FINAL);
+    bool is_3rd   = (rtier == MH_RND_3RD);
 
     uint32_t fhash = static_cast<uint32_t>(h_nat * 2654435761u) ^
                      static_cast<uint32_t>(a_nat * 2246822519u) ^
                      static_cast<uint32_t>(f_doy * 40503u) ^
                      static_cast<uint32_t>(c->orig_rank * 7919u);
 
-    MhFixtureVenueDecision dec = mh_resolve_fixture_venue_pure(cyc, h_nat, a_nat, is_final, is_3rd, fhash);
+    MhFixtureVenueDecision dec = mh_resolve_fixture_venue_pure(cyc, h_nat, a_nat, is_final, is_3rd, fhash, rtier);
     void* picked_nat = mf_find_nation_by_uid(dec.host_nat_uid);
     if (picked_nat) {
         c->new_nation = picked_nat;
-        // v0.4.1.5: UNCONDITIONALLY mark ALL WC-48 / Euro-24 finals fixtures as neutral host venues!
         fx[0x14] = 1u;
         c->new_rank = dec.stadium_rank;
     }
@@ -1105,10 +1217,7 @@ static void __fastcall hook_mh_stadium_select(void* sched, void* /*edx*/,
     if (g_orig_mh_stadium) g_orig_mh_stadium(sched, fixture, eff_nat, eff_rank);
 }
 
-// v0.4.1.5 Fix (Task [2]): Hook FIXTURE_SCHEDULER::assign_stadium (0x00B4E730) directly!
-// Intercepts ALL 15 fixture creation sites (including LEAGUE_STAGE 0x00B5B709 pushing venue_type=1
-// and CUP_STAGE 0x00B44C36) for WC-48 (1301385) and Euro-24 (1301388) so EVERY single stage
-// (Group Stage, R32, R16, QF, SF, 3rd Place Playoff, Final) uses neutral=1 + a real host-nation stadium!
+// Hook FIXTURE_SCHEDULER::assign_stadium (0x00B4E730) directly!
 struct MhAssignPreCtx {
     void*    fixture;
     uint32_t orig_vtype;
@@ -1118,6 +1227,7 @@ struct MhAssignPreCtx {
     int32_t  locked_stadium_uid;
     int32_t  picked_nat_uid;
     uint32_t picked_rank;
+    int32_t  min_capacity;
     MultiHostCycle cyc;
 };
 
@@ -1127,6 +1237,7 @@ static void __cdecl mh_assign_pre_inner(void* raw) {
     c->is_target          = false;
     c->is_final           = false;
     c->locked_stadium_uid = 0;
+    c->min_capacity       = 5000;
     if (!is_plausible_ptr(c->fixture)) return;
     uint8_t* fx = reinterpret_cast<uint8_t*>(c->fixture);
     void* comp = *reinterpret_cast<void* const*>(fx + 0x08);
@@ -1143,11 +1254,14 @@ static void __cdecl mh_assign_pre_inner(void* raw) {
     void* away_tm = *reinterpret_cast<void* const*>(fx + 0x28);
     int32_t h_nat = mf_get_team_nation_uid(home_tm);
     int32_t a_nat = mf_get_team_nation_uid(away_tm);
-    uint16_t f_doy = *reinterpret_cast<const uint16_t*>(fx + 0x38);
-    uint16_t f_yr  = *reinterpret_cast<const uint16_t*>(fx + 0x3A);
+    // Binary-verified FIXTURE_CORE offsets: +0x3C = doy, +0x3E = year, +0x5C = STAGE_NAME*!
+    uint16_t f_doy = *reinterpret_cast<const uint16_t*>(fx + 0x3Cu);
+    uint16_t f_yr  = *reinterpret_cast<const uint16_t*>(fx + 0x3Eu);
     uint16_t eff_yr = (f_yr >= 2024u && f_yr <= 2200u) ? f_yr : yr;
-    bool is_final = false, is_3rd = false;
-    mh_classify_finals_date(cuid, eff_yr, f_doy, is_final, is_3rd);
+    uint32_t stg_nm_id = mf_read_fixture_stage_name_id(fx);
+    MhFixtureRoundTier rtier = mh_classify_fixture_round_pure(cuid, eff_yr, f_doy, stg_nm_id);
+    bool is_final = (rtier == MH_RND_FINAL);
+    bool is_3rd   = (rtier == MH_RND_3RD);
 
     uint32_t seq_salt = g_mh_assign_forced_cnt;
     uint32_t fhash = static_cast<uint32_t>(h_nat * 2654435761u) ^
@@ -1155,7 +1269,7 @@ static void __cdecl mh_assign_pre_inner(void* raw) {
                      static_cast<uint32_t>(f_doy * 40503u) ^
                      static_cast<uint32_t>(seq_salt * 2654435761u) ^
                      static_cast<uint32_t>(c->orig_vtype * 131u);
-    MhFixtureVenueDecision dec = mh_resolve_fixture_venue_pure(cyc, h_nat, a_nat, is_final, is_3rd, fhash);
+    MhFixtureVenueDecision dec = mh_resolve_fixture_venue_pure(cyc, h_nat, a_nat, is_final, is_3rd, fhash, rtier);
 
     c->is_target          = true;
     c->is_final           = is_final;
@@ -1163,6 +1277,7 @@ static void __cdecl mh_assign_pre_inner(void* raw) {
     c->new_vtype          = dec.forced_venue_type;
     c->picked_nat_uid     = dec.host_nat_uid;
     c->picked_rank        = dec.stadium_rank;
+    c->min_capacity       = dec.min_capacity;
     c->cyc                = cyc;
     fx[0x14]              = 1u;
     ++g_mh_assign_forced_cnt;
@@ -1175,6 +1290,7 @@ struct MhAssignPostCtx {
     int32_t        locked_stadium_uid;
     int32_t        picked_nat_uid;
     uint32_t       picked_rank;
+    int32_t        min_capacity;
     MultiHostCycle cyc;
 };
 
@@ -1182,22 +1298,19 @@ static void __cdecl mh_assign_post_inner(void* raw) {
     auto* c = reinterpret_cast<MhAssignPostCtx*>(raw);
     if (!is_plausible_ptr(c->fixture)) return;
     uint8_t* fx = reinterpret_cast<uint8_t*>(c->fixture);
-    // Unconditionally preserve neutral=1 across ALL WC-48 & Euro-24 finals fixtures
     fx[0x14] = 1u;
-    // v0.6.2: Unconditionally lock the World Cup Final (and Euro Final primary arena) so the
-    // Final NEVER jumps randomly between cities or co-host countries!
     if (c->is_final) {
         void* fin_st = (c->locked_stadium_uid > 0) ? mf_find_stadium_by_uid(c->locked_stadium_uid) : nullptr;
         if (!fin_st && c->cyc.total_hosts > 0u) {
-            fin_st = mf_find_host_stadium_in_db(c->cyc.host_uids[0], 0u);
+            fin_st = mf_find_host_stadium_in_db_ex(&c->cyc, c->cyc.host_uids[0], 0u, c->min_capacity);
         }
         if (fin_st) {
             *reinterpret_cast<void**>(fx + 0x10) = fin_st;
             fx[0x14] = 1u;
             if (g_mf_cfg.log_events) {
-                log_newgame_diag("WC_FINAL_STADIUM_LOCKED: comp=%d yr=%u stadium_uid=%d (wanted_uid=%d host=%d)",
+                log_newgame_diag("WC_FINAL_STADIUM_LOCKED: comp=%d yr=%u stadium_uid=%d cap=%d (wanted_uid=%d host=%d)",
                                  c->cyc.comp_uid, static_cast<unsigned>(c->cyc.year),
-                                 safe_get_uid(fin_st), c->locked_stadium_uid,
+                                 safe_get_uid(fin_st), mf_get_stadium_capacity(fin_st), c->locked_stadium_uid,
                                  (c->cyc.total_hosts > 0u) ? c->cyc.host_uids[0] : 0);
             }
             return;
@@ -1205,20 +1318,19 @@ static void __cdecl mh_assign_post_inner(void* raw) {
     }
     void* cur_st = *reinterpret_cast<void* const*>(fx + 0x10);
     int32_t cur_snat = mf_get_stadium_nation_uid(cur_st);
-    // Verify BOTH that stadium belongs to picked host nation AND wasn't collapsed onto rank 0
-    // when picked_rank > 0 (guarantees full multi-stadium pool across USA/MEX/CAN — 0 Rose Bowl monopoly!)
-    bool want_pool_override = (cur_snat != c->picked_nat_uid);
+    int32_t cur_cap  = mf_get_stadium_capacity(cur_st);
+    // Reject foreign venues, under-capacity venues (e.g. Tolka Park 9,680 in EURO 2028!), or rank-0 monopoly!
+    bool want_pool_override = (cur_snat != c->picked_nat_uid) || (cur_cap < c->min_capacity);
     if (!want_pool_override && c->picked_rank > 0u && is_plausible_ptr(cur_st)) {
-        void* rank0_st = mf_find_host_stadium_in_db(c->picked_nat_uid, 0u);
+        void* rank0_st = mf_find_host_stadium_in_db_ex(&c->cyc, c->picked_nat_uid, 0u, c->min_capacity);
         if (rank0_st && cur_st == rank0_st) want_pool_override = true;
     }
     if (is_plausible_ptr(cur_st) && mh_is_any_stadium_host_uid(c->cyc, cur_snat) && !want_pool_override) {
-        return; // Already assigned a diverse valid host-nation stadium!
+        return; // Valid host-nation stadium meeting round capacity floor!
     }
-    // Directly pick the diverse host-nation stadium from DB by (picked_nat_uid, picked_rank)!
-    void* db_st = mf_find_host_stadium_in_db(c->picked_nat_uid, c->picked_rank);
+    void* db_st = mf_find_host_stadium_in_db_ex(&c->cyc, c->picked_nat_uid, c->picked_rank, c->min_capacity);
     if (!db_st && c->cyc.total_hosts > 0u) {
-        db_st = mf_find_host_stadium_in_db(c->cyc.host_uids[0], c->picked_rank);
+        db_st = mf_find_host_stadium_in_db_ex(&c->cyc, c->cyc.host_uids[0], c->picked_rank, c->min_capacity);
     }
     if (db_st) {
         *reinterpret_cast<void**>(fx + 0x10) = db_st;
@@ -1226,7 +1338,6 @@ static void __cdecl mh_assign_post_inner(void* raw) {
         ++g_mh_foreign_repaired_cnt;
         return;
     }
-    // Secondary fallback to native stadium picker if DB scan returned NULL
     if (g_orig_mh_stadium && is_plausible_ptr(c->sched)) {
         void* pnat = mf_find_nation_by_uid(c->picked_nat_uid);
         if (pnat) g_orig_mh_stadium(c->sched, c->fixture, pnat, c->picked_rank);
@@ -1238,7 +1349,7 @@ static void __cdecl mh_assign_post_inner(void* raw) {
 static void __fastcall hook_mh_assign_stadium(void* sched, void* /*edx*/,
                                               void* fixture, uint32_t venue_type) {
     uint32_t eff_vtype = venue_type;
-    MhAssignPreCtx pre{ fixture, venue_type, venue_type, false, false, 0, 0, 0u, {} };
+    MhAssignPreCtx pre{ fixture, venue_type, venue_type, false, false, 0, 0, 0u, 5000, {} };
     if (mf_multihost_active() && is_plausible_ptr(fixture)) {
         if (run_guarded_call(&mh_assign_pre_inner, &pre) && pre.is_target) {
             eff_vtype = pre.new_vtype;
@@ -1248,7 +1359,7 @@ static void __fastcall hook_mh_assign_stadium(void* sched, void* /*edx*/,
         g_orig_mh_assign_stadium(sched, fixture, eff_vtype);
     }
     if (pre.is_target) {
-        MhAssignPostCtx post{ sched, fixture, pre.is_final, pre.locked_stadium_uid, pre.picked_nat_uid, pre.picked_rank, pre.cyc };
+        MhAssignPostCtx post{ sched, fixture, pre.is_final, pre.locked_stadium_uid, pre.picked_nat_uid, pre.picked_rank, pre.min_capacity, pre.cyc };
         run_guarded_call(&mh_assign_post_inner, &post);
     }
 }
@@ -1950,11 +2061,166 @@ static void __fastcall hook_popup_btn_layout_guard(void* self, void* /*edx*/) {
     if (g_orig_popup_btn_layout) g_orig_popup_btn_layout(self);
 }
 
+// =============================================================================
+// 6. Idempotent GROUP_STAGE::evaluate_best_placed (0x00B5A2E0) OOB Shield
+//    + Non-Intrusive Forensic SIOS::warning (0x00C61F60) Stack Logger
+// =============================================================================
+// Root Cause of Even-Year Late-June "Warning: array access out of bounds":
+//   GROUP_STAGE::vt[+0x80] (0x00B5B900) calls evaluate_best_placed (0x00B5A2E0)
+//   on EVERY stage update while finished && gss->best_placed != NULL (WC-48 / EURO-24).
+//   0x00B5A2E0 lacks an idempotency guard: 0x00B5A3DD increments lss[0x11] (2->3->4->5)
+//   repeatedly and 0x00B5A3BD indexes vec[bl] out of bounds!
+static inline bool mf_group_stage_best_placed_can_run_pure(bool already_done_ptr,
+                                                           int  num_groups,
+                                                           const uint8_t* group_n_teams,
+                                                           const uint8_t* group_n_qual) {
+    if (already_done_ptr) return false;
+    if (num_groups <= 0 || !group_n_teams || !group_n_qual) return true;
+    for (int g = 0; g < num_groups; ++g) {
+        // Any 4-team group that ALREADY has lss[0x11] >= 3 (or any group with n_qual >= n_teams)
+        // proves evaluate_best_placed already ran (works seamlessly across save/load too!).
+        if (group_n_teams[g] > 0u && group_n_qual[g] >= group_n_teams[g]) return false;
+        if (group_n_teams[g] == 4u && group_n_qual[g] >= 3u) return false;
+    }
+    return true;
+}
+
+using MfGsEvalBestPlacedFn = void (__thiscall*)(void* gs);
+using MfSiosWarningFn      = void (__cdecl*)(int32_t sev, const char* msg, int32_t flag);
+static MfGsEvalBestPlacedFn g_orig_mf_gs_eval_bp = nullptr;
+static MfSiosWarningFn      g_orig_mf_sios_warn  = nullptr;
+
+static constexpr int        MF_BP_DONE_CAP = 64;
+static void*                g_mf_bp_done_ptrs[MF_BP_DONE_CAP] = {};
+static int                  g_mf_bp_done_head = 0;
+static std::atomic<uint32_t> g_mf_bp_blocked_cnt{ 0u };
+static std::atomic<uint32_t> g_mf_sios_warn_log_cnt{ 0u };
+
+static inline bool mf_bp_ptr_seen(void* gs) {
+    for (int i = 0; i < MF_BP_DONE_CAP; ++i) {
+        if (g_mf_bp_done_ptrs[i] == gs) return true;
+    }
+    return false;
+}
+
+static inline void mf_bp_ptr_record(void* gs) {
+    if (!gs || mf_bp_ptr_seen(gs)) return;
+    g_mf_bp_done_ptrs[g_mf_bp_done_head % MF_BP_DONE_CAP] = gs;
+    g_mf_bp_done_head = (g_mf_bp_done_head + 1) % MF_BP_DONE_CAP;
+}
+
+struct MfBpCheckCtx {
+    void* gs;
+    bool  allow;
+    int   n_groups;
+    uint8_t max_q;
+};
+
+static void __cdecl mf_gs_eval_bp_check_inner(void* raw) {
+    auto* c = reinterpret_cast<MfBpCheckCtx*>(raw);
+    c->allow = true;
+    c->n_groups = 0;
+    c->max_q = 0u;
+    if (!is_plausible_ptr(c->gs)) { c->allow = false; return; }
+
+    bool ptr_seen = mf_bp_ptr_seen(c->gs);
+    uint8_t* gsb = reinterpret_cast<uint8_t*>(c->gs);
+    int ng = static_cast<int>(static_cast<int8_t>(gsb[0x30]));
+    if (ng < 0) ng = 0;
+    if (ng > 32) ng = 32;
+    uint8_t nt_arr[32] = {};
+    uint8_t nq_arr[32] = {};
+    int valid_g = 0;
+
+    if (ng > 0) {
+        void* grp_vec = gsb + 0x28;
+        void** gvt = *reinterpret_cast<void***>(grp_vec);
+        if (is_plausible_ptr(gvt)) {
+            using VecGetFn = void* (__thiscall*)(void* v, int idx);
+            auto vget = reinterpret_cast<VecGetFn>(gvt[10]);
+            for (int g = 0; g < ng; ++g) {
+                uint8_t* grp = reinterpret_cast<uint8_t*>(vget(grp_vec, g));
+                if (!is_plausible_ptr(grp)) continue;
+                uint8_t* lss = *reinterpret_cast<uint8_t**>(grp + 0x24);
+                if (!is_plausible_ptr(lss)) continue;
+                nt_arr[valid_g] = lss[0x0B];
+                nq_arr[valid_g] = lss[0x11];
+                if (lss[0x11] > c->max_q) c->max_q = lss[0x11];
+                ++valid_g;
+            }
+        }
+    }
+    c->n_groups = valid_g;
+    c->allow = mf_group_stage_best_placed_can_run_pure(ptr_seen, valid_g, nt_arr, nq_arr);
+}
+
+static void __fastcall hook_mf_gs_eval_best_placed(void* gs, void* /*edx*/) {
+    if (!is_plausible_ptr(gs)) return;
+    MfBpCheckCtx ctx{ gs, true, 0, 0u };
+    if (run_guarded_call(&mf_gs_eval_bp_check_inner, &ctx) && !ctx.allow) {
+        uint32_t cnt = g_mf_bp_blocked_cnt.fetch_add(1u, std::memory_order_relaxed) + 1u;
+        if (cnt <= 8u || (cnt % 50u) == 0u) {
+            log_newgame_diag("MF_BEST_PLACED_OOB_GUARD: blocked re-entrant evaluate_best_placed #%u (gs=%p groups=%d max_lss11=%u)",
+                             cnt, gs, ctx.n_groups, static_cast<unsigned>(ctx.max_q));
+        }
+        return;
+    }
+    mf_bp_ptr_record(gs);
+    if (g_orig_mf_gs_eval_bp) g_orig_mf_gs_eval_bp(gs);
+}
+
+struct MfSiosWarnCtx {
+    int32_t     sev;
+    const char* msg;
+    int32_t     flag;
+    uintptr_t   ra0;
+    uintptr_t   ebp_hint;
+};
+
+static void __cdecl mf_sios_warn_log_inner(void* raw) {
+    auto* c = reinterpret_cast<MfSiosWarnCtx*>(raw);
+    char safe_msg[160] = "<null>";
+    if (is_plausible_ptr(c->msg)) {
+        size_t i = 0;
+        for (; i + 1 < sizeof(safe_msg) && c->msg[i]; ++i) {
+            char ch = c->msg[i];
+            safe_msg[i] = (ch >= 32 && ch < 127) ? ch : '?';
+        }
+        safe_msg[i] = '\0';
+    }
+    uint16_t yr  = g_in_fm2006_host ? *reinterpret_cast<const volatile uint16_t*>(0x014EAB3Au) : 0u;
+    uint16_t doy = g_in_fm2006_host ? *reinterpret_cast<const volatile uint16_t*>(0x014EAB38u) : 0u;
+    uintptr_t bt[4] = { c->ra0, 0u, 0u, 0u };
+    uintptr_t fp = c->ebp_hint;
+    for (int k = 1; k < 4 && fp >= 0x00010000u && fp < 0x7FFF0000u; ++k) {
+        uintptr_t next_fp = *reinterpret_cast<const uintptr_t*>(fp);
+        uintptr_t ret_va  = *reinterpret_cast<const uintptr_t*>(fp + 4u);
+        if (ret_va >= 0x00401000u && ret_va < 0x7FFF0000u) bt[k] = ret_va;
+        if (next_fp <= fp || next_fp - fp > 0x10000u) break;
+        fp = next_fp;
+    }
+    log_newgame_diag("SIOS_WARNING_FORENSIC: sev=%d flag=%d yr=%u doy=%u msg='%s' bt=[0x%08X, 0x%08X, 0x%08X, 0x%08X]",
+                     c->sev, c->flag, static_cast<unsigned>(yr), static_cast<unsigned>(doy), safe_msg,
+                     static_cast<unsigned>(bt[0]), static_cast<unsigned>(bt[1]),
+                     static_cast<unsigned>(bt[2]), static_cast<unsigned>(bt[3]));
+}
+
+static void __cdecl hook_mf_sios_warning(int32_t sev, const char* msg, int32_t flag) {
+    uint32_t n = g_mf_sios_warn_log_cnt.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    if (n <= 16u) {
+        uintptr_t ra = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+        uintptr_t fp = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+        MfSiosWarnCtx ctx{ sev, msg, flag, ra, fp };
+        run_guarded_call(&mf_sios_warn_log_inner, &ctx);
+    }
+    if (g_orig_mf_sios_warn) g_orig_mf_sios_warn(sev, msg, flag);
+}
+
 static void install_modern_formats_common_hooks() {
     mf_load_ini_config();
     euro_prizes_load_ini_config();
 
-    // Always install Block 0A + Block 1D + EIP=0x00A1E1F0 + EIP=0x00CF2290 crash shields & COMP_HISTORY hook!
+    // Always install crash shields, COMP_HISTORY hook, evaluate_best_placed OOB guard & SIOS::warning forensic logger!
     static const uint8_t exp_cfix[7] = { 0x6A, 0xFF, 0x68, 0x9E, 0xEE, 0xDE, 0x00 };
     static const uint8_t exp_fwat[8] = { 0x83, 0xEC, 0x14, 0x56, 0x8B, 0x74, 0x24, 0x24 };
     static const uint8_t exp_cs98[6] = { 0x53, 0x55, 0x8B, 0x6C, 0x24, 0x14 };
@@ -1964,6 +2230,14 @@ static void install_modern_formats_common_hooks() {
     static const uint8_t exp_thm[7]  = { 0x83, 0xEC, 0x0C, 0x53, 0x56, 0x8B, 0xF1 };
     static const uint8_t exp_pbl[6]  = { 0x83, 0xEC, 0x08, 0x56, 0x8B, 0xF1 };
     static const uint8_t exp_hist[6] = { 0x83, 0xEC, 0x14, 0x53, 0x55, 0x56 };
+    static const uint8_t exp_bp[7]   = { 0x6A, 0xFF, 0x68, 0x68, 0x01, 0xDF, 0x00 };
+    static const uint8_t exp_swrn[7] = { 0x6A, 0xFF, 0x68, 0x28, 0xD5, 0xDF, 0x00 };
+    g_orig_mf_gs_eval_bp = reinterpret_cast<MfGsEvalBestPlacedFn>(
+        install_hook(VA_MF_GS_EVAL_BEST_PLACED, exp_bp, sizeof(exp_bp),
+                     reinterpret_cast<void*>(&hook_mf_gs_eval_best_placed), true));
+    g_orig_mf_sios_warn = reinterpret_cast<MfSiosWarningFn>(
+        install_hook(VA_MF_SIOS_WARNING, exp_swrn, sizeof(exp_swrn),
+                     reinterpret_cast<void*>(&hook_mf_sios_warning), true));
     g_orig_comp_rec_season_hist = reinterpret_cast<CompRecSeasonHistFn>(
         install_hook(VA_MF_COMP_REC_HIST, exp_hist, sizeof(exp_hist),
                      reinterpret_cast<void*>(&hook_mf_comp_rec_season_hist), true));

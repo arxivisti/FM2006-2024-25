@@ -551,7 +551,8 @@ static inline void* uecl36_build_stage0_qual_settings(void* comp) {
         if (r == 0) {
             reinterpret_cast<CsDrawYmdFn>(VA_CS_SET_DRAW_YMD)(cb, 1200u, 24u, 5u /*Jun*/, 2000u, 4u /*Wed*/);
         } else {
-            reinterpret_cast<CsLinkPrevFn>(VA_CS_LINK_PREV_ROUND)(cb, 1200u, qr.prev_rid, 1u);
+            // +2 days after prev round so Thursday UEL 2nd legs ALWAYS complete before UECL Q2/Q3/PO drop-down draws!
+            reinterpret_cast<CsLinkPrevFn>(VA_CS_LINK_PREV_ROUND)(cb, 1200u, qr.prev_rid, 2u);
         }
         // EXACT weekday anchor: dow = 5u (Thursday) -> 100% Thu in EVERY year (0 Sundays!)
         reinterpret_cast<CsSetDateFn>(VA_CS_SET_ROUND_DATE)(cb, 1945u, qr.day, qr.mon0, 2000u, qr.dow, 0u);
@@ -594,7 +595,8 @@ static inline void uecl36_collect_uel_qual_drop_downs(void* uecl_comp, FmTeamVec
     int added = 0;
     auto try_add = [&](void* tm) {
         if (added >= max_add || !is_plausible_ptr(tm)) return;
-        if (!uefa_is_valid_euro_team_live(tm, 2, true)) return;
+        // Live UEL PO drop-downs already qualified legally (bypass div_level<=1 so D2 cup winners like SKN St. Polten never drop!)
+        if (!uefa_is_valid_euro_team_live(tm, 2, true, true)) return;
         void* club = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(tm) + 0x38);
         int32_t cuid = is_plausible_ptr(club) ? safe_get_uid(club) : 0;
         if (uefa_reg_in_other_tier(yr, 2, tm, cuid)) return;
@@ -848,6 +850,67 @@ static void* __fastcall hook_uecl36_slot71(void* comp, void* /*edx*/, uint8_t st
     return g_orig_uecl_slot71 ? g_orig_uecl_slot71(comp, stg, p_cnt) : nullptr;
 }
 
+// Pure UECL Stage 1 deferral decision: when UECL Stage 0 PO finishes on the SAME Thursday night as UEL PO
+// BEFORE UEL Stage 0 processes its final 2nd-leg results, defer UECL Stage 1 launch until UEL Stage 0 finishes
+// (bounded strictly before Sep 1 = doy 243 so UECL Stage 1 can NEVER stall!).
+static inline bool uecl36_should_defer_stage1_pure(int n_uel_po_losers, uint16_t cur_doy) {
+    return (n_uel_po_losers < 12 && cur_doy < 243u);
+}
+
+static uint16_t g_uecl_stage1_pending_uel_yr = 0u;
+static void*    g_uecl_stage1_pending_comp   = nullptr;
+static void*    g_uecl_stage1_pending_st0    = nullptr;
+static uint8_t  g_uecl_s115_postpone_cnt[4]  = {};
+static uint16_t g_uecl_s115_postpone_yr      = 0u;
+
+static inline bool uecl36_launch_stage1_now_from_st0(void* uecl_comp, void* uecl_st0) {
+    if (!is_plausible_ptr(uecl_comp) || !is_plausible_ptr(uecl_st0)) return false;
+    if (is_plausible_ptr(mf_comp_get_stage_safe(uecl_comp, 1u))) return true; // already launched!
+    FmTeamVec teams;
+    fm_team_vec_init(&teams);
+    void** svt = *reinterpret_cast<void***>(uecl_st0);
+    using CntFn = int16_t (__thiscall*)(void*);
+    using RowFn = void*   (__thiscall*)(void*, int32_t);
+    int16_t n = reinterpret_cast<CntFn>(svt[0xA0 / 4])(uecl_st0);
+    for (int16_t i = 0; i < n; ++i) {
+        uint8_t* rec = reinterpret_cast<uint8_t*>(reinterpret_cast<RowFn>(svt[0xA4 / 4])(uecl_st0, i));
+        if (is_plausible_ptr(rec) && rec[0x06] == 0u) { // undefeated winner of UECL Stage 0!
+            void* tm = *reinterpret_cast<void* const*>(rec);
+            if (is_plausible_ptr(tm)) fm_team_vec_push(&teams, tm);
+        }
+    }
+    uecl36_collect_uel_qual_drop_downs(uecl_comp, &teams, 12);
+    uefa36_fill_to_36(uecl_comp, 2, &teams);
+    bool ok = false;
+    if (teams.count == 36) {
+        ok = uefa36_launch_stage1_league(uecl_comp, 2, &teams);
+    }
+    fm_team_vec_destroy(&teams);
+    return ok;
+}
+
+static void uecl36_flush_deferred_stage1_from_uel_done(void* /*uel_comp*/) {
+    if (g_uecl_stage1_pending_uel_yr == 0u || !is_plausible_ptr(g_uecl_stage1_pending_comp)) return;
+    void* uecl_c = g_uecl_stage1_pending_comp;
+    void* uecl_s = g_uecl_stage1_pending_st0;
+    uint16_t pyr = g_uecl_stage1_pending_uel_yr;
+    g_uecl_stage1_pending_uel_yr = 0u;
+    g_uecl_stage1_pending_comp   = nullptr;
+    g_uecl_stage1_pending_st0    = nullptr;
+    bool ok = uecl36_launch_stage1_now_from_st0(uecl_c, uecl_s);
+    if (g_mf_cfg.log_events) {
+        log_newgame_diag("UECL36_DEFERRED_STAGE1_FLUSH: yr=%u launched=%d (triggered by UEL Stage 0 completion!)",
+                         static_cast<unsigned>(pyr), ok ? 1 : 0);
+    }
+}
+
+static void uecl36_on_day_tick_fallback_live() {
+    if (g_uecl_stage1_pending_uel_yr == 0u || !g_in_fm2006_host) return;
+    uint16_t cur_doy = *reinterpret_cast<const volatile uint16_t*>(0x014EAB38u);
+    if (cur_doy < 243u) return; // Sep 1 fallback deadline
+    uecl36_flush_deferred_stage1_from_uel_done(nullptr);
+}
+
 // --- C. INTERTOTO::slot[72] on_stage_done (patched vtable 0x01122E6C!) ---
 struct UeclDoneCtx { void* comp; void* stage; bool handled; };
 static void __cdecl uecl36_stage_done_inner(void* raw) {
@@ -858,29 +921,34 @@ static void __cdecl uecl36_stage_done_inner(void* raw) {
 
     uint8_t sidx = reinterpret_cast<const uint8_t*>(c->stage)[0x08];
     if (sidx == 0u) {
-        // Stage 0 Qualifying done -> gather 16 PO winners + UEL qualifying drop-downs -> fill to 36 -> Stage 1 Swiss!
-        FmTeamVec teams;
-        fm_team_vec_init(&teams);
-        // Extract winners of Stage 0 Final round (PO = 0x15) via stage->vtable[+0xA0]/[+0xA4]
-        void** svt = *reinterpret_cast<void***>(c->stage);
-        using CntFn = int16_t (__thiscall*)(void*);
-        using RowFn = void*   (__thiscall*)(void*, int32_t);
-        int16_t n = reinterpret_cast<CntFn>(svt[0xA0 / 4])(c->stage);
-        for (int16_t i = 0; i < n; ++i) {
-            uint8_t* rec = reinterpret_cast<uint8_t*>(reinterpret_cast<RowFn>(svt[0xA4 / 4])(c->stage, i));
-            if (is_plausible_ptr(rec) && rec[0x06] == 0u) { // status 0 = undefeated winner of Stage 0!
-                void* tm = *reinterpret_cast<void* const*>(rec);
-                if (is_plausible_ptr(tm)) fm_team_vec_push(&teams, tm);
+        // Check if UEL Play-Offs (r == 3) have already produced all 12 losers; if not and before Sep 1,
+        // defer Stage 1 launch until UEL Stage 0 finishes (eliminates Thursday-night race condition!).
+        uint16_t yr      = mf_comp_year(c->comp);
+        uint16_t cur_doy = *reinterpret_cast<const uint16_t*>(0x014EAB38u);
+        void* comp_mgr   = *reinterpret_cast<void* const*>(0x014EAA34u);
+        void* uel_comp   = is_plausible_ptr(comp_mgr)
+            ? reinterpret_cast<void* (__thiscall*)(void*, int32_t)>(0x00582440u)(comp_mgr, MF_UID_UEL)
+            : nullptr;
+        int n_po_l = 0;
+        if (is_plausible_ptr(uel_comp)) {
+            void* tmp_l[16] = {};
+            n_po_l = uefa36_extract_round_losers(uel_comp, 3 /*UEL PO*/, 0, tmp_l, 12);
+        }
+        if (is_plausible_ptr(uel_comp) && uecl36_should_defer_stage1_pure(n_po_l, cur_doy)) {
+            g_uecl_stage1_pending_uel_yr = yr;
+            g_uecl_stage1_pending_comp   = c->comp;
+            g_uecl_stage1_pending_st0    = c->stage;
+            if (g_mf_cfg.log_events) {
+                log_newgame_diag("UECL36_STAGE1_DEFERRED: yr=%u doy=%u uel_po_l=%d/12 -> waiting for UEL Stage 0 done",
+                                 static_cast<unsigned>(yr), static_cast<unsigned>(cur_doy), n_po_l);
             }
+            c->handled = true;
+            return;
         }
-        // Pull STRICTLY ONLY UEL Play-Off losers (max 12) -> exact 36 with 24 UECL PO winners!
-        // NOTE: uefa36_fill_to_36 automatically locks ALL Stage 0 eliminated clubs of UECL so ZERO knocked-out clubs leak back!
-        uecl36_collect_uel_qual_drop_downs(c->comp, &teams, 12);
-        uefa36_fill_to_36(c->comp, 2, &teams);
-        if (teams.count == 36) {
-            c->handled = uefa36_launch_stage1_league(c->comp, 2, &teams);
-        }
-        fm_team_vec_destroy(&teams);
+        g_uecl_stage1_pending_uel_yr = 0u;
+        g_uecl_stage1_pending_comp   = nullptr;
+        g_uecl_stage1_pending_st0    = nullptr;
+        c->handled = uecl36_launch_stage1_now_from_st0(c->comp, c->stage);
         return;
     }
     if (sidx == 1u) {
@@ -969,7 +1037,22 @@ static void __cdecl uecl36_slot115_seed_inner(void* raw) {
             q2_cp_slot = 58; q2_mp_slot = 70; q3_cp_slot = 127; q3_mp_slot = 129; po_cp_slot = 143; po_mp_slot = 149;
         }
         if (q2_cp_slot >= 0) {
+            uint16_t cyr = mf_comp_year(c->comp);
+            if (g_uecl_s115_postpone_yr != cyr) {
+                g_uecl_s115_postpone_yr = cyr;
+                memset(g_uecl_s115_postpone_cnt, 0, sizeof(g_uecl_s115_postpone_cnt));
+            }
+            using PostponeFn = void (__thiscall*)(void* rnd, uint32_t days);
             if (r_idx == 1) {
+                // Bounded 1-day wait (max 3d) if UEL Q1 losers haven't completed yet
+                if (is_plausible_ptr(uel_comp) && g_uecl_s115_postpone_cnt[1] < 3u) {
+                    void* chk_l[12] = {};
+                    if (uefa36_extract_round_losers(uel_comp, 0 /*UEL Q1*/, 0, chk_l, 6) < 6) {
+                        ++g_uecl_s115_postpone_cnt[1];
+                        reinterpret_cast<PostponeFn>(VA_CUP_ROUND_POSTPONE)(c->rnd, 1u);
+                        return;
+                    }
+                }
                 // Before UECL Q2: 12 lowest-coeff UCL Q1l -> q2_cp_slot..+11 (CP!) + 6 UEL Q1l -> q2_mp_slot..+5 (MP!)
                 int inj_ucl = 0, inj_uel = 0;
                 if (is_plausible_ptr(ucl_comp)) {
@@ -997,6 +1080,14 @@ static void __cdecl uecl36_slot115_seed_inner(void* raw) {
                                      static_cast<unsigned>(mf_comp_year(c->comp)), static_cast<int>(nt), inj_ucl, inj_uel);
                 }
             } else if (r_idx == 2) {
+                if (is_plausible_ptr(uel_comp) && g_uecl_s115_postpone_cnt[2] < 3u) {
+                    void* chk_l[12] = {};
+                    if (uefa36_extract_round_losers(uel_comp, 1 /*UEL Q2*/, 0, chk_l, 9) < 9) {
+                        ++g_uecl_s115_postpone_cnt[2];
+                        reinterpret_cast<PostponeFn>(VA_CUP_ROUND_POSTPONE)(c->rnd, 1u);
+                        return;
+                    }
+                }
                 // Before UECL Q3: 2 highest-coeff UCL Q1l byes -> q3_cp_slot..+1 (CP!) + 9 UEL Q2l -> q3_mp_slot..+8 (MP!)
                 int inj_bye = 0, inj_uel2 = 0;
                 if (is_plausible_ptr(ucl_comp)) {
@@ -1022,8 +1113,16 @@ static void __cdecl uecl36_slot115_seed_inner(void* raw) {
                                      static_cast<unsigned>(mf_comp_year(c->comp)), static_cast<int>(nt), inj_bye, inj_uel2);
                 }
             } else if (r_idx == 3) {
+                if (is_plausible_ptr(uel_comp) && g_uecl_s115_postpone_cnt[3] < 3u) {
+                    void* chk_all[16] = {};
+                    if (uefa36_extract_round_losers(uel_comp, 2 /*UEL Q3*/, 0, chk_all, 13) < 13) {
+                        ++g_uecl_s115_postpone_cnt[3];
+                        reinterpret_cast<PostponeFn>(VA_CUP_ROUND_POSTPONE)(c->rnd, 1u);
+                        return;
+                    }
+                }
                 // Before UECL PO: 6 UEL Q3 CP losers -> po_cp_slot..+5 (CP!) + 7 UEL Q3 MP losers -> po_mp_slot..+6 (MP!)
-                int inj_cp = 0, inj_mp = 0;
+                int inj_cp = 0, inj_mp = 0, inj_sweep = 0;
                 if (is_plausible_ptr(uel_comp)) {
                     void* uel_q3_cp[12] = {};
                     int ncp = uefa36_extract_round_losers(uel_comp, 2 /*UEL Q3*/, 1 /*CP*/, uel_q3_cp, 6);
@@ -1031,10 +1130,22 @@ static void __cdecl uecl36_slot115_seed_inner(void* raw) {
                     void* uel_q3_mp[12] = {};
                     int nmp = uefa36_extract_round_losers(uel_comp, 2 /*UEL Q3*/, 2 /*MP*/, uel_q3_mp, 7);
                     inj_mp = uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, po_mp_slot, 7, uel_q3_mp, nmp, false, 2);
+                    // Un-injected UEL Q3 loser sweep fallback: if any remaining UEL Q3 loser (from path mismatch / legacy save)
+                    // was missed by split CP/MP passes, sweep it into remaining PO slots so ZERO clubs are dropped!
+                    if (inj_cp + inj_mp < 13) {
+                        void* uel_q3_all[16] = {};
+                        int nall = uefa36_extract_round_losers(uel_comp, 2 /*UEL Q3*/, 0 /*ALL 13*/, uel_q3_all, 13);
+                        if (inj_cp < 6) {
+                            inj_sweep += uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, po_cp_slot + inj_cp, 6 - inj_cp, uel_q3_all, nall, true, 2);
+                        }
+                        if (inj_mp < 7) {
+                            inj_sweep += uefa36_inject_live_dropdowns_into_slots(c->comp, c->stage, po_mp_slot + inj_mp, 7 - inj_mp, uel_q3_all, nall, false, 2);
+                        }
+                    }
                 }
                 if (g_mf_cfg.log_events) {
-                    log_newgame_diag("UECL36_DROPDOWN_PO: yr=%u nt=%d injected uel_q3_cp=%d/6 uel_q3_mp=%d/7 (Top-5 protected)",
-                                     static_cast<unsigned>(mf_comp_year(c->comp)), static_cast<int>(nt), inj_cp, inj_mp);
+                    log_newgame_diag("UECL36_DROPDOWN_PO: yr=%u nt=%d injected uel_q3_cp=%d/6 uel_q3_mp=%d/7 sweep=%d (0 losers dropped!)",
+                                     static_cast<unsigned>(mf_comp_year(c->comp)), static_cast<int>(nt), inj_cp, inj_mp, inj_sweep);
                 }
             }
         }
@@ -1308,6 +1419,8 @@ static void install_modern_uecl36_hooks() {
         install_hook(VA_EUR_ALLOC_ITC, exp_itc, sizeof(exp_itc), reinterpret_cast<void*>(&hook_eur_alloc_itc), true));
     g_orig_eur_match_pts = reinterpret_cast<EurMatchPtsFn>(
         install_hook(VA_EUR_MATCH_PTS, exp_mpts, sizeof(exp_mpts), reinterpret_cast<void*>(&hook_eur_match_pts), true));
+    g_uecl_flush_deferred_stage1_cb = &uecl36_flush_deferred_stage1_from_uel_done;
+    g_hook_uecl_day_tick_cb         = &uecl36_on_day_tick_fallback_live;
 
     // Patch EUR_INTERTOTO_CUP vtable slot[69] (setup_stages), slot[72] (on_stage_done) & slot[85] (Swiss custom fixtures)!
     // NOTE: slot[69] (0x00B66260) has 0 direct calls and starts with 56 8B F1 E8 <rel32>, so vtable hook avoids mid-call stealing!
