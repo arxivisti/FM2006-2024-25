@@ -145,7 +145,202 @@ def main():
                 err(f"Dormant nation {lbl} ({nuid}) cont_rid={cr} != -1")
     print("  [OK] Nations state verified: SRB(802)=ACTIVE, MNE(68002127)=ACTIVE Day 1, KOS/GIB=DORMANT")
 
-    # Verify exact division counts vs stock DB if provided + defunct-league trap check
+    # 2b. Comprehensive Block 1 & Block 2 Verification:
+    #     - Exact 2006..2008 COMP_HISTORY across continental & top domestic competitions
+    #     - Global sanity: 0 reserve/B-team (team_type != 0) substitutions in 2006..2008 history rows
+    #     - Year-1 continental qualifiers (UCL 74, UEFA Cup 117, Intertoto 61) & zero 2005/06 leftovers
+    #     - Year-1 Super Cup, FIFA CWC & Domestic Super Cup feed verification
+    club_r2u = {r: u for r, u, _ in srv_tbls["club"]}
+    comp_r2u = {r: u for r, u, _ in srv_tbls["comp"]}
+    comp_u2r = {u: r for r, u, _ in srv_tbls["comp"]}
+    tm_r2meta = {}  # trid -> (ttag, ttype, owner_uid, cc_uid, cc_seed, lpos)
+    for trid, tuid, raw in srv_team:
+        ttag, rep, div_r, ldiv_r, stad_r, mgr_r, owner_r = b08.extract_fm06_team_fields(raw)
+        ttype = b08.extract_fm06_team_type(raw)
+        own_u = (club_r2u.get(owner_r, -1) if ttag == 10 else nat_r2u.get(owner_r, -1)) if owner_r >= 0 else -1
+        h = raw[1:62] if ttag == 10 else b""
+        cc_r = struct.unpack_from("<i", h, 32)[0] if ttag == 10 else -1
+        cc_s = h[36] if ttag == 10 else 0
+        lpos = h[1] if ttag == 10 else 0
+        tm_r2meta[trid] = (ttag, ttype, own_u, comp_r2u.get(cc_r, -1) if cc_r >= 0 else -1, cc_s, lpos)
+
+    ch_by_cu_yr = {}
+    ch_latest_by_cu = {}
+    ch_reserve_leaks = []
+    ch_2006_2008_rows = 0
+    for rec in comp_hist:
+        if rec is None:
+            continue
+        cr, yr, vs, _, _ = rec
+        cu = comp_r2u.get(cr, -1)
+        if cu <= 0:
+            continue
+        t0 = tm_r2meta.get(vs[0]) if vs[0] >= 0 else None
+        t1 = tm_r2meta.get(vs[1]) if vs[1] >= 0 else None
+        u0 = t0[2] if t0 else -1
+        u1 = t1[2] if t1 else -1
+        ch_by_cu_yr[(cu, yr)] = (u0, u1, t0[1] if t0 else -1, t1[1] if t1 else -1)
+        prev_l = ch_latest_by_cu.get(cu)
+        if prev_l is None or yr >= prev_l[0]:
+            ch_latest_by_cu[cu] = (yr, u0, u1)
+        if 2006 <= yr <= 2008:
+            ch_2006_2008_rows += 1
+            for s_idx, tm_v in enumerate((vs[0], vs[1], vs[2])):
+                if tm_v >= 0:
+                    tm_m = tm_r2meta.get(tm_v)
+                    if tm_m and tm_m[0] == 10 and tm_m[1] != 0:
+                        ch_reserve_leaks.append((cu, yr, s_idx, tm_v, tm_m[2], tm_m[1]))
+
+    if ch_reserve_leaks:
+        err(f"Reserve/B-team (team_type!=0) leaked into 2006..2008 COMP_HISTORY: {len(ch_reserve_leaks)} rows (e.g. {ch_reserve_leaks[:5]})")
+    if ch_2006_2008_rows < 800:
+        err(f"Too few 2006..2008 COMP_HISTORY rows imported from FM09: {ch_2006_2008_rows}")
+
+    # Exact 2006..2008 winner / runner-up assertions across continental & top domestic leagues/cups
+    EXPECTED_HIST = [
+        # (comp_uid, year, want_winner_uid, want_runner_uid, label)
+        (1301394, 2006, 1708,    602,     "UCL 2006 (Barcelona/Arsenal)"),
+        (1301394, 2007, 1099,    676,     "UCL 2007 (AC Milan/Liverpool)"),
+        (1301394, 2008, 680,     630,     "UCL 2008 (Man Utd/Chelsea)"),
+        (1301396, 2006, 1759,    685,     "UEFA Cup 2006 (Sevilla/Middlesbrough)"),
+        (1301396, 2007, 1759,    1725,    "UEFA Cup 2007 (Sevilla/Espanyol)"),
+        (1301396, 2008, 1301108, 1570,    "UEFA Cup 2008 (Zenit/Rangers)"),
+        (1301397, 2006, 1759,    1708,    "UEFA Super Cup 2006 (Sevilla/Barcelona)"),
+        (1301397, 2007, 1099,    1759,    "UEFA Super Cup 2007 (AC Milan/Sevilla)"),
+        (121092,  2006, 326,     1708,    "FIFA CWC 2006 (Internacional/Barcelona)"),
+        (121092,  2007, 1099,    82,      "FIFA CWC 2007 (AC Milan/Boca Juniors)"),
+        (102415,  2006, 326,     337,     "Copa Libertadores 2006 (Internacional/Sao Paulo)"),
+        (102415,  2007, 82,      324,     "Copa Libertadores 2007 (Boca/Gremio)"),
+        (102415,  2008, 5270338, 323,     "Copa Libertadores 2008 (LDU Quito/Fluminense)"),
+        (127286,  2006, 130776,  135476,  "AFC CL 2006 (Jeonbuk/Al-Karama)"),
+        (127286,  2007, 1195,    5512191, "AFC CL 2007 (Urawa/Sepahan)"),
+        (127299,  2006, 106756,  106857,  "CAF CL 2006 (Al-Ahly/CS Sfaxien)"),
+        (127299,  2007, 131255,  106756,  "CAF CL 2007 (Etoile du Sahel/Al-Ahly)"),
+        (1301417, 2007, 116204,  1255,    "CONCACAF 2007 (Pachuca/Guadalajara)"),
+        (1301417, 2008, 116204,  102367,  "CONCACAF 2008 (Pachuca/Saprissa)"),
+        (127285,  2007, 1301561, 432955,  "OFC CL 2007/08 (Waitakere Utd/Kossa)"),
+        # Top domestic leagues & domestic cups
+        (11,      2006, 630,     680,     "EPL 2006 (Chelsea/Man Utd)"),
+        (11,      2007, 680,     630,     "EPL 2007 (Man Utd/Chelsea)"),
+        (11,      2008, 680,     630,     "EPL 2008 (Man Utd/Chelsea)"),
+        (1301426, 2006, 676,     735,     "FA Cup 2006 (Liverpool/West Ham)"),
+        (1301426, 2007, 630,     680,     "FA Cup 2007 (Chelsea/Man Utd)"),
+        (1301426, 2008, 699,     625,     "FA Cup 2008 (Portsmouth/Cardiff)"),
+        (67,      2006, 1708,    1736,    "La Liga 2006 (Barcelona/Real Madrid)"),
+        (67,      2007, 1736,    1708,    "La Liga 2007 (Real Madrid/Barcelona)"),
+        (67,      2008, 1736,    1777,    "La Liga 2008 (Real Madrid/Villarreal)"),
+        (1301422, 2006, 1725,    1749,    "Copa del Rey 2006 (Espanyol/Zaragoza)"),
+        (1301422, 2007, 1759,    1710,    "Copa del Rey 2007 (Sevilla/Getafe)"),
+        (1301422, 2008, 1775,    1710,    "Copa del Rey 2008 (Valencia/Getafe)"),
+        (32,      2006, 1135,    1100,    "Serie A 2006 (Inter/Roma)"),
+        (32,      2007, 1135,    1100,    "Serie A 2007 (Inter/Roma)"),
+        (32,      2008, 1135,    1100,    "Serie A 2008 (Inter/Roma)"),
+        (1301412, 2006, 1135,    1100,    "Coppa Italia 2006 (Inter/Roma)"),
+        (1301412, 2007, 1100,    1135,    "Coppa Italia 2007 (Roma/Inter)"),
+        (1301412, 2008, 1100,    1135,    "Coppa Italia 2008 (Roma/Inter)"),
+        (22,      2006, 915,     948,     "Bundesliga 2006 (Bayern/Werder)"),
+        (22,      2007, 960,     920,     "Bundesliga 2007 (Stuttgart/Schalke)"),
+        (22,      2008, 915,     948,     "Bundesliga 2008 (Bayern/Werder)"),
+        (1301410, 2006, 915,     912,     "DFB-Pokal 2006 (Bayern/Frankfurt)"),
+        (1301410, 2007, 899,     960,     "DFB-Pokal 2007 (Nurnberg/Stuttgart)"),
+        (1301410, 2008, 915,     907,     "DFB-Pokal 2008 (Bayern/Dortmund)"),
+        (16,      2006, 865,     851,     "Ligue 1 2006 (Lyon/Bordeaux)"),
+        (16,      2007, 865,     866,     "Ligue 1 2007 (Lyon/Marseille)"),
+        (16,      2008, 865,     851,     "Ligue 1 2008 (Lyon/Bordeaux)"),
+        (1301407, 2006, 868,     866,     "Coupe de France 2006 (PSG/Marseille)"),
+        (1301407, 2007, 2009,    866,     "Coupe de France 2007 (Sochaux/Marseille)"),
+        (1301407, 2008, 865,     868,     "Coupe de France 2008 (Lyon/PSG)"),
+        (130486,  2006, 1518,    1529,    "RPL 2006 (CSKA/Spartak)"),
+        (130486,  2007, 1301108, 1529,    "RPL 2007 (Zenit/Spartak)"),
+        (130694,  2008, 1518,    130500,  "Russian Cup 2008 (CSKA/Amkar)"),
+        (5314301, 2006, 1885,    1895,    "UPL 2006/07 (Dynamo Kyiv/Shakhtar)"),
+        (5314301, 2007, 1895,    1885,    "UPL 2007/08 (Shakhtar/Dynamo Kyiv)"),
+        (5314307, 2007, 1895,    1885,    "Ukrainian Cup 2007/08 (Shakhtar/Dynamo Kyiv)"),
+        (29,      2006, 1028,    992,     "Eredivisie 2006 (PSV/Ajax)"),
+        (29,      2007, 1028,    992,     "Eredivisie 2007 (PSV/Ajax)"),
+        (29,      2008, 1028,    992,     "Eredivisie 2008 (PSV/Ajax)"),
+        (1301411, 2008, 1013,    1033,    "KNVB Cup 2008 (Feyenoord/Roda JC)"),
+        (60,      2006, 1478,    1489,    "Primeira Liga 2006 (Porto/Sporting)"),
+        (60,      2007, 1478,    1489,    "Primeira Liga 2007 (Porto/Sporting)"),
+        (60,      2008, 1478,    1489,    "Primeira Liga 2008 (Porto/Sporting)"),
+        (1301421, 2008, 1489,    1478,    "Taca de Portugal 2008 (Sporting/Porto)"),
+        (45,      2006, 1569,    1573,    "SPL 2006 (Celtic/Hearts)"),
+        (45,      2007, 1569,    1570,    "SPL 2007 (Celtic/Rangers)"),
+        (45,      2008, 1569,    1570,    "SPL 2008 (Celtic/Rangers)"),
+        (1301430, 2008, 1570,    1590,    "Scottish Cup 2008 (Rangers/Queen of the South)"),
+    ]
+    for cu_e, yr_e, w_e, r_e, lbl_e in EXPECTED_HIST:
+        got = ch_by_cu_yr.get((cu_e, yr_e))
+        if not got:
+            err(f"Missing COMP_HISTORY row for {lbl_e} (comp={cu_e}, yr={yr_e})")
+        else:
+            gw, gr, gwt, grt = got
+            if gw != w_e or (r_e > 0 and gr != r_e):
+                err(f"COMP_HISTORY mismatch for {lbl_e}: got ({gw}, {gr}) != ({w_e}, {r_e})")
+            if gwt != 0 or (r_e > 0 and grt != 0):
+                err(f"COMP_HISTORY non-senior team_type for {lbl_e}: tt=({gwt}, {grt})")
+    print(f"  [OK] COMP_HISTORY verified: {ch_2006_2008_rows:,} rows (2006..2008), 0 reserve/B-team leaks, {len(EXPECTED_HIST)}/{len(EXPECTED_HIST)} key titles EXACT")
+
+    # Verify Year-1 Continental Qualifiers (UCL 74, UEFA Cup 117, Intertoto 61, Non-UEFA) & Super Cup / CWC feeds!
+    cc_clubs_by_comp = collections.defaultdict(dict)  # comp_uid -> {club_uid: seed}
+    for trid, (ttag, ttype, own_u, cc_u, cc_s, lpos) in tm_r2meta.items():
+        if ttag == 10 and cc_u > 0:
+            if ttype != 0:
+                err(f"Reserve/B-team tr={trid} (club={own_u}, tt={ttype}) tagged for continental comp {cc_u}")
+            cc_clubs_by_comp[cc_u][own_u] = cc_s
+
+    ucl_seeds = collections.Counter(cc_clubs_by_comp[1301394].values())
+    uc_seeds  = collections.Counter(cc_clubs_by_comp[1301396].values())
+    it_seeds  = collections.Counter(cc_clubs_by_comp[1301398].values())
+    if dict(ucl_seeds) != {1: 16, 2: 18, 3: 16, 4: 24}:
+        err(f"Year-1 UCL seed distribution {dict(ucl_seeds)} != {{1: 16, 2: 18, 3: 16, 4: 24}}")
+    if dict(uc_seeds) != {1: 30, 2: 37, 3: 50}:
+        err(f"Year-1 UEFA Cup seed distribution {dict(uc_seeds)} != {{1: 30, 2: 37, 3: 50}}")
+    if dict(it_seeds) != {1: 8, 2: 11, 3: 42}:
+        err(f"Year-1 Intertoto seed distribution {dict(it_seeds)} != {{1: 8, 2: 11, 3: 42}}")
+
+    # Assert authentic 2008/09 clubs present & 2005/06 leftovers ABSENT!
+    for cu_req, nm_req, want_seed in [
+        (680, "Man Utd", 1), (630, "Chelsea", 1), (1301108, "Zenit", 1), (1736, "Real Madrid", 1),
+        (1135, "Inter", 1), (915, "Bayern", 1), (1708, "Barcelona", 2), (602, "Arsenal", 2),
+        (676, "Liverpool", 2), (1570, "Rangers", 3),
+    ]:
+        got_s = cc_clubs_by_comp[1301394].get(cu_req)
+        if got_s != want_seed:
+            err(f"Year-1 UCL {nm_req} ({cu_req}) seed={got_s} != {want_seed}")
+    for cu_req, nm_req in [(1099, "AC Milan"), (1759, "Sevilla"), (699, "Portsmouth"), (728, "Tottenham"),
+                           (1775, "Valencia"), (679, "Man City"), (992, "Ajax"), (1518, "CSKA Moscow")]:
+        if cu_req not in cc_clubs_by_comp[1301396]:
+            err(f"Year-1 UEFA Cup missing authentic 2008/09 club {nm_req} ({cu_req})")
+    for cu_bad, nm_bad in [(518951, "AC Allianssi"), (133235, "FC Sopron"), (7961091, "FC Baskimi"),
+                           (1288, "Portadown"), (820, "MyPa"), (502, "Esbjerg")]:
+        if cu_bad in cc_clubs_by_comp[1301396] or cu_bad in cc_clubs_by_comp[1301394]:
+            err(f"Stale 2005/06 club leaked into 2008/09 Europe: {nm_bad} ({cu_bad})")
+    for cu_req, nm_req in [(603, "Aston Villa"), (1150, "Napoli"), (1705, "Deportivo"), (960, "VfB Stuttgart")]:
+        if cu_req not in cc_clubs_by_comp[1301398]:
+            err(f"Year-1 Intertoto missing authentic 2008 club {nm_req} ({cu_req})")
+    if 688 in cc_clubs_by_comp[1301398]:
+        err("Stale 2005/06 Newcastle (688) leaked into 2008 Intertoto Cup")
+
+    # Assert exact Year-1 Super Cup, FIFA CWC & Domestic Super Cup feeds (derived from latest COMP_HISTORY rows)
+    def _latest_win(cu):
+        return ch_latest_by_cu.get(cu, (0, -1, -1))[1]
+    def _latest_ru(cu):
+        return ch_latest_by_cu.get(cu, (0, -1, -1))[2]
+    if (_latest_win(1301394), _latest_win(1301396)) != (680, 1301108):
+        err(f"UEFA Super Cup 2008 feed wrong: got ({_latest_win(1301394)}, {_latest_win(1301396)}) != (680 Man Utd, 1301108 Zenit)")
+    if (_latest_win(11), _latest_win(1301426)) != (680, 699):
+        err(f"Community Shield 2008 feed wrong: got ({_latest_win(11)}, {_latest_win(1301426)}) != (680 Man Utd, 699 Portsmouth)")
+    if (_latest_win(67), _latest_win(1301422)) != (1736, 1775):
+        err(f"Supercopa ESP 2008 feed wrong: got ({_latest_win(67)}, {_latest_win(1301422)}) != (1736 Real Madrid, 1775 Valencia)")
+    if (_latest_win(32), _latest_win(1301412)) != (1135, 1100):
+        err(f"Supercoppa ITA 2008 feed wrong: got ({_latest_win(32)}, {_latest_win(1301412)}) != (1135 Inter, 1100 Roma)")
+    if (_latest_win(16), _latest_ru(16)) != (865, 851):
+        err(f"Trophee des Champions 2008 feed wrong: got ({_latest_win(16)}, {_latest_ru(16)}) != (865 Lyon, 851 Bordeaux)")
+    cwc_feed = (_latest_win(1301394), _latest_win(102415), _latest_win(1301417), _latest_win(127285))
+    if cwc_feed != (680, 5270338, 116204, 1301561):
+        err(f"FIFA CWC 2008 feed wrong: got {cwc_feed} != (680 Man Utd, 5270338 LDU Quito, 116204 Pachuca, 1301561 Waitakere)")
+    print("  [OK] Year-1 2008/09 qualifiers & Super Cup/CWC feeds verified: UCL=74, UEFA Cup=117, Intertoto=61, 0 2005/06 leaks, Super Cup=Man Utd vs Zenit, Community Shield=Man Utd vs Portsmouth, CWC=Man Utd/LDU Quito/Pachuca/Waitakere")
     div_counts = collections.Counter()
     team_squad_refs = []
     team_mgr_refs   = []

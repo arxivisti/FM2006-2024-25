@@ -1080,31 +1080,32 @@ def parse_fm09_client_tables(cli_path):
     }
 
 
-def parse_fm09_teams(srv_path, comp_r2u, club_r2u):
-    """Parse all 25,549 TEAM records from FM 2009 server_db.dat."""
-    srv = _fm09_decompress(srv_path)
-    # Locate TEAM table deterministically by finding stage_name(192) -> team(25549, tag=11)
-    # Verified offset in 9.0.0: 0x1764d69; also scan fallback if minor patch differs
+def _fm09_find_team_table_offset(srv):
+    """Locate TEAM table in decompressed FM 2009 server_db.dat deterministically."""
     p_tm = 0x1764D69
-    if not (p_tm + 5 < len(srv) and 20000 < struct.unpack_from("<i", srv, p_tm)[0] < 40000 and srv[p_tm + 4] == 11):
-        p_tm = -1
-        # Scan for i32(192) followed by 192 * 10B stage_names then i32(cnt) + 0x0b
-        pat192 = struct.pack("<i", 192)
-        pos = 0
-        while True:
-            idx = srv.find(pat192, pos)
-            if idx < 0:
-                break
-            cand = idx + 4 + 192 * 10
-            if cand + 5 < len(srv) and 20000 < struct.unpack_from("<i", srv, cand)[0] < 40000 and srv[cand + 4] == 11:
-                p_tm = cand
-                break
-            pos = idx + 1
-    assert p_tm > 0, "Could not locate FM 2009 server_db.dat TEAM table"
+    if p_tm + 5 < len(srv) and 20000 < struct.unpack_from("<i", srv, p_tm)[0] < 40000 and srv[p_tm + 4] == 11:
+        return p_tm
+    pat192 = struct.pack("<i", 192)
+    pos = 0
+    while True:
+        idx = srv.find(pat192, pos)
+        if idx < 0:
+            break
+        cand = idx + 4 + 192 * 10
+        if cand + 5 < len(srv) and 20000 < struct.unpack_from("<i", srv, cand)[0] < 40000 and srv[cand + 4] == 11:
+            return cand
+        pos = idx + 1
+    raise RuntimeError("Could not locate FM 2009 server_db.dat TEAM table")
+
+
+def parse_fm09_teams(srv_path, comp_r2u, club_r2u):
+    """Parse all 25,549 TEAM records from FM 2009 server_db.dat (strictly Senior First Team tail[19]==0)."""
+    srv = _fm09_decompress(srv_path)
+    p_tm = _fm09_find_team_table_offset(srv)
 
     rt = Reader(srv, p_tm)
     tm_cnt = rt.i32()
-    club_teams = {}  # club_uid -> dict(rep, div_uid, prev_div_uid, last_pos, stadium_rid, tm_rid)
+    club_teams = {}  # club_uid -> dict(rep, div_uid, prev_div_uid, last_pos, cc_uid, cc_seed, stadium_rid, tm_rid, team_type)
     for i in range(tm_cnt):
         tag = rt.u8()
         if tag == 11:
@@ -1119,24 +1120,109 @@ def parse_fm09_teams(srv_path, comp_r2u, club_r2u):
         rid, uid = rt.i32(), rt.i32()
         assert rid == i, f"FM09 TEAM rid mismatch {rid} != {i}"
         if tag == 10:
+            last_pos     = body[1]
             rep          = struct.unpack_from("<h", body, 2)[0]
             div_rid      = struct.unpack_from("<i", body, 6)[0]
             prev_div_rid = struct.unpack_from("<i", body, 10)[0]
             stad_rid     = struct.unpack_from("<i", body, 18)[0]
-            last_pos     = body[42]
+            cc_rid       = struct.unpack_from("<i", body, 32)[0]
+            cc_seed      = body[36]
+            ttype        = tail[19]
             c_rid        = struct.unpack_from("<i", tail, 23)[0]
             c_uid        = club_r2u.get(c_rid, uid)
-            if c_uid > 0 and c_uid not in club_teams:
-                club_teams[c_uid] = {
-                    "tm_rid": rid,
-                    "club_rid": c_rid,
-                    "rep": rep,
-                    "div_uid": comp_r2u.get(div_rid, -1) if div_rid >= 0 else -1,
-                    "prev_div_uid": comp_r2u.get(prev_div_rid, -1) if prev_div_rid >= 0 else -1,
-                    "last_pos": last_pos,
-                    "stad_rid": stad_rid,
-                }
+            if c_uid > 0:
+                # Strictly prefer Senior First Team (team_type == 0) over any B/reserve/youth team!
+                prev = club_teams.get(c_uid)
+                if prev is None or (prev["team_type"] != 0 and ttype == 0):
+                    club_teams[c_uid] = {
+                        "tm_rid": rid,
+                        "club_rid": c_rid,
+                        "team_type": ttype,
+                        "rep": rep,
+                        "div_uid": comp_r2u.get(div_rid, -1) if div_rid >= 0 else -1,
+                        "prev_div_uid": comp_r2u.get(prev_div_rid, -1) if prev_div_rid >= 0 else -1,
+                        "last_pos": last_pos,
+                        "cc_uid": comp_r2u.get(cc_rid, -1) if cc_rid >= 0 else -1,
+                        "cc_seed": cc_seed,
+                        "stad_rid": stad_rid,
+                    }
     return club_teams
+
+
+def parse_fm09_comp_history(srv_path, cli_info):
+    """
+    Parse 100% of FM 2009 server_db.dat COMP_HISTORY rows, resolving every team_rid and stadium_rid
+    strictly to canonical UIDs (never passing raw FM09 RIDs across database boundaries).
+    Returns list of dicts:
+      {comp_uid, year, slots: [(is_nat, owner_uid, team_type) or None x3], stad_uid}
+    """
+    srv = _fm09_decompress(srv_path)
+    p_tm = _fm09_find_team_table_offset(srv)
+    comp_r2u = cli_info["comp_r2u"]
+    club_r2u = cli_info["club_r2u"]
+    nat_r2u  = cli_info["nat_r2u"]
+    stad_r2u = cli_info["stad_r2u"]
+
+    rt = Reader(srv, p_tm)
+    tm_cnt = rt.i32()
+    tm_map = {}  # fm09_tm_rid -> (is_nat, owner_uid, team_type)
+    for i in range(tm_cnt):
+        tag = rt.u8()
+        if tag == 11:
+            rt.raw(34)
+        rt.raw(58)
+        for fn, sz in ((rt.i8, 4), (rt.i16, 4), (rt.i8, 4), (rt.i8, 4), (rt.i16, 12)):
+            n = fn()
+            if n > 0:
+                rt.raw(n * sz)
+        tail = rt.raw(27)
+        rt.string(); rt.u8(); rt.string(); rt.u8()
+        rid, uid = rt.i32(), rt.i32()
+        assert rid == i, f"FM09 TEAM rid mismatch {rid} != {i}"
+        own_r = struct.unpack_from("<i", tail, 23)[0]
+        if tag == 10:
+            tm_map[rid] = (False, club_r2u.get(own_r, uid), tail[19])
+        elif tag == 11:
+            tm_map[rid] = (True, nat_r2u.get(own_r, uid), tail[19])
+
+    # Skip WEATHER (79B + rid + uid), PLAYER_TYPE (3B + rid + uid), AWARD_HISTORY (24B + 3 str + 12B + rid + uid)
+    r = Reader(srv, rt.p)
+    for wi in range(r.i32()):
+        r.u8(); r.string(); r.raw(79)
+        assert r.i32() == wi
+        r.i32()
+    for pi in range(r.i32()):
+        r.raw(3)
+        assert r.i32() == pi
+        r.i32()
+    for ai in range(r.i32()):
+        if r.u8() == 0:
+            r.raw(24); r.string(); r.string(); r.string(); r.raw(12)
+            assert r.i32() == ai
+            r.i32()
+
+    ch_cnt = r.i32()
+    rows = []
+    for ci in range(ch_cnt):
+        if r.u8() != 0:
+            continue
+        cr = r.i32()
+        yr = r.i16()
+        vs = [r.i32() for _ in range(6)]
+        rid_c, uid_c = r.i32(), r.i32()
+        assert rid_c == ci, f"FM09 COMP_HISTORY rid mismatch {rid_c} != {ci}"
+        cu = comp_r2u.get(cr, -1)
+        if cu <= 0:
+            continue
+        slots = [tm_map.get(vs[k]) if vs[k] >= 0 else None for k in range(3)]
+        stad_u = stad_r2u.get(vs[5], -1) if vs[5] >= 0 else -1
+        rows.append({
+            "comp_uid": cu,
+            "year": yr,
+            "slots": slots,
+            "stad_uid": stad_u,
+        })
+    return rows
 
 
 def parse_fm09_people_full(ppl_path, cli_info, lang_info, return_blobs=False):

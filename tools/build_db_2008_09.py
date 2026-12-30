@@ -133,51 +133,24 @@ RU_NATION_NAMES_2008 = {
     UID_GIBRALTAR:  ("Гибралтар", "Гибралтар", "GIB", "гибралтарский"),
 }
 
-# Verified 2006-2008 major competition winners to append to stock FM 2006 COMP_HISTORY:
-# (comp_uid, year, winner_club_or_nat_uid, runner_up_uid, third_uid, is_nation)
-COMP_HISTORY_2006_2008 = [
-    # International
-    (1301385, 2006, 776, 769, 771, True),       # World Cup 2006: Italy > France > Germany
-    (1301388, 2008, 796, 771, 791, True),       # Euro 2008: Spain > Germany > Russia
-    (1301389, 2007, 1651, 1649, 379, True),     # Copa America 2007: Brazil > Argentina > Mexico
-    (1301390, 2006, 16, 24, 38, True),          # AFCON 2006: Egypt > Ivory Coast > Nigeria
-    (1301390, 2008, 16, 11, 21, True),          # AFCON 2008: Egypt > Cameroon > Ghana
-    (102414,  2007, 115, 133, 135, True),       # Asian Cup 2007: Iraq > Saudi Arabia > South Korea
-    # European Club Competitions
-    (1301394, 2006, 1708, 602, -1, False),      # UCL 2006: Barcelona > Arsenal
-    (1301394, 2007, 1099, 676, -1, False),      # UCL 2007: AC Milan > Liverpool
-    (1301394, 2008, 680, 630, -1, False),       # UCL 2008: Man Utd > Chelsea
-    (1301396, 2006, 1759, 685, -1, False),      # UEFA Cup 2006: Sevilla > Middlesbrough
-    (1301396, 2007, 1759, 1725, -1, False),     # UEFA Cup 2007: Sevilla > Espanyol
-    (1301396, 2008, 1301108, 1599, -1, False),  # UEFA Cup 2008: Zenit > Rangers
-    # Major Domestic Top Flights
-    (11, 2006, 630, 680, 676, False),           # EPL: Chelsea, Man Utd, Liverpool
-    (11, 2007, 680, 630, 676, False),           # EPL: Man Utd, Chelsea, Liverpool
-    (11, 2008, 680, 630, 602, False),           # EPL: Man Utd, Chelsea, Arsenal
-    (67, 2006, 1708, 1736, 1775, False),        # La Liga: Barcelona, Real Madrid, Valencia
-    (67, 2007, 1736, 1708, 1759, False),        # La Liga: Real Madrid, Barcelona, Sevilla
-    (67, 2008, 1736, 1777, 1708, False),        # La Liga: Real Madrid, Villarreal, Barcelona
-    (32, 2006, 1135, 1100, 1099, False),        # Serie A: Inter, Roma, Milan
-    (32, 2007, 1135, 1100, 1140, False),        # Serie A: Inter, Roma, Lazio
-    (32, 2008, 1135, 1100, 1139, False),        # Serie A: Inter, Roma, Juventus
-    (22, 2006, 915, 948, 927, False),           # Bundesliga: Bayern, Werder, HSV
-    (22, 2007, 960, 920, 948, False),           # Bundesliga: Stuttgart, Schalke, Werder
-    (22, 2008, 915, 948, 920, False),           # Bundesliga: Bayern, Werder, Schalke
-    (16, 2006, 865, 839, 858, False),           # Ligue 1: Lyon, Bordeaux, Lille
-    (16, 2007, 865, 866, 888, False),           # Ligue 1: Lyon, Marseille, Toulouse
-    (16, 2008, 865, 839, 866, False),           # Ligue 1: Lyon, Bordeaux, Marseille
-    (29, 2006, 1025, 991, 1009, False),         # Eredivisie: PSV, AZ, Feyenoord
-    (29, 2007, 1025, 992, 991, False),          # Eredivisie: PSV, Ajax, AZ
-    (29, 2008, 1025, 992, 1020, False),         # Eredivisie: PSV, Ajax, NAC
-    (60, 2006, 1478, 1489, 1487, False),        # Portugal: Porto, Sporting, Benfica
-    (60, 2007, 1478, 1489, 1487, False),        # Portugal: Porto, Sporting, Benfica
-    (60, 2008, 1478, 1489, 1492, False),        # Portugal: Porto, Sporting, Guimaraes
-    (130486, 2006, 1301105, 1301106, 1301104, False),  # RPL: CSKA, Spartak, Lokomotiv
-    (130486, 2007, 1301108, 1301106, 1301105, False),  # RPL: Zenit, Spartak, CSKA
-    (5314301, 2006, 1895, 1885, 1884, False),          # UPL: Shakhtar, Dynamo Kyiv, Chornomorets
-    (5314301, 2007, 1885, 1895, 1892, False),          # UPL: Dynamo Kyiv, Shakhtar, Metalist
-    (5314301, 2008, 1895, 1885, 1892, False),          # UPL: Shakhtar, Dynamo Kyiv, Metalist
+# Verified supplemental 2008 history entries not present under FM 2006 comp UIDs in FM 2009:
+#  - CONCACAF Champions Cup (1301417): FM 2009 moved 2007/2008 Pachuca to new UID 51002641,
+#    while FM 2006 FIFA_CWC::setup() queries 1301417 directly.
+#  - Russian Cup (130694) 2008 (May 17, 2008): CSKA Moscow (1518) > Amkar Perm (130500).
+#  - Russian Super Cup (8053978) 2008 (Mar 9, 2008): Zenit St. Petersburg (1301108) > Lokomotiv Moscow (1525).
+# All other 2005..2008 competition history rows (~1,600+ rows across every league, cup, super cup,
+# and continental tournament) are imported directly from FM 2009 db/900 server_db.dat via verified UIDs!
+COMP_HISTORY_SUPPLEMENT_2008 = [
+    (1301417, 2007, 116204, 1255,   -1, False),  # CONCACAF 2007: Pachuca > Guadalajara (mirrored from FM09 51002641)
+    (1301417, 2008, 116204, 102367, -1, False),  # CONCACAF 2008: Pachuca > CD Saprissa (FIFA CWC 2008 qualifier)
+    (130694,  2008, 1518,   130500, -1, False),  # Russian Cup 2008: CSKA Moscow > Amkar Perm
+    (8053978, 2008, 1301108, 1525,  -1, False),  # Russian Super Cup 2008: Zenit St. Petersburg > Lokomotiv Moscow
 ]
+
+# FM 2009 -> FM 2006 competition UID aliases for COMP_HISTORY & continental tagging
+FM09_TO_FM06_COMP_ALIAS = {
+    51002641: 1301417,  # North American Champions League (FM09) -> North American Champions Cup (FM06)
+}
 
 # Curated authentic youth academies for 2009..2026 regens (binary-verified stock FM 2006 club UIDs)
 CURATED_DEBUT_CLUB_UIDS_2008 = dict(b05.CURATED_DEBUT_CLUB_UIDS)
@@ -288,12 +261,26 @@ def extract_fm06_team_fields(raw_bytes):
     b0 = r.p
     rep, _, div_r, ldiv_r, _, stad_r, mgr_r = struct.unpack_from("<hhiiiii", raw_bytes, b0 + 2)
     ing._skip_team_body(r)
-    r.raw(3)
+    tb3 = r.raw(3)
     owner_r = r.i32()
     return tag, rep, div_r, ldiv_r, stad_r, mgr_r, owner_r
 
 
+def extract_fm06_team_type(raw_bytes):
+    """Return FM 2006 TEAM_BASE team_type byte (0 = Senior First Team, >0 = B/Reserve/Youth team)."""
+    r = ing.Reader(raw_bytes)
+    tag = r.u8()
+    if tag == 11:
+        r.raw(13)
+        n158 = r.i8()
+        if n158 > 0:
+            r.raw(n158 * 9)
+    ing._skip_team_body(r)
+    return r.raw(3)[0]
+
+
 def rewrite_fm06_team_base(raw_bytes, rep=None, div_rid=None, last_div_rid=None,
+                           last_pos=None, cc_rid=None, cc_seed=None,
                            stadium_rid=None, manager_rid=None, squad_rids=None,
                            physios_rids=None, coaches_rids=None,
                            clear_staff_lists=False, owner_rid=None, new_rid=None, new_uid=None):
@@ -314,6 +301,8 @@ def rewrite_fm06_team_base(raw_bytes, rep=None, div_rid=None, last_div_rid=None,
 
     if tag in (10, 11):
         hdr61 = bytearray(r.raw(61))
+        if last_pos is not None:
+            hdr61[1] = clamp(int(last_pos), 0, 255)
         if rep is not None:
             struct.pack_into("<h", hdr61, 2, clamp(rep, 0, 10000))
         if div_rid is not None:
@@ -324,6 +313,10 @@ def rewrite_fm06_team_base(raw_bytes, rep=None, div_rid=None, last_div_rid=None,
             struct.pack_into("<i", hdr61, 18, stadium_rid)
         if manager_rid is not None:
             struct.pack_into("<i", hdr61, 22, manager_rid)
+        if cc_rid is not None:
+            struct.pack_into("<i", hdr61, 32, int(cc_rid))
+        if cc_seed is not None:
+            hdr61[36] = clamp(int(cc_seed), 0, 255)
         out.extend(hdr61)
 
         n74 = r.i8(); a74 = r.raw(max(0, n74) * 4)
@@ -1200,9 +1193,10 @@ def main():
 
     # [1/7] Load FM 2009 source strictly READ-ONLY
     print("[1/7] Loading native FM 2009 (9.x) database (READ-ONLY)...")
-    lang09  = ing.parse_fm09_lang_english(os.path.join(fm09_dir, "lang_db.dat"))
-    cli09   = ing.parse_fm09_client_tables(os.path.join(fm09_dir, "client_db.dat"))
-    teams09 = ing.parse_fm09_teams(os.path.join(fm09_dir, "server_db.dat"), cli09["comp_r2u"], cli09["club_r2u"])
+    lang09   = ing.parse_fm09_lang_english(os.path.join(fm09_dir, "lang_db.dat"))
+    cli09    = ing.parse_fm09_client_tables(os.path.join(fm09_dir, "client_db.dat"))
+    teams09  = ing.parse_fm09_teams(os.path.join(fm09_dir, "server_db.dat"), cli09["comp_r2u"], cli09["club_r2u"])
+    ch09_all = ing.parse_fm09_comp_history(os.path.join(fm09_dir, "server_db.dat"), cli09)
     ppl09, pld09, pd09, npd09 = ing.parse_fm09_people_full(
         os.path.join(fm09_dir, "people_db.dat"), cli09, lang09, return_blobs=True
     )
@@ -1210,7 +1204,7 @@ def main():
     fm09_tm_r2club_u = {info["tm_rid"]: cu for cu, info in teams09.items()}
     fm09_club_fac    = {uid: (tr, yt) for _r, uid, _nr, tr, yt, *_ in cli09["club_rows"]}
     fm09_nat_tm_r2u  = {i: cli09["nat_r2u"][i] for i in range(len(cli09["nat_r2u"])) if i in cli09["nat_r2u"]}
-    print(f"  FM09 parsed: people={len(ppl09):,}, clubs={len(teams09):,}, nations={len(cli09['nat_r2u'])}")
+    print(f"  FM09 parsed: people={len(ppl09):,}, clubs={len(teams09):,}, nations={len(cli09['nat_r2u'])}, comp_hist={len(ch09_all):,}")
 
     # [2/7] Load stock FM 2006 template strictly READ-ONLY
     print("[2/7] Loading stock FM 2006 (6.0.2) template server_db.dat & client_db.dat (READ-ONLY)...")
@@ -1297,24 +1291,39 @@ def main():
         nat_r2u[n_rid] = nuid
 
     # [4/7] Apply 2008/09 Promotions/Relegations preserving 100% EXACT stock division counts!
-    print("[4/7] Syncing 2008/09 divisions & promotions/relegations (exact stock counts)...")
+    print("[4/7] Syncing 2008/09 divisions, promotions/relegations & continental qualifiers...")
     club_r2nat = {rid: struct.unpack_from("<i", raw, 1)[0] for rid, _, raw in srv_tbls["club"]}
     team_meta  = {}
+    team_types = {}
     club_to_main_team = {}
+    club_to_fallback_team = {}
     nat_to_team = {}
     orig_div_teams = collections.defaultdict(list)
 
     for trid, tuid, raw in srv_team:
         ttag, rep, div_r, ldiv_r, stad_r, mgr_r, owner_r = extract_fm06_team_fields(raw)
+        ttype = extract_fm06_team_type(raw)
         team_meta[trid] = (ttag, rep, div_r, ldiv_r, stad_r, mgr_r, owner_r)
+        team_types[trid] = ttype
         if ttag == 10 and owner_r >= 0:
-            if owner_r not in club_to_main_team:
+            # STRICT Senior First Team selection (team_type == 0)! Prevents B/reserve teams (e.g. Zenith-2,
+            # Barcelona B, Atletico B) that have lower team_rids from hijacking the parent club's Senior slot!
+            if ttype == 0 and owner_r not in club_to_main_team:
                 club_to_main_team[owner_r] = trid
+            if owner_r not in club_to_fallback_team:
+                club_to_fallback_team[owner_r] = trid
             if div_r >= 0:
                 orig_div_teams[div_r].append(trid)
         elif ttag == 11 and owner_r >= 0:
-            if owner_r not in nat_to_team:
+            if ttype == 0 and owner_r not in nat_to_team:
                 nat_to_team[owner_r] = trid
+    for owner_r, trid in club_to_fallback_team.items():
+        club_to_main_team.setdefault(owner_r, trid)
+    # Sanity assertions: Zenit, Barcelona, Atletico MUST resolve to Senior First Team (team_type == 0)!
+    for chk_u in (1301108, 1708, 1687, 1570):
+        chk_cr = club_u2r[chk_u]
+        chk_tr = club_to_main_team[chk_cr]
+        assert team_types[chk_tr] == 0, f"Senior team resolution failed for club_uid={chk_u}: tr={chk_tr} tt={team_types[chk_tr]}"
 
     # Extract competition level & nation_rid from stock comp table
     # Verified FM06 COMP layout: tag(1) + 14B + b73(u8) + lvl(u8) + [2 str if b73==4] + cont_rid(i32) + nation_rid(i32) + ...
@@ -1334,8 +1343,9 @@ def main():
     new_team_div = {trid: meta[2] for trid, meta in team_meta.items() if meta[0] == 10}
     team_new_rep = {}
     team_fm09_ldiv = {}
+    team_fm09_lpos = {}
 
-    # Desired 2008/09 division from FM 2009 TEAM table
+    # Desired 2008/09 division & 2007/08 last_pos from FM 2009 TEAM table
     desired_by_div = collections.defaultdict(list)
     for cr06, tr06 in club_to_main_team.items():
         cu06 = club_r2u[cr06]
@@ -1351,6 +1361,8 @@ def main():
             ldu09 = t09["prev_div_uid"]
             if ldu09 in comp_u2r:
                 team_fm09_ldiv[tr06] = comp_u2r[ldu09]
+            if t09["last_pos"] > 0:
+                team_fm09_lpos[tr06] = t09["last_pos"]
 
     def _rep_of(tr):
         return team_new_rep.get(tr, team_meta[tr][1])
@@ -1424,6 +1436,154 @@ def main():
             continue
         assert final_div_cnt[dr] == exp, f"Div count drift comp_uid={comp_r2u[dr]}: {final_div_cnt[dr]} != {exp}"
     print(f"  Promotions/relegations applied: {promo_releg_moves:,} moves across {len(orig_div_cnt)} divisions (100% exact stock counts!)")
+
+    # [4b] Sync 2008/09 Year-1 Continental Qualifiers (UCL 74 / UEFA Cup 117 / Intertoto 61 / Non-UEFA / German Cup 24)
+    # Binary-verified FM 2006 stock Year-1 exact slot counts (modern_formats=0):
+    #   - UCL (1301394)       : {1: 16, 2: 18, 3: 16, 4: 24} =  74 teams
+    #   - UEFA Cup (1301396)  : {1: 30, 2: 37, 3: 50}        = 117 teams (exact 0x75 -> 0x88 @ 0x00B61643)
+    #   - Intertoto (1301398) : {1:  8, 2: 11, 3: 42}        =  61 teams (exact 0x3D @ 0x00B64B1F)
+    # ZERO 2005/06 leftovers (all stale stock cc_rid/cc_seed wiped first!).
+    team_new_cc = {}  # trid -> (cc_rid, cc_seed)
+
+    # Identify Europe continent_rid for clean Intertoto top-up if needed
+    eur_cont_rid = next((r for r, u, _ in srv_tbls["continent"] if u == 100001), 3)
+    nat_r2cont = {}
+    for nr_c, _, raw_n in srv_tbls["nation"]:
+        rn = ing.Reader(raw_n)
+        rn.u8(); rn.raw(65)
+        for sz, fn in [(2, rn.i8), (4, rn.i8), (4, rn.i8), (4, rn.i16)]:
+            n_ = fn()
+            if n_ > 0: rn.raw(n_ * sz)
+        for _ in range(12):
+            rn.i16(); nc_ = rn.i8()
+            if nc_ > 0: rn.raw(nc_ * 4)
+        for _ in range(max(0, rn.i16())): ing._skip_kit(rn, rn.u8())
+        n17_ = rn.i16()
+        if n17_ > 0: rn.raw(n17_ * 4)
+        for _ in range(2):
+            for _ in range(max(0, rn.i16())): rn.string(); rn.string(); rn.string(); rn.raw(8)
+        n2b_ = rn.i16()
+        if n2b_ > 0: rn.raw(n2b_ * 12)
+        c22 = rn.raw(22)
+        nat_r2cont[nr_c] = struct.unpack_from("<i", c22, 10)[0]
+
+    fm09_cc_buckets = collections.defaultdict(list)  # fm06_comp_uid -> [(seed, -rep, cu, tr)]
+    for cr06, tr06 in club_to_main_team.items():
+        if team_types.get(tr06, 0) != 0:
+            continue
+        cu06 = club_r2u[cr06]
+        t09 = teams09.get(cu06)
+        if not t09 or t09["cc_uid"] <= 0:
+            continue
+        cc_u06 = FM09_TO_FM06_COMP_ALIAS.get(t09["cc_uid"], t09["cc_uid"])
+        if cc_u06 not in comp_u2r:
+            continue
+        fm09_cc_buckets[cc_u06].append((t09["cc_seed"], -_rep_of(tr06), cu06, tr06))
+
+    uefa_assigned = set()
+
+    # 1) UCL (1301394): EXACT {1: 16, 2: 18, 3: 16, 4: 24} = 74 teams
+    ucl_rid = comp_u2r[1301394]
+    ucl_by_s = {s: sorted([x for x in fm09_cc_buckets[1301394] if x[0] == s], key=lambda x: (x[1], x[2]))
+                for s in (1, 2, 3, 4)}
+    ucl_s1 = ucl_by_s[1][:16]
+    ucl_s2 = (ucl_by_s[1][16:] + ucl_by_s[2])[:18]
+    ucl_s3_pool = ucl_by_s[2][18:] + ucl_by_s[3] + ucl_by_s[4]
+    ucl_s3 = ucl_s3_pool[:16]
+    ucl_s4 = ucl_s3_pool[16:16 + 24]
+    assert (len(ucl_s1), len(ucl_s2), len(ucl_s3), len(ucl_s4)) == (16, 18, 16, 24), \
+        f"UCL seed count mismatch: {(len(ucl_s1), len(ucl_s2), len(ucl_s3), len(ucl_s4))}"
+    for s_val, grp in ((1, ucl_s1), (2, ucl_s2), (3, ucl_s3), (4, ucl_s4)):
+        for _, _, _, tr in grp:
+            team_new_cc[tr] = (ucl_rid, s_val)
+            uefa_assigned.add(tr)
+
+    # 2) UEFA Cup (1301396): EXACT {1: 30, 2: 37, 3: 50} = 117 teams (hits 0x75 -> 0x88 @ 0x00B61643!)
+    uc_rid = comp_u2r[1301396]
+    uc_by_s = {s: sorted([x for x in fm09_cc_buckets[1301396] if x[0] == s and x[3] not in uefa_assigned],
+                         key=lambda x: (x[1], x[2]))
+               for s in (1, 2, 3)}
+    uc_s1 = uc_by_s[1][:30]
+    uc_s2_pool = uc_by_s[1][30:] + uc_by_s[2] + uc_by_s[3]
+    uc_s2 = uc_s2_pool[:37]
+    uc_s3 = uc_s2_pool[37:37 + 50]
+    assert (len(uc_s1), len(uc_s2), len(uc_s3)) == (30, 37, 50), \
+        f"UEFA Cup seed count mismatch: {(len(uc_s1), len(uc_s2), len(uc_s3))}"
+    for s_val, grp in ((1, uc_s1), (2, uc_s2), (3, uc_s3)):
+        for _, _, _, tr in grp:
+            team_new_cc[tr] = (uc_rid, s_val)
+            uefa_assigned.add(tr)
+
+    # 3) UEFA Intertoto Cup (1301398): EXACT {1: 8, 2: 11, 3: 42} = 61 teams (hits 0x3D @ 0x00B64B1F!)
+    it_rid = comp_u2r[1301398]
+    it_by_s = {s: sorted([x for x in fm09_cc_buckets[1301398] if x[0] == s and x[3] not in uefa_assigned],
+                         key=lambda x: (x[1], x[2]))
+               for s in (1, 2, 3)}
+    it_s1 = it_by_s[1][:8]
+    it_s2_pool = it_by_s[1][8:] + it_by_s[2] + it_by_s[3]
+    it_s2 = it_s2_pool[:11]
+    it_s3 = list(it_s2_pool[11:11 + 42])
+    if len(it_s3) < 42:
+        # Top up remaining Round-1 slots (FM09 had 50 Intertoto vs FM06's 61-slot bracket) with
+        # highest-reputation unallocated European top-flight clubs (preferring nations not yet in Intertoto).
+        it_nations = {club_r2nat.get(team_meta[x[3]][6], -1) for x in it_s1 + it_s2 + it_s3}
+        eur_cands = []
+        for cr06, tr06 in club_to_main_team.items():
+            if tr06 in uefa_assigned or any(x[3] == tr06 for x in it_s1 + it_s2 + it_s3):
+                continue
+            if team_types.get(tr06, 0) != 0:
+                continue
+            nr_c = club_r2nat.get(cr06, -1)
+            if nat_r2cont.get(nr_c, -1) != eur_cont_rid:
+                continue
+            dr_c = new_team_div.get(tr06, -1)
+            if dr_c < 0 or comp_r2lvl.get(dr_c, 99) != 1:
+                continue
+            # Prefer UEFA nations without an Intertoto entrant yet, then best 2007/08 finish / rep
+            already_has = 1 if nr_c in it_nations else 0
+            lpos_c = team_fm09_lpos.get(tr06, 12)
+            eur_cands.append((already_has, lpos_c if lpos_c > 0 else 12, -_rep_of(tr06), club_r2u[cr06], tr06, nr_c))
+        eur_cands.sort()
+        for _, _, nrep_c, cu_c, tr_c, nr_c in eur_cands:
+            if len(it_s3) >= 42:
+                break
+            it_s3.append((3, nrep_c, cu_c, tr_c))
+            it_nations.add(nr_c)
+    assert (len(it_s1), len(it_s2), len(it_s3)) == (8, 11, 42), \
+        f"Intertoto seed count mismatch: {(len(it_s1), len(it_s2), len(it_s3))}"
+    for s_val, grp in ((1, it_s1), (2, it_s2), (3, it_s3)):
+        for _, _, _, tr in grp:
+            team_new_cc[tr] = (it_rid, s_val)
+            uefa_assigned.add(tr)
+
+    # 4) Non-UEFA Continental Cups & German Cup (1301410, 24 non-D1/D2 slots) from FM 2009!
+    non_uefa_counts = {}
+    for cc_u06, lst in fm09_cc_buckets.items():
+        if cc_u06 in (1301394, 1301396, 1301398):
+            continue
+        cr_cc = comp_u2r[cc_u06]
+        assigned_here = 0
+        for s_val, _, _, tr in sorted(lst, key=lambda x: (x[0], x[1], x[2])):
+            if tr not in team_new_cc:
+                team_new_cc[tr] = (cr_cc, s_val)
+                assigned_here += 1
+        # German Cup (1301410) stock expects 24 amateur/Regionalliga qualifiers (FM09 has 22 mappable -> top up 2)
+        if cc_u06 == 1301410 and assigned_here < 24:
+            ger_nr = nat_u2r.get(771, -1)
+            ger_top2 = {comp_u2r.get(22, -1), comp_u2r.get(23, -1)}
+            ger_cands = []
+            for cr06, tr06 in club_to_main_team.items():
+                if tr06 in team_new_cc or team_types.get(tr06, 0) != 0:
+                    continue
+                if club_r2nat.get(cr06, -1) == ger_nr and new_team_div.get(tr06, -1) not in ger_top2:
+                    ger_cands.append((-_rep_of(tr06), club_r2u[cr06], tr06))
+            ger_cands.sort()
+            for _, _, tr_g in ger_cands[:24 - assigned_here]:
+                team_new_cc[tr_g] = (cr_cc, 0)
+                assigned_here += 1
+        non_uefa_counts[cc_u06] = assigned_here
+    print(f"  2008/09 Year-1 continental qualifiers synced: UCL=74 (16/18/16/24), UEFA_Cup=117 (30/37/50), "
+          f"Intertoto=61 (8/11/42), non-UEFA/cups={sum(non_uefa_counts.values())} across {len(non_uefa_counts)} comps")
 
     # [5/7] Build 4-Era Calibrated 2008/09 People DB (FM09 Rosters/Staff + 0 Dangling FKs + <=1 Chairman!)
     print("[5/7] Building 4-era calibrated 2008/09 people_db.dat & remapping all foreign keys...")
@@ -1823,7 +1983,7 @@ def main():
             out_i.extend(struct.pack("<hii", sp.get("t_a", 0), rid, uid))
             built_people.append((-1, 1, 1, rid, bytes(out_i)))
 
-    # Rebuild TEAM_BASE, CLUB, NATION, AWARD_HISTORY & append 2006..2008 COMP_HISTORY!
+    # Rebuild TEAM_BASE, CLUB, NATION, AWARD_HISTORY & import FULL 2005..2008 COMP_HISTORY from FM 2009!
     for i, rec in enumerate(srv_team):
         trid, tuid, rawb = rec
         ttag, orep, odiv, oldiv, ostad, omgr, owner_r = team_meta[trid]
@@ -1831,8 +1991,11 @@ def main():
             ndiv = new_team_div.get(trid, odiv)
             nldiv = team_fm09_ldiv.get(trid, odiv)
             nrep = team_new_rep.get(trid, orep)
+            nlpos = team_fm09_lpos.get(trid, None)
+            ncc_rid, ncc_seed = team_new_cc.get(trid, (-1, 0))
             srv_team[i][2] = rewrite_fm06_team_base(
                 rawb, rep=nrep, div_rid=ndiv, last_div_rid=nldiv,
+                last_pos=nlpos, cc_rid=ncc_rid, cc_seed=ncc_seed,
                 manager_rid=team_managers.get(trid, -1),
                 squad_rids=team_squads.get(trid, [])[:85],
                 clear_staff_lists=True,
@@ -1872,27 +2035,74 @@ def main():
         rec[3] = old_to_new_prid.get(rec[3], -1) if rec[3] >= 0 else -1
         rec[4] = old_to_new_prid.get(rec[4], -1) if rec[4] >= 0 else -1
 
-    # Append 2006..2008 major COMP_HISTORY entries
-    ch_existing = {(rec[0], rec[1]) for rec in fm06_comp_hist if rec is not None}
-    max_ch_uid  = max((rec[4] for rec in fm06_comp_hist if rec is not None), default=0)
+    # Import FULL 2005..2008 COMP_HISTORY directly from FM 2009 db/900 via strict UID->FM06 Senior Team remap!
+    ch_index_by_key = {(rec[0], rec[1]): idx for idx, rec in enumerate(fm06_comp_hist) if rec is not None}
+    max_ch_uid = max((rec[4] for rec in fm06_comp_hist if rec is not None), default=0)
     ch_added = 0
-    for cu, yr_h, u1, u2, u3, is_nat in COMP_HISTORY_2006_2008:
-        cr = comp_u2r.get(cu, -1)
-        if cr < 0 or (cr, yr_h) in ch_existing:
+    ch_updated = 0
+
+    def _resolve_fm09_slot_to_fm06_team(slot):
+        if slot is None:
+            return -1
+        is_nat, owner_u, tt = slot
+        if owner_u <= 0:
+            return -1
+        if is_nat:
+            nr = nat_u2r.get(owner_u, -1)
+            return nat_to_team.get(nr, -1) if nr >= 0 else -1
+        # Strictly Senior First Team (club_to_main_team guaranteed team_type == 0)
+        if tt != 0:
+            return -1
+        c_r = club_u2r.get(owner_u, -1)
+        if c_r < 0:
+            return -1
+        tr = club_to_main_team.get(c_r, -1)
+        return tr if (tr >= 0 and team_types.get(tr, -1) == 0) else -1
+
+    for row09 in sorted(ch09_all, key=lambda r: (r["comp_uid"], r["year"])):
+        yr_h = row09["year"]
+        if yr_h < 2005 or yr_h > START_YEAR:
             continue
-        def _resolve_t(u):
-            if u <= 0: return -1
-            if is_nat:
-                nr = nat_u2r.get(u, -1)
-                return nat_to_team.get(nr, -1) if nr >= 0 else -1
-            c_r = club_u2r.get(u, -1)
-            return club_to_main_team.get(c_r, -1) if c_r >= 0 else -1
-        t1, t2, t3 = _resolve_t(u1), _resolve_t(u2), _resolve_t(u3)
-        if t1 >= 0:
+        cu06 = FM09_TO_FM06_COMP_ALIAS.get(row09["comp_uid"], row09["comp_uid"])
+        cr = comp_u2r.get(cu06, -1)
+        if cr < 0:
+            continue
+        t1 = _resolve_fm09_slot_to_fm06_team(row09["slots"][0])
+        t2 = _resolve_fm09_slot_to_fm06_team(row09["slots"][1])
+        t3 = _resolve_fm09_slot_to_fm06_team(row09["slots"][2])
+        if t1 < 0:
+            continue
+        st_r = stad_u2r.get(row09["stad_uid"], -1) if row09["stad_uid"] > 0 else -1
+        key = (cr, yr_h)
+        if key in ch_index_by_key:
+            # Update 2005+ rows only when FM09 adds missing runner-up/3rd/stadium or for >=2006
+            if yr_h >= 2006:
+                old_rec = fm06_comp_hist[ch_index_by_key[key]]
+                old_rec[2] = [t1, t2, t3, -1, -1, st_r]
+                ch_updated += 1
+        else:
+            max_ch_uid += 1
+            fm06_comp_hist.append([cr, yr_h, [t1, t2, t3, -1, -1, st_r], len(fm06_comp_hist), max_ch_uid])
+            ch_index_by_key[key] = len(fm06_comp_hist) - 1
+            ch_added += 1
+
+    # Apply supplemental verified 2008 rows not present under FM 2006 UIDs in FM 2009
+    for cu, yr_h, u1, u2, u3, is_nat in COMP_HISTORY_SUPPLEMENT_2008:
+        cr = comp_u2r.get(cu, -1)
+        if cr < 0:
+            continue
+        t1 = _resolve_fm09_slot_to_fm06_team((is_nat, u1, 0)) if u1 > 0 else -1
+        t2 = _resolve_fm09_slot_to_fm06_team((is_nat, u2, 0)) if u2 > 0 else -1
+        t3 = _resolve_fm09_slot_to_fm06_team((is_nat, u3, 0)) if u3 > 0 else -1
+        if t1 < 0:
+            continue
+        key = (cr, yr_h)
+        if key not in ch_index_by_key:
             max_ch_uid += 1
             fm06_comp_hist.append([cr, yr_h, [t1, t2, t3, -1, -1, -1], len(fm06_comp_hist), max_ch_uid])
-            ch_existing.add((cr, yr_h))
+            ch_index_by_key[key] = len(fm06_comp_hist) - 1
             ch_added += 1
+    print(f"  COMP_HISTORY synced from FM 2009: +{ch_added:,} added, {ch_updated:,} updated (strict UID->Senior Team remap)")
 
     # [6/7] Write server_db.dat, client_db.dat, people_db.dat, lang_db.dat & FM09->FM06 pl_hist_*
     print("[6/7] Writing server_db.dat, client_db.dat, people_db.dat, lang_db.dat & pl_hist_*...")
