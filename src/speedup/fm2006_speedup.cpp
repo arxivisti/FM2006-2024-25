@@ -34053,6 +34053,61 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v073_nl_early_branding_
     return 0;
 }
 
+// =============================================================================
+// 219. Universal Domestic Cup Stage Underflow & OOB Crash Fix
+//      (Cupa Romaniei 78 -> 80 top-up + 0x00B3BD9C/0x00B3BE7A OOB NULL guard)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v073_cup_stage_underflow_and_oob_fix(double* out_m) {
+    const int16_t rom_rounds[6] = { 64, 0, 16, 0, 0, 0 };
+    const int32_t req = comp_cup_stage_required_teams_pure(rom_rounds, 6);
+    if (req != 80) return -1;
+
+    if (!comp_cup_stage_match_slot_oob_pure(1u, 78, 78, true))  return -2;
+    if (!comp_cup_stage_match_slot_oob_pure(0u, 79, 78, true))  return -3;
+    if ( comp_cup_stage_match_slot_oob_pure(1u, 78, 80, true))  return -4;
+    if ( comp_cup_stage_match_slot_oob_pure(1u, 77, 78, true))  return -5;
+    if ( comp_cup_stage_match_slot_oob_pure(0u, -1, 78, true))  return -6;
+    if ( comp_cup_stage_match_slot_oob_pure(2u, 99, 78, true))  return -7;
+    if (!comp_cup_stage_match_slot_oob_pure(0u,  0, 78, false)) return -8;
+
+    CupStageTeamSlot old_slots[78] = {};
+    for (int i = 0; i < 78; ++i) {
+        old_slots[i].team   = reinterpret_cast<void*>(static_cast<uintptr_t>(0x10000u + i * 0x10u));
+        old_slots[i].seed_a = static_cast<uint8_t>(i >= 62 ? 1u : 0u);
+        old_slots[i].seed_b = 0u;
+        old_slots[i].status = 0xFFu;
+        old_slots[i].pad    = 0u;
+    }
+    void* extras[2] = {
+        reinterpret_cast<void*>(static_cast<uintptr_t>(0x900010u)),
+        reinterpret_cast<void*>(static_cast<uintptr_t>(0x900020u))
+    };
+
+    CupStageTeamSlot pre_out[80] = {};
+    const int pre_n = comp_cup_stage_plan_topup_pure(old_slots, 78, extras, 2, 80, true, pre_out, 80);
+    if (pre_n != 80) return -9;
+    if (pre_out[0].team != extras[0] || pre_out[1].team != extras[1]) return -10;
+    if (pre_out[0].status != 0xFFu || pre_out[0].seed_a != 0u)        return -11;
+    if (pre_out[2].team != old_slots[0].team)                         return -12;
+    if (pre_out[64].team != old_slots[62].team || pre_out[79].team != old_slots[77].team) return -13;
+    if (pre_out[64].seed_a != 1u || pre_out[79].seed_a != 1u)         return -14;
+
+    CupStageTeamSlot app_out[80] = {};
+    const int app_n = comp_cup_stage_plan_topup_pure(old_slots, 78, extras, 2, 80, false, app_out, 80);
+    if (app_n != 80) return -15;
+    if (memcmp(app_out, old_slots, sizeof(old_slots)) != 0)           return -16;
+    if (app_out[78].team != extras[0] || app_out[79].team != extras[1]) return -17;
+    if (app_out[78].status != 0xFFu || app_out[78].seed_a != 1u)      return -18;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(req);
+        out_m[1] = static_cast<double>(pre_n);
+        out_m[2] = static_cast<double>(app_n);
+        out_m[3] = 4.0;
+    }
+    return 0;
+}
+
 extern "C" BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinst);

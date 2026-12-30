@@ -3217,6 +3217,18 @@ int main(int argc, char** argv) {
         printf("         NL Brand+UEFA55 NT: venue_type=%.0f | uefa=%.0f/55 | small_db_cap=%.0f (S+U21+U19) | brand_hooks=%.0f\n",
                m[0], m[1], m[2], m[3]);
     }
+
+    // 222. v0.7.3 / era-0.1.2 Hotfix: Domestic Cup Stage Underflow Top-Up (78->80) & OOB NULL Crash Guard
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v073_cup_stage_underflow_and_oob_fix"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v073_cup_stage_underflow_and_oob_fix", rc);
+        printf("         Cup Underflow+OOB: rom_req=%.0f | prepend_new=%.0f | append_rescue=%.0f | hooks=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }
