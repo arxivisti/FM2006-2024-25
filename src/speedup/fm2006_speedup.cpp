@@ -4615,8 +4615,11 @@ static void __cdecl check_stale_qual_deadlock_inner(void* raw_arg) {
     }
 }
 
+static void (*g_hook_comp_day_tick_cb)() = nullptr;
+
 static uint8_t __fastcall hook_comp_is_finished(void* comp, void* /*edx*/,
                                                 uint8_t a1, uint8_t a2, int8_t a3, uint8_t a4) {
+    if (g_hook_comp_day_tick_cb) g_hook_comp_day_tick_cb();
     if (!g_no_uefa_qual && a2 != 0u && a4 != 0u && a3 == -1 && is_plausible_ptr(comp)) {
         StaleQualCheckCtx ctx{ comp, false };
         if (run_guarded_call(&check_stale_qual_deadlock_inner, &ctx) && ctx.deadlocked) {
@@ -34580,6 +34583,40 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v073_cup_stage_underflo
         out_m[1] = static_cast<double>(pre_n); // 80 after build_rounds prepend
         out_m[2] = static_cast<double>(app_n); // 80 after do_draw save-rescue append
         out_m[3] = 4.0;                        // 4 hooks (build_rounds, do_draw, get_team_A, get_team_B)
+    }
+    return 0;
+}
+
+// =============================================================================
+// 223. UEFA-55 TEAM_NAT+0x4C/+0x50 Corruption Self-Heal & Day-1 Squad Backfill
+//      (Fixes SRB/MNE/KOS/GIB corrupted TEAM_NAT flags & NED Day-1 partial squad)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v073_balkan_team_nat_flag52_and_day1_squads(double* out_m) {
+    // 1. All 4 legacy ARGB corruption patterns detected (SRB 0xAF, MNE 0xA5, KOS 0x19, GIB 0xB4)
+    if (!comp_is_corrupted_team_nat_colors_pure(0xFFFFFFFFu, 0xFFAF1423u)) return -1; // SRB
+    if (!comp_is_corrupted_team_nat_colors_pure(0xFFEBBE3Cu, 0xFFA5141Eu)) return -2; // MNE
+    if (!comp_is_corrupted_team_nat_colors_pure(0xFFF0C337u, 0xFF194191u)) return -3; // KOS
+    if (!comp_is_corrupted_team_nat_colors_pure(0xFFFFFFFFu, 0xFFB40F19u)) return -4; // GIB
+
+    // 2. Healthy TEAM_NAT values (SVK/BIH: +0x4C=0x3FF00000, +0x50=0x00000000) & normal flags NEVER touched!
+    if ( comp_is_corrupted_team_nat_colors_pure(0x3FF00000u, 0x00000000u)) return -5;
+    if ( comp_is_corrupted_team_nat_colors_pure(0x3FF00000u, 0x00010000u)) return -6;
+    if ( comp_is_corrupted_team_nat_colors_pure(0x3FF00000u, 0x00000001u)) return -7;
+
+    // 3. Day-1 squad backfill policy (catches NED sq=2 pool=50 & empty youth teams, skips healthy 26-man)
+    if (!comp_needs_day1_squad_backfill_pure(FM_TEAM_TYPE_SENIOR,  2, 50)) return -8;  // NED Day-1 partial
+    if (!comp_needs_day1_squad_backfill_pure(FM_TEAM_TYPE_SENIOR,  0, 49)) return -9;  // Empty senior
+    if ( comp_needs_day1_squad_backfill_pure(FM_TEAM_TYPE_SENIOR, 26, 50)) return -10; // Healthy 26-man
+    if (!comp_needs_day1_squad_backfill_pure(FM_TEAM_TYPE_U21,     0, 30)) return -11; // Empty U21
+    if ( comp_needs_day1_squad_backfill_pure(FM_TEAM_TYPE_U21,    16, 43)) return -12; // Healthy U21
+    if (!comp_needs_day1_squad_backfill_pure(FM_TEAM_TYPE_U19,     0, 20)) return -13; // Empty U19
+    if ( comp_needs_day1_squad_backfill_pure(FM_TEAM_TYPE_U19,     0,  0)) return -14; // Empty pool -> skip
+
+    if (out_m) {
+        out_m[0] = 4.0; // 4 corrupted Balkan/Gibraltar ARGB patterns caught (SRB/MNE/KOS/GIB)
+        out_m[1] = 3.0; // 3 healthy flag patterns preserved
+        out_m[2] = 55.0;
+        out_m[3] = 1.0;
     }
     return 0;
 }

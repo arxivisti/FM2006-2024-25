@@ -2609,6 +2609,45 @@ static void install_uefa_nations_league_hooks() {
     // Wire RU/EN Nations League STAGE_NAME persistence callback into modern_uecl36 STAGE_NAME hooks!
     g_mf_v02_extra_stage_name_cb = &nl_patch_single_stage_name_if_active;
 
+    // Wire optional MD1 standings dump callback for FM2006_AUDIT_UEFA55_NT=1
+    g_comp_audit_nl_md1_cb = [](FILE* f) {
+        if (!f) return;
+        DbTable* cdb = *reinterpret_cast<DbTable**>(VA_COMP_DB_PTR);
+        void* comp = is_plausible_ptr(cdb) ? hook_find_by_uid(cdb, nullptr, 131306) : nullptr;
+        NlLeaguePhaseResults res{};
+        if (!is_plausible_ptr(comp) || !nl_read_live_league_phase_results(comp, &res)) {
+            fprintf(f, "NL_MD1_STANDINGS: unavailable (comp=%p)\n", comp);
+            return;
+        }
+        fprintf(f, "--- NATIONS LEAGUE MD1 LIVE STANDINGS (131306 Stages 0..3) ---\n");
+        int played_rows = 0, max_gd = 0, blowout_rows = 0;
+        auto dump_grp = [&](const char* tier, int g, const RankedGroupTeam* rows, int cnt) {
+            for (int r = 0; r < cnt; ++r) {
+                int gd = rows[r].gf - rows[r].ga;
+                int agd = gd < 0 ? -gd : gd;
+                if (rows[r].played > 0) {
+                    ++played_rows;
+                    if (agd > max_gd) max_gd = agd;
+                    if (agd >= 7) ++blowout_rows;
+                }
+                int32_t nuid = mf_get_team_nation_uid(rows[r].team);
+                void* nat = (nuid > 0) ? find_nation_by_uid(static_cast<uint32_t>(nuid)) : nullptr;
+                char nm[48] = {};
+                if (is_plausible_ptr(nat)) read_nation_best_name(nat, nm, sizeof(nm));
+                fprintf(f, "  %s-G%d: uid=%-8d %-18.18s P=%d W=%d Pts=%d GF=%d GA=%d GD=%+d\n",
+                        tier, g + 1, nuid, nm,
+                        rows[r].played, rows[r].won, rows[r].pts,
+                        rows[r].gf, rows[r].ga, gd);
+            }
+        };
+        for (int g = 0; g < 4; ++g) dump_grp("A", g, res.a_rows[g], 4);
+        for (int g = 0; g < 4; ++g) dump_grp("B", g, res.b_rows[g], 4);
+        for (int g = 0; g < 4; ++g) dump_grp("C", g, res.c_rows[g], 4);
+        for (int g = 0; g < 2; ++g) dump_grp("D", g, res.d_rows[g], res.d_grp_sizes[g]);
+        fprintf(f, "NL_MD1_SUMMARY: played_rows=%d max_abs_gd=%d blowouts_ge7=%d\n",
+                played_rows, max_gd, blowout_rows);
+    };
+
     // 4. FIFA World Ranking dampening hook (0x00C48F50: 5B exact prologue 83 EC 08 53 56)
     static const uint8_t exp_fifa[5] = { 0x83, 0xEC, 0x08, 0x53, 0x56 };
     g_orig_nl_fifa_get_imp = reinterpret_cast<NlFifaImpFn>(
