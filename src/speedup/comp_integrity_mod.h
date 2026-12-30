@@ -394,6 +394,7 @@ static void __cdecl comp_nt_staff_must_keep_inner(void* raw) {
         return;
     }
     int32_t nat_uid = call_get_uid(nat);
+    if (era_is_nation_dormant_live(nat_uid)) return;
     int nidx = comp_uefa55_nat_index_pure(nat_uid);
     if (nidx < 0) {
         if (g_audit_uefa55_nt_env) ++g_u55_audit.keep_not_uefa55;
@@ -418,6 +419,21 @@ static void __cdecl comp_nt_staff_must_keep_inner(void* raw) {
     int16_t pa  = reinterpret_cast<GetI16Fn>(fn_pa)(pd);
     uint8_t age = reinterpret_cast<GetAgeFn>(fn_age)(c->person, 0u);
     int16_t nat_rep = *reinterpret_cast<const int16_t*>(nb + 0xFC);
+
+    // Classic 2005/06 SCG -> MNE split readiness on Small DB: retain top Montenegrin-heritage
+    // players (up to 80) so Montenegro immediately gets a full 23-man Senior + U-21 squad on July 1, 2006!
+    if (g_era.start_year <= 2005u && nat_uid == 802) {
+        int32_t puid = call_get_uid(c->person);
+        if (era_timeline_is_mne_heritage_uid_live(puid) && (ca >= 85 || pa >= 120 || pa <= -7)) {
+            static uint32_t s_mne_small_db_kept = 0u;
+            if (s_mne_small_db_kept < 80u) {
+                ++s_mne_small_db_kept;
+                c->keep = 1u;
+                c->uefa_bucket = (age <= 19u) ? 3u : ((age <= 21u) ? 2u : 1u);
+                return;
+            }
+        }
+    }
 
     uint8_t bkt = comp_should_keep_uefa55_player_pure(
         true, false, nat_rep, age, ca, pa,
@@ -480,12 +496,14 @@ static void __cdecl comp_nt_small_pool_check_inner(void* raw) {
     void* cont = *reinterpret_cast<void* const*>(nb + 0xC8);
     if (is_plausible_ptr(cont)) cont_uid = call_get_uid(cont);
     int32_t nat_uid = call_get_uid(c->nat);
+    if (era_is_nation_dormant_live(nat_uid)) return;
     if (comp_small_nt_pool_filter_allow_pure(nat_uid, cont_uid)) {
         c->allow = 1u;
     }
 }
 
 static uint8_t __fastcall hook_nt_small_pool_filter(void* nt_mgr, void* /*edx*/, void* player, void* nat) {
+    era_timeline_capture_nt_mgr_live(nt_mgr);
     if (g_audit_uefa55_nt_env) ++g_u55_audit.pool_filter_calls;
     if (g_comp_cfg.enabled && is_plausible_ptr(nat)) {
         NtSmallPoolCtx ctx{ nat, 0u };
@@ -511,6 +529,8 @@ static NtMgrInitSquadsFn g_orig_nt_mgr_init_squads = nullptr;
 // and initial select_squad loop so ALL 55 UEFA nations (Senior + U-21/U-19/U-23) exist, have clean
 // FIFA/call-up flags & valid home stadiums, and get full Day-1 squads!
 static void __fastcall hook_nt_mgr_init_squads(void* nt_mgr, void* /*edx*/) {
+    era_timeline_capture_nt_mgr_live(nt_mgr);
+    era_timeline_enforce_dormant_nations_live();
     if (g_audit_uefa55_nt_env) ++g_u55_audit.nt_init_calls;
     if (g_comp_cfg.enabled) {
         if (g_comp_cfg.fix_youth_comp_teams) {
@@ -932,6 +952,7 @@ static void __cdecl comp_ensure_all_youth_teams_inner(void* /*arg*/) {
         void* nat = sa->data[i];
         if (!is_plausible_ptr(nat)) continue;
         const uint8_t* nb = reinterpret_cast<const uint8_t*>(nat);
+        if (era_is_nation_dormant_live(call_get_uid(nat))) continue;
         void* cont = *reinterpret_cast<void* const*>(nb + 0xC8);
         if (!is_plausible_ptr(cont)) continue;
         int32_t cont_uid = call_get_uid(cont);
@@ -1095,7 +1116,7 @@ static bool fm_str_equals_wstr(const void* fm_str_ptr, const wchar_t* target) {
 }
 
 static void __cdecl comp_fix_ru_nation_names_inner(void* /*arg*/) {
-    if (!g_comp_cfg.enabled || !g_comp_cfg.fix_nation_ru_names) return;
+    if (!era_is_modern_formats() || !g_comp_cfg.enabled || !g_comp_cfg.fix_nation_ru_names) return;
     init_immortal_ru_nation_strings();
 
     struct { uint32_t uid; const wchar_t* old_w; int str_idx; const char* label; } kFixes[2] = {
@@ -1269,6 +1290,7 @@ static void __cdecl comp_audit_and_repair_uefa55_nt_inner(void* /*arg*/) {
         if (!is_plausible_ptr(nat)) continue;
         int32_t nuid = call_get_uid(nat);
         if (!comp_is_uefa55_nation_uid_pure(nuid)) continue;
+        if (era_is_nation_dormant_live(nuid)) continue;
         uint8_t* nb = reinterpret_cast<uint8_t*>(nat);
         if (nb[0x16A] & 0x02u) {
             nb[0x16A] &= static_cast<uint8_t>(~0x02u);
@@ -1353,6 +1375,9 @@ static void comp_integrity_on_db_ready(const char* trigger) {
     }
     if (g_comp_db_ready_nl_branding_cb) {
         g_comp_db_ready_nl_branding_cb(trigger ? trigger : "DB_READY");
+    }
+    if (era_start_year() < 2024u) {
+        era_timeline_maybe_apply_renames_live();
     }
     if (g_comp_stats.lnc_v42_entries_found == 0u) {
         g_comp_stats.lnc_v42_entries_found = count_v42_lnc_rules_on_disk();
@@ -2042,9 +2067,11 @@ static void __cdecl comp_ensure_uefa55_day1_squads_inner(void* raw_nt_mgr) {
         { FM_TEAM_TYPE_U19,    2 },
     };
     for (int i = 0; i < COMP_UEFA55_COUNT; ++i) {
+        if (era_is_nation_dormant_live(kCompUefa55NatUids[i])) continue;
         void* nat = find_nation_by_uid(static_cast<uint32_t>(kCompUefa55NatUids[i]));
         if (!is_plausible_ptr(nat)) continue;
         const uint8_t* nb = reinterpret_cast<const uint8_t*>(nat);
+        if (nb[0xE8] == 0u || !is_plausible_ptr(*reinterpret_cast<void* const*>(nb + 0xC8))) continue; // skip dormant non-FIFA nations
         for (int t = 0; t < 3; ++t) {
             void* tm = get_fn(nat, kTiers[t].ttype);
             if (!is_plausible_ptr(tm)) continue;
@@ -2106,6 +2133,7 @@ static void __cdecl comp_read_select_squad_ctx_inner(void* raw) {
 
 static void __fastcall hook_audit_nt_select_squad(void* nt_mgr, void* /*edx*/,
                                                   void* team, void* a2, void* a3, uint32_t a4) {
+    era_timeline_capture_nt_mgr_live(nt_mgr);
     ++g_u55_audit.select_squad_calls;
     SelectSquadLogCtx pre{};
     pre.team = team;

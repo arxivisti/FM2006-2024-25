@@ -148,6 +148,7 @@ static inline FraEspModernSpec fra_esp_get_modern_spec_pure(bool fra_modern_18, 
 }
 
 static bool fra_detect_modern_18() {
+    if (!era_is_modern_formats()) return false;
     void* l1 = srb_comp(FRA_LIGUE_1);
     void* l2 = srb_comp(FRA_LIGUE_2);
     if (!l1 || !l2) return false;

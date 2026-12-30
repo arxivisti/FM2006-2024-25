@@ -934,7 +934,7 @@ static void __cdecl dynrep_on_new_game_inner(void* eur_seed) {
 static void __cdecl dynrep_on_annual_rollover_inner(void* eur_seed) {
     if (!g_dynrep_cfg.enabled) return;
     uint16_t year = *reinterpret_cast<const uint16_t*>(VA_GAME_YEAR_U16);
-    if (year < 2025u || year > 2500u) return;
+    if (year < era_season2_year() || year > 2500u) return;
 
     int uefa_changed = 0;
     int non_uefa_changed = 0;

@@ -233,6 +233,7 @@ static void* ger_comp_by_uid(int32_t uid) {
     return is_plausible_ptr(comp_db) ? hook_find_by_uid(comp_db, nullptr, uid) : nullptr;
 }
 static bool ger_detect_db() {
+    if (!era_is_modern_formats()) return false;
     return ger_comp_by_uid(GER_3LIGA) && ger_comp_by_uid(GER_RL_NO) && ger_comp_by_uid(GER_RL_W) && ger_comp_by_uid(GER_RL_BY);
 }
 static bool ger_detect_d5_db() {

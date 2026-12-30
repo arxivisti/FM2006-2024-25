@@ -1135,7 +1135,7 @@ struct IlsTeamStreak {
 static inline void ils_scan_comp_history_streaks(void* league_comp, void* main_cup_comp,
                                                  uint16_t cur_yr,
                                                  IlsClubInput* clubs, int n_clubs) {
-    if (n_clubs <= 0 || cur_yr < 2025u) return;
+    if (n_clubs <= 0 || cur_yr < era_season2_year()) return;
     // Track top-3 membership for the last 3 years: yr-1 (bit 0), yr-2 (bit 1), yr-3 (bit 2)
     uint8_t top3_mask[64]{};
 
@@ -1426,7 +1426,7 @@ struct IlsRolloverCtx {
 static void __cdecl ils_run_season_inner(void* raw) {
     auto* ctx = reinterpret_cast<IlsRolloverCtx*>(raw);
     const uint16_t yr = ctx->year;
-    if (!g_ils_cfg.enabled || yr < 2025u || g_ils_last_sim_year == yr) return;
+    if (!g_ils_cfg.enabled || yr < era_season2_year() || g_ils_last_sim_year == yr) return;
 
     LARGE_INTEGER fq{}, t0{}, t1{};
     QueryPerformanceFrequency(&fq);
@@ -1823,7 +1823,7 @@ static void __cdecl ils_run_season_inner(void* raw) {
 }
 
 static inline void inactive_sim_on_season_rollover(uint16_t year, uint64_t save_entropy) {
-    if (!g_ils_cfg.enabled || year < 2025u || g_ils_last_sim_year == year) return;
+    if (!g_ils_cfg.enabled || year < era_season2_year() || g_ils_last_sim_year == year) return;
     IlsRolloverCtx ctx{ year, save_entropy };
     run_guarded_call(&ils_run_season_inner, &ctx);
 }

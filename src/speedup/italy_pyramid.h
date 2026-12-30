@@ -206,7 +206,7 @@ static inline void ita_c_cup_split_counts_pure(int total_teams, int coppa_matche
 // ---- Runtime DB & active-tier detection -------------------------------------------------------
 
 static bool ita_detect_db() {
-    if (getenv("FM2006_NO_ITA_PYRAMID") != nullptr) return false;
+    if (!era_is_modern_formats() || getenv("FM2006_NO_ITA_PYRAMID") != nullptr) return false;
     return ger_comp_by_uid(ITA_PROM_POOL) != nullptr &&
            ger_comp_by_uid(ITA_SERIE_CC)  != nullptr &&
            ger_comp_by_uid(1400400)       != nullptr;
@@ -370,7 +370,7 @@ static void* __fastcall hook_ita_c_div_lss(void* comp, void*, uint32_t a1, void*
     if (is_plausible_ptr(cnt) && *cnt == -1) *cnt = 20;
     int cur_n = (is_plausible_ptr(cnt) && *cnt > 0) ? *cnt : 20;
 
-    int yr = 2024;
+    int yr = static_cast<int>(era_start_year());
     if (is_plausible_ptr(comp)) {
         uint16_t cy = *reinterpret_cast<const uint16_t*>(reinterpret_cast<const uint8_t*>(comp) + 0x9C);
         if (cy >= 1990 && cy <= 2200) yr = static_cast<int>(cy);

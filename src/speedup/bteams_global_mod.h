@@ -250,7 +250,7 @@ static void __cdecl bt_get_child_inner(void* raw) {
 
 static void* __fastcall hook_bt_team_get_parent(void* team, void* /*edx*/) {
     void* orig = g_orig_bt_get_parent ? g_orig_bt_get_parent(team) : nullptr;
-    if (orig || !g_bteams_cfg.enabled || !is_plausible_ptr(team)) return orig;
+    if (orig || !era_is_modern_formats() || !g_bteams_cfg.enabled || !is_plausible_ptr(team)) return orig;
     if (g_hdb_cfg.fast_bteam_cache) {
         const uint8_t* tb = reinterpret_cast<const uint8_t*>(team);
         if (tb[0x40] != 0u) return nullptr; // national team: O(1) instant exit!
@@ -281,7 +281,7 @@ static void* __fastcall hook_bt_team_get_parent(void* team, void* /*edx*/) {
 
 static void* __fastcall hook_bt_team_get_child(void* team, void* /*edx*/) {
     void* orig = g_orig_bt_get_child ? g_orig_bt_get_child(team) : nullptr;
-    if (orig || !g_bteams_cfg.enabled || !is_plausible_ptr(team)) return orig;
+    if (orig || !era_is_modern_formats() || !g_bteams_cfg.enabled || !is_plausible_ptr(team)) return orig;
     if (g_hdb_cfg.fast_bteam_cache) {
         const uint8_t* tb = reinterpret_cast<const uint8_t*>(team);
         if (tb[0x40] != 0u) return nullptr;
@@ -311,7 +311,7 @@ static void* __fastcall hook_bt_team_get_child(void* team, void* /*edx*/) {
 
 // Called from hook_eur_set_cont_cup (0x00B5EC00) in world_leagues_mod.h (ZERO double-hooking!)
 static inline bool bteams_should_block_euro_team(void* team) {
-    if (!g_bteams_cfg.enabled || !g_bteams_cfg.block_euro_slots || !is_plausible_ptr(team)) return false;
+    if (!era_is_modern_formats() || !g_bteams_cfg.enabled || !g_bteams_cfg.block_euro_slots || !is_plausible_ptr(team)) return false;
     const uint8_t* tb = reinterpret_cast<const uint8_t*>(team);
     if (tb[0x40] != 0u) return false;
     int32_t ttype = *reinterpret_cast<const int32_t*>(tb + 0x3C);
@@ -556,10 +556,27 @@ static inline bool bt_extract_node_path_view(const void* const* node_handle,
 }
 
 static uint8_t __cdecl hook_bt_has_picture(const void* const* node_handle) {
+    static thread_local bool t_in_has = false;
+    if (!t_in_has && g_orig_bt_has_picture && g_era.gfx_overlay_present) {
+        const wchar_t* wbuf = nullptr;
+        uint16_t wlen = 0;
+        if (bt_extract_node_path_view(node_handle, &wbuf, &wlen)) {
+            wchar_t era_rel[256] = {};
+            if (era_face_prepare_override_rel_live(wbuf, wlen, era_rel, 256)) {
+                BtSiStringData esd{ 0xFFFFu, 0u, static_cast<uint16_t>(wcslen(era_rel)), 256u, era_rel };
+                BtFakePathNode efn{ 0u, 0u, &esd };
+                const void* efn_ptr = &efn;
+                t_in_has = true;
+                uint8_t eres = g_orig_bt_has_picture(&efn_ptr);
+                t_in_has = false;
+                if (eres != 0u) return eres;
+            }
+        }
+    }
+
     uint8_t ok = g_orig_bt_has_picture ? g_orig_bt_has_picture(node_handle) : 0u;
     if (ok != 0u || !g_bteams_cfg.enabled || !g_bteams_cfg.logo_fallback || !g_orig_bt_has_picture) return ok;
 
-    static thread_local bool t_in_has = false;
     if (t_in_has) return 0u;
 
     const wchar_t* wbuf = nullptr;
@@ -588,13 +605,33 @@ static uint8_t __cdecl hook_bt_has_picture(const void* const* node_handle) {
 
 static BtSiImageHandle* __cdecl hook_bt_load_picture(BtSiImageHandle* out_ret, const void* const* node_handle,
                                                      int32_t a3, int32_t a4, uint32_t a5) {
+    static thread_local bool t_in_load = false;
+    if (!t_in_load && g_orig_bt_load_picture && g_era.gfx_overlay_present) {
+        const wchar_t* wbuf = nullptr;
+        uint16_t wlen = 0;
+        if (bt_extract_node_path_view(node_handle, &wbuf, &wlen)) {
+            wchar_t era_rel[256] = {};
+            if (era_face_prepare_override_rel_live(wbuf, wlen, era_rel, 256)) {
+                BtSiStringData esd{ 0xFFFFu, 0u, static_cast<uint16_t>(wcslen(era_rel)), 256u, era_rel };
+                BtFakePathNode efn{ 0u, 0u, &esd };
+                const void* efn_ptr = &efn;
+                t_in_load = true;
+                BtSiImageHandle* eres = g_orig_bt_load_picture(out_ret, &efn_ptr, a3, a4, a5);
+                t_in_load = false;
+                if (eres && eres->img != nullptr) {
+                    g_era_face_overrides.fetch_add(1u, std::memory_order_relaxed);
+                    return eres;
+                }
+            }
+        }
+    }
+
     BtSiImageHandle* res = g_orig_bt_load_picture
         ? g_orig_bt_load_picture(out_ret, node_handle, a3, a4, a5) : out_ret;
     if (!res || res->img != nullptr || !g_bteams_cfg.enabled || !g_bteams_cfg.logo_fallback || !g_orig_bt_load_picture) {
         return res;
     }
 
-    static thread_local bool t_in_load = false;
     if (t_in_load) return res;
 
     const wchar_t* wbuf = nullptr;
@@ -623,8 +660,23 @@ static BtSiImageHandle* __cdecl hook_bt_load_picture(BtSiImageHandle* out_ret, c
 
 static void install_bteams_global_hooks() {
     bteams_load_ini_config();
+
+    // Always install SIOS::has_picture & SIOS::load_picture hooks so Era Retro Facepack
+    // Priority works even when [BTeams] is disabled; B-Team logo fallback stays gated.
+    {
+        static const uint8_t exp_has[7]  = { 0x6A, 0xFF, 0x68, 0x0B, 0x26, 0xE0, 0x00 };
+        static const uint8_t exp_load[7] = { 0x6A, 0xFF, 0x68, 0x54, 0x26, 0xE0, 0x00 };
+        g_orig_bt_has_picture = reinterpret_cast<BtHasPictureFn>(
+            install_hook(VA_BT_HAS_PICTURE, exp_has, sizeof(exp_has),
+                         reinterpret_cast<void*>(&hook_bt_has_picture), true));
+        g_orig_bt_load_picture = reinterpret_cast<BtLoadPictureFn>(
+            install_hook(VA_BT_LOAD_PICTURE, exp_load, sizeof(exp_load),
+                         reinterpret_cast<void*>(&hook_bt_load_picture), true));
+    }
+
     if (!g_bteams_cfg.enabled) {
-        log_newgame_diag("BTeams Global (Module 29): disabled via INI / FM2006_NO_BTEAMS=1");
+        log_newgame_diag("BTeams Global (Module 29): disabled via INI / FM2006_NO_BTEAMS=1 (picture_hooks=%d/%d kept for EraFaceOverlay)",
+                         g_orig_bt_has_picture ? 1 : 0, g_orig_bt_load_picture ? 1 : 0);
         return;
     }
 
@@ -636,17 +688,6 @@ static void install_bteams_global_hooks() {
         install_hook(VA_BT_TEAM_GET_CHILD, exp_rel, sizeof(exp_rel),
                      reinterpret_cast<void*>(&hook_bt_team_get_child), true));
     bool popup_ok = bteams_patch_late_releg_popup_site();
-
-    if (g_bteams_cfg.logo_fallback) {
-        static const uint8_t exp_has[7]  = { 0x6A, 0xFF, 0x68, 0x0B, 0x26, 0xE0, 0x00 };
-        static const uint8_t exp_load[7] = { 0x6A, 0xFF, 0x68, 0x54, 0x26, 0xE0, 0x00 };
-        g_orig_bt_has_picture = reinterpret_cast<BtHasPictureFn>(
-            install_hook(VA_BT_HAS_PICTURE, exp_has, sizeof(exp_has),
-                         reinterpret_cast<void*>(&hook_bt_has_picture), true));
-        g_orig_bt_load_picture = reinterpret_cast<BtLoadPictureFn>(
-            install_hook(VA_BT_LOAD_PICTURE, exp_load, sizeof(exp_load),
-                         reinterpret_cast<void*>(&hook_bt_load_picture), true));
-    }
 
     log_newgame_diag("BTeams Global (Module 29): installed (%d verified FM24 pairs | parent=%d child=%d popup_guard=%d logo_fb=%d/%d promo=%d gap=%d euro=%d cup=%d)",
                      kGlobalBTeamLinkCount,

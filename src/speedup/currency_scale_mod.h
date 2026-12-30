@@ -112,6 +112,17 @@ static inline int64_t currency_scale_convert_between(int64_t amount, double src_
     return currency_scale_to_display_exact(tmp_gbp, eff_dst);
 }
 
+static inline double currency_scale_resolve_active_mult() {
+    return era_economy_effective_currency_mult_pure(
+        era_start_year(),
+        era_economy_read_live_year(),
+        era_is_modern_formats(),
+        g_curr_scale_cfg.multiplier,
+        g_curr_scale_cfg.enabled,
+        g_era_econ_cfg.dynamic_economy,
+        g_era_econ_cfg.cap_mult);
+}
+
 // Re-derive active rate directly from clean g_currencies[idx] * multiplier (idempotent, never double-scales!)
 static void __cdecl currency_scale_apply_active_inner(void* raw_idx) {
     int8_t idx = static_cast<int8_t>(reinterpret_cast<intptr_t>(raw_idx));
@@ -124,26 +135,45 @@ static void __cdecl currency_scale_apply_active_inner(void* raw_idx) {
     double base_approx = *reinterpret_cast<const double*>(entry + 0x08);
     if (base_rate <= 0.0) return;
 
-    double mult = g_curr_scale_cfg.multiplier;
+    double mult = currency_scale_resolve_active_mult();
     *reinterpret_cast<double*>(VA_CASH_ACTIVE_RATE)   = base_rate * mult;
     *reinterpret_cast<double*>(VA_CASH_ACTIVE_APPROX) = base_approx * mult;
     // Deliberately leave VA_CASH_ACTIVE_STEP (0x014EF7A8) at clean base unit_step
     // so UI rounding & +/- spinbox increments remain crisp (€100k/€1M/€5M, €5k/€25k/wk).
 }
 
+static void currency_scale_refresh_active_live(const char* reason) {
+    if (!g_in_fm2006_host) return;
+    if (*reinterpret_cast<const uint8_t*>(VA_CASH_CURR_INITED) == 0u) return;
+    int8_t cur_idx = *reinterpret_cast<const int8_t*>(VA_CASH_ACTIVE_IDX);
+    if (cur_idx < 0 || cur_idx >= CASH_CURR_COUNT) return;
+    run_guarded_call(&currency_scale_apply_active_inner,
+                     reinterpret_cast<void*>(static_cast<intptr_t>(cur_idx)));
+    if (g_curr_scale_cfg.log_changes) {
+        double eff = *reinterpret_cast<const double*>(VA_CASH_ACTIVE_RATE);
+        double mult = currency_scale_resolve_active_mult();
+        log_newgame_diag("CURRENCY_SCALE refresh (%s): era=%s idx=%d eff_rate=%.4f (mult=%.3fx)",
+                         reason ? reason : "?", g_era.profile_id,
+                         static_cast<int>(cur_idx), eff, mult);
+    }
+}
+
 static uint8_t __cdecl hook_cash_set_currency(int8_t idx) {
     uint8_t ok = g_orig_cash_set_currency ? g_orig_cash_set_currency(idx) : 0u;
-    if (ok && g_curr_scale_cfg.enabled && g_curr_scale_cfg.multiplier > 0.0) {
-        run_guarded_call(&currency_scale_apply_active_inner,
-                         reinterpret_cast<void*>(static_cast<intptr_t>(idx)));
-        ++g_curr_scale_set_calls;
-        int32_t prev = g_curr_scale_last_idx;
-        g_curr_scale_last_idx = static_cast<int32_t>(idx);
-        if (g_curr_scale_cfg.log_changes && prev != static_cast<int32_t>(idx) && g_curr_scale_set_calls <= 16u) {
-            double eff = *reinterpret_cast<const double*>(VA_CASH_ACTIVE_RATE);
-            double stp = *reinterpret_cast<const double*>(VA_CASH_ACTIVE_STEP);
-            log_newgame_diag("CURRENCY_SCALE v62: active idx=%d eff_rate=%.4f (mult=%.2fx) step=%.1f",
-                             static_cast<int>(idx), eff, g_curr_scale_cfg.multiplier, stp);
+    if (ok) {
+        double mult = currency_scale_resolve_active_mult();
+        if (mult > 0.0) {
+            run_guarded_call(&currency_scale_apply_active_inner,
+                             reinterpret_cast<void*>(static_cast<intptr_t>(idx)));
+            ++g_curr_scale_set_calls;
+            int32_t prev = g_curr_scale_last_idx;
+            g_curr_scale_last_idx = static_cast<int32_t>(idx);
+            if (g_curr_scale_cfg.log_changes && prev != static_cast<int32_t>(idx) && g_curr_scale_set_calls <= 16u) {
+                double eff = *reinterpret_cast<const double*>(VA_CASH_ACTIVE_RATE);
+                double stp = *reinterpret_cast<const double*>(VA_CASH_ACTIVE_STEP);
+                log_newgame_diag("CURRENCY_SCALE v62: active idx=%d eff_rate=%.4f (mult=%.3fx) step=%.1f",
+                                 static_cast<int>(idx), eff, mult, stp);
+            }
         }
     }
     return ok;
@@ -166,7 +196,7 @@ static void __fastcall hook_curr_rec_sync_to_cash(void* rec_this, void* /*edx*/)
     if (g_orig_curr_rec_sync_to_cash) {
         g_orig_curr_rec_sync_to_cash(rec_this);
     }
-    if (g_curr_scale_cfg.enabled && g_curr_scale_cfg.multiplier > 0.0 && is_plausible_ptr(rec_this)) {
+    if (is_plausible_ptr(rec_this) && currency_scale_resolve_active_mult() > 0.0) {
         run_guarded_call(&currency_scale_post_db_sync_inner, rec_this);
     }
 }

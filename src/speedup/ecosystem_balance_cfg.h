@@ -117,6 +117,20 @@ namespace EcoBalCfg {
     static constexpr int64_t LIFE_CHARITY_MONTHLY_GBP = 600LL;             // ~€2.4k/mo local charity contribution
 }
 
+// Module 49 hook: single clean economy multiplier for Campus / Merch / Sponsors / Personal Life
+//   - Returns 1.00 for modern 2024/25 & 2026/27 profiles (zero drift on modern saves)
+//   - Returns E(cur_year) for classic <2024 profiles when [MultiEra] DynamicEconomy=1
+static inline double eco_bal_era_economy_mult(uint16_t cur_year = 0u) {
+    return (cur_year > 0u) ? era_economy_multiplier(cur_year) : era_economy_current_multiplier();
+}
+
+static inline double eco_bal_effective_eur_per_raw_gbp(uint16_t cur_year = 0u) {
+    if (era_is_modern_formats() || era_start_year() >= 2024u) {
+        return EcoBalCfg::EUR_PER_RAW_GBP;
+    }
+    return 1.45 * eco_bal_era_economy_mult(cur_year);
+}
+
 // -----------------------------------------------------------------------------
 // 1B. MARKET STARTING CONTRACT FOR NEW HUMAN MANAGERS (6 TIERS, ZERO AI IMPACT)
 // -----------------------------------------------------------------------------

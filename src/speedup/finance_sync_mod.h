@@ -237,6 +237,10 @@ static void __cdecl finance_sync_monthly_inner(void* raw_arg) {
     int32_t credit = finance_sync_compute_monthly_credit(
         rep, nat_uid, bal, div_rep, div_uid,
         g_finsync_cfg.wealth_taper_start, g_finsync_cfg.wealth_ceiling);
+    if (!era_is_modern_formats()) {
+        double frac = era_economy_bridge_fraction_pure(era_economy_current_multiplier());
+        credit = era_economy_scale_i32_safe_pure(credit, frac);
+    }
     if (credit <= 0) return;
 
     // ACTUAL_CLUB_FINANCE::add_merchandising_income (vtable +0x88 -> 0x00A7CA20)
@@ -256,7 +260,8 @@ static void __fastcall hook_cf_monthly_update(void* cf, void* /*edx*/) {
         g_orig_cf_monthly_update(cf);
     }
     ++g_finsync_monthly_calls;
-    if (g_finsync_cfg.enabled && g_finsync_cfg.monthly_rev_sync && is_plausible_ptr(cf)) {
+    bool active_era = era_is_modern_formats() || era_economy_is_active_for_current_era();
+    if (g_finsync_cfg.enabled && g_finsync_cfg.monthly_rev_sync && active_era && is_plausible_ptr(cf)) {
         FinanceSyncMonthlyCtx ctx{ cf };
         run_guarded_call(&finance_sync_monthly_inner, &ctx);
     }
@@ -287,6 +292,11 @@ static void __cdecl finance_sync_wb_inner(void* raw_arg) {
     finance_sync_read_club_div(club, &div_rep, &div_uid);
 
     int32_t adj = finance_sync_adjust_wage_budget(ctx->base_wb, rep, nat_uid, bal, div_rep, div_uid);
+    if (!era_is_modern_formats() && adj > ctx->base_wb) {
+        double frac = era_economy_bridge_fraction_pure(era_economy_current_multiplier());
+        int32_t delta = era_economy_scale_i32_safe_pure(adj - ctx->base_wb, frac);
+        adj = era_economy_scale_i32_safe_pure(ctx->base_wb + delta, 1.0);
+    }
     if (adj > ctx->base_wb) {
         ctx->out_wb = adj;
         ++g_finsync_wb_adjusts;
@@ -295,7 +305,8 @@ static void __cdecl finance_sync_wb_inner(void* raw_arg) {
 
 static int32_t __fastcall hook_cf_calc_wage_budget(void* cf, void* /*edx*/, uint8_t flag) {
     int32_t base_wb = g_orig_cf_calc_wage_budget ? g_orig_cf_calc_wage_budget(cf, flag) : 0;
-    if (g_finsync_cfg.enabled && g_finsync_cfg.wage_budget_sync && base_wb > 0 && is_plausible_ptr(cf)) {
+    bool active_era = era_is_modern_formats() || era_economy_is_active_for_current_era();
+    if (g_finsync_cfg.enabled && g_finsync_cfg.wage_budget_sync && active_era && base_wb > 0 && is_plausible_ptr(cf)) {
         FinanceSyncWbCtx ctx{ cf, base_wb, base_wb };
         run_guarded_call(&finance_sync_wb_inner, &ctx);
         return ctx.out_wb;
