@@ -88,7 +88,7 @@ struct Px25Stats {
     uint32_t heat_version;
     float    line_x[2][3], length_m[2]; // defence, midfield, attack
     int8_t   momentum[PX25_MINUTES];    // -100 the away side .. 100 the home side
-    uint8_t  momentum_count, reserved[2];
+    uint8_t  momentum_count, subs_away, breaks_away;
     uint16_t heat_who[24];
     Px25Shot  shot[PX25_SHOTS];
     Px25Node  node[PX25_NODES];
