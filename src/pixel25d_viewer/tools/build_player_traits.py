@@ -17,6 +17,16 @@ no name and no path gets into the file. The format is explained in src/appearanc
 With several databases a man's height and weight come from the first that knows them: half of
 the players of 2005 have none there, but one database or another of later years does.
 
+The years before 2005 have a pack and a table of their own once more, with rules of their own:
+
+    python build_player_traits.py --people 1999_00/people_db.dat --bodies ... --faces 1999_DIR --net face_net_retro.npz --labels face_labels_1999.csv
+           --old-school --borrow pixel25d_player_traits_retro.bin 2005_06/people_db.dat look --borrow pixel25d_player_traits.bin people_db.dat skin
+           --out pixel25d_player_traits_1999.bin
+
+--old-school: no cut and no beard of later years is dealt to anybody whose picture is not there. --borrow: a man
+without a picture in this pack gets his look out of the table of other years, or only his skin, but never by his
+number alone: born in the same year and in the same country, he has to be the same man in both databases.
+
 Whoever has no picture gets nothing invented here: the viewer deals him one of the looks of
 his countrymen by his id. For that every nation with enough pictures has a deck of 64 cards.
 CC0-1.0.
@@ -261,6 +271,48 @@ def look(paths):
     return out
 
 
+# ---- the years before 2005 ------------------------------------------------------------------------
+MODERN = {CUT["q"], CUT["u"], CUT["k"]}  # cuts that came later
+
+
+def old_school(g):
+    """What the net takes for a cut of today was something else then."""
+    skin, hair, cut, beard, shade = g
+    if cut == CUT["q"]: cut = CUT["s"]
+    if cut == CUT["d"] and skin <= 3: cut = CUT["m"]
+    return skin, hair, cut, beard, shade
+
+
+def of_the_pool(g):
+    """May this look be dealt to a man whose picture nobody has?"""
+    return g[2] not in MODERN and g[3] <= 1  # clean-shaven or a stubble
+
+
+def read_table(path):
+    with open(path, "rb") as f: b = f.read()
+    n = struct.unpack_from("<4s7I", b)[2]
+    return dict(struct.iter_unpack("<II", b[32:32 + 8 * n]))
+
+
+def borrow(people, looks, tables):
+    """Looks for those who have none, out of other years: [(table, database, "look" or "skin")]."""
+    pool, got = collections.defaultdict(list), collections.Counter()
+    for uid, cm, kg, ability, year, nation in people:
+        if uid in looks and of_the_pool(looks[uid]): pool[nation, looks[uid][0]].append(looks[uid]); pool[None, looks[uid][0]].append(looks[uid])
+    for table, base, what in tables:
+        his, born = read_table(table), {r[0]: (r[4], r[5]) for r in People(base).players}
+        for uid, cm, kg, ability, year, nation in people:
+            v = his.get(uid, 0)
+            if uid in looks or not v >> 30 & 1 or not year or born.get(uid) != (year, nation): continue
+            g = old_school((v & 7, v >> 3 & 15, v >> 7 & 15, v >> 11 & 7, v >> 14 & 7))
+            if what == "skin" or not of_the_pool(g):
+                cards = pool.get((nation, g[0])) or pool.get((None, g[0]))
+                if not cards: continue
+                g = cards[int(hashlib.md5(str(uid).encode()).hexdigest()[:8], 16) % len(cards)]
+            looks[uid] = g; got[what] += 1
+    return got
+
+
 # ---- the file ----------------------------------------------------------------------------------
 def checksum(b):
     h = 2166136261
@@ -284,6 +336,8 @@ def main():
     q.add_argument("--net", default=os.path.join(HERE, "face_net.npz"), help="weights made by train_face_net.py")
     q.add_argument("--nations", default=os.path.join(HERE, "nations.csv"), help="number of a nation in the database -> its id")
     q.add_argument("--labels", help="labels made by looking at the pictures: they win over the net")
+    q.add_argument("--old-school", action="store_true", help="a pack of the years before 2005")
+    q.add_argument("--borrow", nargs=3, action="append", default=[], metavar=("TABLE", "PEOPLE", "look|skin"), help="where to look for men without a picture")
     q.add_argument("--seen", help="a .npz with what was seen on the pictures: read when it is there, written when it is not")
     q.add_argument("--out", required=True)
     q.add_argument("--report", help="statistics as .json")
@@ -313,6 +367,7 @@ def main():
                 if len(looks) // 20000 != (len(looks) - len(part)) // 20000: say(len(looks), "faces so far")
         if o.seen: np.savez_compressed(o.seen, looks=np.array([(u, *g) for u, g in looks.items()], np.int64))
         say(len(looks), "faces looked at,", len(seen) - len(looks), "pictures cannot be read")
+    if o.old_school: looks = {u: old_school(g) for u, g in looks.items()}
     bands = set()
     if o.labels:
         by_hand = 0
@@ -324,12 +379,14 @@ def main():
             if r[1].endswith("+"): bands.add(u)
         say(by_hand, "of them labelled by hand,", len(bands), "with a headband")
 
+    own = len(looks)
+    if o.borrow: say(dict(borrow(people, looks, o.borrow)), "looks borrowed from other years, after", own, "of their own")
     table, decks, by_nation = {}, {}, collections.defaultdict(list)
     for uid, cm, kg, ability, year, nation in people:
         g = looks.get(uid)
         if uid <= 0 or (not g and not cm): continue  # nothing is known: the viewer has its own way with him
         table[uid] = pack(*(g or (0, 0, 0, 0, 0)), cm, kg, bool(g), uid in bands)
-        if g and nation in nation_of: by_nation[nation_of[nation]].append(pack(*g, 0, 0, True))
+        if g and nation in nation_of and (not o.old_school or of_the_pool(g)): by_nation[nation_of[nation]].append(pack(*g, 0, 0, True))
     for n, cards in by_nation.items():
         if len(cards) < ENOUGH: continue
         order = np.random.default_rng(n).permutation(len(cards))  # the same deck every time

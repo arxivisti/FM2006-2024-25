@@ -1,6 +1,6 @@
 """build_leaders.py - who wears the captain's armband.
 
-    python build_leaders.py --database 2005 DIR --database 2008 DIR --database 2024 DIR --out pixel25d_leaders.bin
+    python build_leaders.py --database 1999 DIR --database 2005 DIR --database 2008 DIR --database 2013 DIR --database 2024 DIR --out pixel25d_leaders.bin
 
 The telemetry of a match does not say who is captain. The database of 2005 does, for 1800 clubs;
 for all the others he is chosen as the coach of the mod chooses him: ten points for every point of
