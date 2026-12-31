@@ -1,8 +1,8 @@
 // =============================================================================
 // boards.h - the advertising round the pitch, as it was and as it is.
 //
-// Up to 2012 it is painted: eight boards on the picture of the ground itself, and they
-// stay what they are for ninety minutes (grounds.h). From 2013 on a band of light runs
+// Up to 2009 it is painted: eight boards on the picture of the ground itself, and they
+// stay what they are for ninety minutes (grounds.h). From 2010 on a band of light runs
 // along the far side and behind the goals. Its words glide, one advertiser rolls over
 // into the next, and after a goal it is the goal it speaks of.
 //

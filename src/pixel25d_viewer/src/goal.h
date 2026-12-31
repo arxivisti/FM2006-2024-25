@@ -25,6 +25,11 @@ struct GoalNet {
     // cell columns kAx - 1 and kAx; the axis of the pitch is at the top of row kAy.
     static constexpr int   kAx = 12, kAy = 84;
 
+    // Up to 2004 most goals had a deep box behind them: the net hangs from a frame that goes back almost
+    // as far as it stands on the grass, and it is so loose that roof and back sag.
+    static constexpr float kBoxTop = 2.18f, kBoxLow = 2.56f;
+    bool box = false;
+
     float hit_age = 99.0f;            // seconds since the ball struck the net
     float hit_y = 0.0f, hit_z = 1.0f; // where, metres
     float power = 0.0f;
@@ -48,7 +53,7 @@ struct GoalNet {
 
     static constexpr float kSwing = 2.8f; // seconds until the cloth hangs still again
 
-    static float depth_at(float z) { return lerpf(kDepthLow, kDepthTop, sat(z / kBar)); } // how far behind the line the net hangs
+    static float depth_at(float z, bool box = false) { return box ? lerpf(kBoxLow, kBoxTop, sat(z / kBar)) : lerpf(kDepthLow, kDepthTop, sat(z / kBar)); } // how far behind the line the net hangs
 
     // How far the cloth has gone out at a place, metres. Pegs and bars hold the rim of every panel.
     float bulge(float y, float z) const { return wave(std::hypot(y - hit_y, (z - hit_z) * 1.2f), 1.0f); }
@@ -57,8 +62,8 @@ struct GoalNet {
     // from here the bar, the roof and the back of the net hide what is below or inside,
     // but not a ball that flies over the bar nor a man who stands behind the net.
     static constexpr float kFarKey = -kHalf * kPxY - 1.0f, kNearKey = kHalf * kPxY + 0.5f;
-    static bool  above_or_behind(float over, float y, float z) { // over: metres beyond the goal line
-        return std::fabs(y) <= kHalf && ((over > -0.6f && z > kBar - 0.05f) || over > depth_at(z) + 0.12f);
+    static bool  above_or_behind(float over, float y, float z, bool box = false) { // over: metres beyond the goal line
+        return std::fabs(y) <= kHalf && ((over > -0.6f && z > kBar - 0.05f) || over > depth_at(z, box) + 0.12f);
     }
     static float depth_key(float y, bool in_front_of_net) {
         const float k = y * kPxY;
@@ -76,8 +81,9 @@ struct GoalNet {
         auto at   = [&](float d, float y, float z) { return Pt{ column(d), row(y, z) }; };
         auto line = [](Image8& img, Pt a, Pt b, uint8_t ix) { line_px(a.x, a.y, b.x, b.y, [&](int x, int y) { img.set(x, y, ix); }); };
 
+        const float top_ = box ? kBoxTop : kDepthTop, low_ = box ? kBoxLow : kDepthLow, slack = box ? 0.30f : 0.10f;
         for (int y = row(-kHalf, 0.0f); y < row(kHalf, 0.0f); ++y) // shade on the grass inside the goal
-            for (int x = kAx + 1; x < column(kDepthLow); ++x) behind.set(x, y, PX_SHADE_SOFT);
+            for (int x = kAx + 1; x < column(low_); ++x) behind.set(x, y, PX_SHADE_SOFT);
 
         constexpr int nu = 10, nv = 7, nd = 4; // meshes along the goal, up, and from front to back
         auto part = [](int i, int n) { return static_cast<float>(i) / static_cast<float>(n); };
@@ -86,18 +92,19 @@ struct GoalNet {
         auto back = [&](int u, int v) {
             const float y = lerpf(-kHalf, kHalf, part(u, nu)), z = kBar * part(v, nv);
             const float b = wave(std::hypot(y - hit_y, (z - hit_z) * 1.2f), rim(part(u, nu), part(v, nv))) + breeze(y, z) * (1.0f - part(v, nv));
-            return at(std::max(0.12f, depth_at(z) + b), y, z + std::fabs(b) * 0.16f);
+            const float belly = box ? 0.17f * std::sin(kPi * part(v, nv)) * (0.55f + 0.45f * std::sin(part(u, nu) * kPi * 3.0f)) : 0.0f; // it is looser than it need be
+            return at(std::max(0.12f, depth_at(z, box) + b + belly), y, z + std::fabs(b) * 0.16f);
         };
         auto roof = [&](int u, int d) {
-            const float y = lerpf(-kHalf, kHalf, part(u, nu)), far_ = kDepthTop * part(d, nd);
-            const float b = wave(std::hypot(y - hit_y, kDepthTop - far_, (kBar - hit_z) * 1.4f), rim(part(u, nu), part(d, nd))) * 0.55f;
-            return at(far_, y, kBar + b - 0.10f * 4.0f * part(d, nd) * (1.0f - part(d, nd))); // it sags a little
+            const float y = lerpf(-kHalf, kHalf, part(u, nu)), far_ = top_ * part(d, nd);
+            const float b = wave(std::hypot(y - hit_y, top_ - far_, (kBar - hit_z) * 1.4f), rim(part(u, nu), part(d, nd))) * 0.55f;
+            return at(far_, y, kBar + b - slack * 4.0f * part(d, nd) * (1.0f - part(d, nd))); // it sags a little
         };
         auto side = [&](Image8& img, float y, uint8_t ix) {
             const float s   = y > 0.0f ? 1.0f : -1.0f;
             auto        pt  = [&](int d, int v) {
-                const float z = kBar * part(v, nv), far_ = depth_at(z) * part(d, nd);
-                const float b = wave(std::hypot(y - hit_y, kDepthTop - far_, (z - hit_z) * 1.2f), rim(part(d, nd), part(v, nv))) * 0.6f;
+                const float z = kBar * part(v, nv), far_ = depth_at(z, box) * part(d, nd);
+                const float b = wave(std::hypot(y - hit_y, top_ - far_, (z - hit_z) * 1.2f), rim(part(d, nd), part(v, nv))) * 0.6f;
                 return at(far_, y + s * b, z);
             };
             for (int v = 1; v < nv; ++v) for (int d = 0; d < nd; ++d) line(img, pt(d, v), pt(d + 1, v), ix);
@@ -116,9 +123,9 @@ struct GoalNet {
 
         // What holds the net up: a frame of thin tubes behind the line.
         auto tubes = [&](Image8& img, float y) {
-            line(img, at(0.0f, y, kBar), at(kDepthTop, y, kBar), PX_POST_D);
-            line(img, at(kDepthTop, y, kBar), at(kDepthLow, y, 0.0f), PX_POST_D);
-            line(img, at(0.0f, y, 0.0f), at(kDepthLow, y, 0.0f), PX_POST_D);
+            line(img, at(0.0f, y, kBar), at(top_, y, kBar), PX_POST_D);
+            line(img, at(top_, y, kBar), at(low_, y, 0.0f), PX_POST_D);
+            line(img, at(0.0f, y, 0.0f), at(low_, y, 0.0f), PX_POST_D);
         };
         tubes(behind, -kHalf);
         for (int u = 0; u < nu; ++u) { // the rope along the top and the bar on the grass

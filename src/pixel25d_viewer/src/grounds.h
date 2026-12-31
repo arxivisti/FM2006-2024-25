@@ -313,6 +313,50 @@ struct GroundPainter {
         rect(-gx - 2, gb, 2 * gx + 4, 1, BG_KERB_L);     rect(-gx - 2, gb + 1, 2 * gx + 4, 1, BG_KERB_D);
         for (int k : { -1, 1 }) { const int x = k < 0 ? -gx - 2 : gx; rect(x, gt - 1, 1, gb - gt + 2, k < 0 ? BG_KERB_L : BG_KERB_D); rect(x + 1, gt - 1, 1, gb - gt + 2, k < 0 ? BG_KERB_D : BG_KERB_L); }
     }
+    // Boards of the turn of the century: printed or painted planks, one beside the other, each in a frame
+    // of wood and on two legs, with a gap through which one sees the wall. From behind they are bare.
+    void wooden(int l, int r, int by, int ny, int yt, int yb) {
+        static const char* const kSigns[9] = { "SOVA TEA", "BITKICK", "GOLDEN BOOT", "RADIO 9", "TEAPOT & CO", "NIGHT TRAM", "PAPER MOON", "8 WAVES", "OLD MILL" };
+        static constexpr uint8_t kPaint[9] = { 1, 0, 3, 5, 6, 7, 2, 4, 1 }; // see the colours of the boards in ground_colors
+        constexpr int H = Stadium::kBoardH;
+        for (int k : { -1, 1 }) { // behind the goals only their upper edges
+            const int bx = k < 0 ? l : r - 5;
+            for (int y = yt, n = 0; y < yb; y += 34, ++n) {
+                const int h = std::min(32, yb - y);
+                rect(bx, y, 5, h, static_cast<uint8_t>(BG_AD0 + kPaint[(n * 2 + (k < 0 ? 1 : 4)) % 9] * 2)); rect(k < 0 ? bx : bx + 4, y, 1, h, BG_TRUNK); rect(bx, y, 5, 1, BG_TRUNK); rect(bx, y + h - 1, 5, 1, BG_TRUNK);
+                if (h == 32) rect(bx, y + 32, 5, 2, BG_WALL_D);
+            }
+            rect(k < 0 ? bx - 1 : bx + 5, yt, 1, yb - yt, BG_WALL_D);
+        }
+        rect(l, by - H, r - l, H, BG_WALL_D); // what one sees between and below them
+        auto board = [&](int x, int w, int ad, bool words) {
+            const uint8_t face = static_cast<uint8_t>(BG_AD0 + kPaint[ad] * 2);
+            const int     tw = text_width(kSigns[ad]);
+            rect(x, by - H, w, H - 1, face);
+            rect(x, by - H, w, 1, BG_TRUNK); rect(x, by - H, 1, H - 1, BG_TRUNK); rect(x + w - 1, by - H, 1, H - 1, BG_TRUNK);
+            if (words && w > tw + 4) s.stamp_text_at(kSigns[ad], x + (w - tw) / 2, by - H + 2, static_cast<uint8_t>(face + 1));
+            rect(x + 5, by - 1, 2, 1, BG_TRUNK); rect(x + w - 7, by - 1, 2, 1, BG_TRUNK);
+        };
+        const int in = Stadium::kShelterIn, box = Stadium::kShelterW, first = static_cast<int>(p.seed % 9u);
+        for (int k : { -1, 0 }) { int ad = (first + 4 + k) % 9; for (int t = 0; t < 9 && text_width(kSigns[ad]) + 5 > in - 1; ++t) ad = (ad + 2) % 9; board(k * in, in - 1, ad, true); }
+        rect(in, by - H, box, H, BG_WALL); rect(-in - box, by - H, box, H, BG_WALL);
+        for (int k : { -1, 1 })
+            for (int d = in + box + 1, n = first + (k < 0 ? 5 : 1); d < r - 12; ++n) {
+                int ad = n % 9;
+                for (int t = 0; t < 9 && text_width(kSigns[ad]) + 6 > r - d; ++t) ad = (ad + 1) % 9; // the last one before the corner: a short name
+                const int w = std::min(text_width(kSigns[ad]) + 14 + static_cast<int>(hash2(n, k, p.seed) % 9u), r - d);
+                board(k > 0 ? d : -d - w, w, ad, true);
+                d += w + 2;
+            }
+        rect(l, by, r - l, 1, BG_PAVE_D);
+        // This side shows us their backs: bare planks, a strut every few feet.
+        rect(l, ny, r - l, Stadium::kNearBoardH, BG_TRUNK);
+        rect(l, ny, r - l, 1, BG_KERB_L);
+        rect(l, ny + 4, r - l, 1, BG_WALL_D);
+        for (int x = l + 9; x < r; x += 22) rect(x, ny + 1, 1, Stadium::kNearBoardH - 1, BG_WALL_D);
+        for (int x = l + 41; x < r; x += 66) rect(x, ny, 2, Stadium::kNearBoardH, BG_GAP);
+    }
+
     void barrier() {
         const int gx = hl + s.margin_side, gt = -hw - s.margin_far, gb = hw + s.margin_near, l = -gx - 7, r = gx + 7, by = s.boards_y, ny = gb + 2 + Stadium::kPaveNear;
         const int yt = gt - 2 - Stadium::kPaveFar, yb = gb + 2 + Stadium::kPaveNear;
@@ -330,7 +374,8 @@ struct GroundPainter {
             for (int x = l + 20; x < r; x += 40) rect(x, by - 8, 1, 8, BG_WALL_D);
             rect(l, ny, r - l, Stadium::kNearBoardH, BG_WALL_D); rect(l, ny, r - l, 2, BG_WALL_L);
             for (int x : { l, r - 5 }) { rect(x, yt, 5, yb - yt, BG_WALL); rect(x, yt, 1, yb - yt, BG_WALL_L); rect(x + 4, yt, 1, yb - yt, BG_WALL_D); }
-        } else {
+        } else if (p.wood) wooden(l, r, by, ny, yt, yb);
+        else {
             for (int k : { -1, 1 }) { // the side boards face the goals: only their top edge shows
                 const int bx = k < 0 ? l : r - 5;
                 for (int y = yt, n = 0; y < yb; y += 38, ++n) { const int h = std::min(38, yb - y); rect(bx, y, 5, h, static_cast<uint8_t>(BG_AD0 + ((n * 3 + (k < 0 ? 1 : 5)) % 8) * 2)); rect(bx, y, 5, 1, BG_WALL_D); }

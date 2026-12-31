@@ -8,12 +8,14 @@
 //      month has to agree with that of the telemetry, or it is not taken for a date.
 //   3. The line in which the mod notes the season it has started, in crash_newgame.log.
 //   4. The season in the settings of the mod, fm2006_speedup.ini.
-// When nobody knows, it is a match of today.
+// When nobody knows, it is a match of today, and a key (Y) goes round the three styles.
 //
-// Up to 2012 the men look as they did then (pixel25d_player_traits_retro.bin), their
-// boots are leather and the ball is another one. From 2013 on nothing is different. Only
-// in a career that began in those years somebody whom the table of today does not know
-// keeps the face he had: he would become another man on New Year's Eve.
+// Up to 2004 the late nineties are not over: black boots, a ball with coloured panels, deep
+// nets, boards of wood, a square little scoreboard and a picture with a warm cast. From 2005
+// to 2014 the boots are leather still, the television is glossy, and from 2010 on the first
+// boards are of light. From 2015 on it is today. The men look as they did in the season whose
+// pictures lie nearest before the match. Only in a career that began in earlier years somebody
+// whom no later table knows keeps the face he had: he would become another man on New Year's Eve.
 // CC0-1.0.
 // =============================================================================
 #pragma once
@@ -24,16 +26,21 @@
 
 namespace px {
 
-inline constexpr int kRetroUntil = 2012;
+inline constexpr int kNinetiesUntil = 2004, kRetroUntil = 2014, kLightsFrom = 2010;
+enum class Style : uint8_t { Nineties, Thousands, Today };
 
 struct Season {
-    enum Source : uint8_t { Nobody, Asked, Game, Log, Settings };
+    enum Source : uint8_t { Nobody, Asked, Game, Log, Settings, Chosen };
     int    year = 0;
     Source from = Nobody;
     int    begun = 0; // when the career began, 0 when nobody says so
     bool   retro() const { return year > 0 && year <= kRetroUntil; }
-    bool   grown() const { return !retro() && begun > 0 && begun <= kRetroUntil; } // out of those years into ours
-    const char* source() const { static constexpr const char* const n[5] = { "nobody", "asked", "game", "log", "settings" }; return n[from]; }
+    bool   nineties() const { return year > 0 && year <= kNinetiesUntil; }
+    Style  style() const { return nineties() ? Style::Nineties : (retro() ? Style::Thousands : Style::Today); }
+    bool   lights() const { return year <= 0 || year >= kLightsFrom; } // advertising that moves
+    int    ball() const { return !retro() ? 0 : (!nineties() ? 1 : (year <= 2001 ? 2 : 3)); } // see make_ball
+    bool   grown() const { return !retro() && begun > 0 && begun <= kRetroUntil; } // a career out of those years into ours
+    const char* source() const { static constexpr const char* const n[6] = { "nobody", "asked", "game", "log", "settings", "chosen" }; return n[from]; }
 };
 
 // The way the game keeps its date: the day of the year, then the year, sixteen bits each.
@@ -169,7 +176,7 @@ public:
     bool load(const std::wstring& path) { const std::vector<uint8_t> b = TraitTable::read_whole(path); return parse(b.data(), b.size()); }
     size_t size() const { return ids_.size(); }
     size_t parts() const { return parts_.size(); }
-    // 0 when nobody knows him. Up to 2012 the database that began last before that year counts, later the newest.
+    // 0 when nobody knows him. Up to 2014 the database that began last before that year counts, later the newest.
     int of(uint32_t uid, const Season& s) const {
         if (parts_.empty() || !uid) return 0;
         const Part* p = &parts_.back();

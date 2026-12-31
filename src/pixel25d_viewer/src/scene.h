@@ -36,6 +36,7 @@ struct SceneOptions {
     // The self-test takes things away to see what they cover. Goals: 1 what is behind a man in the mouth, 2 what is before him.
     int         goals = 3;
     bool        shadows = true;
+    bool        tube = true;                  // up to 2004: the warm cast of a television of that time (T)
 };
 
 inline Rgb from_contract(uint32_t rrggbbaa) { return hex(rrggbbaa >> 8); }
@@ -57,7 +58,9 @@ public:
     SceneOptions    options;
     const Px25Extra* extra = nullptr; // what HD 2D++ knows, when the game shares it
     TraitTable      traits;           // everybody the facepack and the database know, read once at the start
-    TraitTable      traits_then;      // the same as things were in 2005 to 2012
+    TraitTable      traits_then;      // the same as things were in 2005 to 2012: the pictures of those seasons, nobody else's
+    TraitTable      traits_99;        // in the season 1999/00, good up to 2004
+    TraitTable      traits_13;        // and in 2013/14
     Leaders         leaders;          // whom the others listen to: who is captain when the game does not say it
     Season          season;           // the year of this match, as far as somebody knows it
     AppearanceCache looks;            // the older cache of the mod, for a viewer without that file
@@ -120,7 +123,7 @@ public:
     void reset() {
         for (Animator& a : actors_) a = {};
         camera.snap();
-        net_[0] = net_[1] = {};
+        net_[0] = net_[1] = {}; net_drawn_[0] = net_drawn_[1] = false;
         goal_age_ = 99.0f; mood_[0] = mood_[1] = 0.05f; had_score_ = false; scorer_ = 0; tied_ = {}; ball = {};
         was_in_net_ = in_goal_ = false; last_over_ = -99.0f;
         stadium_doubt_ = 99.0f; // a new match may be somewhere else: look at once
@@ -272,10 +275,22 @@ public:
     size_t sprites() const { return list_.size(); }
     const std::vector<Inst>& instances() const { return list_; }
     int    looks_made() const { return looks_made_; }
-    bool   then() const { return season.retro(); }              // a match of 2005 to 2012
+    bool   then() const { return season.retro(); }              // a match of the years up to 2014
+    bool   nineties() const { return season.nineties(); }       // and one of those before 2005
+    bool   tube() const { return options.tube && nineties(); }
+    // Edgar Davids played in goggles from the autumn of 1999 on. The game's own database keeps him under this
+    // number in every season; where somebody has made another one, his whole name will do.
+    static constexpr uint32_t kDavids = 54u;
+    bool   goggles(const Man& m) const {
+        if (season.year < 1999 || season.year > 2008 || !m.footballer() || m.keeper()) return false;
+        if (m.uid == kDavids) return true;
+        if (!has_word(m.name, "davids") && !has_word(m.name, "edgar")) return false; // what the telemetry has room for
+        const Line n = name_of(m);
+        return has_word(n.c_str(), "davids") && has_word(n.c_str(), "edgar");
+    }
     uint32_t captain(int side) const { return captain_[side & 1]; }
     bool   told_captain(int side) const { return told_captain_[side & 1]; } // the game itself says who it is
-    bool   lit_boards() const { return !then() && LedBand::belongs(stadium); } // from 2013 on the advertising is a band of light
+    bool   lit_boards() const { return season.lights() && LedBand::belongs(stadium); } // from 2010 on the advertising is a band of light
     float  thrill() const { return thrill_; }
     int    warming(int side) const { return warm_n_[side & 1]; }              // substitutes who are getting ready
     const Look& look(int i) const { return man_look_[i]; }
@@ -340,6 +355,25 @@ public:
     }
 
 private:
+    static bool has_word(const char* s, const char* word) { // whatever the size of the letters
+        for (; *s; ++s) { int i = 0; while (word[i] && (s[i] | 0x20) == word[i]) ++i; if (!word[i]) return true; }
+        return false;
+    }
+    // The television of the turn of the century: a little warm, a little pale, black is never quite black.
+    // It is in the colours themselves, so every pixel stays as sharp as it was.
+    Ambience seen() const {
+        Ambience a = ambience;
+        if (tube()) {
+            const float k = clampv(1.0f - 3.0f * (a.grade.gain.r / std::max(a.grade.gain.b, 0.1f) - 1.0f), 0.25f, 1.0f); // a low sun is warm enough by itself
+            a.grade.saturation *= 1.0f - 0.07f * k;
+            a.grade.gain.r *= 1.0f + 0.025f * k; a.grade.gain.g *= 1.0f - 0.005f * k; a.grade.gain.b *= 1.0f - 0.090f * k;
+            a.grade.lift.r += 0.020f * k; a.grade.lift.g += 0.012f * k; a.grade.lift.b += 0.006f * k;
+        }
+        return a;
+    }
+    // Which season the men, their boots and shirts belong to; another number, and everybody is dressed again.
+    uint32_t era_key() const { return static_cast<uint32_t>(season.style()) * 2u + (season.year >= 2013 && then() ? 8u : 0u) + (kept_table() ? 16u : 0u); }
+
     static constexpr float kUphill = 0.52f;
 
     static uint32_t shade(float a) { return (static_cast<uint32_t>(to8(a)) << 24) | 0x00FFFFFFu; }
@@ -362,6 +396,8 @@ private:
         sew_banners(w);
         GroundPlan want = plan_of(ground(), view_w / z + 2, view_h / z + 2, cloth_[0], cloth_[1]);
         want.mow = mow_of(ground(), then());
+        want.wood = nineties() ? 1 : 0;
+        if (stadium.map.w && want.wood != stadium.plan.wood) stadium_doubt_ = 99.0f; // that is no blink of the telemetry
         const bool same = stadium.map.w && std::fabs(stadium.length - w.length) < 0.3f && std::fabs(stadium.width - w.width) < 0.3f && stadium.plan == want;
         const bool sure = from_game() || (crowd_known_ && !options.in_game); // in the game HD 2D++ knows the ground and says so a moment later
         if (sure && guessed_) { guessed_ = false; stadium_doubt_ = 99.0f; }   // so far it was only a guess: build the right one at once
@@ -480,7 +516,11 @@ private:
         }
         static constexpr uint32_t kBoots[5] = { 0x2C2830, 0x2C2830, 0xE9E3D6, 0xC9553C, 0x3B5C86 };
         k.boots = hex(kBoots[mix32(m.uid) % 5u]);
-        if (then() && m.footballer()) { // leather: black for most, and what counted as daring in those years
+        if (nineties() && m.footballer()) { // black leather for nearly everybody; now and then somebody who scores comes in white or navy
+            const uint32_t r = mix32(m.uid ^ 0xB099u), daring = m.keeper() ? 0u : (m.number >= 7 && m.number <= 11 ? 22u : 8u);
+            const bool     bold = r % 100u < daring, white = (r >> 8 & 3u) != 0u, plain = (r >> 12) % 10u < 3u;
+            k.boots = hex(!bold ? 0x211D22 : (white ? 0xECE8DE : 0x27345E)); k.boot_trim = hex(!bold ? (plain ? 0x131115 : 0xE4DFD3) : (white ? 0x2B2730 : 0xE4DFD3)); k.two_tone = true;
+        } else if (then() && m.footballer()) { // leather: black for most, and what counted as daring in those years
             static constexpr uint32_t kThen[10][2] = { { 0x2A262C, 0xDCD7CB }, { 0x2A262C, 0xDCD7CB }, { 0x2A262C, 0xDCD7CB }, { 0x2A262C, 0x17141A }, { 0x2A262C, 0x17141A }, // black with white, all black
                                                        { 0xECE8DE, 0x2F2B33 }, { 0xBFC4CC, 0xB8322E }, { 0xBFC4CC, 0xB8322E }, { 0xE9E4D9, 0xC79A3C }, { 0x2A262C, 0xC79A3C } }; // white, silver and red, white and gold, black and gold
             const uint32_t* pair = kThen[mix32(m.uid ^ 0xB007u) % 10u];
@@ -505,6 +545,8 @@ private:
     // only decides where he runs. In flight the data has the ball to itself.
     void place_ball(float dt, const World& w) {
         ball.visible = w.ball.valid;
+        for (int g = 0; g < 2; ++g) if (net_[g].box != nineties()) { net_[g].box = nineties(); net_drawn_[g] = false; }
+        const bool box = nineties();
         if (!w.ball.valid) return;
         // The step in which it meets the net is half flight and half rest: what counts is how fast it came.
         const float pace = std::hypot(w.ball.vx, w.ball.vy, w.ball.vz);
@@ -593,21 +635,21 @@ private:
         const bool  mouth = std::fabs(ball.y) < GoalNet::kHalf + 0.05f, below = ball.z < GoalNet::kBar;
         if (w.cut) { was_in_net_ = false; last_over_ = -99.0f; }
         if (over <= 0.0f) { in_goal_ = false; if (over < -1.0f) was_in_net_ = false; }
-        else if (last_over_ <= 0.0f) in_goal_ = mouth && below && over < GoalNet::depth_at(ball.z) + 0.9f; // FM lets it roll 2.65 m
+        else if (last_over_ <= 0.0f) in_goal_ = mouth && below && over < GoalNet::depth_at(ball.z, box) + 0.9f; // FM lets it roll 2.65 m
         last_over_ = over;
         if (in_goal_) {
             GoalNet&    n = net_[ball.x > 0.0f];
-            const float depth = GoalNet::depth_at(ball.z) - 0.14f;
+            const float depth = GoalNet::depth_at(ball.z, box) - 0.14f;
             const float limit = depth + std::max(0.0f, n.bulge(ball.y, ball.z)) * 0.8f;
             if (over > depth - 0.18f && !was_in_net_) { n.strike(ball.y, ball.z, swift_); was_in_net_ = true; }
             if (was_in_net_ && n.hit_age < 0.42f && std::fabs(ball.y - n.hit_y) < 1.2f) ball.x = std::copysign(line + std::max(over, limit - 0.12f), ball.x); // it lies in the bag, and comes back with it
             if (over > limit) ball.x = std::copysign(line + limit, ball.x);
             ball.y = clampv(ball.y, -GoalNet::kHalf + 0.12f, GoalNet::kHalf - 0.12f);
             ball.z = std::min(ball.z, GoalNet::kBar - 0.12f);
-        } else if (over > 0.0f && mouth && below && over < GoalNet::depth_at(ball.z) + 0.16f) {
-            ball.x = std::copysign(line + GoalNet::depth_at(ball.z) + 0.16f, ball.x); // it runs down the outside of the net
+        } else if (over > 0.0f && mouth && below && over < GoalNet::depth_at(ball.z, box) + 0.16f) {
+            ball.x = std::copysign(line + GoalNet::depth_at(ball.z, box) + 0.16f, ball.x); // it runs down the outside of the net
         }
-        ball.over_net = !in_goal_ && GoalNet::above_or_behind(std::fabs(ball.x) - line, ball.y, ball.z);
+        ball.over_net = !in_goal_ && GoalNet::above_or_behind(std::fabs(ball.x) - line, ball.y, ball.z, box);
     }
 
     static float v_of(const Man& m) { return std::hypot(m.vx, m.vy); }
@@ -785,7 +827,8 @@ private:
     void sync(Gpu& gpu) {
         choose_captains();
         const uint64_t look = static_cast<uint64_t>(ambience.time) | (static_cast<uint64_t>(ambience.rain) << 4) | (static_cast<uint64_t>(ambience.flakes) << 8) |
-                              (static_cast<uint64_t>(ambience.hail) << 12) | (ambience.fog ? 1ull << 16 : 0ull) | (ambience.overcast ? 1ull << 17 : 0ull) | (ambience.haze ? 1ull << 18 : 0ull) | (ambience.cold ? 1ull << 19 : 0ull) | (static_cast<uint64_t>(turf_) << 20);
+                              (static_cast<uint64_t>(ambience.hail) << 12) | (ambience.fog ? 1ull << 16 : 0ull) | (ambience.overcast ? 1ull << 17 : 0ull) | (ambience.haze ? 1ull << 18 : 0ull) | (ambience.cold ? 1ull << 19 : 0ull) | (static_cast<uint64_t>(turf_) << 20) | (tube() ? 1ull << 23 : 0ull);
+        const Ambience tv = seen(); // the colours as they reach the screen
         uint64_t ground_id = (look << 32) ^ (static_cast<uint64_t>(month_) << 60) ^ 0x1ull; // everything after the attendance decides about colours
         const uint8_t* b = reinterpret_cast<const uint8_t*>(&ground());
         for (size_t i = offsetof(Px25Ground, tier); i < sizeof(Px25Ground); ++i) ground_id = (ground_id ^ b[i]) * 1099511628211ull;
@@ -796,32 +839,33 @@ private:
             auto colors = ground_colors(turf_, hex(ground().home_primary), ambience.snow, worn_by(month_));
             dress_ground(colors, ground(), ambience.snow || turf_ == Turf::Snowy);
             if (ambience.night) { colors[BG_LAMP] = hex(0xFFF6D6); colors[BG_LAMP_D] = hex(0xC9B98E); colors[BG_EXIT] = hex(0x6FCB92); colors[BG_WINDOW] = hex(0xD9BE7C); }
-            gpu.upload_ground_palette(bake_ground_palette(colors, ambience));
-            gpu.update_palette(ROW_PROPS, make_props_palette(ambience.grade, ambience.snow || turf_ == Turf::Snowy, ambience.night, ambience.cold));
+            gpu.upload_ground_palette(bake_ground_palette(colors, tv));
+            gpu.update_palette(ROW_PROPS, make_props_palette(tv.grade, ambience.snow || turf_ == Turf::Snowy, ambience.night, ambience.cold));
             ground_key_ = ground_id;
         }
         const uint64_t crowd = (look << 24) ^ (static_cast<uint64_t>(club_[0].shirt_raw) << 13) ^ club_[0].trim_raw ^ (static_cast<uint64_t>(club_[1].shirt_raw) << 27) ^ club_[1].trim_raw ^ 0x9E37ull;
         if (crowd != crowd_key_) {
             Kit h, a;
             h.shirt = club_[0].shirt; h.trim = club_[0].trim; a.shirt = club_[1].shirt; a.trim = club_[1].trim;
-            for (int i = 0; i < kFanPalettes; ++i) gpu.update_palette(ROW_FANS + i, make_fan_palette(i, h, a, ambience.grade));
-            gpu.update_palette(ROW_CLOTH, make_cloth_palette(h, ambience.grade));
-            gpu.update_palette(ROW_CLOTH + 1, make_cloth_palette(a, ambience.grade));
-            for (int i = 0; i < 4; ++i) gpu.update_palette(ROW_STEWARD + i, make_steward_palette(i, ambience.grade));
+            for (int i = 0; i < kFanPalettes; ++i) gpu.update_palette(ROW_FANS + i, make_fan_palette(i, h, a, tv.grade));
+            gpu.update_palette(ROW_CLOTH, make_cloth_palette(h, tv.grade));
+            gpu.update_palette(ROW_CLOTH + 1, make_cloth_palette(a, tv.grade));
+            for (int i = 0; i < 4; ++i) gpu.update_palette(ROW_STEWARD + i, make_steward_palette(i, tv.grade));
             dress_coaches(gpu);
             crowd_key_ = crowd;
         }
         for (int i = 0; i < world_.count; ++i) {
             const Man& m = world_.men[i];
             uint64_t   key = look * 0x9E3779B97F4A7C15ull;
-            for (uint32_t v : { m.uid, m.kit_shirt, m.kit_trim, m.kit_shorts, m.kit_socks, m.kit_number, static_cast<uint32_t>(m.role & FM3D_ROLE_GK), m.nation, static_cast<uint32_t>(m.cm) << 8 | m.kg, (then() ? 2u : (season.grown() ? 4u : 0u)) | (m.footballer() && m.uid == captain_[m.side & 1] ? 1u : 0u) }) key = (key ^ v) * 0x100000001B3ull;
+            for (uint32_t v : { m.uid, m.kit_shirt, m.kit_trim, m.kit_shorts, m.kit_socks, m.kit_number, static_cast<uint32_t>(m.role & FM3D_ROLE_GK), m.nation, static_cast<uint32_t>(m.cm) << 8 | m.kg, era_key() | (m.footballer() && m.uid == captain_[m.side & 1] ? 1u : 0u) }) key = (key ^ v) * 0x100000001B3ull;
             if (const Px25Kit* g = strip_of(m)) for (uint32_t v : { g->second, g->third, static_cast<uint32_t>(g->pattern) + 1u }) key = (key ^ v) * 0x100000001B3ull;
             key |= 1u;
             if (key == man_key_[i]) continue;
             man_key_[i]  = key;
             ++looks_made_; // once per man, and again when another one comes on
-            man_look_[i] = options.cast ? (options.cast_looks && i < 24 ? options.cast_looks[i] : demo_look(i)) : look_of({ m.uid, m.nation, m.nation2, m.footballer() ? m.cm : 0, m.footballer() ? m.kg : 0, m.keeper() }, traits.size() ? &traits : nullptr, &looks, then_table(), kept_table());
-            gpu.update_palette(ROW_MEN + i, make_player_palette(kit_of(m), man_look_[i], ambience.grade));
+            man_look_[i] = options.cast ? (options.cast_looks && i < 24 ? options.cast_looks[i] : demo_look(i)) : look_of({ m.uid, m.nation, m.nation2, m.footballer() ? m.cm : 0, m.footballer() ? m.kg : 0, m.keeper() }, now_table(), old_cache(), then_table(), kept_table());
+            if (nineties() && m.keeper() && build_wide(man_look_[i].build) == 1 && man_look_[i].build != 15) ++man_look_[i].build; // sweaters were worn a size too large
+            gpu.update_palette(ROW_MEN + i, make_player_palette(kit_of(m), man_look_[i], tv.grade));
         }
         dress_warm_ups(gpu, look);
         if (!options.in_game || !extra) return;
@@ -833,21 +877,33 @@ private:
             if (s.kind != PX25_SUBSTITUTE) continue;
             const int ix = slot++;
             uint64_t  key = look * 0x9E3779B97F4A7C15ull;
-            for (uint32_t v : { s.uid, s.nation, s.shirt, s.trim, then() ? 2u : (season.grown() ? 4u : 0u) }) key = (key ^ v) * 0x100000001B3ull;
+            for (uint32_t v : { s.uid, s.nation, s.shirt, s.trim, era_key() }) key = (key ^ v) * 0x100000001B3ull;
             key |= 1u;
             if (key == sub_key_[ix]) continue;
             sub_key_[ix]  = key;
-            sub_look_[ix] = look_of({ s.uid, s.nation, s.nation2, 0, 0, false }, traits.size() ? &traits : nullptr, &looks, then_table(), kept_table());
+            sub_look_[ix] = look_of({ s.uid, s.nation, s.nation2, 0, 0, false }, now_table(), old_cache(), then_table(), kept_table());
             Kit k;
             k.shirt = mix(tame(from_contract(s.shirt)), hex(0x7D7573), 0.18f); k.trim = mix(tame(from_contract(s.trim)), hex(0x7D7573), 0.18f); k.shorts = k.shirt; k.socks = k.shirt;
-            Palette p = make_player_palette(k, sub_look_[ix], ambience.grade);
+            Palette p = make_player_palette(k, sub_look_[ix], tv.grade);
             if (sub_look_[ix].hair_style == HS_BALD) { p[IX_HAIR_L] = p[IX_SKIN_L]; p[IX_HAIR] = p[IX_SKIN]; p[IX_HAIR_D] = p[IX_SKIN_D]; } // the figures on the bench always have a crown of hair
             gpu.update_palette(ROW_BENCH + ix, p);
         }
     }
 
-    const TraitTable* then_table() const { return then() && traits_then.size() ? &traits_then : nullptr; }
-    const TraitTable* kept_table() const { return season.grown() && traits_then.size() ? &traits_then : nullptr; }
+    // The faces of a season come from the pictures of that season. Where nobody has made a table for it, the
+    // next one in time serves; before 2005 there is no way from it to the faces of today.
+    static const TraitTable* some(const TraitTable& t) { return t.size() ? &t : nullptr; }
+    const TraitTable* table_of(int year) const {
+        const TraitTable *a = some(traits_99), *b = some(traits_then), *c = some(traits_13);
+        return year <= kNinetiesUntil ? (a ? a : b) : (year <= 2012 ? b : (c ? c : b));
+    }
+    const TraitTable* then_table() const { return then() ? table_of(season.year) : nullptr; }
+    const TraitTable* now_table() const { return nineties() && traits_99.size() ? nullptr : some(traits); }
+    const AppearanceCache* old_cache() const { return nineties() ? nullptr : &looks; }
+    const TraitTable* kept_table() const { // of the season in which his career began
+        const TraitTable* t = season.begun > 0 && season.begun <= kRetroUntil ? table_of(season.begun) : nullptr;
+        return t != then_table() ? t : nullptr;
+    }
 
     // ---- layers -----------------------------------------------------------------------
     // Who sits where. HD 2D++'s rule: ten steps of attendance, fuller towards the middle and
@@ -1126,15 +1182,15 @@ private:
             if (!uid[i]) continue;
             const Club& c = club_[i / WarmUp::kMen];
             uint64_t key = look * 0x9E3779B97F4A7C15ull;
-            for (uint32_t v : { uid[i], nation[i], club_[0].shirt_raw, club_[1].shirt_raw, c.trim_raw, then() ? 2u : (season.grown() ? 4u : 0u) }) key = (key ^ v) * 0x100000001B3ull;
+            for (uint32_t v : { uid[i], nation[i], club_[0].shirt_raw, club_[1].shirt_raw, c.trim_raw, era_key() }) key = (key ^ v) * 0x100000001B3ull;
             key |= 1u;
             if (key == warm_key_[i]) continue;
             warm_key_[i]  = key;
-            warm_look_[i] = look_of({ uid[i], nation[i], 0, 0, 0, false }, traits.size() ? &traits : nullptr, &looks, then_table(), kept_table());
+            warm_look_[i] = look_of({ uid[i], nation[i], 0, 0, 0, false }, now_table(), old_cache(), then_table(), kept_table());
             Kit k;
             k.shirt = WarmUp::bib(club_[0].shirt, club_[1].shirt); k.trim = c.shirt; k.contrast_sleeves = true; // the bib, and the sleeves of the training top under it
             k.shorts = mix(c.shirt, hex(0x2B2E37), 0.55f); k.socks = hex(0xE9E6DC); k.boots = hex(0x2C2830); k.gloves = skin_ramp(warm_look_[i].skin).base;
-            gpu.update_palette(ROW_WARM + i, make_player_palette(k, warm_look_[i], ambience.grade));
+            gpu.update_palette(ROW_WARM + i, make_player_palette(k, warm_look_[i], seen().grade));
         }
     }
     void draw_warm_up(Painter& p, int i) {
@@ -1192,6 +1248,7 @@ private:
             }
         }
         p.world(people.head(man_look_[i], o.dir, hair_flies(o.anim, o.frame)), g.x, g.y, f.head_x, f.head_y - up + o.droop, row, tint);
+        if (goggles(m)) p.world(props.goggles[o.dir], g.x, g.y, f.head_x, f.head_y - up + o.droop, ROW_PROPS, tint);
         const int hx = iround(f.hand_r.x), hy = iround(f.hand_r.y) - up; // what he holds in his right hand
         if (m.side == FM3D_SIDE_LINESMAN) {
             const int pose = m.act == ACT_FLAG_UP && m.act_t > 0.13f ? 1 : (m.act == ACT_FLAG_OUT ? 2 : 0), frame = static_cast<int>(clock_ * (pose ? 9.0f : 5.0f + std::hypot(m.vx, m.vy))) & 3;
@@ -1251,7 +1308,7 @@ private:
                 const Vec2 g = to_art(ball.x, ball.y);
                 const Vec2 a = to_art(ball.x, ball.y, ball.z);
                 const int  turn = static_cast<int>(ball.roll * static_cast<float>(kBallPhases)) % kBallPhases, big = ball.z > 5.2f ? 2 : (ball.z > 2.8f ? 1 : 0);
-                p.world(big ? props.ball_up[then()][big - 1][ball.dir][turn] : props.ball[then()][ball.dir][turn], a.x, a.y, -(kBallCell + big) / 2, -kBallCell + 2 - (big ? 1 : 0), ROW_PROPS, lit(g.x, g.y));
+                p.world(big ? props.ball_up[season.ball()][big - 1][ball.dir][turn] : props.ball[season.ball()][ball.dir][turn], a.x, a.y, -(kBallCell + big) / 2, -kBallCell + 2 - (big ? 1 : 0), ROW_PROPS, lit(g.x, g.y));
             } else if (it.kind == 2) {
                 const float x = (it.index & 1 ? 1.0f : -1.0f) * static_cast<float>(stadium.hl);
                 const int   f = flag_frame(it.index);
@@ -1410,9 +1467,10 @@ private:
             kit.trim = suit ? club_[side].shirt : club_[side].trim;
             kit.shorts = suit ? mul(kit.shirt, 0.86f) : hex(0x2B2E37); kit.socks = kit.shorts; kit.boots = hex(0x1E1B20); kit.keeper = true;
             kit.gloves = skin_ramp(l.skin).base;
-            Palette head = make_player_palette(kit, l, ambience.grade), body = head;
+            const Grade tone = seen().grade;
+            Palette head = make_player_palette(kit, l, tone), body = head;
             const Ramp cloth = ramp_of(kit.shorts); // long trousers: his legs take their colour
-            body[IX_SKIN_L] = rgba8(graded(cloth.light, ambience.grade)); body[IX_SKIN] = rgba8(graded(cloth.base, ambience.grade)); body[IX_SKIN_D] = rgba8(graded(cloth.shade, ambience.grade));
+            body[IX_SKIN_L] = rgba8(graded(cloth.light, tone)); body[IX_SKIN] = rgba8(graded(cloth.base, tone)); body[IX_SKIN_D] = rgba8(graded(cloth.shade, tone));
             body[IX_SOCK_TRIM] = body[IX_SOCK];
             gpu.update_palette(ROW_COACH + side * 2, body); gpu.update_palette(ROW_COACH + side * 2 + 1, head);
             coach_look_[side] = l;
@@ -1442,7 +1500,7 @@ private:
 
     void draw_hud(Painter& p, int z) {
         const Hud::Side h{ options.home, club_[0].shirt, club_[0].trim }, a{ options.away, club_[1].shirt, club_[1].trim };
-        hud.then = then(); // the taste of its time
+        hud.then = then(); hud.nineties = nineties(); // the taste of its time
         if (!options.in_game) hud.scoreboard(p, h, a, world_.score_home, world_.score_away, world_.clock, z);
         else if (extra && !(has_stats() && options.stats) && extra->home_name[0] && world_.score_valid && p.view_w >= 460 && p.view_h >= 240) { // the numbers are folded away, or switched off in HD 2D++: now it is a television picture
             const int k = panel_zoom(p.view_w);
@@ -1471,7 +1529,7 @@ private:
     int panel_zoom(int view_w) const { return clampv(std::min(camera.base_zoom, view_w / 500), 1, 3); } // the lettering of the panels
     int stats_top() const { return options.in_game ? 10 : 33 * camera.base_zoom; }                       // below our own scoreboard
     void draw_stats(Painter& p, int z) {
-        if (options.stats) panels.statistics(p, *extra, z, stats_top());
+        if (options.stats) panels.statistics(p, *extra, z, stats_top(), world_.phase == FM3D_PHASE_REPLAY, !options.in_game);
         else panels.fold(p, false, stats_top(), folded_for_ < 3.0f ? 1.0f : std::max(0.80f, 1.0f - (folded_for_ - 3.0f) * 0.4f), z, shut_width(z), russian()); // the way back
     }
     int shut_width(int z) const { return InfoPanels::shut_width(russian(), z, options.in_game && extra && extra->save_button.w > 0 ? extra->save_button.x - 14 : 1 << 20); }

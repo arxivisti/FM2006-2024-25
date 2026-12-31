@@ -1,5 +1,5 @@
 // =============================================================================
-// FM2006 Pixel 2.5D Match Viewer, version 2.3
+// FM2006 Pixel 2.5D Match Viewer, version 2.4
 //
 //   fm2006_pixel25d_viewer.exe                 watch the live match (default)
 //   fm2006_pixel25d_viewer.exe --demo          a fifteen-second attack, looped

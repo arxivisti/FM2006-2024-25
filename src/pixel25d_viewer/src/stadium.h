@@ -70,6 +70,7 @@ struct GroundPlan { // the words of HD 2D++, see game_mode/pixel25d_extra.h
     uint8_t  rows = 6;                    // of the far and the side stands
     uint8_t  stands = 0x0F;               // bit 0 far, 1 near, 2 left, 3 right
     uint8_t  shape = 6, apron = 2, barrier = 3, roof = 2, banners = 0, details = 0, mow = 1, pylons = 0, iconic = 0, tier = 2;
+    uint8_t  wood = 0;                    // the boards are those of the years up to 2004: planks on legs
     uint32_t seed = 0;
     int      reach_w = 0, reach_h = 0;    // paint at least this much of the neighbourhood
     ClubCloth home, away;                 // what stands on the banners

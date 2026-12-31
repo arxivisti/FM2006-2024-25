@@ -9,7 +9,7 @@
 namespace px {
 
 // page 0: movements. page 1: figures, haircuts, beards, tones, shirts, the crowd. page 2: saves, falls, near misses, turf and light.
-// page 3: acrobats, joy, hair and shirts in the wind, headbands, armbands, boots and ball of 2005 to 2012 beside those of today.
+// page 3: acrobats, joy, hair and shirts in the wind, headbands, armbands, boots and ball of 2005 to 2014 beside those of today.
 inline void draw_sprite_sheet(Gpu& gpu, Scene& s, int view_w, int view_h, int z, int page = 0) {
     std::vector<Inst> list;
     Painter           p{ list, view_w, view_h, z, 0, 0, true };
@@ -46,7 +46,7 @@ inline void draw_sprite_sheet(Gpu& gpu, Scene& s, int view_w, int view_h, int z,
     const int aw = view_w / z, ah = view_h / z;
     for (int y = 0; y < ah; y += 16) for (int x = 0; x < aw; x += 16) if (((x + y) / 16) & 1) p.fill(x * z, y * z, 16 * z, 16 * z, rgba8(hex(0x719650)));
     p.fill(0, 0, view_w, 13 * z, rgba8(hex(0x2A2430)));
-    s.hud.text(p, page == 3 ? "FM2006 PIXEL 2.5D  -  ACROBATS, JOY AND THE YEARS UP TO 2012" : page == 2 ? "FM2006 PIXEL 2.5D  -  SAVES, FALLS AND NEAR MISSES" : (page ? "FM2006 PIXEL 2.5D  -  WHO IS WHO" : "FM2006 PIXEL 2.5D  -  ORIGINAL SPRITES"), 6 * z, 3 * z, z, ink);
+    s.hud.text(p, page == 3 ? "FM2006 PIXEL 2.5D  -  ACROBATS, JOY AND THE YEARS UP TO 2014" : page == 2 ? "FM2006 PIXEL 2.5D  -  SAVES, FALLS AND NEAR MISSES" : (page ? "FM2006 PIXEL 2.5D  -  WHO IS WHO" : "FM2006 PIXEL 2.5D  -  ORIGINAL SPRITES"), 6 * z, 3 * z, z, ink);
     int poses = 0;
     for (int n : kFrameCount) poses += n;
     char legend[80];
@@ -232,7 +232,7 @@ inline void draw_sprite_sheet(Gpu& gpu, Scene& s, int view_w, int view_h, int z,
         label("ARMBANDS", 440, y - 43);
         for (int i = 0; i < 6; ++i) { Kit q = st[i].kit; q.captain = true; q.armband = armband_on(q); const uint16_t row = paint(q, st[i].look); body(st[i].look, row, A_IDLE, 0, 2, 450 + i * 32, y, 0); }
         y += 24;
-        // What the years up to 2012 have of their own: cuts, headbands, boots and the ball.
+        // What the years up to 2014 have of their own: cuts, headbands, boots and the ball.
         label("STIFF WITH GEL, CURLS TO THE SHOULDERS, PARTED IN THE MIDDLE", 8, y); label("THE SAME WITH A HEADBAND", 388, y);
         static constexpr uint8_t kThen[3] = { HS_SPIKY, HS_LONGCURL, HS_CURTAIN }, kColour[3] = { HC_BLACK, HC_BROWN, HC_BLOND }, kTone[3] = { 2, 1, 1 };
         for (int band = 0; band < 2; ++band) for (int i = 0; i < 3; ++i) {
@@ -242,7 +242,7 @@ inline void draw_sprite_sheet(Gpu& gpu, Scene& s, int view_w, int view_h, int z,
             for (int v = 0; v < (band ? 3 : 5); ++v) { static constexpr int kView[5] = { 2, 1, 0, 7, 6 }; p.at(s.people.head(l, kView[v]), (8 + band * 380 + i * (band ? 82 : 122) + v * (band ? 25 : 23)) * z, (y + 8) * z, z, row, 0xFFFFFFFFu); }
         }
         y += 74;
-        label("BOOTS OF 2005 TO 2012", 8, y - 43); label("OF TODAY", 380, y - 43);
+        label("BOOTS OF 2005 TO 2014", 8, y - 43); label("OF TODAY", 380, y - 43);
         const Season was = s.season;
         for (int e = 0; e < 2; ++e) {
             s.season = { e ? 2024 : 2006, Season::Asked };

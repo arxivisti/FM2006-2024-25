@@ -89,6 +89,7 @@ class Hud {
 public:
     const HudBank* bank = nullptr;
     bool           then = false; // a match of 2005 to 2012 is shown the way television did it then: glossy bars, bevels, shadows. Today everything is flat
+    bool           nineties = false; // before 2005 it was simpler still: small square boxes in two colours, one line for either club
 
     // Text in HUD pixels; z is the size of a HUD pixel on the screen.
     void text(Painter& p, const char* s, int x, int y, int z, uint32_t color, bool shadow = true) const {
@@ -112,7 +113,10 @@ public:
     }
     // What stands behind a line of text. w and h without the edge.
     void plate(Painter& p, int x, int y, int w, int h, int z, float alpha = 0.95f) const {
-        if (then) {
+        if (nineties) {
+            p.fill(x - z, y - z, (w + 2) * z, (h + 2) * z, rgba8(hex(kBoxEdge), alpha));
+            p.fill(x, y, w * z, h * z, rgba8(hex(kBoxFace), alpha));
+        } else if (then) {
             p.fill(x + 2 * z, y + 2 * z, (w + 1) * z, (h + 1) * z, rgba8(hex(0x05070E), 0.34f * alpha));
             p.fill(x - z, y - z, (w + 2) * z, (h + 2) * z, rgba8(hex(0x0C1630), alpha));
             gloss(p, x, y, w, h, z, 0x9DB6E2, 0x4468AE, 0x1F3D7E, 0xE0AE3E, alpha);
@@ -121,11 +125,39 @@ public:
         }
     }
 
+    static constexpr uint32_t kBoxFace = 0x16255C, kBoxEdge = 0xC9CDD6, kBoxInk = 0xF4F2E8, kBoxGold = 0xF3D44A;
     static constexpr int kBoardX = 8, kBoardY = 8, kBoardHeight = 17; // of either scoreboard
     // top: where it begins, screen pixels; without it, it keeps to the corner.
     void scoreboard(Painter& p, const Side& home, const Side& away, int sh, int sa, uint32_t clock, int z, int top = -1) const {
         const int x = top < 0 ? kBoardX * z : 10 + z, y = top < 0 ? (kBoardY + 1) * z : top + z;
-        if (then) board_then(p, home, away, sh, sa, clock, z, x, y); else board_now(p, home, away, sh, sa, clock, z, x, y);
+        if (nineties) board_nineties(p, home, away, sh, sa, clock, z, x, y);
+        else if (then) board_then(p, home, away, sh, sa, clock, z, x, y); else board_now(p, home, away, sh, sa, clock, z, x, y);
+    }
+
+    // Two short lines, one below the other, the goals in yellow, and the clock in a black box beside them.
+    // Nothing glides, nothing shines: a graphics computer of those years drew rectangles.
+    void board_nineties(Painter& p, const Side& home, const Side& away, int sh, int sa, uint32_t clock, int z, int x, int y) const {
+        char time[16];
+        std::snprintf(time, sizeof(time), "%02u:%02u", clock / 60u, clock % 60u);
+        const Line a = fitting(home.name, 62), b = fitting(away.name, 62);
+        const int  row = 9, wn = std::max({ text_width(a.c_str()), text_width(b.c_str()), 24 }) + 11, ws = 13, wt = text_width("00:00") + 7, w = wn + ws + wt + 1, h = 2 * row + 1;
+        p.fill(x - z, y - z, (w + 2) * z, (h + 2) * z, rgba8(hex(kBoxEdge)));
+        p.fill(x, y, wn * z, h * z, rgba8(hex(kBoxFace)));
+        p.fill(x + wn * z, y, ws * z, h * z, rgba8(hex(0x0C1434)));
+        p.fill(x + (wn + ws) * z, y, z, h * z, rgba8(hex(kBoxEdge)));
+        p.fill(x + (wn + ws + 1) * z, y, wt * z, h * z, rgba8(hex(0x0B0C10)));
+        p.fill(x, y + row * z, (wn + ws) * z, z, rgba8(hex(0x3B4A86)));
+        for (int i = 0; i < 2; ++i) {
+            const Side& s = i ? away : home;
+            const Line& n = i ? b : a;
+            const int   top = y + i * (row + 1) * z;
+            char        goals[8];
+            std::snprintf(goals, sizeof(goals), "%d", i ? sa : sh);
+            p.fill(x + z, top + z, 3 * z, 4 * z, rgba8(s.shirt)); p.fill(x + z, top + 5 * z, 3 * z, 3 * z, rgba8(s.trim));
+            text(p, n.c_str(), x + 7 * z, top + z, z, rgba8(hex(kBoxInk)), false);
+            text(p, goals, x + (wn + (ws - text_width(goals) + 1) / 2) * z, top + z, z, rgba8(hex(kBoxGold)), false);
+        }
+        text(p, time, x + (wn + ws + 5) * z, y + (h - 7) / 2 * z, z, rgba8(hex(kBoxInk)), false);
     }
 
     // Silver for the clock, blue for the clubs, gold for the goals.
@@ -201,7 +233,7 @@ public:
         if (t > 0.55f && t < 3.8f) {
             const int w = text_width(line) + 14;
             plate(p, p.view_w / 2 - w * z / 2, y0 + 34 * z, w, 13, z, 0.94f);
-            centered(p, line, p.view_w / 2, y0 + 37 * z, z, rgba8(hex(0xF4ECD9)), then);
+            centered(p, line, p.view_w / 2, y0 + 37 * z, z, rgba8(hex(nineties ? kBoxGold : 0xF4ECD9)), then && !nineties);
         }
     }
 

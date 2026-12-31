@@ -10,7 +10,7 @@
 //   STANDS_BANNERS_PASS      banners of both clubs, a visitors' sector, nothing on the pitch
 //   ANIM_COVERAGE_PASS       knee slide, cards, flag, dives, splashes, a wave on the stands
 //   LOOKS_PASS               faces, figures, everybody dressed once
-//   ERA_SEASONS_PASS         up to 2012 the men, boots, ball of that time, from 2013 on those of today
+//   ERA_SEASONS_PASS         up to 2004 and up to 2014 the men, boots, ball of that time, from 2015 on those of today
 //   PERF_AND_LEAK_PASS       60 frames a second, F9/F10, nothing left behind
 //
 // It leaves six pictures and a report, and compares the files of the game that nobody
@@ -600,13 +600,15 @@ private:
         bool ok = true;
         const TraitTable& t = scene_->traits_then;
         if (t.size()) ok &= find(t.size() > 100000 && t.nations() >= 80, "pixel25d_player_traits_retro.bin: %zu players of 2005 to 2008, decks of looks for %zu nations", t.size(), t.nations());
-        else find(true, "no pixel25d_player_traits_retro.bin beside the program: up to 2012 everybody looks as he does today");
+        else find(true, "no pixel25d_player_traits_retro.bin beside the program: up to 2014 everybody looks as he does today");
+        for (const auto& [table, name] : { std::pair{ &scene_->traits_99, "1999" }, { &scene_->traits_13, "2013" } })
+            if (table->size()) ok &= find(table->size() > 50000 && table->nations() >= 80, "pixel25d_player_traits_%s.bin: %zu players, decks of looks for %zu nations", name, table->size(), table->nations());
         find(true, "pixel25d_leaders.bin: %zu men; the one the others listen to most wears the armband", scene_->leaders.size());
         int right = 0;
-        for (int y = 1990; y <= 2060; ++y) right += Season{ y, Season::Asked }.retro() == (y <= 2012);
+        for (int y = 1990; y <= 2060; ++y) right += Season{ y, Season::Asked }.style() == (y <= 2004 ? Style::Nineties : (y <= 2014 ? Style::Thousands : Style::Today));
         GameDate mine{ 250, 2006 }, got;
         const bool read = read_game_date(GetCurrentProcessId(), got, reinterpret_cast<uintptr_t>(&mine)) && got.year == 2006 && got.sane(9) && !got.sane(3);
-        ok &= find(right == 71 && !Season{}.retro() && read, "the years up to 2012 are those of then, 2013 and later, or none at all, today; four bytes of another program can be read, and a date that does not fit the month is none");
+        ok &= find(right == 71 && !Season{}.retro() && read, "the years up to 2004 are one style, 2005 to 2014 another, 2015 and later, or none at all, today; four bytes of another program can be read, and a date that does not fit the month is none");
 
         plain(false);
         scene_->options.cast = false; scene_->options.snap = true;
@@ -621,7 +623,7 @@ private:
             const int before = scene_->looks_made();
             img[k] = shot(); made[k] = scene_->looks_made() - before;
             for (int i = 0; i < w.count; ++i) { const Kit q = scene_->dress(w.men[i]); bands[k] += q.captain; boots[k].insert(rgba8(q.boots) ^ (q.two_tone ? rgba8(q.boot_trim) * 31u : 0u)); }
-            for (const Inst& q : scene_->instances()) for (int then = 0; then < 2; ++then) for (const auto& d : scene_->props.ball[then]) for (const AtlasRect& r : d) if (q.pal == ROW_PROPS && q.u == r.x && q.v == r.y && q.w == r.w) ball[k] = then + 1;
+            for (const Inst& q : scene_->instances()) for (int then = 0; then < PropBank::kBalls; ++then) for (const auto& d : scene_->props.ball[then]) for (const AtlasRect& r : d) if (q.pal == ROW_PROPS && q.u == r.x && q.v == r.y && q.w == r.w) ball[k] = then + 1;
             for (const Inst& q : scene_->instances()) if (!(q.flags & IF_SOLID)) odd += q.w == 0 || q.h == 0;
         }
         int differ = 0, again = 0, unknown = 0;

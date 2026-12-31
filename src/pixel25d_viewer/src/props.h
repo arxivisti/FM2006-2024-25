@@ -12,7 +12,7 @@ enum PropIx : uint8_t { // slots of the shared props palette
     PX_NONE, PX_OUTLINE,
     PX_POST, PX_POST_D, PX_NET_L, PX_NET, PX_NET_D, // the first of the net: stretched by the ball
     PX_SHADE, PX_SHADE_SOFT,
-    PX_BALL_L, PX_BALL, PX_BALL_D, PX_BALL_K, PX_BALL_G, // the last one: gold, on the ball of those years
+    PX_BALL_L, PX_BALL, PX_BALL_D, PX_BALL_K, PX_BALL_G, // the last one: gold, on the ball of 2005 to 2014
     PX_FLAG_L, PX_FLAG, PX_FLAG_D, PX_POLE, PX_POLE_D,
     PX_RAIN, PX_RAIN_SOFT, PX_SNOW, PX_SNOW_D, PX_SPLASH,
     PX_MAST_L, PX_MAST, PX_MAST_D, PX_LAMP, PX_LAMP_RIM, PX_GLOW1, PX_GLOW2, PX_GLOW3,
@@ -27,6 +27,8 @@ enum PropIx : uint8_t { // slots of the shared props palette
     PX_FLASH, PX_FLASH_D, PX_GHOST,         // sparks, cameras, the trail of a hard shot
     PX_MESH,                                // between the lamps of a band of light
     PX_HAZE1, PX_HAZE2, PX_HAZE3,           // fog that drifts, thick to thin
+    PX_BALL_B, PX_BALL_R,                   // blue and red, on the ball of the turn of the century
+    PX_GLASS_L, PX_GLASS, PX_GLASS_D, PX_STRAP, // goggles: the glint, the lens, its frame, the strap round the head
     PX_COUNT
 };
 
@@ -43,6 +45,8 @@ inline Palette make_props_palette(const Grade& g, bool snow, bool night, bool co
     if (snow) { put(PX_BALL_L, hex(0xF9A24E)); put(PX_BALL, hex(0xE77E2E)); put(PX_BALL_D, hex(0xB4552A)); put(PX_BALL_K, hex(0x5A2B25)); put(PX_BALL_G, hex(0xFFD49A)); }
     else if (cold) { put(PX_BALL_L, hex(0xFFF36B)); put(PX_BALL, hex(0xF2D92E)); put(PX_BALL_D, hex(0xB89A22)); put(PX_BALL_K, hex(0x4A2A6A)); put(PX_BALL_G, hex(0xE0702A)); }
     else      { put(PX_BALL_L, hex(0xFFFDF5)); put(PX_BALL, hex(0xEDE8DE)); put(PX_BALL_D, hex(0xB9B3B4)); put(PX_BALL_K, hex(0x3A3440)); put(PX_BALL_G, hex(0xCF9B36)); }
+    put(PX_BALL_B, snow ? hex(0x2E2A5A) : hex(0x2746A8)); put(PX_BALL_R, snow ? hex(0x7A1E22) : hex(0xCC2F33));
+    put(PX_GLASS_L, hex(0xFFF0A6)); put(PX_GLASS, hex(0xFFA32B)); put(PX_GLASS_D, hex(0xD9601A)); put(PX_STRAP, hex(0x1B171C));
     put(PX_FLAG_L, hex(0xF2C255)); put(PX_FLAG, hex(0xDE9F3A)); put(PX_FLAG_D, hex(0xAE7030));
     put(PX_POLE, hex(0xEDE6D8)); put(PX_POLE_D, hex(0xA9A2A2));
     put(PX_RAIN, hex(0xDCE9F2), night ? 0.60f : 0.52f); put(PX_RAIN_SOFT, hex(0xC9DBE8), night ? 0.34f : 0.30f);
@@ -74,14 +78,15 @@ inline Palette make_props_palette(const Grade& g, bool snow, bool night, bool co
 
 // -----------------------------------------------------------------------------
 // The ball: a real sphere with the twelve dark panels of a football, turned
-// about the axis it rolls on and sampled at 5x5 pixels inside a contour. The one of
-// 2005 to 2012 has six long dark blades with a golden edge instead: our own design in
-// the taste of that time, nobody's match ball. High in the air it is nearer to the camera:
+// about the axis it rolls on and sampled at 5x5 pixels inside a contour. Every time has
+// a design of our own in its taste, nobody's match ball: from 2005 to 2014 six long dark
+// blades with a golden edge (kind 1), up to 2001 panels in blue and red (2), from 2002 to
+// 2004 four large golden stars with a dark heart among small dark dots (3). High in the air it is nearer to the camera:
 // one and then two pixels larger (`big`), so that nobody takes a cross for a pass.
 // -----------------------------------------------------------------------------
 inline constexpr int kBallCell = 7, kBallPhases = 12;
 
-inline Image8 make_ball(int dir, int phase, bool then = false, int big = 0) {
+inline Image8 make_ball(int dir, int phase, int kind = 0, int big = 0) {
     const float a    = static_cast<float>(dir) * kPi / 4.0f;
     const Vec3  axis = { -std::sin(a), std::cos(a), 0.0f };           // level, square to the direction of travel
     const float t    = -static_cast<float>(phase) * kTau / static_cast<float>(kBallPhases);
@@ -108,15 +113,22 @@ inline Image8 make_ball(int dir, int phase, bool then = false, int big = 0) {
             // Undo the roll (Rodrigues).
             const Vec3 v = w * std::cos(t) + cross(axis, w) * std::sin(t) + axis * (dot(axis, w) * (1.0f - std::cos(t)));
             float      best = -1.0f;
-            for (const Vec3& p : panel) best = std::max(best, dot(p, v));
+            int        which = 0;
+            for (int k = 0; k < 12; ++k) if (const float q = dot(panel[k], v); q > best) { best = q; which = k; }
             const float light = -nx * 0.5f - ny * 0.65f + nz * 0.35f;
             const uint8_t white = light > 0.55f ? PX_BALL_L : (light < -0.12f ? PX_BALL_D : PX_BALL);
-            if (then) {
+            if (kind == 1) {
                 const float c[3] = { v.x, v.y, v.z };
                 int a3 = 0;
                 for (int k = 1; k < 3; ++k) if (std::fabs(c[k]) > std::fabs(c[a3])) a3 = k; // the side of the cube he looks at
                 const float along = c[(a3 + 1) % 3] / 0.72f, across = c[(a3 + 2) % 3] / 0.33f, e = along * along + across * across;
                 img.set(x, y, e < 1.0f ? PX_BALL_K : (e < 2.0f && std::fabs(along) < 0.90f ? PX_BALL_G : white));
+                continue;
+            }
+            if (kind >= 2) {
+                const bool other = (which * 5 + 1) % 12 < 4; // every third of the twelve
+                if (kind == 2) img.set(x, y, best > 0.910f ? (other ? uint8_t{ PX_BALL_R } : uint8_t{ PX_BALL_B }) : white);
+                else img.set(x, y, best > (other ? 0.955f : 0.945f) ? uint8_t{ PX_BALL_K } : (other && best > 0.80f ? uint8_t{ PX_BALL_G } : white));
                 continue;
             }
             img.set(x, y, best > 0.915f ? uint8_t{ PX_BALL_K } : white);
@@ -296,10 +308,30 @@ inline Image8 make_haze(int k) {
     return img;
 }
 
+// Goggles against the light and against elbows: two amber lenses in one frame, a strap round the head.
+// The cell is that of a head (heads.h), so they sit wherever the head goes. Views as there, left ones mirrored.
+inline Image8 make_goggles(int dir) {
+    static constexpr int kView[8] = { 2, 1, 0, 1, 2, 3, 4, 3 };
+    static constexpr const char* const kArt[5][4] = { // rows 9 to 12
+        { "...tFFFFFFFFt...", "..tFLggFFLggFt..", "..tFgggFFgggFt..", "...tFFF..FFFt..." },
+        { "...tttFFFFFFF...", "..tttFLggFLgF...", "..tttFgggFggF...", ".....FFFF.FFF..." },
+        { "...ttttttFFFF...", "..tttttttFLgF...", "..tttttttFggF...", ".........FFFF..." },
+        { "................", "..tttttttttttF..", "...ttttttttttF..", "................" },
+        { "................", "..tttttttttttt..", "...tttttttttt...", "................" } };
+    Image8 img(16, 18);
+    for (int y = 0; y < 4; ++y) for (int x = 0; x < 16; ++x) {
+        const char c = kArt[kView[dir & 7]][y][x];
+        if (c != '.') img.set(x, y + 9, c == 'F' ? PX_GLASS_D : (c == 'g' ? PX_GLASS : (c == 'L' ? PX_GLASS_L : PX_STRAP)));
+    }
+    return dir == 3 || dir == 4 || dir == 5 ? img.mirrored() : img;
+}
+
 struct PropBank {
     AtlasRect mesh, haze[3], post; // the last one is never seen, only its shadow
-    AtlasRect ball[2][kDirs][kBallPhases]; // today's, and that of 2005 to 2012
-    AtlasRect ball_up[2][2][kDirs][kBallPhases]; // the same, higher and higher in the air
+    static constexpr int kBalls = 4;            // see make_ball
+    AtlasRect goggles[kDirs];
+    AtlasRect ball[kBalls][kDirs][kBallPhases];
+    AtlasRect ball_up[kBalls][2][kDirs][kBallPhases]; // the same, higher and higher in the air
     AtlasRect card[2], penny[3][4], beam, shadow_cast[2]; // the shadow falls down the picture or up it
     AtlasRect dust[3], spark[3], ghost[4];
     AtlasRect bit[3][3], ripple[3], mark[2][2]; // [grass, water, snow][size]; [knee, body][dry, wet]
@@ -311,7 +343,8 @@ struct PropBank {
     AtlasRect goal[2][2]; // [left, right][behind, in front]: redrawn while the net moves
 
     void build(Atlas& a) {
-        for (int d = 0; d < kDirs; ++d) for (int p = 0; p < kBallPhases; ++p) for (int then = 0; then < 2; ++then) { ball[then][d][p] = a.add(make_ball(d, p, then != 0)); for (int k = 0; k < 2; ++k) ball_up[then][k][d][p] = a.add(make_ball(d, p, then != 0, k + 1)); }
+        for (int d = 0; d < kDirs; ++d) for (int p = 0; p < kBallPhases; ++p) for (int b = 0; b < kBalls; ++b) { ball[b][d][p] = a.add(make_ball(d, p, b)); for (int k = 0; k < 2; ++k) ball_up[b][k][d][p] = a.add(make_ball(d, p, b, k + 1)); }
+        for (int d = 0; d < kDirs; ++d) goggles[d] = a.add(make_goggles(d));
         shadow_man  = a.add(make_shadow(8.0f, 3.2f));
         shadow_long = a.add(make_shadow(13.0f, 3.6f));
         for (int i = 0; i < 4; ++i) shadow_ball[i] = a.add(make_shadow(4.0f - static_cast<float>(i) * 0.44f, 2.2f - static_cast<float>(i) * 0.20f)); // smaller with the height, but never too small to be found
