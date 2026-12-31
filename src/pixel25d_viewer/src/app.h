@@ -22,7 +22,7 @@
 
 namespace px {
 
-inline constexpr char kVersion[] = "2.3";
+inline constexpr char kVersion[] = "2.4";
 
 struct AppOptions {
     bool         showcase = false, classic = false; // thirty seconds of what is new; a camera that never leans in
@@ -109,6 +109,8 @@ inline std::wstring exe_dir() {
 inline void load_looks(Scene& scene, const AppOptions& o) {
     if (!o.traits_then.empty()) scene.traits_then.load(o.traits_then);
     else scene.traits_then.load(exe_dir() + L"assets\\pixel25d_player_traits_retro.bin");
+    scene.traits_99.load(exe_dir() + L"assets\\pixel25d_player_traits_1999.bin"); // every season has the faces of its own pictures
+    scene.traits_13.load(exe_dir() + L"assets\\pixel25d_player_traits_2013.bin");
     scene.leaders.load(o.leaders.empty() ? exe_dir() + L"assets\\pixel25d_leaders.bin" : o.leaders);
     if (!o.traits.empty()) scene.traits.load(o.traits);
     else if (!scene.traits.load(exe_dir() + L"assets\\pixel25d_player_traits.bin")) scene.traits.load(exe_dir() + L"pixel25d_player_traits.bin");
@@ -325,14 +327,16 @@ inline int run_bench(const AppOptions& o) {
     const double all = (now_seconds() - a0) * 1000.0;
     if (!scene->upload(gpu)) return 3;
     std::string json = "{\n  \"device\": \"" + narrow(gpu.adapter_name().c_str()) + "\", \"width\": " + std::to_string(W) + ", \"height\": " + std::to_string(H) + ", \"art_ms\": " + std::to_string(art) + ", \"all_figures_ms\": " + std::to_string(all) + ",\n  \"scenes\": [\n";
-    struct Case { const char* name; int weather; Camera::Mode mode; };
-    static constexpr Case kCases[] = { { "day, broadcast", 0, Camera::Broadcast }, { "night rain, broadcast", 1, Camera::Broadcast }, { "night rain, wide", 1, Camera::Wide }, { "snow, close", 2, Camera::Close } };
+    struct Case { const char* name; int weather; Camera::Mode mode; int year = 0; };
+    static constexpr Case kCases[] = { { "day, broadcast", 0, Camera::Broadcast }, { "night rain, broadcast", 1, Camera::Broadcast }, { "night rain, wide", 1, Camera::Wide }, { "snow, close", 2, Camera::Close },
+                                      { "1999, day, broadcast", 0, Camera::Broadcast, 1999 }, { "1999, night rain, wide", 1, Camera::Wide, 1999 }, { "2008, day, broadcast", 0, Camera::Broadcast, 2008 }, { "2025, day, broadcast", 0, Camera::Broadcast, 2025 } };
     DemoRunner run;
     bool       first = true;
     for (const Case& c : kCases) {
         scene->camera.mode = c.mode;
         scene->camera.base_zoom = Camera::natural_zoom(H);
         run.restart(*scene, c.weather);
+        scene->season = c.year ? Season{ c.year, Season::Asked } : Season{};
         Stats  cpu, card;
         size_t most = 0;
         for (int i = 0; i < 900; ++i) { // the whole episode
@@ -397,6 +401,7 @@ public:
         if (o.demo) { // the statistics are there, but folded away: Tab brings them
             dress_demo(*scene_);
             if (o.year) scene_->season = { o.year, Season::Asked };
+            told_season_ = scene_->season;
             *numbers_ = sample_extra(sample_ground(52000, 3, 7, 2, 11), o.russian == 1);
             scene_->extra = numbers_.get();
             scene_->options.stats = false;
@@ -404,6 +409,7 @@ public:
         if (!o.home_as.empty() && !o.away_as.empty()) { scene_->options.home = o.home; scene_->options.away = o.away; scene_->call_clubs(reinterpret_cast<const uint16_t*>(o.home_as.c_str()), reinterpret_cast<const uint16_t*>(o.away_as.c_str())); }
         scene_->camera.mode = static_cast<Camera::Mode>(o.mode);
         scene_->camera.lively = likes_lively();
+        scene_->options.tube = likes_tube();
         if (!open_window(inst)) return 1;
         int code = start_graphics() ? 0 : 2;
         if (code) {
@@ -426,6 +432,7 @@ public:
         scene_->clubs = &clubs_;
         scene_->options.in_game = true;
         scene_->camera.lively = likes_lively();
+        scene_->options.tube = likes_tube();
         load_looks(*scene_, o);
         OverlayWindow win;
         if (!win.create(inst, &App::overlay_proc, this)) return 1;
@@ -480,15 +487,10 @@ private:
         film_.russian = opt_.russian == 1;
         double scene_time[ShowcaseMatch::kScenes] = {}; // how long each scene of the showcase was on the screen, and in how many pictures
         int    scene_shown[ShowcaseMatch::kScenes] = {}, rounds = 0;
-        while (!quit_) {
-            MSG m;
-            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
-                if (m.message == WM_QUIT) quit_ = true;
-                TranslateMessage(&m);
-                DispatchMessageW(&m);
-            }
-            if (quit_) break;
-            if (IsIconic(hwnd_)) { MsgWaitForMultipleObjects(0, nullptr, FALSE, 100, QS_ALLINPUT); last = now_seconds(); if (!opt_.demo) shm.poll(last, frame); continue; }
+        // One picture; false when it was the last. Windows keeps the thread to itself while somebody drags the
+        // edge of the window, so the window procedure draws from there: the pitch follows the edge at once.
+        auto picture = [&]() -> bool {
+            if (IsIconic(hwnd_)) { MsgWaitForMultipleObjects(0, nullptr, FALSE, 100, QS_ALLINPUT); last = now_seconds(); if (!opt_.demo) shm.poll(last, frame); return true; }
             if (new_w_ > 0 && new_h_ > 0) { gpu_.resize(new_w_, new_h_); new_w_ = new_h_ = 0; fit(); }
             const int    w = gpu_.width(), h = gpu_.height();
             const double now = now_seconds(), gone = now - last, dt = clampv(gone, 0.0, 0.1);
@@ -503,7 +505,7 @@ private:
                 }
                 if (!liked_) scene_->camera.lively = false; // the film would have it otherwise
                 scene_->draw(gpu_, w, h);
-                if (rounds && opt_.frames < 0) break; // tests: once through
+                if (rounds && opt_.frames < 0) return false; // tests: once through
             } else if (opt_.demo) {
                 if (!paused_) demo_.step(*scene_, dt, w, h, opt_.weather < 0 && !chose_weather_);
                 scene_->draw(gpu_, w, h);
@@ -517,7 +519,7 @@ private:
                 }
                 const bool live = shm.status() == ShmClient::Status::Live && !buffer.empty();
                 if (live) {
-                    if (!playing) { scene_->reset(); playing = true; scene_->season = calendar_.look(shm.game_pid(), frame.month); }
+                    if (!playing) { scene_->reset(); playing = true; begin_season(shm.game_pid(), frame.month); }
                     buffer.sample(now, dt, world);
                     cuts += world.cut;
                     scene_->update(static_cast<float>(dt), world, w, h);
@@ -538,17 +540,29 @@ private:
                 Sleep(200);
                 lost_ = false;
                 ++revived;
-                if (!start_graphics()) break;
+                if (!start_graphics()) return false;
             } else if (opt_.hidden) Sleep(4);
             else if (hr == DXGI_STATUS_OCCLUDED) Sleep(30); // nobody can see the window
             ++shown;
-            if (opt_.frames > 0 && shown >= opt_.frames) break;
+            return opt_.frames <= 0 || shown < opt_.frames;
+        };
+        using Picture = decltype(picture);
+        draw_ = [](void* p) { return (*static_cast<Picture*>(p))(); }; draw_with_ = &picture;
+        while (!quit_) {
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+                if (m.message == WM_QUIT) quit_ = true;
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+            if (quit_ || !picture()) break;
         }
+        draw_ = nullptr; draw_with_ = nullptr;
         timeEndPeriod(1);
         if (!opt_.report.empty()) {
-            char text[400];
-            std::snprintf(text, sizeof(text), "{\"frames\": %d, \"live\": %d, \"waiting\": %d, \"cuts\": %d, \"stadiums\": %d, \"camera\": %d, \"zoom\": %d, \"shown_zoom\": %d, \"hud\": %d, \"stats\": %d, \"lively\": %d, \"weather\": %d, \"protect\": %lu, \"revived\": %d, \"live_seconds\": %.2f, \"seconds\": %.2f}\n",
-                          shown, live_frames, waiting_frames, cuts, scene_->stadium_builds(), static_cast<int>(scene_->camera.mode), scene_->camera.base_zoom, scene_->camera.zoom(scene_->stadium, gpu_.width(), gpu_.height()), scene_->options.show_hud ? 1 : 0, scene_->options.stats ? 1 : 0, scene_->camera.lively ? 1 : 0, demo_.weather,
+            char text[640];
+            std::snprintf(text, sizeof(text), "{\"frames\": %d, \"resized\": %d, \"dragged\": %d, \"width\": %d, \"height\": %d, \"year\": %d, \"tube\": %d, \"live\": %d, \"waiting\": %d, \"cuts\": %d, \"stadiums\": %d, \"camera\": %d, \"zoom\": %d, \"shown_zoom\": %d, \"hud\": %d, \"stats\": %d, \"lively\": %d, \"weather\": %d, \"protect\": %lu, \"revived\": %d, \"live_seconds\": %.2f, \"seconds\": %.2f}\n",
+                          shown, resized_, dragged_frames_, gpu_.width(), gpu_.height(), scene_->season.year, scene_->options.tube ? 1 : 0, live_frames, waiting_frames, cuts, scene_->stadium_builds(), static_cast<int>(scene_->camera.mode), scene_->camera.base_zoom, scene_->camera.zoom(scene_->stadium, gpu_.width(), gpu_.height()), scene_->options.show_hud ? 1 : 0, scene_->options.stats ? 1 : 0, scene_->camera.lively ? 1 : 0, demo_.weather,
                           static_cast<unsigned long>(shm.protection()), revived, live_time, now_seconds() - first);
             if (opt_.showcase) { // pictures a second, scene by scene, as the display took them
                 int n = std::snprintf(text, sizeof(text), "{\"frames\": %d, \"fps\": [", shown);
@@ -581,7 +595,7 @@ private:
             const double now = now_seconds(), dt = clampv(now - last, 0.0, 0.1);
             last = now;
             if (shm.poll(now, frame)) {
-                if (stale) { count_drama(); buffer.reset(); scene_->reset(); side.reset(); stale = false; told = false; begun = now; scene_->season = calendar_.look(shm.game_pid(), frame.month); } // another highlight, maybe another match
+                if (stale) { count_drama(); buffer.reset(); scene_->reset(); side.reset(); stale = false; told = false; begun = now; begin_season(shm.game_pid(), frame.month); } // another highlight, maybe another match
                 to_metres(frame);
                 buffer.push(frame, now);
                 ++received;
@@ -647,9 +661,9 @@ private:
         count_drama();
         numbers = { shown, shows, folds_, scene_->stadium_builds() };
         if (!opt_.report.empty()) {
-            char text[1100];
-            std::snprintf(text, sizeof(text), "{\"frames\": %d, \"shows\": %d, \"folds\": %d, \"camera\": %d, \"zoom\": %d, \"shown_zoom\": %d, \"revived\": %d, \"received\": %d, \"extras\": %d, \"stadiums\": %d, \"told\": %d, \"told_restarts\": %d, \"penalties\": %d, \"throws\": %d, \"corners\": %d, \"offsides\": %d, \"clubs\": %zu, \"founded_home\": %d, \"founded_away\": %d, \"width\": %d, \"height\": %d, \"year\": %d, \"year_from\": \"%s\", \"retro\": %d, \"looks_then\": %zu, \"leaders\": %zu, \"captain_home\": %u, \"captain_away\": %u, \"captains_told\": %d, \"seconds\": %.2f}\n",
-                          shown, shows, folds_, static_cast<int>(scene_->camera.mode), scene_->camera.base_zoom, scene_->camera.zoom(scene_->stadium, gpu_.width(), gpu_.height()), revived, received, extras, scene_->stadium_builds(), told_, told_restarts_, penalties_, throws_, corners_, offsides_, clubs_.size(), scene_->cloth(0).year, scene_->cloth(1).year, gpu_.width(), gpu_.height(), scene_->season.year, scene_->season.source(), scene_->then() ? 1 : 0, scene_->traits_then.size(), scene_->leaders.size(), scene_->captain(0), scene_->captain(1), (scene_->told_captain(0) ? 1 : 0) + (scene_->told_captain(1) ? 1 : 0), now_seconds() - first);
+            char text[1400];
+            std::snprintf(text, sizeof(text), "{\"frames\": %d, \"shows\": %d, \"folds\": %d, \"camera\": %d, \"zoom\": %d, \"shown_zoom\": %d, \"revived\": %d, \"received\": %d, \"extras\": %d, \"stadiums\": %d, \"told\": %d, \"told_restarts\": %d, \"penalties\": %d, \"throws\": %d, \"corners\": %d, \"offsides\": %d, \"clubs\": %zu, \"founded_home\": %d, \"founded_away\": %d, \"width\": %d, \"height\": %d, \"year\": %d, \"year_from\": \"%s\", \"retro\": %d, \"nineties\": %d, \"tube\": %d, \"ball\": %d, \"looks_1999\": %zu, \"looks_then\": %zu, \"looks_2013\": %zu, \"leaders\": %zu, \"captain_home\": %u, \"captain_away\": %u, \"captains_told\": %d, \"seconds\": %.2f}\n",
+                          shown, shows, folds_, static_cast<int>(scene_->camera.mode), scene_->camera.base_zoom, scene_->camera.zoom(scene_->stadium, gpu_.width(), gpu_.height()), revived, received, extras, scene_->stadium_builds(), told_, told_restarts_, penalties_, throws_, corners_, offsides_, clubs_.size(), scene_->cloth(0).year, scene_->cloth(1).year, gpu_.width(), gpu_.height(), scene_->season.year, scene_->season.source(), scene_->then() ? 1 : 0, scene_->nineties() ? 1 : 0, scene_->tube() ? 1 : 0, scene_->season.ball(), scene_->traits_99.size(), scene_->traits_then.size(), scene_->traits_13.size(), scene_->leaders.size(), scene_->captain(0), scene_->captain(1), (scene_->told_captain(0) ? 1 : 0) + (scene_->told_captain(1) ? 1 : 0), now_seconds() - first);
             write_file(opt_.report, text, std::strlen(text));
         }
     }
@@ -736,6 +750,34 @@ private:
         if (!opt_.frames && !opt_.hidden) WritePrivateProfileStringW(L"Camera", L"Lively", liked_ ? L"1" : L"0", settings().c_str());
         scene_->say(liked_ ? "CAMERA: LEANS IN" : "CAMERA: CLASSIC", liked_ ? "КАМЕРА: ЖИВАЯ" : "КАМЕРА: КЛАССИЧЕСКАЯ");
     }
+    // ---- the years ------------------------------------------------------------------------------
+    // The game's own date decides. Y goes round: 1999 to 2004, 2005 to 2014, from 2015 on, and back to the
+    // date. It holds until the viewer is closed and is not remembered: the next match is in its own time again.
+    static constexpr int kStyles = 4;
+    Season chosen(Season s) const {
+        static constexpr int kYear[kStyles] = { 0, 2000, 2008, 2025 };
+        return style_ ? Season{ kYear[style_], Season::Chosen, s.begun } : s;
+    }
+    void begin_season(uint32_t pid, int month) { told_season_ = calendar_.look(pid, month); scene_->season = chosen(told_season_); }
+    void turn_years() {
+        static constexpr const char* const en[3] = { "1999-2004", "2005-2014", "2015+" };
+        style_ = (style_ + 1) % kStyles;
+        scene_->season = chosen(told_season_);
+        const char* const now = en[static_cast<int>(scene_->season.style())];
+        Line a("STYLE: "), b("СТИЛЬ: ");
+        if (!style_) { a += "AUTO, "; b += "АВТО, "; }
+        a += now; b += now;
+        scene_->say(a.c_str(), b.c_str());
+    }
+    bool likes_tube() const { return GetPrivateProfileIntW(L"Picture", L"WarmTV", 1, settings().c_str()) != 0; }
+    void turn_tube() {
+        if (!scene_->nineties()) { scene_->say("WARM TV: ONLY UP TO 2004", "ТЁПЛЫЙ ТВ: ТОЛЬКО ДО 2004"); return; }
+        bool& on = scene_->options.tube;
+        on = !on;
+        if (!opt_.frames && !opt_.hidden) WritePrivateProfileStringW(L"Picture", L"WarmTV", on ? L"1" : L"0", settings().c_str());
+        scene_->say(on ? "WARM TV: ON" : "WARM TV: OFF", on ? "ТЁПЛЫЙ ТВ: ВКЛ" : "ТЁПЛЫЙ ТВ: ВЫКЛ");
+    }
+
     void zoom_keys(const OverlayWindow& win, const PitchPlace& place) {
         const bool ours = win.shown() && place.game() && GetForegroundWindow() == place.game();
         const bool plain = ours && !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_MENU) & 0x8000) && !(GetAsyncKeyState(VK_LWIN) & 0x8000) && !(GetAsyncKeyState(VK_RWIN) & 0x8000); // Ctrl+Alt and + is the mod's own: the size of the game's windows
@@ -748,6 +790,10 @@ private:
         const bool v = plain && (GetAsyncKeyState('V') & 0x8000);
         if (v && !lively_down_) turn_lively();
         lively_down_ = v;
+        const bool y = plain && (GetAsyncKeyState('Y') & 0x8000), t = plain && (GetAsyncKeyState('T') & 0x8000);
+        if (y && !years_down_) turn_years();
+        if (t && !tube_down_) turn_tube();
+        years_down_ = y; tube_down_ = t;
         RECT  r{};
         POINT c{};
         if (!ours || !place.now(r) || !GetCursorPos(&c) || !PtInRect(&r, c)) wheel_ = 0; // beside the pitch it scrolls the game's lists
@@ -775,6 +821,8 @@ private:
             case VK_OEM_MINUS: case VK_SUBTRACT: turn_zoom(-1); break;
             case '0': case VK_NUMPAD0: turn_zoom(0); break;
             case 'V': turn_lively(); break;
+            case 'Y': turn_years(); break;
+            case 'T': turn_tube(); break;
             case 'H': scene_->options.show_hud = !scene_->options.show_hud; break;
             case VK_TAB: if (scene_->has_stats()) { scene_->fold_stats(); ++folds_; } break;
             case VK_F12:
@@ -805,12 +853,24 @@ private:
         full_ = !full_;
     }
 
+    void draw_now() { // from inside the window procedure, and never from inside a picture
+        if (!draw_ || drawing_ || quit_) return;
+        drawing_ = true; ++dragged_frames_;
+        if (!draw_(draw_with_)) quit_ = true;
+        drawing_ = false;
+    }
+
     static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (msg == WM_NCCREATE) SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams));
         App* a = reinterpret_cast<App*>(GetWindowLongPtrW(h, GWLP_USERDATA));
         if (!a) return DefWindowProcW(h, msg, wp, lp);
         switch (msg) {
-            case WM_SIZE: if (wp != SIZE_MINIMIZED) { a->new_w_ = LOWORD(lp); a->new_h_ = HIWORD(lp); } return 0;
+            case WM_SIZE:
+                if (wp != SIZE_MINIMIZED) { a->new_w_ = LOWORD(lp); a->new_h_ = HIWORD(lp); ++a->resized_; if (a->dragged_) a->draw_now(); }
+                return 0;
+            case WM_ENTERSIZEMOVE: a->dragged_ = true; SetTimer(h, 1, 15, nullptr); return 0;
+            case WM_EXITSIZEMOVE: a->dragged_ = false; KillTimer(h, 1); return 0;
+            case WM_TIMER: if (a->dragged_) a->draw_now(); return 0; // the edge is held but does not move: the match goes on
             case WM_KEYDOWN: if (!(lp & 0x40000000)) a->key(wp); return 0;
             case WM_MOUSEWHEEL: a->wheel_ += GET_WHEEL_DELTA_WPARAM(wp); a->turn_wheel(); return 0; // at once, like a key: on a busy computer several of them come in one picture
             case WM_LBUTTONDOWN: if (inside(a->scene_->fold_button(a->gpu_.width(), a->gpu_.height()), static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)))) a->key(VK_TAB); return 0;
@@ -823,6 +883,20 @@ private:
             }
             case WM_CLOSE: a->quit_ = true; return 0;
             case WM_APP + 1: a->lost_ = true; return 0; // tests: behave as if the graphics device had gone
+            case WM_APP + 3: { // tests: Windows holds the thread for so many milliseconds, as when somebody drags the edge
+                SendMessageW(h, WM_ENTERSIZEMOVE, 0, 0);
+                const double until = now_seconds() + static_cast<double>(wp) * 0.001;
+                RECT r{}; GetWindowRect(h, &r);
+                for (int k = 0; now_seconds() < until; ++k) {
+                    MSG m;
+                    if (GetMessageW(&m, nullptr, 0, 0) <= 0) break;
+                    DispatchMessageW(&m);
+                    if (k % 4 == 0) { const int d = std::abs(k / 4 % 40 - 20) * 12; SetWindowPos(h, nullptr, 0, 0, r.right - r.left - d, r.bottom - r.top - d / 2, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE); }
+                }
+                SetWindowPos(h, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                SendMessageW(h, WM_EXITSIZEMOVE, 0, 0);
+                return 0;
+            }
             default: return DefWindowProcW(h, msg, wp, lp);
         }
     }
@@ -843,6 +917,11 @@ private:
     bool                   tab_down_ = false, button_down_ = false;
     int                    wheel_ = 0, turned_ = 0;
     bool                   hears_ = false, zoom_down_[3] = {}, lively_down_ = false, liked_ = true;
+    Season                 told_season_;   // what the calendar said when this match began
+    int                    style_ = 0, resized_ = 0, dragged_frames_ = 0;
+    bool                   years_down_ = false, tube_down_ = false, dragged_ = false, drawing_ = false;
+    bool                 (*draw_)(void*) = nullptr; // one picture of the loop that runs now
+    void*                  draw_with_ = nullptr;
     bool                   lost_ = false, quit_ = false, paused_ = false, full_ = false, chose_zoom_ = false, chose_weather_ = false;
 };
 
@@ -852,7 +931,7 @@ inline int run_app(HINSTANCE inst, const AppOptions& o) {
     if (o.bad) {
         const wchar_t* help = L"--demo            the built-in match\n--showcase      what is new in version 2.3, in thirty seconds\n--classic-camera   a camera that never leans in (V)\n--self-test [DIR]     the viewer examines itself, unseen\n--capture DIR     four showcase PNGs\n--bench           frame times\n\n"
                               L"--lang ru, --lang en   language of the lettering\n--home NAME, --away NAME   club names for the live scoreboard\n--appearance FILE   another player_appearance.bin\n--no-claim   let the game start its own 3D viewer on F10\n"
-                              L"--zoom 2..4, --camera 0..2, --weather 0..4";
+                              L"--zoom 2..4, --camera 0..2, --weather 0..4\n--year 1999   the look of that season (Y goes round the styles, T is the warm TV)";
         if (o.hidden) { std::printf("%ls\n", help); return 64; }
         MessageBoxW(nullptr, help, L"FM2006 Pixel 2.5D Match Viewer", MB_OK);
         return 64;

@@ -218,12 +218,22 @@ public:
     }
 
     // The numbers of the match, top left, where HD 2D++ has them.
-    void statistics(Painter& p, const Px25Extra& e, int z, int top = 10) const {
+    // What the shots were worth. While a highlight is shown again the game has nothing to say about it: then
+    // the shots themselves are added up, and if there is none either, there is no number to show.
+    static bool worth(const Px25Stats& s, bool replay, float (&xg)[2]) {
+        xg[0] = s.xg[0]; xg[1] = s.xg[1];
+        if (!(xg[0] >= 0.0f && xg[1] >= 0.0f && xg[0] < 50.0f && xg[1] < 50.0f)) xg[0] = xg[1] = 0.0f; // not a number, or none that can be
+        if (xg[0] + xg[1] > 0.0f) return true;
+        for (int i = 0; i < s.shot_count && i < static_cast<int>(sizeof(s.shot) / sizeof(s.shot[0])); ++i) xg[s.shot[i].side ? 1 : 0] += static_cast<float>(s.shot[i].xg) * 0.01f;
+        return xg[0] + xg[1] > 0.0f || (!replay && s.shots[0] + s.shots[1] == 0); // before the first shot it is nought indeed
+    }
+    void statistics(Painter& p, const Px25Extra& e, int z, int top = 10, bool replay = false, bool free_top = false) const { // free_top: our own scoreboard is where the game has its button
         const Px25Stats& s  = e.stats;
         const bool       ru = e.russian != 0;
         const int        W = kW, row = 10, x = 10, y = top;
-        const bool       with_time = s.view == 1, breaks = s.breaks_max > 0;
-        const int        lines = 7 + (breaks ? 1 : 0), H = 14 + 9 + lines * row + 34 + (with_time ? 36 : 0) + 12;
+        float            xg[2];
+        const bool       valued = worth(s, replay, xg), with_time = s.view == 1 && valued, breaks = s.breaks_max > 0, changes = s.subs_max > 0;
+        const int        lines = 5 + (valued ? 1 : 0) + (changes ? 1 : 0) + (breaks ? 1 : 0), H = 14 + 9 + lines * row + 34 + (with_time ? 36 : 0) + 12;
         plate(p, x, y, W * z, H * z, z);
         auto T = [&](const char* en, const char* rus) { return pixel_text(ru ? rus : en); };
         int  at = y + 3 * z;
@@ -243,21 +253,22 @@ public:
             at += row * z;
         };
         auto number = [&](const char* f, double u, double v) { std::snprintf(a, sizeof(a), f, u); std::snprintf(b, sizeof(b), f, v); };
-        number("%.2f", s.xg[0], s.xg[1]);                             pair(T("XG", "ОЖ.ГОЛЫ"));
+        if (valued) { number("%.2f", xg[0], xg[1]);                   pair(T("XG", "ОЖ.ГОЛЫ")); }
         number("%.0f", s.shots[0], s.shots[1]);                       pair(T("SHOTS", "УДАРЫ"));
         number("%.0f", s.on_target[0], s.on_target[1]);               pair(T("ON TARGET", "В СТВОР"));
         number("%.0f%%", s.possession[0], s.possession[1]);           pair(T("POSSESSION", "ВЛАДЕНИЕ"));
         number("%.0f%%", s.territory, 100.0 - s.territory);           pair(T("TERRITORY", "ТЕРРИТОР."));
         for (int i = 0; i < 2; ++i) { char* o = i ? b : a; if (s.pressing[i] < 0.0f) std::snprintf(o, 24, "-"); else std::snprintf(o, 24, "%.1f", std::min(99.9, static_cast<double>(s.pressing[i]))); }
         pair(T("PRESSING", "ПРЕССИНГ"));
-        auto single = [&](const Line& name, int used, int most) {
+        auto sub_pair = [&](const Line& name, int used_h, int used_a, int most) {
             if (n++ & 1) p.fill(x, at - z, W * z, row * z, 0x10FFFFFFu);
-            hud->text(p, name.c_str(), x + 5 * z, at, z, ink(0xCFC6B8), false);
-            right_text(p, decimal(used) + "/" + decimal(most), c2, at, z, ink(used >= most ? 0xE58A4A : 0xF4ECD9));
+            hud->text(p, fitting(name, 60).c_str(), x + 5 * z, at, z, ink(0xCFC6B8), false);
+            right_text(p, decimal(used_h) + "/" + decimal(most), c1, at, z, ink(used_h >= most ? 0xE58A4A : 0xF4ECD9));
+            right_text(p, decimal(used_a) + "/" + decimal(most), c2, at, z, ink(used_a >= most ? 0xE58A4A : 0xF4ECD9));
             at += row * z;
         };
-        single(T("SUBSTITUTIONS", "ЗАМЕНЫ"), s.subs, s.subs_max);
-        if (breaks) single(T("SUB BREAKS", "ПАУЗЫ ЗАМЕН"), s.breaks, s.breaks_max);
+        if (changes) sub_pair(T("SUBS", "ЗАМЕНЫ"), s.subs, s.subs_away, s.subs_max);
+        if (breaks) sub_pair(T("SUB BREAKS", "ПАУЗЫ ЗАМЕН"), s.breaks, s.breaks_away, s.breaks_max);
         // Who was on top, minute by minute: the home side above the line.
         hud->text(p, T("MOMENTUM", "ДАВЛЕНИЕ").c_str(), x + 5 * z, at + 2 * z, z, ink(0xB9A98F));
         at += 11 * z;
@@ -301,19 +312,21 @@ public:
         static const char* const rus[4] = { "ПОЛЕ: ЧИСТО", "ПОЛЕ: УДАРЫ", "ПОЛЕ: ТЕПЛО", "ПОЛЕ: ПАСЫ" };
         hud->text(p, T(en[s.view & 3], rus[s.view & 3]).c_str(), x + 5 * z, at, z, ink(0x9A8F86), false);
         right_text(p, "F6", c2, at, z, ink(0x9A8F86));
-        if (e.save_button.w > 0) button(p, e.save_button, T("SAVE", "СНИМОК"), z);
+        if (e.save_button.w > 0 && !free_top) button(p, e.save_button, T("SAVE", "СНИМОК"), z);
     }
 
     // A place of the game that takes a click: drawn where HD 2D++ has it.
     void button(Painter& p, const Px25Box& b, const Line& text, int z) const {
-        // The words never stand out of the frame; the frame may be a few pixels wider than the place that takes the click.
+        // The words never stand out of the frame; the frame stays strictly inside the viewport right margin.
         int k = std::max(1, std::min(z, b.h / 11));
         while (k > 1 && (text_width(text.c_str()) + 6) * k > b.w + 18) --k;
-        const int w = text_width(text.c_str()) * k, wide = std::max<int>(b.w, w + 6 * k), left = b.x + (b.w - wide) / 2;
+        const int w = text_width(text.c_str()) * k, wide = std::max<int>(b.w, w + 6 * k);
+        const int max_left = std::max(4, p.view_w - wide - 8);
+        const int left = clampv(b.x + (b.w - wide) / 2, 4, max_left);
         p.fill(left, b.y, wide, b.h, ink(0x15101A, 0.92f));
         p.fill(left + k, b.y + k, wide - 2 * k, b.h - 2 * k, ink(0x3B5C86, 0.94f));
         p.fill(left + k, b.y + k, wide - 2 * k, k, ink(0x6E93C0, 0.94f));
-        hud->text(p, text.c_str(), b.x + (b.w - w) / 2, b.y + (b.h - 7 * k) / 2, k, ink(0xF4ECD9));
+        hud->text(p, text.c_str(), left + (wide - w) / 2, b.y + (b.h - 7 * k) / 2, k, ink(0xF4ECD9));
     }
 
     // What the grass shows and whose it is.

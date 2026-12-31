@@ -11,7 +11,7 @@
 // his, so he is the same man in every match. Without the file the older cache of the mod
 // (player_appearance.bin, FMAP v1) and its odds by region still give everybody a face.
 //
-// For matches up to 2012 there is a second file of the same kind, made from pictures and
+// For matches up to 2014 there are further files of the same kind, made from pictures and
 // databases of that time. Whoever is not in it looks as he does today; see look_of.
 // CC0-1.0.
 // =============================================================================
@@ -279,17 +279,27 @@ inline uint8_t build_of(int cm, int kg, uint32_t uid, bool keeper) {
 
 struct WhoIs { uint32_t uid = 0, nation = 0, nation2 = 0; int cm = 0, kg = 0; bool keeper = false; };
 
+// A look that was made up, for a match before 2005: no quiffs, buns and mohawks, no full beards.
+inline void old_school(Look& l) {
+    if (l.hair_style == HS_QUIFF) l.hair_style = l.nudge > 0.0f ? uint8_t{ HS_CURTAIN } : uint8_t{ HS_SHORT };
+    if (l.hair_style == HS_BUN) l.hair_style = HS_MEDIUM;
+    if (l.hair_style == HS_MOHAWK) l.hair_style = HS_SPIKY;
+    if (l.beard >= BD_FULL) l.beard = BD_STUBBLE;
+}
+
 // The one way to a look, for the men on the pitch and on the bench alike. `then` is the table of
-// 2005 to 2012 and only given for matches of those years: who is in it looks as he did then, who is
-// not as he does today, and whom neither knows gets the look of a countryman of that time. `kept` is
-// the same table in the later years of a career that began then: it is asked last.
+// the season and only given for matches up to 2014: who is in it looks as he did then, who is not as
+// he does in `traits`, and whom neither knows gets the look of a countryman of that time. For the
+// years before 2005 there is neither a table of today nor the old cache: nobody wears a haircut that
+// had not been thought of. `kept` is the table of the years in which a career began: it is asked last.
 inline Look look_of(const WhoIs& w, const TraitTable* traits, const AppearanceCache* cache, const TraitTable* then = nullptr, const TraitTable* kept = nullptr) {
     const Traits* t = traits ? traits->find(w.uid) : nullptr;
     const Traits* o = then ? then->find(w.uid) : (kept ? kept->find(w.uid) : nullptr);
     Look          l;
     const Traits* own = t && t->seen() ? t : nullptr;
     const Traits* old = o && o->seen() ? o : nullptr;
-    const Traits* face = then ? (old ? old : own) : (own ? own : old);
+    const Traits* past = then && kept ? kept->find(w.uid) : nullptr; // he has played on since those years
+    const Traits* face = then ? (old ? old : (own ? own : (past && past->seen() ? past : nullptr))) : (own ? own : old);
     if (!face && !(cache && cache->find(w.uid))) {
         const uint32_t h = mix32(w.uid ^ 0x9E3779B9u);
         const bool     other = w.nation2 != 0u && w.nation2 != w.nation && h % 100u < 40u;
@@ -304,6 +314,7 @@ inline Look look_of(const WhoIs& w, const TraitTable* traits, const AppearanceCa
         l.nudge = hash01(w.uid) * 2.0f - 1.0f;
     } else {
         l = to_look(resolve_raw_look(w.uid, w.nation, w.nation2, cache), w.uid);
+        if (then && !traits) old_school(l);
     }
     // What the game itself says comes first; 180 cm and 76 kg is what is sent when it knows nothing.
     int cm = w.cm, kg = w.kg;
