@@ -1168,7 +1168,7 @@ static bool __fastcall hook_rgm_build_list(void* rgm, void* /*edx*/, uint8_t rel
 
 static bool __fastcall hook_rgm_load(void* rgm, void* /*edx*/, void* file_stream) {
     huge_db_perf_invalidate_all("rgm_load");
-    cmt_ramdisk_clear_all(true);
+    cmt_ramdisk_clear_all(false);
     perf_ai_bucket_index_invalidate(true);
     g_nonstock_3let_init = false;
     reset_on_rgm_load_enter();
