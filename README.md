@@ -1,150 +1,108 @@
-# FM 2006 (2024/25) - Modern Remaster (`v0.7.5.2` Full + Pixel 2.5D v2.3 | `v0.5.2` Base | `era-0.2.5.2` Multi-Era Beta)
+# OldSchool FM (OSFM) - FM 2006 Modern Remaster (`v0.7.5.3` Full + Pixel 2.5D v2.4 | `v0.5.3` Base | `era-0.2.5.3` Multi-Era Beta)
 
 > English | Русский: [README_RU.md](README_RU.md) | Install: [INSTALL_EN.md](INSTALL_EN.md) | Changelog: [CHANGELOG_EN.md](CHANGELOG_EN.md) | Open Source (CC0 1.0): [`src/speedup/`](src/speedup/), [`src/pixel25d_viewer/`](src/pixel25d_viewer/) & [`src/patcher/`](src/patcher/)
 
-A clean-room CC0 1.0 engine remaster for **Football Manager 2006 (`6.0.2f72973`)** featuring an open-source C++ engine extension (`fm2006_speedup.dll`, **232/232** automated tests verified on `main`, **254/254** on `exp/multi-era`), **seamless `cmt_ramdisk` auto-spill past 32 MB** with paired data/index recovery, clean Save/Load/New Game cache coherency, and negative-index DB table guards (eliminating June 2026 / June 2028 `array access out of bounds` storms and downstream heap corruption), the **`PSI_R6025` self-heal crash shield** (eliminating `R6025 - pure virtual function call` crashes in player statistics recording and save serialization on new and existing saves), the **Experimental modular `[TransferMarket]` engine** (`Enabled=1` by default across Full, Base, and Multi-Era; 100% `.fm` save-compatible and disableable anytime via `[TransferMarket] Enabled=0`), the brand-new **Pixel 2.5D v2.3 Broadcast Match Viewer (`F10`)** with live in-game match captains (1-bit telemetry flag, zero shared-memory ABI change), daylight silhouettes and 4-mast evening floodlight shadows, upgraded rain/snow/fog weather with wet slide-tackle marks and the orange winter ball, velocity-driven goal net bulging physics, jumping free-kick walls, era-aware animated LED vs painted ad boards, era TV scoreboards, and smooth dynamic live camera zoom (`V` toggles classic pixel-lock), a clean-room local executable patcher (`create_fm2006_2024_exe.exe` that builds Large-Address-Aware `fm2006_2024.exe` from your own `fm.exe` without distributing any third-party executable), **zero blank national team staff rows**, **old-save even-year (`2026`/`2028`) World Cup 48 and EURO 24/28 out-of-bounds self-healing**, **save/reload-safe Europa League (`3Q`/`Play-Off`) to Conference League drop-downs with leap-year 2028 protection**, **Match UI polish** (widened Match Team Stats columns + automatic left-sidebar `Match Stats` hiding in neutral AI-vs-AI matches with `Alt+F6` / `Ctrl+F6` override), **UEFA Nations League enabled by default**, **World Cup 2026 and EURO 2028 stadium capacity floors + EURO multi-day knockout spread**, **~385 lower-league club-nation null auto-heal**, **55-nation UEFA Senior and Youth (U-21, U-19, U-23) national squad fixes**, **universal domestic cup stage underflow & draw crash protection**, **zero-ghost 55-nation UEL/UECL allocation**, **zero blank UEFA club coefficients**, **Weak National Team Grey Player Cap (FIFA 175+)**, **vanilla Match Engine set-piece crash protection**, **freeze-free Huge-DB & Save/Load Acceleration**, smooth **60 FPS HD 2D++ (`F9`)**, **World Cup 2026 / 2030 / 2034 (48 teams)**, **June odd-year UEFA Euro U-21**, calibrated **xG v2**, **5-in-3 / Extra Time / Friendly** substitution rules, **Native Modern Wide v3.2 XML layouts**, and the **100% opt-in Club & Career Ecosystem**.
+**OldSchool FM (OSFM)** is a clean-room CC0 1.0 engine remaster and multi-era platform for **Football Manager 2006 (`6.0.2f72973`)** featuring an open-source C++ engine extension (`fm2006_speedup.dll`, **240/240 + 4/4** automated tests verified on `main`, **271/271 + 4/4** tests and **6/6** era harness verified on `exp/multi-era`), the brand-new **Pixel 2.5D v2.4 Match Viewer (`F10`, `<1 ms/frame`)** with automatic per-year era styling (`1999-2004`, `2005-2014`, `2015+`; hotkeys `Y`/`T`), authentic `1999-2004` retro balls, wooden ad boards, deep sagging box nets, retro 2-line scoreboards, 90% black boots, Edgar Davids' orange goggles (`1999-2008`), and 4 dedicated per-era player appearance tables (`1999`, `retro 2005-2012`, `2013-2014`, `2015+`), **Dynamic Format Evolution** in retro Multi-Era saves (automatically evolving Euro-16 -> Euro-24 from 2016, UEFA Nations League from 2018/19, Conference League from 2021, Swiss-36 UCL/UEL/UECL from 2024/25, and World Cup 48 + all 6 confederation qualifiers from 2026 without starting a new save), **HD 2D++ (`F9`)** with zero pitch-resize drift, **Italy Serie C/D/Eccellenza pyramid rotation & self-heal**, **modern France Barrages (`L1/L2/National`)**, **clean Barcelona & Atletico Madrid UCL first-team seeding**, **global continental cup null-safety & extinct-club cleanup**, **seamless `cmt_ramdisk` auto-spill past 32 MB**, **`PSI_R6025` crash shield**, **Experimental `[TransferMarket]` (`Enabled=1`)**, **UEFA Nations League default ON**, **World Cup 48**, **odd-year Euro U-21**, **calibrated xG v2**, **5-in-3 / Extra Time substitutions**, and the **100% opt-in Club & Career Ecosystem**.
 
-> **Package Structure & Licensing Notice:** Engine/viewer packages (`FM2006_v0.7.5.2_Full_CC0.zip`, `FM2006_v0.5.2_Base_CC0.zip`, `FM2006_MultiEra_era-0.2.5.2_CC0.zip`, ~2-6 MiB) and the git source tree are 100% clean-room CC0 1.0 (Public Domain). Ready-to-play database packs (`2024/25` in 3 standalone ZIP parts on `v0.7.5.2`, and `2005/06`, `2008/09`, `2026/27` in 7 modular per-era standalone ZIP parts on `era-0.2.5.2`) are provided strictly as **separate optional ZIP assets in GitHub Releases** (never committed to the git repository and never bundled inside the CC0 engine ZIPs). `fm.exe` is never distributed (generated locally from your own `6.0.2f72973` `fm.exe` via `create_fm2006_2024_exe.exe`), and the optional 17.9 GB graphics pack stays on FEX.NET.
+> **Package Structure & All Databases Out of the Box:** Engine/viewer packages (`OSFM_v0.7.5.3_Full_CC0.zip`, `OSFM_v0.5.3_Base_CC0.zip`, `OSFM_MultiEra_era-0.2.5.3_CC0.zip`, `~2-7 MiB`) and the git source tree are 100% clean-room CC0 1.0 (Public Domain). Ready-to-play database packs for **all 6 eras** (`2024/25` on every release, plus `1999/00`, `2005/06`, `2008/09`, `2013/14`, and `2026/27` on `era-0.2.5.3`) are attached directly as **separate standalone ZIP assets (`<= 50 MiB` per part) right on the GitHub Releases pages** so you can extract and play out of the box (never committed into the git tree and never mixed inside the CC0 engine ZIPs). `fm.exe` is never distributed (built locally from your own `6.0.2f72973` `fm.exe` via `create_fm2006_2024_exe.exe`), and the optional 17.9 GB graphics pack stays on FEX.NET.
 
 ---
 
-## Choose Your Release Track: `v0.7.5.2` (Full) vs `v0.5.2` (Base) vs `era-0.2.5.2` (Multi-Era Beta)
+## Choose Your Release Track: `v0.7.5.3` (Full) vs `v0.5.3` (Base) vs `era-0.2.5.3` (Multi-Era Beta)
 
-Both stable releases (`v0.7.5.2` Full and `v0.5.2` Base) share the latest `fm2006_speedup.dll` (**232/232 + 4/4** tests PASS, including seamless `cmt_ramdisk` spill-to-disk past 32 MB, paired `*_dt.cmt`/`*_id.cmt` recovery, Save/Load/New Game cache coherency, negative-index DB table guards, 1-bit live match captain telemetry, the `PSI_R6025` pure virtual crash shield, **Experimental `[TransferMarket]`** engine, zero blank national team staff rows, old-save even-year `2026`/`2028` out-of-bounds self-healing, stateless save/reload-safe Europa League to Conference League drop-downs with leap-year 2028 fix, neutral AI-vs-AI Match Stats sidebar auto-hide, widened `match team stats full.xml` headers, World Cup 2026 & EURO 2028 venue capacity floors and EURO knockout spread, club-nation null auto-heal, UEFA Nations League default ON, 55-nation UEFA Senior/Youth squad fixes, complete 55-nation UECL/UEL entrant closure, Weak National Team Grey Player Cap, Match Engine set-piece crash protection, and Huge-DB speedups), clean-room `create_fm2006_2024_exe.exe`, safe `data/settings/settings.xml`, and clean defaults (`Mode=manager`, all 5 optional Career Ecosystem modules `Enabled=0`, `[NationsLeague] Enabled=1`, `[TransferMarket] Enabled=1` *(Experimental)*, `weak_nt_grey_cap=1`, `throttle_ui_on_continue=0`, `include_russia_in_europe=0`, `unlock_chairman_click=1` in `fm2006_speedup.ini`):
-
-| Release Track | Status | What's Inside | Best For |
+| Release Track | Status | What's Inside (Ready to Play Out of the Box) | Best For |
 |---|---|---|---|
-| **[`v0.7.5.2`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.7.5.2)** *(Full Edition: `cmt_ramdisk` Spill-to-Disk + Pixel 2.5D v2.3 + Live Captains + `PSI_R6025` Shield + Experimental `[TransferMarket]`)* | **Latest - Full** | **Everything in `v0.5.2` (Base) plus Pixel 2.5D v2.3 (`F10`) and the complete opt-in Career Ecosystem:** seamless `cmt_ramdisk` auto-spill past 32 MB, paired `_dt`/`_id` recovery, Save/Load coherency & neg-idx DB guards; **Pixel 2.5D v2.3** (live in-game captains, 4-mast floodlight shadows, rain/snow/fog weather, goal net bulging physics, era LED vs painted boards, era TV scoreboards, dynamic zoom); `PSI_R6025` self-heal crash shield; **Experimental `[TransferMarket]`** (`Enabled=1`, disableable via `Enabled=0`); zero blank NT staff; EL `3Q`/`Play-Off` -> UECL drop-downs; Match UI polish; WC26/EURO28 venue floors; UEFA Nations League default ON; plus opt-in DoF 2.0, Club Owner 2.0, Club Campus CAD, Personal Life 2.0, Merch & Sponsors 2.0, Training Studio, Medical Center, Scouting Center 2.0, and Save Armor | Players who want the recommended complete modern remaster with Pixel 2.5D v2.3 (`F10`), HD 2D++ (`F9`), long-save `cmt_ramdisk` & `PSI_R6025` protection, Experimental `[TransferMarket]`, UEFA Nations League, optional Career Ecosystem, and every stability and UI fix |
-| **[`v0.5.2`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.5.2)** *(Stable - Base Edition: Classic Engine + `cmt_ramdisk` Stability + `PSI_R6025` Shield + Experimental `[TransferMarket]` + HD 2D++ `F9`)* | **Stable - Base** | **Clean classic base edition (`pixel25d=0`, no Career Ecosystem payloads):** seamless `cmt_ramdisk` auto-spill past 32 MB, paired `_dt`/`_id` recovery, Save/Load coherency & neg-idx DB guards; live match captain telemetry; `PSI_R6025` self-heal crash shield; **Experimental `[TransferMarket]`** (`Enabled=1`, disableable via `Enabled=0`); zero blank national team staff rows; old-save even-year (`2026`/`2028`) OOB self-heal; save/reload-safe EL `3Q`/`Play-Off` -> UECL drop-downs & leap-year 2028 fix; widened Match Team Stats columns & neutral AI-vs-AI Match Stats auto-hide; WC26/EURO28 stadium capacity floors & EURO knockout schedule spread; lower-league club-nation null auto-heal; UEFA Nations League default ON; 55-nation UEFA Senior & Youth squad fixes; zero blank UEFA club coefficients; Weak National Team Grey Player Cap; Match Engine set-piece crash fix; freeze-free Huge-DB speedups; World Cup 48 & Euro U-21; calibrated xG v2; and 5-in-3 / Extra Time substitution rules | Players who want a clean classic Manager experience with rock-solid long-save stability, smooth Huge-DB performance, `PSI_R6025` crash protection, Experimental `[TransferMarket]`, UEFA Nations League, HD 2D++ (`F9`), modern tournaments, and every stability and UI fix |
-| **[`era-0.2.5.2`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/era-0.2.5.2)** *(Experimental Pre-release: Multi-Era Engine `2005/06`, `2008/09`, `2024/25`, `2026/27` + Pixel 2.5D v2.3 + `cmt_ramdisk` Fix + `SCG->SRB+MNE` & `GIB`/`KOS`)* | **Pre-release - Beta** | **Single-executable Multi-Era engine + era-aware Pixel 2.5D v2.3 viewer + CC0 Python builders (plus separate optional modular per-era DB ZIPs in Releases):** 4 selectable season profiles (`2005/06`, `2008/09`, `2024/25`, `2026/27`) with save-scoped lock; full `cmt_ramdisk` auto-spill + paired `_dt`/`_id` recovery + era-switch coherency & neg-idx DB guards; **Pixel 2.5D v2.3** (era LED vs painted boards, era TV scoreboards, live captains, 4-mast shadows, weather, net physics, dynamic zoom); July 2006 `SCG -> SRB + MNE` league split + `2007/08` Montenegrin UEFA slots; year-gated Gibraltar (`2013/2014`) & Kosovo (`2016/2017`) club/UEFA admission; `PSI_R6025` shield & **Experimental `[TransferMarket]`** (`Enabled=1`); multi-era kit & reputation sync tooling (`tools/sync_era_kits_and_reps.py`); full `2008/09` competition history (`1,084` verified 2006-2008 rows, 0 reserve leaks) and authentic Year-1 qualifiers; dynamic inflation economy, historical hosts, year-gated match rules, historical regens, and retro facepack overlay | Testers who want to run multiple historical and future eras (`2005/06`, `2008/09`, `2024/25`, `2026/27`) out of the box (via separate optional per-era DB packs) or rebuild from their own FM databases while keeping `v0.7.5.2` / `v0.5.2` as the stable daily driver |
+| **[`v0.7.5.3`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.7.5.3)** *(Full Edition: Pixel 2.5D v2.4 + 2024/25 DB + Pyramid/Cup Stability)* | **Latest - Full** | **Everything in `v0.5.3` (Base) plus Pixel 2.5D v2.4 (`F10`), all 6 appearance/leader tables, and the opt-in Career Ecosystem:** `fm2006_speedup.dll` (`240/240 + 4/4` PASS), Pixel 2.5D v2.4 (`<1 ms/frame`, era auto-style `1999-2004` / `2005-2014` / `2015+`, Davids' goggles, live captains, 4-mast shadows, weather, net physics), HD 2D++ zero-drift pitch resize, Italy pyramid slot rotation & self-heal, modern France Barrages, Barcelona/Atletico UCL first-team seeding, universal cup stage null guard, `cmt_ramdisk` spill-to-disk, `PSI_R6025` shield, Experimental `[TransferMarket]` (`Enabled=1`), UEFA Nations League default ON, plus **`2024/25` DB ready in 3 standalone ZIP parts** | Players who want the recommended complete `2024/25` modern remaster with Pixel 2.5D v2.4 (`F10`), HD 2D++ (`F9`), opt-in Career Ecosystem, and every stability and UI fix |
+| **[`v0.5.3`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.5.3)** *(Stable - Base Edition: Classic Engine + 2024/25 DB + HD 2D++ `F9`)* | **Stable - Base** | **Clean classic base edition (`pixel25d=0`, no 2.5D or Career Ecosystem payloads):** same verified `fm2006_speedup.dll` (`240/240 + 4/4` PASS) with HD 2D++ zero-drift resize, Italy pyramid rotation & self-heal, modern France Barrages, Barcelona/Atletico UCL fix, universal cup null guard, `cmt_ramdisk` spill-to-disk, `PSI_R6025` shield, Experimental `[TransferMarket]` (`Enabled=1`), UEFA Nations League default ON, World Cup 48, odd-year Euro U-21, xG v2, 5-in-3 subs, plus **`2024/25` DB ready in 3 standalone ZIP parts** | Players who want a clean classic Manager experience with maximum long-save stability, HD 2D++ (`F9`), modern tournaments, and zero extra modules |
+| **[`era-0.2.5.3`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/era-0.2.5.3)** *(Multi-Era Beta: 6 Playable Eras `1999/00` - `2026/27` + Dynamic Format Evolution + Pixel 2.5D v2.4)* | **Pre-release - Beta** | **Single-executable Multi-Era engine (`271/271 + 4/4` PASS, `6/6` era harness PASS) + Pixel 2.5D v2.4 + ALL 6 DBs out of the box (`1999/00`, `2005/06`, `2008/09`, `2013/14`, `2024/25`, `2026/27`):** automatic cycle-gated **Dynamic Format Evolution** in retro saves (Euro-24 from 2016, Nations League from 2018/19, UECL from 2021, Swiss-36 from 2024/25, WC-48 + all 6 confederation qualifiers from 2026; kill-switch `DynamicFormatEvolution=0`), authentic `1999/00` era with `TEAM_CLUB` & `WC_ASIA`/`WC_AFRICA` fixes, `2005/06` `SCG -> SRB + MNE` split & `GIB`/`KOS` admission, `2008/09` & `2013/14` full profiles, `2026/27` future profile, dynamic inflation economy, historical investors/renames, historical regens, EU/Brexit timeline, and CC0 Python builders | Players and testers who want to play across 6 football eras (`1999/00`, `2005/06`, `2008/09`, `2013/14`, `2024/25`, `2026/27`) and watch tournaments evolve naturally through football history |
 | **[`Beta 0.1.33`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.33)** *(Legacy Classic Formats)* | **Classic Formats** | Traditional 2006 UCL/UEL group stages, 32-team WC, 16-team Euro with engine speedups | Players who prefer traditional 2006 tournament structures |
 
 ---
 
-## What's New in `v0.7.5.2` (Full), `v0.5.2` (Base) & `era-0.2.5.2` (Beta)
+## Pixel 2.5D v2.4 Showcase (`<1 ms/frame` Era-Aware Match Viewer)
 
-### Highlights (`v0.7.5.2`, `v0.5.2` & `era-0.2.5.2`)
-- **Long-Save `cmt_ramdisk` Stability Overhaul (Fixes June 2026/2028 OOB Storms & Euro 2028 Heap Crash):**
-  - Replaced the hard 24 MB ceiling in the temporary `.cmt` RAM-disk with **seamless lossless spill-to-disk past 32 MB** (`24 MB` attach cap, `64 MB` total pool), eliminating silent truncation when `player_stats_hist_dt.cmt` grows past 24 MB on long huge-DB saves.
-  - Upgraded `FILESTREAM_RPB_RECOVERED` to close sibling `DATA_FILE` stream slots and remove/evict **both** `*_dt.cmt` and `*_id.cmt` together so stale index offsets can never seek mid-record into a regrown data file.
-  - Flushed dirty `.cmt` buffers deterministically before `SAVE_PACKER` packs compressed or uncompressed saves, discarded stale buffers cleanly on save load / database clear / New Game / era switch, blocked negative relative seeks on `.cmt` headers, upgraded `DbTable` bounds checks to unsigned, and added negative-index guards on `StepArray` and `DbTable` writes.
-- **Pixel 2.5D v2.3 Match Viewer (`F10`, in `v0.7.5.2` Full & `era-0.2.5.2` Beta):**
-  - **Live Match Captains from FM 2006:** Wired a 1-bit live captain flag in match telemetry (zero shared-memory ABI change) so the captain's armband follows FM 2006's active captain and transfers automatically on substitutions.
-  - **Lighting, Weather & Net Physics:** Daylight player silhouettes, 4-mast evening floodlight shadows without double-darkening overlaps, rain with wet slide-tackle marks, falling winter snow with the orange winter ball, overcast winter lighting, drifting fog, velocity-driven goal net bulging physics, jumping free-kick walls, and foul/offside gestures.
-  - **Era Presentation & Dynamic Live Camera:** Animated scrolling LED boards (`GOAL!` flash) and flat TV scoreboards from 2013 onward vs painted static boards and glossy bevelled scoreboards in retro 2005-2012 seasons, plus smooth dynamic zoom on set pieces, shots, and goals (`V` toggles classic pixel-lock camera anytime).
-  - **30-Second 1080p Showcase Video:** [Download / Watch `pixel25d_showcase_v23.mp4`](https://github.com/arxivisti/FM2006-2024-25/releases/download/v0.7.5.2/pixel25d_showcase_v23.mp4) (`7/7` self-test PASS, `0.72 ms` avg frame time at 1080p evening rain, `dGDI=+0`, `dUSER=+0`, `VEH_FAULTS=0`).
-- **`PSI_R6025` Self-Heal Shield & Experimental `[TransferMarket]` Module 52 (`Enabled=1` by Default):**
-  - Eliminates `R6025 - pure virtual function call` and null-vtable crashes inside `PLAYER_STATS_INFO` across save, destructor, clear, set, and add paths on new and existing saves.
-  - Brings all 10 modular modern transfer improvements (Age/PA wonderkid pricing, final contract year discounts, year-gated inflation, AI squad anti-hoarding, 18-21 youth loans, free-agent post-window wage decay, `2023+` modern transfer flows, loan future fees, sell-on & ESP/POR/BRA release clauses, and 48-hour Deadline Day logic). 100% `.fm` save-compatible; set `[TransferMarket] Enabled=0` in `fm2006_speedup.ini` anytime to restore classic behavior.
-- **Multi-Era `era-0.2.5.2` Highlights (`exp/multi-era` Pre-release):**
-  - July 2006 `SCG -> SRB + MNE` club-league separation (`Prva Liga SCG` split + `2007/08` Montenegrin UEFA slots), year-gated Gibraltar (`2013/2014`) & Kosovo (`2016/2017`, 14 canonical clubs) club and UEFA activation, and clean-room kit/colour & club reputation sync tooling (`tools/sync_era_kits_and_reps.py`) verified across all 4 eras.
-- **Synced Stability & Match UI Fixes (All Tracks):**
-  - Zero blank national team staff rows, old-save even-year `2026`/`2028` OOB self-heal, stateless save/reload-safe `EL 3Q/PO -> UECL` drop-downs + leap-year 2028 fix, widened `data/skins/fm2006_modern_wide/panels/match team stats full.xml` columns, and neutral AI-vs-AI `Match Stats` left-sidebar auto-hide (`Alt+F6` / `Ctrl+F6`).
+<p align="center">
+<img src="docs/screenshots/v24/eras_1999_2005_2013_2025.png" alt="OldSchool FM Pixel 2.5D v2.4 - 4-Era Visual Evolution (1999, 2005, 2013, 2025)" width="98%">
+</p>
+<p align="center">
+<img src="docs/screenshots/v24/legends_davids_tackle.png" alt="Pixel 2.5D v2.4 - 1999/00 Retro Wooden Boards, Deep Sagging Box Net, Black Boots and Edgar Davids' Orange Goggles" width="49%">
+<img src="docs/screenshots/v24/legends_zidane_volley.png" alt="Pixel 2.5D v2.4 - 1999/00 Retro 2-Line Scoreboard, Classic Ball and Volley Animation" width="49%">
+</p>
 
-### Included from `v0.7.0` through `v0.7.4` / `v0.4.5` through `v0.4.9`
-- **World Cup 2026 & EURO 2028 Venues + EURO Knockout Spread:** Round-tiered minimum stadium capacity floors (WC: 40k/50k/70k; EURO: 30k/40k/55k), locked US venues from WC 2026 QF onward (Final at Rose Bowl), and EURO knockouts spread across R16 (4d), QF (2d), and SF (2d).
-- **Pixel 2.5D Match Viewer Upgrade (`F10`, Full & Multi-Era):** True player height scaling across the pitch, 1,823 real club captains wearing armbands, and new goalkeeper, tackle, and goal celebration animations.
-- **UEFA Nations League Default ON & 55-Nation UEFA Senior/Youth Squads:** Day-1 and `World -> International` dropdown branding, real home national stadiums, March Extra Time and Penalties, June Final Four + history, clean multi-cycle rollover, and full Day-1 Senior/U-21/U-19/U-23 national squads across all 55 UEFA associations.
-- **Complete 55-Nation UEFA Closure, Zero Blank Coeffs, Weak-NT Grey Cap & Crash Protection:** Strict Season 1 database-tag priority, automatic 20% association coefficient floor, Weak National Team Grey Player Cap (`FIFA rank 175+`), ~385 lower-league club-nation null auto-heal, universal domestic cup draw crash protection, and vanilla Match Engine set-piece crash protection.
-
-**Pixel 2.5D Animations Preview:**
-
-https://github.com/user-attachments/assets/33593dbd-c2e0-40c3-a4fa-3df6e7554493
+- **Watch / Download 1999-2004 Retro Showcase Video (1080p MP4):** [`legends_1999_2004_pixel.mp4` (`27.50 MiB`)](https://github.com/arxivisti/FM2006-2024-25/releases/download/v0.7.5.3/legends_1999_2004_pixel.mp4)
+- **Performance & Zero Leaks:** `0.79 ms/frame` average at `1920x1080` evening rain with 52,000 seats (`1,068 FPS` unthrottled), `7/7` automated self-tests PASS, `dGDI=+0`, `dUSER=+0`, `VEH_FAULTS=0`.
+- **Automatic Styling by Match Year (`Y`/`T` hotkeys to preview/override):**
+  - **`1999-2004`:** classic 90s/early-2000s match balls, wooden advertising boards, deep sagging box nets, retro 2-line scoreboards, 90% black boots, and Edgar Davids' iconic orange goggles (`1999-2008`).
+  - **`2005-2014`:** painted static perimeter boards, glossy bevelled broadcast scoreboards, mid-2000s/early-2010s boot palette.
+  - **`2015+`:** animated scrolling LED boards with `GOAL!` flash, modern flat TV scoreboards, modern boot palette.
+- **Per-Era Appearance & Captain Tables (All 6 `.bin` Assets Included):** `pixel25d_player_traits_1999.bin` (`56,430` players), `pixel25d_player_traits_retro.bin` (`149,591` players, 2005-2012), `pixel25d_player_traits_2013.bin` (`102,581` players, 2013-2014), `pixel25d_player_traits.bin` (`232,408` players, 2015+), `pixel25d_leaders.bin` (`177,143` leaders across all 6 eras), plus live 1-bit captain transfer telemetry from FM 2006.
 
 ---
 
-## Installation & Release Checksums (`v0.7.5.2` Full / `v0.5.2` Base / `era-0.2.5.2` Beta)
+## Dynamic Format Evolution in Retro Saves (`era-0.2.5.3`)
 
-**Requirement:** A clean installation of **Football Manager 2006 `6.0.2f72973`** (`fm.exe` = 15,904,768 bytes, SHA-256 `3C20470AE0C730D03EB548BC9A80B56E06AB653BBCA89C95F1BD38481FAE5B90`). Other FM editions (e.g. FM 24) and other FM 2006 patch builds are not compatible.
+Start a career in `1999/00`, `2005/06`, `2008/09`, or `2013/14` and watch real-world football formats evolve automatically on clean cycle/season boundaries (never mid-tournament or mid-qualification, zero new save needed):
 
-1. **Fresh install (2024/25 Full or Base):** Download your CC0 engine ZIP (`FM2006_v0.7.5.2_Full_CC0.zip` or `FM2006_v0.5.2_Base_CC0.zip`) + the 3 separate optional 2024/25 database ZIPs hosted on [`v0.7.5.2`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.7.5.2) (`126.00 MiB` total: [`Part 1 Core`](https://github.com/arxivisti/FM2006-2024-25/releases/download/v0.7.5.2/FM2006_DB_2024_25_Part1_Core_v0.7.5.2.zip), [`Part 2 LangDB`](https://github.com/arxivisti/FM2006-2024-25/releases/download/v0.7.5.2/FM2006_DB_2024_25_Part2_LangDB_v0.7.5.2.zip), [`Part 3 PeopleDB`](https://github.com/arxivisti/FM2006-2024-25/releases/download/v0.7.5.2/FM2006_DB_2024_25_Part3_PeopleDB_v0.7.5.2.zip)). Extract all archives directly into your FM 2006 root directory (each part is a standard standalone Windows ZIP, no multi-volume tool required).
-   - *For Multi-Era (`era-0.2.5.2`):* Also download and extract whichever era profile ZIP parts you want from [`era-0.2.5.2`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/era-0.2.5.2) (`2005/06`: 2 parts, `2008/09`: 2 parts, `2026/27`: 3 parts) into your FM 2006 root directory (`data/db_profiles/`).
-2. **Updating from an earlier mod version:** Download and extract **only** the small engine ZIP (`~2-6 MiB`). Downloading the refreshed database ZIPs is optional (Part 1 adds 6,046 updated club kits and 558 club reputation fixes for new saves).
-3. **Playing on the original 2005/06 database:** Skip the database ZIPs completely; the engine, HD 2D++ (`F9`), and Pixel 2.5D v2.3 (`F10`) work cleanly on the stock FM 2006 database.
-4. **Build `fm2006_2024.exe` locally (one-time step):** Double-click **`create_fm2006_2024_exe.exe`** once (included inside every engine ZIP, or standalone in `FM2006_Create_2024_EXE_Patcher.zip`). It verifies your own `fm.exe` (`6.0.2f72973`) and creates **`fm2006_2024.exe`** locally without modifying `fm.exe`. Always launch the mod via **`fm2006_2024.exe`**. Full patcher source code is in [`src/patcher/`](src/patcher/).
+- **UEFA Euro-24 (`16 -> 24` teams):** activates starting with the Euro 2016 cycle (Euro 2000/2004/2008/2012 remain 16-team tournaments).
+- **UEFA Nations League:** replaces the abolished Confederations Cup (after 2017) starting in `2018/19`, with a single Final Four host nation every 2 years.
+- **UEFA Conference League:** activates as `UECL-32` (`2021/22` - `2023/24`) and expands to `UECL-36` from `2024/25`.
+- **UEFA Swiss-36 League Phase:** UCL, UEL, and UECL transition to the 36-club Swiss format from `2024/25`.
+- **FIFA World Cup 48 (`32 -> 48` teams) + All 6 Confederation Qualifiers:** activates from the World Cup 2026 cycle (`UEFA`, `CAF`, `AFC`, `CONMEBOL`, `CONCACAF`, `OFC` + intercontinental play-offs).
+- **Kill-Switch:** Set `DynamicFormatEvolution=0` under `[MultiEra]` (or `[Era]`) in `fm2006_speedup.ini`, or set environment variable `FM2006_NO_DYNAMIC_FORMAT_EVOLUTION=1`, to keep classic formats throughout a retro save. Never alters `2024/25` or `2026/27` profiles.
+- **Note:** FIFA Club World Cup 32 remains a stub for a future update.
+
+---
+
+## Key Engine & 6-Database Fixes in This Release
+
+- **Italy Pyramid (`Serie C / Serie D / Eccellenza`):** fixed regional group slot rotation and added automatic self-healing for damaged saves.
+- **Modern France Barrages:** implemented modern `Ligue 1 / Ligue 2 / National` promotion/relegation play-offs (`Barrages`).
+- **Barcelona & Atletico Madrid UCL Seeding:** moved Champions League continental slots cleanly off B-teams onto the first teams.
+- **1999/00 Era & Global Cup Safety:** added `TEAM_CLUB` next-division out-of-bounds guard, 18-site `WC_ASIA`/`WC_AFRICA` year-gate symmetry, universal `CUP_STAGE::collect_teams` null guard, and cleanup of 16 extinct clubs across continental competitions in all 6 databases.
+- **HD 2D++ & Match UI Polish:** fixed HD 2D++ pitch resize drift (`0.0000px`, markings strictly bound inside `pitch_rect` on resize and match reset), eliminated the 2D replay ghost frame, unclipped `Skip to FT`, fixed dual-team subs display, auto-hid `Match Stats` in neutral AI-vs-AI replays (`Alt+F6`/`Ctrl+F6` override), fixed blocked-shot xG accounting, added NT crest fallback, UEFA Super Cup venue rotation, balanced `<= 4` matches/day WC-48 schedule spread, and `Transfers -> History` floor.
+- **Special Thanks:** Huge thanks to **`BoldFatCat`** for thorough multi-season testing, bug reports, and crash dumps!
+
+---
+
+## Recommended League Setup & Important Disclaimer
+
+- **Recommended League Setup:** For the best simulation speed and multi-season stability, load **5 to 10 nations** and their **top 1 to 2 divisions**. Avoid loading 50+ nations alongside deep 3rd-4th regional tiers simultaneously.
+- **Use at Your Own Risk:** All new eras, league pyramids, and dynamic format transitions passed extensive automated and regression verification (`271/271 + 4/4` x86 tests on Multi-Era, `240/240 + 4/4` on Stable, `6/6` era harness, `7/7` Pixel 2.5D v2.4 self-test), however long live multi-decade playthroughs have limited real-world testing so far. Please keep rotating saves, share feedback, and attach `crash_minidump.dmp` if you encounter any issue.
+
+---
+
+## Installation & Release Checksums (`v0.7.5.3` Full / `v0.5.3` Base / `era-0.2.5.3` Beta)
+
+**Requirement:** A clean installation of **Football Manager 2006 `6.0.2f72973`** (`fm.exe` = 15,904,768 bytes, SHA-256 `3C20470AE0C730D03EB548BC9A80B56E06AB653BBCA89C95F1BD38481FAE5B90`).
+
+1. **Fresh install (`2024/25` Full or Base):** Download `OSFM_v0.7.5.3_Full_CC0.zip` (or `OSFM_v0.5.3_Base_CC0.zip`) plus the 3 `OSFM_DB_2024_25_Part*.zip` archives hosted right on the same release page. Extract all ZIPs into your FM 2006 root directory (each part is a standard standalone Windows ZIP).
+2. **Multi-Era (`era-0.2.5.3`):** Download `OSFM_MultiEra_era-0.2.5.3_CC0.zip`, the 3 `2024/25` DB parts (`data/db/`), and whichever era profile DB packs you want (`1999/00`, `2005/06`, `2008/09`, `2013/14`, `2026/27` -> `data/db_profiles/`), all available right on [`era-0.2.5.3`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/era-0.2.5.3). Extract into your FM 2006 root directory and pick your Season Profile in the Main Menu before starting a New Game.
+3. **One-time executable build:** Run **`create_fm2006_2024_exe.exe`** once (included in every engine ZIP, or standalone in `FM2006_Create_2024_EXE_Patcher.zip`). It verifies your own `fm.exe` (`6.0.2f72973`) and creates **`fm2006_2024.exe`** locally without modifying `fm.exe`. Always launch OSFM via **`fm2006_2024.exe`**.
 
 | File / Package | Size | SHA-256 |
 |---|---|---|
-| `FM2006_v0.7.5.2_Full_CC0.zip` *(Latest Stable Full Engine + Pixel 2.5D v2.3, CC0 1.0)* | `4.97 MiB` | `9837A3A7BBDF7CF24288AE74C3A3A5549DFF9708EDF6F9798C09879C0CECC559` |
-| `FM2006_v0.5.2_Base_CC0.zip` *(Stable Base Engine, `pixel25d=0`, CC0 1.0)* | `1.96 MiB` | `A6D970BFDD72329AF68CB29C2FB5D9578AAB9463923B61379CD48AE4AF70403C` |
-| `FM2006_MultiEra_era-0.2.5.2_CC0.zip` *(Multi-Era Beta Engine + Pixel 2.5D v2.3, CC0 1.0)* | `5.85 MiB` | `D2996EA1A4935050BF01C4DA51D775A274FB35C688D108CE0A71E7A32FEA63C8` |
-| `FM2006_DB_2024_25_Part1_Core_v0.7.5.2.zip` *(Optional `2024/25` DB Part 1/3: core, history, lnc; on `v0.7.5.2`)* | `47.48 MiB` | `5BF9E7ECA3B2DE6B5979CF63E5458F0D73EE03984DD6DB96C176623A287873A0` |
-| `FM2006_DB_2024_25_Part2_LangDB_v0.7.5.2.zip` *(Optional `2024/25` DB Part 2/3: `lang_db.dat`; on `v0.7.5.2`)* | `31.07 MiB` | `03047B9EAD20273C0F81C89D4E34CCC1C96819913072FEEA222D0460D51D9773` |
-| `FM2006_DB_2024_25_Part3_PeopleDB_v0.7.5.2.zip` *(Optional `2024/25` DB Part 3/3: `people_db.dat`; on `v0.7.5.2`)* | `47.45 MiB` | `E7CDD06BCCC722ECDBDE92E861819D50DDCDBF5AA20630B9B7D521AD35CEA4CF` |
-| `FM2006_MultiEra_DB_2005_06_Part1_Core_era-0.2.5.2.zip` *(Optional `2005/06` DB Part 1/2; on `era-0.2.5.2`)* | `31.43 MiB` | `CA96D6F4665BA74539B7AEC22D75B26BD2081DA9B6C0C2B59A6FEDC3776BF26E` |
-| `FM2006_MultiEra_DB_2005_06_Part2_People_era-0.2.5.2.zip` *(Optional `2005/06` DB Part 2/2; on `era-0.2.5.2`)* | `18.38 MiB` | `2D791D56B434976287B4CF1FE72669A4EA694EFD661CC8991AE1C3C1677646E0` |
-| `FM2006_MultiEra_DB_2008_09_Part1_Core_era-0.2.5.2.zip` *(Optional `2008/09` DB Part 1/2; on `era-0.2.5.2`)* | `35.67 MiB` | `27D6214E50FA898C81A98D3711943B798960D145D517E1149B5FB1D26541A74E` |
-| `FM2006_MultiEra_DB_2008_09_Part2_People_era-0.2.5.2.zip` *(Optional `2008/09` DB Part 2/2; on `era-0.2.5.2`)* | `19.64 MiB` | `69E5CD175CB3510AA9B0513E00946E763F53C99F1BC2857FCCE6CF20C1488755` |
-| `FM2006_MultiEra_DB_2026_27_Part1_Server_PlHist_era-0.2.5.2.zip` *(Optional `2026/27` DB Part 1/3; on `era-0.2.5.2`)* | `45.36 MiB` | `0B30772C11CED33A691193E479B35C668640237D31EAA12EEF1D9BD2B0052BEE` |
-| `FM2006_MultiEra_DB_2026_27_Part2_Client_Lang_era-0.2.5.2.zip` *(Optional `2026/27` DB Part 2/3; on `era-0.2.5.2`)* | `39.75 MiB` | `7AEDB0DF1436B9756A643242E339D14FA3BE627B9B541F6281489179957E55EF` |
-| `FM2006_MultiEra_DB_2026_27_Part3_People_era-0.2.5.2.zip` *(Optional `2026/27` DB Part 3/3; on `era-0.2.5.2`)* | `36.79 MiB` | `5EEB955DA45B63C9CBBFF4DE40EAB593C88FE970556F676CDD00FA6714CB9B70` |
+| `OSFM_v0.7.5.3_Full_CC0.zip` *(Latest Full Engine + Pixel 2.5D v2.4 + 6 `.bin` tables, CC0 1.0)* | `6.47 MiB` | `587D331145E9C6ECBC092957EE112B7D0E331D491DD17064764FCC7B2B57B271` |
+| `OSFM_v0.5.3_Base_CC0.zip` *(Stable Base Engine, `pixel25d=0`, CC0 1.0)* | `1.98 MiB` | `AFDE76F99827C9CEC6B7C724F164DE075EED5932FA5939F29EBCA1E53E6AACAC` |
+| `OSFM_MultiEra_era-0.2.5.3_CC0.zip` *(Multi-Era Beta Engine + Pixel 2.5D v2.4 + 6 `.bin` tables + CC0 tools)* | `6.89 MiB` | `03589A88063A096E3439347BB62F7593C0B822D65F1A6298EFF8B4BB9A0FC6CE` |
+| `OSFM_DB_2024_25_Part1_Core_v0.7.5.3.zip` *(`2024/25` DB Part 1/3: core, history, lnc)* | `47.70 MiB` | `1450CD3105B4E5CA80C8A353B9DFEC0FBF7965AEF97862BC1AB6657A54023F52` |
+| `OSFM_DB_2024_25_Part2_LangDB_v0.7.5.3.zip` *(`2024/25` DB Part 2/3: `lang_db.dat`)* | `31.44 MiB` | `C520555FD38B2F0D00A829345156278CA73249BF39D205DC652ED09032D445BE` |
+| `OSFM_DB_2024_25_Part3_PeopleDB_v0.7.5.3.zip` *(`2024/25` DB Part 3/3: `people_db.dat`)* | `48.15 MiB` | `1ADB2E998E3232C2FD2D246E1424C23F9C17156D6B36936D7495A167BDD5451C` |
+| `OSFM_MultiEra_DB_1999_00_era-0.2.5.3.zip` *(`1999/00` OldSchool DB, complete single ZIP; on `era-0.2.5.3`)* | `32.49 MiB` | `05B272949DBDB5A93D171CC76FD671345AA7DAB95D0FC9216D0529205CF4D799` |
+| `OSFM_MultiEra_DB_2005_06_Part1_Core_era-0.2.5.3.zip` *(`2005/06` DB Part 1/2; on `era-0.2.5.3`)* | `31.79 MiB` | `B9E684DBE6DA8A32589566E1675AAD8ACB610EA74873F8E002A0D463D15B9124` |
+| `OSFM_MultiEra_DB_2005_06_Part2_People_era-0.2.5.3.zip` *(`2005/06` DB Part 2/2; on `era-0.2.5.3`)* | `18.91 MiB` | `F75C202F3155ED9A2BB96AF0333776026C7CDD4EF4D33CDCAA687CF7A5619885` |
+| `OSFM_MultiEra_DB_2008_09_Part1_Core_era-0.2.5.3.zip` *(`2008/09` DB Part 1/2; on `era-0.2.5.3`)* | `36.04 MiB` | `782C31CC8FCB330DC0CC9A26E812AD22F93A8995D1292D8F29B2E749BAAE3FD8` |
+| `OSFM_MultiEra_DB_2008_09_Part2_People_era-0.2.5.3.zip` *(`2008/09` DB Part 2/2; on `era-0.2.5.3`)* | `19.98 MiB` | `D53A6D596115F67B53BEC26F9E57E28F29C40BE686DA26DCB3B7C99056F0634E` |
+| `OSFM_MultiEra_DB_2013_14_Part1_Core_era-0.2.5.3.zip` *(`2013/14` DB Part 1/2; on `era-0.2.5.3`)* | `42.95 MiB` | `6BF2C6CFB19A1ED1C34B061AC87D33E53447DFB9CA0DF4C160B151165E05BC6F` |
+| `OSFM_MultiEra_DB_2013_14_Part2_People_era-0.2.5.3.zip` *(`2013/14` DB Part 2/2; on `era-0.2.5.3`)* | `22.72 MiB` | `553BBBB7B4FF0639C827EB5B5C930355DAE534B803A6D02E5765BF5515487A90` |
+| `OSFM_MultiEra_DB_2026_27_Part1_Server_PlHist_era-0.2.5.3.zip` *(`2026/27` DB Part 1/3; on `era-0.2.5.3`)* | `45.63 MiB` | `9750C0B1835F52947C5EA4B35DCE7873CA421B156593DF8F2D62E7DB22F03E6D` |
+| `OSFM_MultiEra_DB_2026_27_Part2_Client_Lang_era-0.2.5.3.zip` *(`2026/27` DB Part 2/3; on `era-0.2.5.3`)* | `40.15 MiB` | `657CB5B28A811CCE9697AEC7EE4ACB3C912FB3858BFE659C1633C1B7940617A1` |
+| `OSFM_MultiEra_DB_2026_27_Part3_People_era-0.2.5.3.zip` *(`2026/27` DB Part 3/3; on `era-0.2.5.3`)* | `37.53 MiB` | `3BECC55263BB9626AA2C740EFFB655386D1FB673656CE70FB74D8779EB8E7E21` |
 | `FM2006_Create_2024_EXE_Patcher.zip` *(standalone clean-room patcher)* | `48.3 KiB` | `3FDAAA1F36D16FB1E4665B73731764DE49661BC530B3F3AC16BAAA134D6937A5` |
-| `pixel25d_showcase_v23.mp4` *(30s 1080p Pixel 2.5D v2.3 demo on `v0.7.5.2`)* | `28.89 MiB` | `8C45BC9FA284038C984DCBC9C6E874923930C0A7FDDA0547A940DB50A06A456B` |
-| `create_fm2006_2024_exe.exe` *(inside all engine ZIPs)* | `87,552 B` | `E072FCCF7FA7CF3092017894591CD50974173E37125176B8C0336D4555758E46` |
-| `fm2006_speedup.dll` *(inside `v0.7.5.2` & `v0.5.2`, 232/232 + 4/4 tests PASS)* | `3,829,760 B` | `991258FD65DD020C8B839D2EFFC66DFC0FF1BA344C9CC16D3D61E2605F39FA88` |
-| `fm2006_speedup.dll` *(inside `era-0.2.5.2` Multi-Era Beta, 254/254 + 4/4 tests PASS)* | `3,977,216 B` | `6BDD1AB2928F3D2E90650CCD55CF34ED12086F9D812DD8875D75DD2986184D9D` |
-| `pixel25d/fm2006_pixel25d_viewer.exe` *(Pixel 2.5D v2.3, inside `v0.7.5.2` & `era-0.2.5.2`)* | `1,230,848 B` | `873B7C0D19EC26910728B6D5DD280A14A13DC3F2B813426E21CFAF2E87BF89B6` |
-
-**Target game version:** Football Manager 2006 **`6.0.2f72973`** (32-bit Windows build, `fm.exe` = 15,904,768 bytes -> generated `fm2006_2024.exe` SHA-256 `B0D1597EC0D77726EBDFC3F6621C8FA16578955490F73EF65682BC2C5D67E5A9`).
-
----
-
-## Showcase & Screenshots
-
-### Pixel 2.5D v2.3 Broadcast Match Viewer (`F10`) & Clickable Boardroom
-<p align="center">
-<img src="docs/screenshots/v23/scene1_retro_day.png" alt="Pixel 2.5D v2.3 - Retro 2005/06 Daylight Silhouettes, Painted Boards and Glossy Scoreboard" width="49%">
-<img src="docs/screenshots/v23/scene2_floodlights_rain.png" alt="Pixel 2.5D v2.3 - Modern 2024/25 Evening 4-Mast Floodlight Shadows, LED Boards and Rain" width="49%">
-</p>
-<p align="center">
-<img src="docs/screenshots/v23/scene3_goal.png" alt="Pixel 2.5D v2.3 - Free Kick Jumping Wall, Dynamic Zoom and Goal Net Bulging Physics" width="49%">
-<img src="docs/screenshots/v23/scene4_winter.png" alt="Pixel 2.5D v2.3 - Winter Snow, Orange Ball and Worn Goalmouth" width="49%">
-</p>
-<p align="center">
-<img src="https://raw.githubusercontent.com/arxivisti/FM2006-2024-25/main/docs/screenshots/v057/1_goals_on_the_byline.png" alt="Pixel 2.5D - Goals Right on the Byline" width="49%">
-<img src="https://raw.githubusercontent.com/arxivisti/FM2006-2024-25/main/docs/screenshots/v057/2_evening_52000_flags_banners.png" alt="Pixel 2.5D - Evening 52,000+ Crowd Stands with Club Flags and Banners" width="49%">
-</p>
-<p align="center">
-<img src="https://raw.githubusercontent.com/arxivisti/FM2006-2024-25/main/docs/screenshots/v057/3_celebration_and_card.png" alt="Pixel 2.5D - Live Goal Celebrations and Referee Cards" width="49%">
-<img src="https://raw.githubusercontent.com/arxivisti/FM2006-2024-25/main/docs/screenshots/v057/4_rain_splashes.png" alt="Pixel 2.5D - Dynamic Rain Splashes and Weather Pitch" width="49%">
-</p>
-<p align="center">
-<img src="docs/screenshots/v056/pixel25d_var_offside.png" alt="Pixel 2.5D Live VAR Offside Lines and Goal Check" width="49%">
-<img src="docs/screenshots/v056/pixel25d_heatmap.png" alt="Pixel 2.5D Live MatchAnalytics GPU Heatmap" width="49%">
-</p>
-<p align="center">
-<img src="docs/screenshots/v056/chairman_clubinfo.png" alt="Club Information - Native Clickable Chairman Row" width="49%">
-<img src="docs/screenshots/v056/chairman_profile.png" alt="Chairman Native Profile Opened via Mouse Click" width="49%">
-</p>
-
-### Native Modern Wide v3.2 UI & Opt-In Career Ecosystem
-<p align="center">
-<img src="docs/screenshots/v055/main_menu_1920x1080.png" alt="Redesigned Main Menu with 1-Click Career Mode and Opt-In Ecosystem Modules" width="49%">
-<img src="docs/screenshots/v055/match_analytics.png" alt="Upgraded Direct2D MatchAnalytics Sidebar and Pitch Overlays" width="49%">
-</p>
-<p align="center">
-<img src="docs/screenshots/v055/home_sidebar_1920x1080.png" alt="Native Section-List Left Sidebar Integration in Modern Wide v3.2" width="49%">
-<img src="docs/screenshots/v055/dof_overview_1920x1080.png" alt="Director of Football 2.0 Hub - Board, Head Coach DNA, and Recruitment" width="49%">
-</p>
-<p align="center">
-<img src="docs/screenshots/v055/campus_1920x1080.png" alt="Club Campus 2.0 - Architectural CAD Masterplan Blueprint on Native FM 2006 Facilities" width="49%">
-<img src="docs/screenshots/v055/owner_overview_1920x1080.png" alt="Club Owner 2.0 - Shares, Club Valuation, Board Control, and Takeover Market" width="49%">
-</p>
-<p align="center">
-<img src="docs/screenshots/v055/owner_finances_1920x1080.png" alt="Owner Financial Cockpit - Live P&L, PSR Compliance, Loans, and Dividends" width="49%">
-<img src="docs/screenshots/v055/personal_1920x1080.png" alt="Personal Life 2.0 - Market Salary, Comfort Tiers, Family, and Academy Son" width="49%">
-</p>
-<p align="center">
-<img src="docs/screenshots/v055/merchandise_1920x1080.png" alt="Merch Studio 2.0 - 6 Product Lines, Real Star Player, Rivals, and Club Nicknames" width="49%">
-<img src="docs/screenshots/v055/sponsors_1920x1080.png" alt="Sponsors 2.0 - Native SPONSOR Negotiations and Stadium Naming Lock" width="49%">
-</p>
-<p align="center">
-<img src="docs/screenshots/v055/training_1920x1080.png" alt="Training Studio - 9 Live Sliders Writing Directly to Native TRAINING_MGR and Coach Stars" width="49%">
-<img src="docs/screenshots/v055/medical_1920x1080.png" alt="Medical Center - 8-Zone Anatomical Injury Map and Squad Overload Radar" width="49%">
-</p>
-<p align="center">
-<img src="docs/screenshots/v055/scouting_1920x1080.png" alt="Scouting Center 2.0 - Interactive World Reach Map, Sub-1ms 35k Search, and 8-Column Fog-of-War Sorting" width="75%">
-</p>
+| `legends_1999_2004_pixel.mp4` *(Pixel 2.5D v2.4 1999-2004 1080p showcase video)* | `27.50 MiB` | `9473AD750EBF83EE63FFFD2DCAB65082BB5A00BEE79F1EEED41AB4996E33B08C` |
+| `eras_1999_2005_2013_2025.png` *(Pixel 2.5D v2.4 4-era visual comparison)* | `0.22 MiB` | `7333BB075BA1B42CDB1AA5B692D76912B7EF9A2B65E2DA86794C65C45172E9E6` |
+| `fm2006_speedup.dll` *(inside `v0.7.5.3` & `v0.5.3`, 240/240 + 4/4 PASS)* | `3,852,800 B` | `ED502001DC6491EE61AD627A4778686471EEF7CA9C6C7E50D67BCD825519D888` |
+| `fm2006_speedup.dll` *(inside `era-0.2.5.3`, 271/271 + 4/4 PASS, 6/6 harness)* | `4,069,888 B` | `C2FD6711CCE531A0AB77B08ABD8D517F3A07CA39288F0FFBAE35840243BE8EC4` |
+| `pixel25d/fm2006_pixel25d_viewer.exe` *(Pixel 2.5D v2.4, inside `v0.7.5.3` & `era-0.2.5.3`)* | `1,261,056 B` | `DC518969C009E665E273EAD1124C25C3EBA36BA3D731159F07EC67C4AB06A2FE` |
 
 ---
 
@@ -152,32 +110,32 @@ https://github.com/user-attachments/assets/33593dbd-c2e0-40c3-a4fa-3df6e7554493
 
 | Key / Control | Action |
 |---|---|
-| **`F10`** *(in match, `v0.7.5.2` Full)* | Toggle **Pixel 2.5D v2.3** Broadcast Match Viewer (`C` = cycle camera, `V` = live/classic zoom, `F12` = pixel scale, `Tab` = fold stats) |
+| **`F10`** *(in match, `v0.7.5.3` & `era-0.2.5.3`)* | Toggle **Pixel 2.5D v2.4** Match Viewer (`Y`/`T` = cycle/toggle era visual style, `C` = camera, `V` = live/classic zoom, `F12` = pixel scale, `Tab` = fold stats) |
 | **`F9`** *(in match)* | Toggle **HD 2D++** broadcast pitch vs native FM 2006 2D pitch |
 | **`F6`** / **`Shift+F6`** | Cycle **MatchAnalytics** overlays (Off -> Shot Map -> xG Timeline -> GPU Heatmap -> Pass Network) |
-| **`Alt+F6`** / **`Ctrl+F6`** | Toggle left-side **Match Stats** sidebar manually (auto-hidden by default in neutral AI-vs-AI matches) |
+| **`Alt+F6`** / **`Ctrl+F6`** | Toggle left-side **Match Stats** sidebar manually (auto-hidden in neutral AI-vs-AI replays) |
 | **`Alt+LMB`** | Click any player on pitch for personal GPU Heatmap |
 | **`F7`** / **`F8`** | Tactical Shape & Compactness (`F7`) / Live "As It Stands" Table (`F8`) |
 | **`Ctrl+Shift+S`** | Export `1600x960` Dark Broadcast PNG + JSON Post-Match Report |
 | **`Ctrl+Shift+I`** | Native Turbo **Instant Result** with smart auto-subs (`ESC` to abort cleanly) |
 | **`Ctrl+Alt+=`** / **`-`** / **`0`** | Adjust HiDPI UI scaling (1080p / 1440p / 4K / 8K) |
-| **Main Menu Card** *(`v0.7.5.2` Full)* | Select Career Mode (`Manager` / `Director of Football` / `Club Owner`) and opt-in Ecosystem modules before New Game (locked per-save in atomic sidecar JSON) |
+| **Main Menu Card** *(`v0.7.5.3` / `era-0.2.5.3`)* | Pick Season Profile (`1999/00`..`2026/27`), Career Mode (`Manager` / `Director of Football` / `Club Owner`), and opt-in Ecosystem modules before New Game |
 
 ---
 
-## Classic Match, VAR v2 & HD 2D++ Stadium Screenshots
+## More Showcase Screenshots
 
 <p align="center">
-<img src="docs/screenshots/v0413/v0413_04_ucl_homegrown.png" alt="Live UEFA Champions League Registration - Homegrown Counters" width="49%">
-<img src="docs/screenshots/v0413/v0413_05_postmatch_report.png" alt="1600x960 Broadcast Post-Match Analytics PNG Export" width="49%">
+<img src="docs/screenshots/v23/scene1_retro_day.png" alt="Pixel 2.5D - Retro Daylight Silhouettes and Painted Boards" width="49%">
+<img src="docs/screenshots/v23/scene2_floodlights_rain.png" alt="Pixel 2.5D - Modern Evening 4-Mast Floodlights, LED Boards and Rain" width="49%">
 </p>
 <p align="center">
-<img src="docs/screenshots/var_v2/var_v2_extended_check.png" alt="VAR v2 Extended Check" width="49%">
-<img src="docs/screenshots/hd2d_v60/v60_2_british_cathedral.png" alt="HD 2D++ British Cathedral Stadium" width="49%">
+<img src="docs/screenshots/v23/scene3_goal.png" alt="Pixel 2.5D - Free Kick Jumping Wall and Goal Net Bulging Physics" width="49%">
+<img src="docs/screenshots/v23/scene4_winter.png" alt="Pixel 2.5D - Winter Snow, Orange Ball and Worn Goalmouth" width="49%">
 </p>
 <p align="center">
-<img src="screenshots/01_manager_home.png" alt="Manager home" width="49%">
-<img src="screenshots/04_player_profile_haaland.png" alt="Player profile" width="49%">
+<img src="docs/screenshots/v055/main_menu_1920x1080.png" alt="Main Menu with 1-Click Career Mode and Opt-In Ecosystem Modules" width="49%">
+<img src="docs/screenshots/v055/match_analytics.png" alt="Direct2D MatchAnalytics Sidebar and Pitch Overlays" width="49%">
 </p>
 
 **Optional Graphics Pack (~17.9 GB):** [FEX.NET folder](https://fex.net/uk/s/dde1cs5) | [GRAPHICS_INSTALL_EN.md](GRAPHICS_INSTALL_EN.md) | [INSTALL_EN.md](INSTALL_EN.md) | [CHANGELOG_EN.md](CHANGELOG_EN.md).
