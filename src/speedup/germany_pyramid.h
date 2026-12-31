@@ -296,8 +296,11 @@ using LssSetTargetFn = void (__thiscall*)(void* lss, int32_t uid, int32_t places
 static LssSetTargetFn g_orig_lss_promo = nullptr, g_orig_lss_releg = nullptr;
 static uint32_t g_ger_xlate_log = 0;
 
+static void fra_fix_lss_target(bool is_promo, int32_t& uid, int32_t& places, int32_t& a3);
+
 static void __fastcall hook_lss_promo(void* lss, void*, int32_t uid, int32_t places, int32_t a3) {
     ukr_fix_target(lss, reinterpret_cast<uintptr_t>(__builtin_return_address(0)), true, uid, places);
+    fra_fix_lss_target(true, uid, places, a3);
     if (g_ger_ctx == GER_CTX_SECOND && uid == GER_BL && g_ger_playoffs_active) {
         places = 2; a3 = 3; // 2 direct up + 1 playoff (max 3 up)
     } else if (g_ger_ctx == GER_CTX_3LIGA && uid == GER_BL) {
@@ -323,6 +326,7 @@ static void __fastcall hook_lss_releg(void* lss, void*, int32_t uid, int32_t pla
     srb_fix_relegation(lss, reinterpret_cast<uintptr_t>(__builtin_return_address(0)), uid, places);
     ukr_fix_target(lss, reinterpret_cast<uintptr_t>(__builtin_return_address(0)), false, uid, places);
     ita_fix_releg_target(uid, places);
+    fra_fix_lss_target(false, uid, places, a3);
     if (g_ger_ctx == GER_CTX_FIRST && uid == GER_2BL && g_ger_playoffs_active) {
         places = 2; a3 = 3; // 2 direct down + 1 playoff (max 3 down)
     } else if (g_ger_ctx == GER_CTX_SECOND && uid == GER_RL_PARENT) {

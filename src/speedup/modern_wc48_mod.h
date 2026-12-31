@@ -529,10 +529,10 @@ struct Wc48KoRoundSpec {
 
 // 2026 baseline table (Sun Jul 19 Final, Sat Jul 18 3rd Place, Wed Jun 24 MD3 end -> Sat Jun 27..Wed Jul 1 R32 across 5 matchdays!)
 static const Wc48KoRoundSpec kWc48KoRounds[6] = {
-    { 0x06u,           0x00u,           0u, 32u, 16u, 32u, 27u, 5u, 1500u }, // R32 (Sat Jun 27 .. Wed Jul 1: 5 matchdays, +3d after GS end!)
-    { MF_STAGE_ID_R16, 0x06u,           0u, 16u,  8u,  0u,  5u, 6u, 1600u }, // R16 (Sun Jul 5 .. Mon Jul 6: 2 matchdays, +4..8d rest!)
-    { 0x11u,           MF_STAGE_ID_R16, 0u,  8u,  4u,  0u,  9u, 6u, 1700u }, // QF  (Thu Jul 9 .. Fri Jul 10: 2 matchdays, +4d rest!)
-    { 0x12u,           0x11u,           0u,  4u,  2u,  0u, 14u, 6u, 2000u }, // SF  (Tue Jul 14 .. Wed Jul 15: 2 matchdays, +5d rest!)
+    { 0x06u,           0x00u,           0u, 32u, 16u, 32u, 27u, 5u, 1500u }, // R32 (Sat Jun 27 .. Wed Jul 1: 5 matchdays, 3+3+4+3+3, +3d after GS end!)
+    { MF_STAGE_ID_R16, 0x06u,           0u, 16u,  8u,  0u,  4u, 6u, 1500u }, // R16 (Sat Jul 4 .. Mon Jul 6: 3 matchdays, 3+3+2, +3..7d rest!)
+    { 0x11u,           MF_STAGE_ID_R16, 0u,  8u,  4u,  0u,  9u, 6u, 1700u }, // QF  (Thu Jul 9 .. Fri Jul 10: 2 matchdays, 2+2, +3..5d rest!)
+    { 0x12u,           0x11u,           0u,  4u,  2u,  0u, 14u, 6u, 2000u }, // SF  (Tue Jul 14 .. Wed Jul 15: 2 matchdays, 1+1, +4..5d rest!)
     { 0x13u,           0x12u,           1u,  2u,  1u,  0u, 18u, 6u, 1800u }, // 3rd Place (Sat Jul 18, +3..4d)
     { 0x14u,           0x12u,           0u,  2u,  1u,  0u, 19u, 6u, 2000u }, // Final (Sun Jul 19, +4..5d after SF!)
 };
@@ -579,8 +579,9 @@ static inline int wc48_get_ko_round_match_slots_pure(int round_idx, Wc48KoMatchS
         return 16;
     }
     if (round_idx == 1) {
-        static const int8_t   kR16Days[8]  = { 0,0,0,0, 1,1,1,1 };
-        static const uint16_t kR16Times[8] = { 1400, 1700, 1930, 2130, 1400, 1700, 1930, 2130 };
+        // 8 R16 matches across 3 consecutive days: Day0(3), Day1(3), Day2(2) — max 3 matches/day, >=3d rest before QF!
+        static const int8_t   kR16Days[8]  = { 0,0,0, 1,1,1, 2,2 };
+        static const uint16_t kR16Times[8] = { 1500, 1800, 2100, 1500, 1800, 2100, 1700, 2030 };
         for (int m = 0; m < 8; ++m) {
             out_slots[m].venue_type = static_cast<uint8_t>(6u + (m % 8));
             out_slots[m].day_offset = kR16Days[m];
@@ -630,12 +631,14 @@ static inline void wc48_day_num_to_date(int dnum, uint8_t& out_mon0, uint8_t& ou
     }
 }
 
-// 2026 baseline Group Stage matchdays (Thu Jun 11 .. Wed Jun 24: 3 groups/day across 4 days, exact 5d rest per group!)
+// 2026 baseline Group Stage matchdays (Sun Jun 7 .. Wed Jun 24: 2 groups/day = 4 matches/day across 6 waves, exact 6d rest per group!)
 static const uint8_t kWc48GsMdDays[12][3] = {
-    { 11, 16, 21 }, { 11, 16, 21 }, { 11, 16, 21 },
-    { 12, 17, 22 }, { 12, 17, 22 }, { 12, 17, 22 },
-    { 13, 18, 23 }, { 13, 18, 23 }, { 13, 18, 23 },
-    { 14, 19, 24 }, { 14, 19, 24 }, { 14, 19, 24 },
+    {  7, 13, 19 }, {  7, 13, 19 },
+    {  8, 14, 20 }, {  8, 14, 20 },
+    {  9, 15, 21 }, {  9, 15, 21 },
+    { 10, 16, 22 }, { 10, 16, 22 },
+    { 11, 17, 23 }, { 11, 17, 23 },
+    { 12, 18, 24 }, { 12, 18, 24 },
 };
 
 struct Wc48CycleCalendar {
@@ -669,7 +672,7 @@ static inline void wc48_build_cycle_calendar_pure(uint16_t yr, Wc48CycleCalendar
     uint8_t fin_jul = mf_wc48_final_jul_day(yr);
     int f_num = 30 + static_cast<int>(fin_jul); // e.g., 2026->49(Jul 19), 2030->51(Jul 21), 2034->46(Jul 16)
 
-    static const int kKoOffsets[6] = { -22, -14, -10, -5, -1, 0 };
+    static const int kKoOffsets[6] = { -22, -15, -10, -5, -1, 0 };
     for (int r = 0; r < 6; ++r) {
         out->ko[r] = kWc48KoRounds[r];
         wc48_day_num_to_date(f_num + kKoOffsets[r], out->ko[r].month0, out->ko[r].day);
@@ -677,10 +680,10 @@ static inline void wc48_build_cycle_calendar_pure(uint16_t yr, Wc48CycleCalendar
 
     int gs_end = f_num - 25; // Wednesday, exact 3 days before Saturday R32 kickoff!
     for (int g = 0; g < 12; ++g) {
-        int wave = g / 3; // 0..3 (3 groups/day): A-C end at gs_end-3, J-L end at gs_end
-        int md3 = gs_end - (3 - wave);
-        int md2 = md3 - 5;
-        int md1 = md2 - 5;
+        int wave = g / 2; // 0..5 (2 groups/day = 4 matches/day, 0 days > 4 matches, exact 6d rest per group!)
+        int md3 = gs_end - (5 - wave);
+        int md2 = md3 - 6;
+        int md1 = md2 - 6;
         wc48_day_num_to_date(md1, out->gs_mon0[g][0], out->gs_day[g][0]);
         wc48_day_num_to_date(md2, out->gs_mon0[g][1], out->gs_day[g][1]);
         wc48_day_num_to_date(md3, out->gs_mon0[g][2], out->gs_day[g][2]);
@@ -698,7 +701,7 @@ static inline void wc48_build_cycle_calendar_pure(uint16_t yr, Wc48CycleCalendar
     int distinct = 0;
     for (int b = 0; b < 16; ++b) if (day_mask & (1u << b)) ++distinct;
 
-    out->gs_md3_start_dnum = gs_end - 3;
+    out->gs_md3_start_dnum = gs_end - 5;
     out->gs_md3_end_dnum   = gs_end;
     out->r32_dnum          = f_num - 22;
     out->r32_end_dnum      = out->r32_dnum + max_off;

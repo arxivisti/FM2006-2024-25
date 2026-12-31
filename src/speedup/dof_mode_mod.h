@@ -6666,6 +6666,25 @@ static bool dof_nav_career_running(bool at_menu) {
     return running;
 }
 
+static inline uint8_t dof_compute_standalone_mode_pure(bool intro_vis,
+                                                       bool menu_clear,
+                                                       bool hd2d_vis,
+                                                       int32_t active_scid,
+                                                       bool watch_box,
+                                                       bool any_save_hub,
+                                                       bool ir_busy,
+                                                       bool career_running,
+                                                       int nav_rows,
+                                                       bool guard) {
+    if (intro_vis && !hd2d_vis) return menu_clear ? 4u : 0u;
+    if (!any_save_hub) return 0u;
+    if (watch_box && hd2d_vis) return 3u;
+    if (hd2d_vis || ir_busy || active_scid == IR_SCID_MATCH) return 0u;
+    if (!career_running) return 0u;
+    if (nav_rows <= 0 && !guard) return 0u;
+    return 1u;
+}
+
 static void dof_sync_standalone_ui(bool force_repaint) {
     HWND parent = g_disp_hwnd.load(std::memory_order_acquire);
     if (!parent || !IsWindow(parent)) return;
@@ -6676,15 +6695,25 @@ static void dof_sync_standalone_ui(bool force_repaint) {
     bool hd2d_vis  = g_hd2d_pitch_visible.load(std::memory_order_acquire);
     bool watch_box = dof_is_watch_box_active();
     bool any_save_hub = g_dof_cfg.active || eco_is_any_enabled();
-    bool idle      = !hd2d_vis && !ir_is_simulating() && !ir_is_modal_open();
+    bool ir_busy   = ir_is_simulating() || ir_is_modal_open();
+    const int32_t cur_scid = ir_get_active_scid();
+    bool idle      = !hd2d_vis && !ir_busy && (cur_scid != IR_SCID_MATCH);
 
-    uint8_t want_mode = 0u;
-    if (intro_vis && !hd2d_vis) want_mode = menu_bg_is_clear() ? 4u : 0u;      // nothing of ours over a native dialog
-    else if (any_save_hub) {
-        if (watch_box && hd2d_vis) want_mode = 3u;
-        else if (idle) want_mode = 1u;
+    int nav_rows = 0;
+    bool guard = false;
+    if (any_save_hub && idle && !intro_vis) {
+        bool sc = false, sp = false, sm = false, stm = false, ssc = false;
+        eco_get_submodules_flags(&sc, &sp, &sm, &stm, &ssc);
+        Dof2SidebarItem tmp_it[DOF2_MAX_SIDEBAR_ITEMS];
+        int total_it = dof2_build_sidebar_menu_pure(g_dof_cfg.career_mode, sc, sp, sm, g_dof_state.active_event_idx >= 0,
+                                                    ir_is_prematch_team_selection_active(), tmp_it, stm, ssc);
+        for (int i = 0; i < total_it; ++i) if (!tmp_it[i].is_match_action) nav_rows++;
+        guard = dof_is_dof_coaching_locked();
     }
-    if (!dof_nav_career_running(intro_on) && want_mode == 1u) want_mode = 0u;
+
+    uint8_t want_mode = dof_compute_standalone_mode_pure(
+        intro_vis, intro_vis ? menu_bg_is_clear() : false, hd2d_vis, cur_scid,
+        watch_box, any_save_hub, ir_busy, dof_nav_career_running(intro_on), nav_rows, guard);
 
     int lw = g_disp_log_w.load(std::memory_order_acquire);
     int lh = g_disp_log_h.load(std::memory_order_acquire);
@@ -6749,14 +6778,6 @@ static void dof_sync_standalone_ui(bool force_repaint) {
             MainMenuStackLayout ml = menu_ui_compute_layout_pure(lw, lh);
             win = { ml.mode_x, ml.mode_y, ml.mode_w, ml.mode_h };
         } else if (want_mode == 1u) {
-            bool sc = false, sp = false, sm = false, stm = false, ssc = false;
-            eco_get_submodules_flags(&sc, &sp, &sm, &stm, &ssc);
-            Dof2SidebarItem tmp_it[DOF2_MAX_SIDEBAR_ITEMS];
-            int total_it = dof2_build_sidebar_menu_pure(g_dof_cfg.career_mode, sc, sp, sm, g_dof_state.active_event_idx >= 0,
-                                                        ir_is_prematch_team_selection_active(), tmp_it, stm, ssc);
-            int nav_rows = 0;
-            for (int i = 0; i < total_it; ++i) if (!tmp_it[i].is_match_action) nav_rows++;
-            const bool guard = dof_is_dof_coaching_locked();
             g_dof_rt.coaching_guard_visible = guard;
             const int guard_top = lh - DOF_NAV_ACT_BOTTOM - DOF_NAV_ACT_H, frame_end = view.frame.y + view.frame.h;
             int limit = frame_end - 6;

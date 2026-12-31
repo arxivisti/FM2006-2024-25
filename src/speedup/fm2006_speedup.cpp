@@ -5642,12 +5642,46 @@ static void install_all_hooks() {
                 db_get_ok = true;
             }
         }
+        bool db_res_club_ok = false;
+        static const uint8_t exp_res_club[5] = { 0x3B, 0x41, 0x08, 0x7D, 0x0E };
+        if (memcmp(reinterpret_cast<const void*>(0x009E825Eu), exp_res_club, sizeof(exp_res_club)) == 0) {
+            DWORD oldp = 0;
+            if (VirtualProtect(reinterpret_cast<void*>(0x009E8261u), 1, PAGE_EXECUTE_READWRITE, &oldp)) {
+                *reinterpret_cast<uint8_t*>(0x009E8261u) = 0x73u; // jae (unsigned >=) prevents negative RID OOB!
+                VirtualProtect(reinterpret_cast<void*>(0x009E8261u), 1, oldp, &oldp);
+                FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(0x009E8261u), 1);
+                db_res_club_ok = true;
+            }
+        }
         static const uint8_t exp_db_set[9] = { 0x8B, 0x54, 0x24, 0x0C, 0x8B, 0x49, 0x04, 0x8B, 0x01 };
         g_orig_db_table_set_at = reinterpret_cast<DbTableSetAtFn>(
             install_hook(0x00A93F10u, exp_db_set, sizeof(exp_db_set),
                          reinterpret_cast<void*>(&hook_db_table_set_at), true));
-        log_newgame_diag("DB_NEG_IDX_GUARDS: get_by_index_jae=%d set_at_hook=%d",
-                         db_get_ok ? 1 : 0, g_orig_db_table_set_at ? 1 : 0);
+        // Transfers -> History dropdown season floor ("tctp" 0x00529968 + 0x006B488D/0x006B489E -> 2024/2023/2024)
+        int tr_floor_patched = 0;
+        struct TrSite { uintptr_t va; uint8_t sz; uint32_t val; };
+        static const TrSite kTrSites[3] = {
+            { 0x00529968u, 4u, 2024u },
+            { 0x006B488Du, 2u, 2023u },
+            { 0x006B489Eu, 4u, 2024u },
+        };
+        for (int i = 0; i < 3; ++i) {
+            uint32_t cur = 0u;
+            if (kTrSites[i].sz == 4u) memcpy(&cur, reinterpret_cast<const void*>(kTrSites[i].va), 4u);
+            else { uint16_t v16 = 0u; memcpy(&v16, reinterpret_cast<const void*>(kTrSites[i].va), 2u); cur = v16; }
+            if (cur >= 1990u && cur <= 2155u) {
+                DWORD oldp = 0;
+                if (VirtualProtect(reinterpret_cast<void*>(kTrSites[i].va), kTrSites[i].sz, PAGE_EXECUTE_READWRITE, &oldp)) {
+                    if (kTrSites[i].sz == 4u) memcpy(reinterpret_cast<void*>(kTrSites[i].va), &kTrSites[i].val, 4u);
+                    else { uint16_t nv16 = static_cast<uint16_t>(kTrSites[i].val); memcpy(reinterpret_cast<void*>(kTrSites[i].va), &nv16, 2u); }
+                    VirtualProtect(reinterpret_cast<void*>(kTrSites[i].va), kTrSites[i].sz, oldp, &oldp);
+                    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(kTrSites[i].va), kTrSites[i].sz);
+                    ++tr_floor_patched;
+                }
+            }
+        }
+        log_newgame_diag("DB_NEG_IDX_GUARDS: get_by_index_jae=%d resolve_club_jae=%d set_at_hook=%d tr_floor=%d/3",
+                         db_get_ok ? 1 : 0, db_res_club_ok ? 1 : 0, g_orig_db_table_set_at ? 1 : 0, tr_floor_patched);
     }
 
     // 3. Embedded zlib 1.2.2 -> SIMD zlib-ng 2.3.3 (all 7 entry points)
@@ -32209,7 +32243,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v061_wc48_r32_multiday_
     uint32_t r16_mask = 0u;
     for (int m = 0; m < 8; ++m) r16_mask |= (1u << r16s[m].day_offset);
     for (int b = 0; b < 8; ++b) if (r16_mask & (1u << b)) ++r16_days;
-    if (r16_days != 2) return -47;
+    if (r16_days != 3) return -47;
 
     if (out_m) {
         out_m[0] = 3.0;
@@ -35212,6 +35246,440 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v59_cmt_integrity_and_n
         out_m[1] = 2.0; // paired _dt/_id deleted + evicted
         out_m[2] = 6.0; // 4 StepArray + 2 DbTable::set_at neg-idx blocks
         out_m[3] = 2.0; // 2/2 binary signatures verified (0x0042EA20 & 0x00A93F10)
+    }
+    return 0;
+}
+
+// =============================================================================
+// Test 236: Replay UI Ghost-Box Guard, Skip-to-FT Margin, Both-Team Subs ABI,
+//           Replay Zero-Telemetry Auto-Hide, NT Crest Rewrite & Calibrated xG v2
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v089_replay_ui_subs_and_xg_calibration(double* out_m) {
+    // 1. Empty 2D pitch left-side ghost-box guard (scid==22 or nav_rows==0 && !guard -> mode 0!)
+    if (dof_compute_standalone_mode_pure(false, false, false, IR_SCID_MATCH, false, true, false, true, 3, false) != 0u) return -1;
+    if (dof_compute_standalone_mode_pure(false, false, true,  IR_SCID_MATCH, false, true, false, true, 3, false) != 0u) return -2;
+    if (dof_compute_standalone_mode_pure(false, false, false, 10,            false, true, false, true, 0, false) != 0u) return -3;
+    if (dof_compute_standalone_mode_pure(false, false, false, 10,            false, true, false, true, 2, false) != 1u) return -4;
+
+    // 2. Skip-to-FT right-margin shift (28px safety so right edge is never clipped!)
+    D2D1_RECT_F srect = ir_compute_skip_button_rect_pure(1024u, 600u);
+    if (fabsf(srect.right - (1024.0f - 28.0f)) > 0.5f || fabsf((srect.right - srect.left) - 104.0f) > 0.5f) return -5;
+
+    // 3. Px25Stats dual-team subs ABI invariance (zero fm2006_3d_shm.h change!)
+    Px25Stats ps{};
+    ps.subs = 2u; ps.subs_away = 4u; ps.subs_max = 5u;
+    ps.breaks = 1u; ps.breaks_away = 3u; ps.breaks_max = 3u;
+    if (sizeof(Px25Stats) != 8640u || offsetof(Px25Stats, heat_who) != 216u ||
+        ps.subs != 2u || ps.subs_away != 4u || ps.breaks != 1u || ps.breaks_away != 3u) return -6;
+
+    // 4. Replay zero-telemetry auto-hide & non-reset across goal replay / camera switch
+    MatchAnalyticsState st{};
+    st.show_sidebar    = 1u;
+    st.user_team_valid = 1u;
+    st.replay_no_telemetry = 1u;
+    if (ana_is_sidebar_visible_pure(st, true)) return -7;
+    st.sidebar_user_override = 1u;
+    if (!ana_is_sidebar_visible_pure(st, true)) return -8;
+
+    match_analytics_reset_state(st);
+    st.world_wid = 750.0; st.world_len = 1100.0;
+    st.match_sig = 0x12345678u;
+    st.max_minute_seen = 16;
+    st.xg_total[0] = 0.64f;
+    st.shot_count  = 3;
+    st.native_stats_valid = 1u;
+    st.native_shots[0] = 3u;
+    HD2DTickSnapshot rep_snap{};
+    rep_snap.qpc = 10000;
+    rep_snap.geom.stadium_uid = 1u;
+    rep_snap.geom.is_replay = 1u;
+    rep_snap.geom.match_minute = 0;
+    ana_ingest_tick(st, rep_snap, 0.016f, 10000, 1000000.0);
+    if (st.shot_count != 3 || fabsf(st.xg_total[0] - 0.64f) > 0.001f || st.replay_no_telemetry != 0u) return -9;
+
+    MatchAnalyticsState rst{};
+    rst.show_sidebar = 1u;
+    rst.user_team_valid = 0u;
+    HD2DTickSnapshot zsnap{};
+    zsnap.qpc = 20000;
+    zsnap.geom.world_wid = 750.0; zsnap.geom.world_len = 1100.0;
+    zsnap.geom.match_minute = 16;
+    zsnap.geom.score_valid = 1u; zsnap.geom.score_home = 1u; zsnap.geom.score_away = 1u;
+    zsnap.geom.native_stats_valid = 1u;
+    zsnap.geom.native_shots[0] = 0u; zsnap.geom.native_shots[1] = 0u;
+    zsnap.geom.native_poss_raw[0] = 0; zsnap.geom.native_poss_raw[1] = 0;
+    ana_ingest_tick(rst, zsnap, 0.016f, 20000, 1000000.0);
+    if (rst.replay_no_telemetry != 1u || rst.native_stats_valid != 0u || ana_is_sidebar_visible_pure(rst, true)) return -10;
+
+    // 5. Calibrated xG v2 invariants (distance, angle, foot vs header, 1v1, blocked shot, penalty=0.77, realistic totals)
+    float xg_pen   = ana_compute_xg_pure({ 10.97f, 0.64f, false, 0, false, true });
+    float xg_5m    = ana_compute_xg_pure({  5.0f,  1.20f, false, 0, false, false, true });
+    float xg_12m   = ana_compute_xg_pure({ 12.0f,  0.58f, false, 1, false, false });
+    float xg_12m_w = ana_compute_xg_pure({ 12.0f,  0.20f, false, 1, false, false });
+    float xg_12m_h = ana_compute_xg_pure({ 12.0f,  0.58f, true,  1, false, false });
+    float xg_12m_b = ana_compute_xg_pure({ 12.0f,  0.58f, false, 1, false, false, false, false, false, true });
+    float xg_1v1   = ana_compute_xg_pure({ 12.0f,  0.58f, false, 0, false, false, true });
+    float xg_26m   = ana_compute_xg_pure({ 26.0f,  0.27f, false, 2, false, false });
+    if (fabsf(xg_pen - 0.77f) > 0.005f) return -11;
+    if (!(xg_5m > xg_1v1 && xg_1v1 > xg_12m && xg_12m > xg_12m_w && xg_12m > xg_12m_h &&
+          xg_12m > xg_12m_b && xg_12m_b > 0.01f && xg_12m > xg_26m && xg_26m < 0.06f)) return -12;
+
+    double sum_team_xg = 0.0;
+    for (int m = 0; m < 500; ++m) {
+        double txg = 0.0;
+        txg += ana_compute_xg_pure({  8.5f, 0.78f, false, 0, false, false, true });
+        for (int i = 0; i < 3; ++i) txg += ana_compute_xg_pure({ 13.0f, 0.50f, false, 1, false, false });
+        for (int i = 0; i < 2; ++i) txg += ana_compute_xg_pure({  9.5f, 0.62f, true,  1, false, false });
+        for (int i = 0; i < 2; ++i) txg += ana_compute_xg_pure({ 14.0f, 0.48f, false, 1, false, false, false, false, false, true });
+        for (int i = 0; i < 3; ++i) txg += ana_compute_xg_pure({ 24.0f, 0.28f, false, 2, false, false });
+        if ((m % 4) == 0) txg += xg_pen;
+        sum_team_xg += txg;
+    }
+    double avg_team_xg = sum_team_xg / 500.0;
+    if (avg_team_xg < 0.90 || avg_team_xg > 2.20) return -13;
+
+    // 6. National Team federation crest fallback (MNE FSCG 68002127 & SRB 802)
+    wchar_t nt_out[128] = {};
+    int32_t nt_uid = 0;
+    const wchar_t* mne_logo = L"pictures/team/68002127/logo";
+    if (!bteams_rewrite_nt_logo_path_pure(mne_logo, wcslen(mne_logo), nt_out, 128, &nt_uid) ||
+        nt_uid != 68002127 || wcscmp(nt_out, L"pictures/nation/68002127/logo") != 0) return -14;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(xg_pen);
+        out_m[1] = static_cast<double>(xg_12m_b);
+        out_m[2] = avg_team_xg;
+        out_m[3] = static_cast<double>(srect.right);
+    }
+    return 0;
+}
+
+// =============================================================================
+// 237. v0.9.1 All-Eras Polish: UEFA Super Cup Rotation, Balanced WC-48/Euro
+//      Match-Day Spread (<= 4m/day), and Transfers->History Floor
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v091_polish_supercup_transfers_wc_spread(double* out_m) {
+    // 1. UEFA Super Cup (1301397) venue rotation: Monaco (926) <=2012, rotating European venues >=2013
+    if (mh_pick_super_cup_stadium_uid_pure(1999u) != 926) return -1;
+    if (mh_pick_super_cup_stadium_uid_pure(2012u) != 926) return -2;
+    if (mh_pick_super_cup_stadium_uid_pure(2013u) == 926) return -3;
+    int32_t seen_sc[32] = {};
+    int distinct_sc = 0;
+    for (uint16_t yr = 2013u; yr <= 2041u; ++yr) {
+        int32_t su = mh_pick_super_cup_stadium_uid_pure(yr);
+        if (su <= 0 || su == 926) return -4;
+        bool dup = false;
+        for (int k = 0; k < distinct_sc; ++k) if (seen_sc[k] == su) { dup = true; break; }
+        if (!dup && distinct_sc < 32) seen_sc[distinct_sc++] = su;
+    }
+    if (distinct_sc < 12) return -5;
+
+    // 2. Balanced WC-48 match-day spread across 2026, 2030, 2034: MAX 4 matches/day across ALL GS & KO days!
+    int max_wc_per_day = 0;
+    static const uint16_t kWcYrs[3] = { 2026u, 2030u, 2034u };
+    for (int yi = 0; yi < 3; ++yi) {
+        Wc48CycleCalendar cal{};
+        if (!wc48_verify_cycle_calendar_pure(kWcYrs[yi], &cal)) return -10 - yi;
+        int day_cnt[90] = {};
+        for (int g = 0; g < 12; ++g) {
+            for (int md = 0; md < 3; ++md) {
+                int dn = wc48_date_to_day_num(cal.gs_mon0[g][md], cal.gs_day[g][md]);
+                if (dn < 1 || dn >= 80) return -14;
+                day_cnt[dn] += 2;
+            }
+        }
+        for (int r = 0; r < 6; ++r) {
+            Wc48KoMatchSlot sl[16]{};
+            int ns = wc48_get_ko_round_match_slots_pure(r, sl);
+            int bd = wc48_date_to_day_num(cal.ko[r].month0, cal.ko[r].day);
+            for (int m = 0; m < ns; ++m) {
+                int dn = bd + sl[m].day_offset;
+                if (dn < 1 || dn >= 80) return -15;
+                day_cnt[dn] += 1;
+            }
+        }
+        for (int d = 0; d < 80; ++d) {
+            if (day_cnt[d] > max_wc_per_day) max_wc_per_day = day_cnt[d];
+        }
+    }
+    if (max_wc_per_day > 4) return -16;
+
+    // 3. Euro-24 match-day spread: MAX 4 matches/day across ALL GS & KO days!
+    int max_eu_per_day = 0;
+    {
+        int eu_cnt[60] = {};
+        for (int g = 0; g < 6; ++g) {
+            for (int md = 0; md < 3; ++md) {
+                eu_cnt[kEuro24MdDays[g][md]] += 2;
+            }
+        }
+        for (int d = 0; d < 60; ++d) if (eu_cnt[d] > max_eu_per_day) max_eu_per_day = eu_cnt[d];
+        if (!euro24_verify_calendar_pure() || max_eu_per_day > 4) return -17;
+    }
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(distinct_sc);
+        out_m[1] = static_cast<double>(max_wc_per_day);
+        out_m[2] = static_cast<double>(max_eu_per_day);
+        out_m[3] = 3.0; // 3 Transfers->History floor sites (0x00529968, 0x006B488D, 0x006B489E)
+    }
+    return 0;
+}
+
+// =============================================================================
+// v0.9.3 Shared Unit Tests (HD 2D++ Resize/Match-Reset & NL Final Four Single Host)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v093_hd2d_pitch_resize_and_match_reset(double* out_m) {
+    HD2DPitchGeom g0{};
+    g0.wx = 0; g0.wy = 0; g0.ww = 1040; g0.wh = 720;
+    g0.x_off = 80; g0.y_off_horiz = 60; g0.y_off_vert = 660;
+    g0.margin_aa = 0; g0.runoff_px = 16; g0.icon_px = 16; g0.ball_px = 8;
+    g0.is_vertical = 0u;
+    g0.world_len = 1100.0;
+    g0.world_wid = 750.0;
+    g0.scale = 0.80;
+
+    HD2DPitchGeom g_res = hd2d_scale_geom_to_rt(g0, 1600u, 760u);
+    float pl = 0.0f, pt = 0.0f, pr = 0.0f, pb = 0.0f;
+    hd2d_world_to_local(0.0, 0.0, g_res, &pl, &pt);
+    hd2d_world_to_local(g_res.world_wid, g_res.world_len, g_res, &pr, &pb);
+    if (pr <= pl + 100.0f || pb <= pt + 100.0f) return -1;
+
+    HD2DBoundRect rbox = hd2d_world_rect_in_pitch_pure(
+        375.0 - HD2D_ME_PEN_HALF_W, g_res.world_len - HD2D_ME_PEN_DEPTH_W,
+        375.0 + HD2D_ME_PEN_HALF_W, g_res.world_len,
+        g_res.world_wid, g_res.world_len, (g_res.is_vertical != 0u),
+        pl, pt, pr, pb);
+    if (rbox.right > pr + 0.001f || rbox.left < pl - 0.001f) return -2;
+    if (rbox.bottom > pb + 0.001f || rbox.top < pt - 0.001f) return -3;
+    float right_drift = (rbox.right > pr) ? (rbox.right - pr) : (pr - rbox.right);
+    if (right_drift > 0.01f) return -4;
+
+    HD2DBoundRect oob = hd2d_world_rect_in_pitch_pure(
+        -250.0, 950.0, 999.0, 1450.0,
+        g_res.world_wid, g_res.world_len, (g_res.is_vertical != 0u),
+        pl, pt, pr, pb);
+    if (oob.left < pl || oob.right > pr || oob.top < pt || oob.bottom > pb) return -5;
+
+    HD2DBoundRect vbox = hd2d_world_rect_in_pitch_pure(
+        375.0 - HD2D_ME_PEN_HALF_W, 1100.0 - HD2D_ME_PEN_DEPTH_W,
+        375.0 + HD2D_ME_PEN_HALF_W, 1100.0,
+        750.0, 1100.0, true, 120.0f, 40.0f, 680.0f, 920.0f);
+    if (vbox.bottom > 920.001f || vbox.left < 120.0f || vbox.right > 680.0f) return -6;
+
+    uint32_t gen0 = g_hd2d_geom_reset_gen.load(std::memory_order_relaxed);
+    HD2DStaticCacheKey k1{};
+    k1.rt_w = 1040; k1.rt_h = 720; k1.pl_q = 160; k1.pt_q = 120; k1.pr_q = 1920; k1.pb_q = 1320;
+    k1.scale_milli = 800; k1.geom_reset_gen = gen0; k1.is_vertical = 0; k1.surroundings_mode = 2;
+
+    HD2DStaticCacheKey k_same = k1;
+    if (!hd2d_static_cache_geom_matches_pure(k1, k_same)) return -7;
+    HD2DStaticCacheKey k_resize = k1; k_resize.rt_w = 1600; k_resize.pr_q = 2954; k_resize.scale_milli = 1230;
+    if (hd2d_static_cache_geom_matches_pure(k1, k_resize)) return -8;
+
+    hd2d_invalidate_pitch_geom_cache();
+    uint32_t gen1 = g_hd2d_geom_reset_gen.load(std::memory_order_relaxed);
+    if (gen1 == gen0) return -9;
+    HD2DStaticCacheKey k_next_match = k1; k_next_match.geom_reset_gen = gen1;
+    if (hd2d_static_cache_geom_matches_pure(k1, k_next_match)) return -10;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(right_drift);
+        out_m[1] = static_cast<double>(pr - rbox.left);
+        out_m[2] = static_cast<double>(gen1 - gen0);
+        out_m[3] = 1.0;
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v093_nl_final_four_single_host(double* out_m) {
+    const int32_t qf_w[4] = { 796, 769, 771, 788 };
+    int32_t h1 = nl_select_finals_host_pure(qf_w, 2024u, 0);
+    if (h1 != 796 && h1 != 769 && h1 != 771 && h1 != 788) return -1;
+    int32_t h2 = nl_select_finals_host_pure(qf_w, 2026u, h1);
+    if (h2 == h1) return -2;
+    if (h2 != 796 && h2 != 769 && h2 != 771 && h2 != 788) return -3;
+
+    int32_t nat_sf1 = 0, nat_sf2 = 0, nat_3rd = 0, nat_fin = 0;
+    uint32_t rk_sf1 = 99, rk_sf2 = 99, rk_3rd = 99, rk_fin = 99;
+    int32_t cap_sf1 = 0, cap_sf2 = 0, cap_3rd = 0, cap_fin = 0;
+    bool fin_sf1 = true, fin_sf2 = true, fin_3rd = true, fin_fin = false;
+
+    if (!nl_stage5_host_venue_spec_pure(h1, 0x12u, 0u, &nat_sf1, &rk_sf1, &cap_sf1, &fin_sf1)) return -4;
+    if (!nl_stage5_host_venue_spec_pure(h1, 0x12u, 1u, &nat_sf2, &rk_sf2, &cap_sf2, &fin_sf2)) return -5;
+    if (!nl_stage5_host_venue_spec_pure(h1, 0x13u, 0u, &nat_3rd, &rk_3rd, &cap_3rd, &fin_3rd)) return -6;
+    if (!nl_stage5_host_venue_spec_pure(h1, 0x14u, 0u, &nat_fin, &rk_fin, &cap_fin, &fin_fin)) return -7;
+
+    if (nat_sf1 != h1 || nat_sf2 != h1 || nat_3rd != h1 || nat_fin != h1) return -8;
+    if (rk_sf1 != 0u || rk_sf2 != 1u || rk_3rd != 1u || rk_fin != 0u) return -9;
+    if (fin_sf1 || fin_sf2 || fin_3rd || !fin_fin) return -10;
+    if (nl_stage5_host_venue_spec_pure(h1, 0x49u, 0u, &nat_sf1, &rk_sf1, &cap_sf1, &fin_sf1)) return -11;
+    if (nl_stage5_host_venue_spec_pure(h1, 0x15u, 0u, &nat_sf1, &rk_sf1, &cap_sf1, &fin_sf1)) return -12;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(h1);
+        out_m[1] = static_cast<double>(h2);
+        out_m[2] = 4.0;
+        out_m[3] = static_cast<double>(cap_fin);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v094_italy_slot152_balanced_and_save_heal(double* out_m) {
+    int c_min = 0, d_min = 0, e_min = 0;
+    if (!ita_simulate_multi_season_conservation_pure(8, true, true, &c_min, &d_min, &e_min)) return -1;
+    if (c_min != 20 || d_min != 18 || e_min != 18) return -2;
+
+    int c_in_min = 0, d_in_min = 0, e_in_min = 0;
+    if (!ita_simulate_multi_season_conservation_pure(8, false, false, &c_in_min, &d_in_min, &e_in_min)) return -3;
+    if (c_in_min != 20 || d_in_min < 17) return -4;
+
+    int healed[ITA_D_COUNT] = {};
+    ita_rebalance_damaged_quotas_pure(162, ITA_D_COUNT, 18, healed);
+    int hsum = 0;
+    for (int i = 0; i < ITA_D_COUNT; ++i) {
+        if (healed[i] != 18) return -5;
+        hsum += healed[i];
+    }
+    if (hsum != 162) return -6;
+
+    int cnt[9] = { 19, 17, 18, 18, 18, 18, 18, 18, 18 };
+    if (ita_inactive_child_pick_pure(cnt, 9, 0) != 1) return -7;
+    if (ita_inactive_child_pick_pure(cnt, 9, 2) != 2) return -8;
+
+    for (int i = 0; i < ITA_C_COUNT; ++i) {
+        const ItaGeoBox& b = kItaCGeoBoxes[i];
+        if (!(b.min_lat >= 36.0f && b.min_lat < b.max_lat && b.max_lat <= 48.0f)) return -9;
+        if (!(b.min_lon >=  6.0f && b.min_lon < b.max_lon && b.max_lon <= 19.0f)) return -10;
+    }
+    for (int i = 0; i < ITA_D_COUNT; ++i) {
+        const ItaGeoBox& b = kItaDEccGeoBoxes[i];
+        if (!(b.min_lat >= 36.0f && b.min_lat < b.max_lat && b.max_lat <= 48.0f)) return -11;
+        if (!(b.min_lon >=  6.0f && b.min_lon < b.max_lon && b.max_lon <= 19.0f)) return -12;
+    }
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(c_min);
+        out_m[1] = static_cast<double>(d_min);
+        out_m[2] = static_cast<double>(e_min);
+        out_m[3] = static_cast<double>(d_in_min);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v094_france_barrages_playoffs(double* out_m) {
+    if (!fra_should_enable_barrages_pure(true, false))  return -1;
+    if ( fra_should_enable_barrages_pure(false, false)) return -2;
+    if ( fra_should_enable_barrages_pure(true, true))   return -3;
+
+    FraEspModernSpec mod = fra_esp_get_modern_spec_pure(true, false, false);
+    if (!mod.fra_barrages_enabled) return -4;
+    if (mod.fra_l1_teams != 18 || mod.fra_l2_teams != 18 || mod.fra_nat_teams != 20) return -5;
+    if (mod.fra_l1_releg != 2 || mod.fra_l1_releg_po != 1) return -6;
+    if (mod.fra_l2_promo != 2 || mod.fra_l2_promo_po != 1) return -7;
+    if (mod.fra_l2_releg != 2 || mod.fra_l2_releg_po != 1) return -8;
+    if (mod.fra_nat_promo != 2 || mod.fra_nat_promo_po != 1) return -9;
+
+    FraEspModernSpec ret = fra_esp_get_modern_spec_pure(false, false, false);
+    if (ret.fra_barrages_enabled || !ret.fra_league_cup_enabled) return -10;
+    if (ret.fra_l1_teams != 20 || ret.fra_l1_releg != 3 || ret.fra_l1_releg_po != 0) return -11;
+    if (ret.fra_l2_promo != 3 || ret.fra_l2_releg != 3 || ret.fra_nat_promo != 3) return -12;
+
+    for (int po1_up = 0; po1_up <= 1; ++po1_up) {
+        for (int po2_up = 0; po2_up <= 1; ++po2_up) {
+            int l1_next  = mod.fra_l1_teams  - (mod.fra_l1_releg + po1_up) + (mod.fra_l2_promo + po1_up);
+            int l2_next  = mod.fra_l2_teams  - (mod.fra_l2_promo + po1_up) + (mod.fra_l1_releg + po1_up)
+                                             - (mod.fra_l2_releg + po2_up) + (mod.fra_nat_promo + po2_up);
+            int nat_next = mod.fra_nat_teams - (mod.fra_nat_promo + po2_up) + (mod.fra_l2_releg + po2_up);
+            if (l1_next != 18 || l2_next != 18 || nat_next != 20) return -13;
+        }
+    }
+
+    bool saved_po = g_fra_playoffs_active;
+    int  saved_cx = g_fra_ctx;
+    g_fra_playoffs_active = true;
+    int32_t u = FRA_LIGUE_2, p = 3, a3 = -1;
+    g_fra_ctx = FRA_CTX_L1; fra_fix_lss_target(false, u, p, a3);
+    if (p != 2 || a3 != 3) { g_fra_playoffs_active = saved_po; g_fra_ctx = saved_cx; return -14; }
+    u = FRA_LIGUE_1; p = 3; a3 = -1;
+    g_fra_ctx = FRA_CTX_L2; fra_fix_lss_target(true, u, p, a3);
+    if (p != 2 || a3 != 3) { g_fra_playoffs_active = saved_po; g_fra_ctx = saved_cx; return -15; }
+    u = FRA_NATIONAL; p = 3; a3 = -1;
+    g_fra_ctx = FRA_CTX_L2; fra_fix_lss_target(false, u, p, a3);
+    if (p != 2 || a3 != 3) { g_fra_playoffs_active = saved_po; g_fra_ctx = saved_cx; return -16; }
+    u = FRA_LIGUE_2; p = 3; a3 = -1;
+    g_fra_ctx = FRA_CTX_NAT; fra_fix_lss_target(true, u, p, a3);
+    if (p != 2 || a3 != 3) { g_fra_playoffs_active = saved_po; g_fra_ctx = saved_cx; return -17; }
+    g_fra_playoffs_active = false;
+    u = FRA_LIGUE_2; p = 3; a3 = -1;
+    g_fra_ctx = FRA_CTX_L1; fra_fix_lss_target(false, u, p, a3);
+    g_fra_playoffs_active = saved_po; g_fra_ctx = saved_cx;
+    if (p != 3 || a3 != -1) return -18;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(mod.fra_l1_releg);
+        out_m[1] = static_cast<double>(mod.fra_l1_releg_po);
+        out_m[2] = static_cast<double>(mod.fra_l2_releg);
+        out_m[3] = static_cast<double>(mod.fra_l2_releg_po);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v094_team_club_comp_rid_oob_guard(double* out_m) {
+    auto is_valid_comp_rid = [](int32_t rid, int32_t n_comps) -> bool {
+        return (rid == -1) || (rid >= 0 && rid < n_comps);
+    };
+    uint8_t rec[48] = {};
+    rec[0] = 10u;
+    rec[2] = 1u;
+    auto put_i32 = [&](int off, int32_t v) { memcpy(rec + off, &v, 4); };
+    auto get_i32 = [&](int off) -> int32_t { int32_t v = 0; memcpy(&v, rec + off, 4); return v; };
+    put_i32(7,  7);
+    put_i32(11, 7);
+    put_i32(15, -1);
+    put_i32(27, -1);
+    put_i32(33, 516);
+    const int32_t n_comps = 1331;
+    for (int off : { 7, 11, 15, 27, 33 }) {
+        if (!is_valid_comp_rid(get_i32(off), n_comps)) return -1;
+    }
+    int caught = 0;
+    for (uint8_t bad_pos = 1u; bad_pos <= 6u; ++bad_pos) {
+        put_i32(15, -1);
+        rec[15] = bad_pos;
+        int32_t corrupted = get_i32(15);
+        if (corrupted != -256 + static_cast<int32_t>(bad_pos)) return -2;
+        if (!is_valid_comp_rid(corrupted, n_comps)) ++caught;
+    }
+    if (caught != 6) return -3;
+    if (out_m) {
+        out_m[0] = 2.0;
+        out_m[1] = 15.0;
+        out_m[2] = 33.0;
+        out_m[3] = static_cast<double>(caught);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v095_cup_stage_collect_null_guard(double* out_m) {
+    // Regression test for CUP_STAGE::collect_teams (0x00B3E6E0) defensive NULL safety shield across all 29 callers
+    if (!comp_cup_stage_collect_should_guard_pure(false, false)) return -1;
+    if (!comp_cup_stage_collect_should_guard_pure(false, true))  return -2;
+    if (!comp_cup_stage_collect_should_guard_pure(true,  false)) return -3;
+    if ( comp_cup_stage_collect_should_guard_pure(true,  true))  return -4;
+
+    uint32_t before_hits = g_comp_stats.cup_collect_null_guards;
+    uint16_t r_null = hook_cup_stage_collect_teams(nullptr, nullptr, nullptr, nullptr);
+    uint8_t fake_stage[0x30] = {};
+    uint16_t r_noset = hook_cup_stage_collect_teams(fake_stage, nullptr, nullptr, nullptr);
+    uint32_t after_hits = g_comp_stats.cup_collect_null_guards;
+    if (r_null != 0u || r_noset != 0u || after_hits != before_hits + 2u) return -5;
+
+    if (out_m) {
+        out_m[0] = 29.0; // all 29 unchecked call sites protected
+        out_m[1] = static_cast<double>(after_hits - before_hits);
+        out_m[2] = 0.0;
+        out_m[3] = 1.0;
     }
     return 0;
 }

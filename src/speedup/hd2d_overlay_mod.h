@@ -416,6 +416,59 @@ static inline HD2DPitchGeom hd2d_scale_geom_to_rt(const HD2DPitchGeom& src,
     return out;
 }
 
+// Pure pitch-bound coordinate mapper for vector markings: binds EVERY pitch line (penalty box,
+// 6-yard box, penalty spot, halfway line) strictly inside [pl..pr] x [pt..pb] matching exact goal lines
+// and corner flags, with a hard containment clamp so right/left penalty boxes can NEVER drift onto stands
+// under window resize (sx != sy), HiDPI scaling, highlight switches, or match transitions!
+struct HD2DBoundRect {
+    float left, top, right, bottom;
+};
+
+static inline void hd2d_world_to_pitch_clamped_pure(double wx, double wy,
+                                                    double world_wid, double world_len,
+                                                    bool is_vertical,
+                                                    float pl, float pt, float pr, float pb,
+                                                    float* out_x, float* out_y) {
+    const double W = (world_wid > 150.0) ? world_wid : 750.0;
+    const double L = (world_len > 200.0) ? world_len : 1100.0;
+    double u = wx / W;
+    double v = wy / L;
+    if (u < 0.0) u = 0.0;
+    if (u > 1.0) u = 1.0;
+    if (v < 0.0) v = 0.0;
+    if (v > 1.0) v = 1.0;
+    float x = is_vertical ? static_cast<float>(pl + u * (pr - pl))
+                          : static_cast<float>(pl + v * (pr - pl));
+    float y = is_vertical ? static_cast<float>(pt + v * (pb - pt))
+                          : static_cast<float>(pt + u * (pb - pt));
+    if (x < pl) x = pl;
+    if (x > pr) x = pr;
+    if (y < pt) y = pt;
+    if (y > pb) y = pb;
+    if (out_x) *out_x = x;
+    if (out_y) *out_y = y;
+}
+
+static inline HD2DBoundRect hd2d_world_rect_in_pitch_pure(double wx0, double wy0,
+                                                          double wx1, double wy1,
+                                                          double world_wid, double world_len,
+                                                          bool is_vertical,
+                                                          float pl, float pt, float pr, float pb) {
+    float ax = pl, ay = pt, bx = pr, by = pb;
+    hd2d_world_to_pitch_clamped_pure(wx0, wy0, world_wid, world_len, is_vertical, pl, pt, pr, pb, &ax, &ay);
+    hd2d_world_to_pitch_clamped_pure(wx1, wy1, world_wid, world_len, is_vertical, pl, pt, pr, pb, &bx, &by);
+    HD2DBoundRect r{};
+    r.left   = (ax < bx) ? ax : bx;
+    r.right  = (ax > bx) ? ax : bx;
+    r.top    = (ay < by) ? ay : by;
+    r.bottom = (ay > by) ? ay : by;
+    if (r.left   < pl) r.left   = pl;
+    if (r.right  > pr) r.right  = pr;
+    if (r.top    < pt) r.top    = pt;
+    if (r.bottom > pb) r.bottom = pb;
+    return r;
+}
+
 // Pure math helper 5: Ball height (z) -> visual scale + ground shadow offset & alpha
 static inline void hd2d_ball_z_metrics(double z, float base_radius, double scale,
                                        float* out_radius, float* out_sdx,
@@ -1212,6 +1265,8 @@ static inline HD2DSurroundLayout hd2d_compute_surround_layout(
 struct HD2DStaticCacheKey {
     uint32_t rt_w, rt_h;
     int32_t  pl_q, pt_q, pr_q, pb_q;
+    int32_t  scale_milli;
+    uint32_t geom_reset_gen;
     int32_t  world_len_q, world_wid_q;
     uint32_t stadium_seed;
     uint32_t home_pri_rgb;
@@ -1239,6 +1294,7 @@ struct HD2DStaticCacheKey {
 static inline bool hd2d_static_cache_equal(const HD2DStaticCacheKey& a, const HD2DStaticCacheKey& b) {
     return a.rt_w == b.rt_w && a.rt_h == b.rt_h &&
            a.pl_q == b.pl_q && a.pt_q == b.pt_q && a.pr_q == b.pr_q && a.pb_q == b.pb_q &&
+           a.scale_milli == b.scale_milli && a.geom_reset_gen == b.geom_reset_gen &&
            a.world_len_q == b.world_len_q && a.world_wid_q == b.world_wid_q &&
            a.stadium_seed == b.stadium_seed &&
            a.home_pri_rgb == b.home_pri_rgb && a.home_sec_rgb == b.home_sec_rgb &&
@@ -1251,6 +1307,13 @@ static inline bool hd2d_static_cache_equal(const HD2DStaticCacheKey& a, const HD
            a.mow_pattern == b.mow_pattern && a.pitch_quality == b.pitch_quality &&
            a.crowd_fill_bucket == b.crowd_fill_bucket && a.pitch_wear_level == b.pitch_wear_level &&
            a.bench_side == b.bench_side && a.iconic_id == b.iconic_id;
+}
+
+static inline bool hd2d_static_cache_geom_matches_pure(const HD2DStaticCacheKey& a, const HD2DStaticCacheKey& b) {
+    return a.rt_w == b.rt_w && a.rt_h == b.rt_h &&
+           a.pl_q == b.pl_q && a.pt_q == b.pt_q && a.pr_q == b.pr_q && a.pb_q == b.pb_q &&
+           a.scale_milli == b.scale_milli && a.geom_reset_gen == b.geom_reset_gen &&
+           a.is_vertical == b.is_vertical && a.surroundings_mode == b.surroundings_mode;
 }
 
 // Pure logic helper 8: Authoritative weather & strict temperature guard (NEVER snow in summer!)
@@ -1576,6 +1639,11 @@ static std::atomic<int16_t> g_hd2d_ui_last_log_y{ 0 };
 static std::atomic<int16_t> g_hd2d_ui_last_log_w{ 0 };
 static std::atomic<int16_t> g_hd2d_ui_last_log_h{ 0 };
 static std::atomic<uint32_t> g_hd2d_highlight_gen{ 0u };
+static std::atomic<uint32_t> g_hd2d_geom_reset_gen{ 1u };
+
+static inline void hd2d_invalidate_pitch_geom_cache() {
+    g_hd2d_geom_reset_gen.fetch_add(1u, std::memory_order_release);
+}
 
 // v0.4.1.4 Pure Highlights & Net-Wobble Helpers (100% unit-testable!):
 // 1) Realistic goal net wobble (~1.33s decay: -ln(0.01) / 3.45 = 1.335s).
@@ -1707,6 +1775,11 @@ static void hd2d_ui_hide_overlay(bool full_match_exit = true) {
     hd2d_ui_hide_window_only();
 }
 
+// Forward declarations for instant non-match overlay hiding when pitch becomes visible
+static void dof_sync_standalone_ui(bool force_repaint);
+static void eco_sync_standalone_ui(bool force_repaint);
+static void ir_sync_standalone_ui(bool force_repaint);
+
 static void hd2d_ui_sync_overlay(int16_t x, int16_t y, int16_t w, int16_t h, bool want_show) {
     hd2d_resolve_user32();
     if (!g_hd2d_api.CreateWindowExW || !g_hd2d_api.SetWindowPos || !g_hd2d_api.ShowWindow) return;
@@ -1736,8 +1809,14 @@ static void hd2d_ui_sync_overlay(int16_t x, int16_t y, int16_t w, int16_t h, boo
 
     // Match pitch IS open on screen; keep pitch_visible=true even when user toggles F9 OFF!
     match3d_on_pwp_bounds(x, y, w, h);
-    g_hd2d_pitch_visible.store(true, std::memory_order_release);
+    const bool was_vis = g_hd2d_pitch_visible.exchange(true, std::memory_order_acq_rel);
     g_hdb_any_match_active.store(true, std::memory_order_release);
+    if (!was_vis) {
+        // Immediately hide any sidebar / hub / pre-match child overlays so ZERO ghost frames linger over the 2D pitch!
+        dof_sync_standalone_ui(false);
+        eco_sync_standalone_ui(false);
+        ir_sync_standalone_ui(false);
+    }
     if (g_hd2d_fault_disabled.load(std::memory_order_acquire) ||
         !g_hd2d_user_enabled.load(std::memory_order_acquire) ||
         match3d_is_active()) {
@@ -2891,6 +2970,7 @@ struct HD2DRenderer {
                     rt_h = h;
                     last_resize_gen = rgen;
                     static_key_valid = false; // Force crisp offscreen cache rebuild on resize!
+                    hd2d_invalidate_pitch_geom_cache();
                     return true;
                 }
             } else {
@@ -4129,34 +4209,40 @@ struct HD2DRenderer {
         D2D1_RECT_F pitch_rc = d2d_rc(pl, pt, pr, pb);
         t->DrawRectangle(&pitch_rc, br, lw, nullptr);
 
-        // Block 1.3: Project EVERY pitch marking strictly through `hd2d_world_to_local(...)`
-        // using FM 2006's binary-verified Match Engine Imperial Yard x 10 constants
-        // (180.0 x 440.0 penalty box, 60.0 x 200.0 6-yard box, 120.0 penalty spot,
-        // 100.0 center circle & D-arc radius) -> EXACT 0.00 px parity on EVERY stadium size!
+        // Bind EVERY vector pitch marking strictly inside [pl..pr] x [pt..pb] matching the exact
+        // goal lines & corner flags, with hard clamping so penalty/6-yard boxes can NEVER drift onto stands!
         const double W = (g.world_wid > 150.0) ? g.world_wid : 750.0;
         const double L = (g.world_len > 200.0) ? g.world_len : 1100.0;
         const double mid_x = W * 0.5;
         const double mid_y = L * 0.5;
+        const bool is_vert = (g.is_vertical != 0u);
 
+        auto pitch_pt = [&](double wx, double wy, float* ox, float* oy) {
+            hd2d_world_to_pitch_clamped_pure(wx, wy, W, L, is_vert, pl, pt, pr, pb, ox, oy);
+        };
         auto world_rect = [&](double wx0, double wy0, double wx1, double wy1) -> D2D1_RECT_F {
-            float ax, ay, bx, by;
-            hd2d_world_to_local(wx0, wy0, g, &ax, &ay);
-            hd2d_world_to_local(wx1, wy1, g, &bx, &by);
-            return d2d_rc(ax < bx ? ax : bx, ay < by ? ay : by,
-                          ax > bx ? ax : bx, ay > by ? ay : by);
+            HD2DBoundRect r = hd2d_world_rect_in_pitch_pure(wx0, wy0, wx1, wy1, W, L, is_vert, pl, pt, pr, pb);
+            return d2d_rc(r.left, r.top, r.right, r.bottom);
         };
 
-        float r_center = static_cast<float>(HD2D_ME_CIRCLE_R_W * g.scale);
-        float c_arc    = static_cast<float>(HD2D_ME_CORNER_ARC_W * g.scale);
+        const float span_len = is_vert ? (pb - pt) : (pr - pl);
+        const float span_wid = is_vert ? (pr - pl) : (pb - pt);
+        const float px_per_w_len = (L > 1.0) ? (span_len / static_cast<float>(L)) : sc;
+        const float px_per_w_wid = (W > 1.0) ? (span_wid / static_cast<float>(W)) : sc;
+        const float eff_sc = (px_per_w_len < px_per_w_wid) ? px_per_w_len : px_per_w_wid;
+
+        float r_center_x = static_cast<float>(HD2D_ME_CIRCLE_R_W) * (is_vert ? px_per_w_wid : px_per_w_len);
+        float r_center_y = static_cast<float>(HD2D_ME_CIRCLE_R_W) * (is_vert ? px_per_w_len : px_per_w_wid);
+        float c_arc      = static_cast<float>(HD2D_ME_CORNER_ARC_W) * eff_sc;
         if (c_arc < 5.5f) c_arc = 5.5f;
 
         // Halfway line, center circle (R = 100.0 = 10 yds) and center spot
         float h0x, h0y, h1x, h1y, cx, cy;
-        hd2d_world_to_local(0.0,   mid_y, g, &h0x, &h0y);
-        hd2d_world_to_local(W,     mid_y, g, &h1x, &h1y);
-        hd2d_world_to_local(mid_x, mid_y, g, &cx,  &cy);
+        pitch_pt(0.0,   mid_y, &h0x, &h0y);
+        pitch_pt(W,     mid_y, &h1x, &h1y);
+        pitch_pt(mid_x, mid_y, &cx,  &cy);
         t->DrawLine(d2d_pt(h0x, h0y), d2d_pt(h1x, h1y), br, lw, nullptr);
-        D2D1_ELLIPSE cc = d2d_el(cx, cy, r_center, r_center);
+        D2D1_ELLIPSE cc = d2d_el(cx, cy, r_center_x, r_center_y);
         t->DrawEllipse(&cc, br, lw, nullptr);
         D2D1_ELLIPSE cs = d2d_el(cx, cy, lw * 1.45f, lw * 1.45f);
         t->FillEllipse(&cs, br);
@@ -4167,13 +4253,13 @@ struct HD2DRenderer {
         t->DrawRectangle(&pen0, br, lw, nullptr);
         t->DrawRectangle(&six0, br, lw, nullptr);
         float ps0x, ps0y;
-        hd2d_world_to_local(mid_x, HD2D_ME_PEN_SPOT_W, g, &ps0x, &ps0y);
+        pitch_pt(mid_x, HD2D_ME_PEN_SPOT_W, &ps0x, &ps0y);
         D2D1_ELLIPSE ps0 = d2d_el(ps0x, ps0y, lw * 1.25f, lw * 1.25f);
         t->FillEllipse(&ps0, br);
         D2D1_RECT_F clip0 = world_rect(mid_x - HD2D_ME_CIRCLE_R_W, HD2D_ME_PEN_DEPTH_W,
                                        mid_x + HD2D_ME_CIRCLE_R_W, HD2D_ME_PEN_DEPTH_W + HD2D_ME_CIRCLE_R_W);
         t->PushAxisAlignedClip(&clip0, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        D2D1_ELLIPSE d0 = d2d_el(ps0x, ps0y, r_center, r_center);
+        D2D1_ELLIPSE d0 = d2d_el(ps0x, ps0y, r_center_x, r_center_y);
         t->DrawEllipse(&d0, br, lw, nullptr);
         t->PopAxisAlignedClip();
 
@@ -4183,13 +4269,13 @@ struct HD2DRenderer {
         t->DrawRectangle(&pen1, br, lw, nullptr);
         t->DrawRectangle(&six1, br, lw, nullptr);
         float ps1x, ps1y;
-        hd2d_world_to_local(mid_x, L - HD2D_ME_PEN_SPOT_W, g, &ps1x, &ps1y);
+        pitch_pt(mid_x, L - HD2D_ME_PEN_SPOT_W, &ps1x, &ps1y);
         D2D1_ELLIPSE ps1 = d2d_el(ps1x, ps1y, lw * 1.25f, lw * 1.25f);
         t->FillEllipse(&ps1, br);
         D2D1_RECT_F clip1 = world_rect(mid_x - HD2D_ME_CIRCLE_R_W, L - HD2D_ME_PEN_DEPTH_W - HD2D_ME_CIRCLE_R_W,
                                        mid_x + HD2D_ME_CIRCLE_R_W, L - HD2D_ME_PEN_DEPTH_W);
         t->PushAxisAlignedClip(&clip1, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        D2D1_ELLIPSE d1 = d2d_el(ps1x, ps1y, r_center, r_center);
+        D2D1_ELLIPSE d1 = d2d_el(ps1x, ps1y, r_center_x, r_center_y);
         t->DrawEllipse(&d1, br, lw, nullptr);
         t->PopAxisAlignedClip();
 
@@ -4224,10 +4310,17 @@ struct HD2DRenderer {
         }
     }
 
-    // Build / verify unified offscreen static ID2D1Bitmap (rebuilt ONLY on state change!)
-    void ensure_static_bg_bitmap(const HD2DTickSnapshot& curr, float pl, float pt, float pr, float pb) {
+    // Legacy 5-arg overload (for menu_stadium_mod.h / fm_native_ui_test.h where curr.geom is already in RT space)
+    void ensure_static_bg_bitmap(const HD2DTickSnapshot& curr,
+                                 float pl, float pt, float pr, float pb) {
+        ensure_static_bg_bitmap(curr, curr.geom, pl, pt, pr, pb);
+    }
+
+    // Build / verify unified offscreen static ID2D1Bitmap (rebuilt on ANY geometry or state change!)
+    // CRITICAL FIX: accept SCALED `g` (not unscaled `curr.geom`) so markings, turf & surroundings share 100% identical geometry!
+    void ensure_static_bg_bitmap(const HD2DTickSnapshot& curr, const HD2DPitchGeom& g,
+                                 float pl, float pt, float pr, float pb) {
         if (!rt || rt_w == 0 || rt_h == 0) return;
-        const HD2DPitchGeom& g = curr.geom;
         uint8_t tnt_f  = g_hd2d_cfg.turf_tint ? 1u : 0u;
         uint8_t eff_wx = tnt_f ? g.wx_mode : static_cast<uint8_t>(HD2D_WX_DRY);
         bool is_night  = (g.time_valid != 0u) && (g.kickoff_hour >= 18u || g.kickoff_hour <= 5u);
@@ -4293,6 +4386,8 @@ struct HD2DRenderer {
         key.pt_q              = static_cast<int32_t>(floorf(pt + 0.5f));
         key.pr_q              = static_cast<int32_t>(floorf(pr + 0.5f));
         key.pb_q              = static_cast<int32_t>(floorf(pb + 0.5f));
+        key.scale_milli       = static_cast<int32_t>(floor(g.scale * 1000.0 + 0.5));
+        key.geom_reset_gen    = g_hd2d_geom_reset_gen.load(std::memory_order_acquire);
         key.world_len_q       = static_cast<int32_t>(floor(g.world_len + 0.5));
         key.world_wid_q       = static_cast<int32_t>(floor(g.world_wid + 0.5));
         key.stadium_seed      = seed;
@@ -4320,13 +4415,11 @@ struct HD2DRenderer {
         if (static_bg_bmp && static_key_valid && hd2d_static_cache_equal(static_key, key)) {
             return;
         }
-        // v0.4.1.9: NEVER stall a live goal celebration or goal replay with a static background rebuild
-        // when the render target size, orientation & surroundings mode match! Defer non-critical drift until goal ends.
+        // NEVER stall a goal celebration/replay for non-geometry cosmetic drift (e.g. weather/crowd bucket),
+        // BUT ALWAYS rebuild immediately if ANY pitch geometry, scale, or reset generation changed!
         if (static_bg_bmp && static_key_valid &&
-            static_key.rt_w == key.rt_w && static_key.rt_h == key.rt_h &&
-            static_key.surroundings_mode == key.surroundings_mode &&
-            static_key.is_vertical == key.is_vertical &&
-            (net_wave_l > 0.008f || net_wave_r > 0.008f || curr.geom.is_replay != 0u)) {
+            hd2d_static_cache_geom_matches_pure(static_key, key) &&
+            (net_wave_l > 0.008f || net_wave_r > 0.008f || g.is_replay != 0u)) {
             return;
         }
 
@@ -5763,6 +5856,9 @@ struct HD2DRenderer {
         uint32_t cur_hl_gen = g_hd2d_highlight_gen.load(std::memory_order_acquire);
         if (cur_hl_gen != last_hl_gen) {
             last_hl_gen  = cur_hl_gen;
+            // NOTE: Do NOT force static_key_valid = false on same-geometry goal highlights (preserves 0-stutter replays!).
+            // If a highlight/camera switch actually changes pitch rect/scale/orientation, hd2d_static_cache_geom_matches_pure()
+            // detects it immediately and rebuilds the bitmap with zero defer!
             net_wave_l   = 0.0f;
             net_wave_r   = 0.0f;
             net_was_in_l = false;
@@ -5806,7 +5902,7 @@ struct HD2DRenderer {
         frame_name_bakes          = 0;
         static_rebuilt_this_frame = false;
         uint32_t pre_st_reb = static_cache_rebuilds;
-        ensure_static_bg_bitmap(curr, pl, pt, pr, pb);
+        ensure_static_bg_bitmap(curr, g, pl, pt, pr, pb);
         static_rebuilt_this_frame = (static_cache_rebuilds != pre_st_reb);
 
         // Shared surround/dugout/medic layout (compute BEFORE ball net-containment so drawn goal_depth matches 100%!)
@@ -6727,6 +6823,7 @@ static void __fastcall hook_pwp_set_bounds(void* self, void* edx, const void* re
 }
 
 static void __fastcall hook_pwp_dtor(void* self, void* edx, uint8_t flags) {
+    hd2d_invalidate_pitch_geom_cache();
     if (self == g_hd2d_active_pwp.load(std::memory_order_acquire)) {
         g_hd2d_active_pwp.store(nullptr, std::memory_order_release);
         hd2d_ui_hide_overlay();
@@ -6759,6 +6856,7 @@ static void __fastcall hook_mpp_handle_event(void* self, void* edx, uint32_t eve
             // cleanly WITHOUT clearing user's F10/Ctrl+F9 preference so unpausing resumes 3D automatically!
             match3d_on_pitch_hidden("mpp_hidden");
             if (event_4cc == HD2D_EV_SCCL) {
+                hd2d_invalidate_pitch_geom_cache();
                 g_hd2d_active_mc.store(nullptr, std::memory_order_release);
                 g_hd2d_match_pwp.store(nullptr, std::memory_order_release);
                 var_reset_match_state();
@@ -6774,6 +6872,7 @@ static void __fastcall hook_mpp_handle_event(void* self, void* edx, uint32_t eve
     if (want_match_hooks && hd2d_ptr_plausible(self) &&
         (event_4cc == HD2D_EV_SHWN || event_4cc == HD2D_EV_INIT ||
          event_4cc == HD2D_EV_LAYO || event_4cc == HD2D_EV_PNRS)) {
+        hd2d_invalidate_pitch_geom_cache();
         const uint8_t* m = reinterpret_cast<const uint8_t*>(self);
         void* mc  = *reinterpret_cast<void* const*>(m + 0x64);
         void* pwp = *reinterpret_cast<void* const*>(m + 0x84);

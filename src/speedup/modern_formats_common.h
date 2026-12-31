@@ -1219,6 +1219,50 @@ static void __fastcall hook_mh_stadium_select(void* sched, void* /*edx*/,
     if (g_orig_mh_stadium) g_orig_mh_stadium(sched, fixture, eff_nat, eff_rank);
 }
 
+// UEFA Super Cup (1301397) venue resolver:
+//   - 1998..2012: Stade Louis II, Monaco (UID 926)
+//   - 2013..2025: real/verified European Super Cup arenas in FM 2006 DB
+//   - 2026+:      rotating pool of 16 UEFA elite European stadiums (0 repeats in 16 years!)
+static inline int32_t mh_pick_super_cup_stadium_uid_pure(uint16_t year) {
+    if (year <= 2012u) return 926; // Stade Louis II, Monaco
+    static const int32_t kSuperCup2013_2025[13] = {
+        102962,  // 2013: Ernst-Happel-Stadion (Vienna, 62k)
+        102984,  // 2014: Millennium Stadium (Cardiff, 74.5k)
+        1300401, // 2015: Boris Paichadze Dinamo Arena (Tbilisi)
+        1300450, // 2016: Lerkendal Stadion (Trondheim)
+        102971,  // 2017: Tose Proeski National Arena (Skopje)
+        1417,    // 2018: Johan Cruijff ArenA (Amsterdam)
+        1078,    // 2019: Mestalla (Valencia)
+        741564,  // 2020: Estadio da Luz (Lisbon)
+        1300842, // 2021: Windsor Park (Belfast)
+        102640,  // 2022: Hampden Park (Glasgow)
+        1300548, // 2023: Georgios Karaiskakis (Piraeus)
+        102981,  // 2024: Arena Nationala (Bucharest)
+        1273     // 2025: Stadio Friuli (Udine)
+    };
+    if (year <= 2025u) return kSuperCup2013_2025[year - 2013u];
+
+    static const int32_t kSuperCupRotation[16] = {
+        1317,    // Olympiastadion Berlin (74k)
+        1205,    // San Siro (Milan, 75-85k)
+        1211,    // Stadio Olimpico (Rome, 69-81k)
+        1431,    // De Kuip (Rotterdam, 51k)
+        741565,  // Estadio Jose Alvalade (Lisbon, 52k)
+        102969,  // Wembley (London, 78-90k)
+        400123,  // Stade de France (Paris, 80k)
+        1293,    // Westfalenstadion (Dortmund, 81k)
+        838,     // Parken (Copenhagen, 38-42k)
+        115044,  // Aviva / Lansdowne Road (Dublin, 50k)
+        102618,  // Celtic Park (Glasgow, 60k)
+        1040,    // Camp Nou (Barcelona, 98k)
+        102962,  // Ernst-Happel-Stadion (Vienna, 62k)
+        102984,  // Millennium Stadium (Cardiff, 74.5k)
+        1417,    // Johan Cruijff ArenA (Amsterdam, 55k)
+        1300548  // Georgios Karaiskakis (Piraeus, 33k)
+    };
+    return kSuperCupRotation[(year - 2026u) % 16u];
+}
+
 // Hook FIXTURE_SCHEDULER::assign_stadium (0x00B4E730) directly!
 struct MhAssignPreCtx {
     void*    fixture;
@@ -1233,6 +1277,32 @@ struct MhAssignPreCtx {
     MultiHostCycle cyc;
 };
 
+// UEFA Nations League Stage 5 (Final Four) single-host venue bridge (populated by uefa_nations_league_mod.h)
+static int32_t  g_nl_finals_host_nat_uid  = 0;
+static uint16_t g_nl_finals_host_cycle_yr = 0u;
+static uint32_t g_nl_finals_host_sf_seq   = 0u;
+
+// Pure deterministic Stage 5 Final Four stadium-slot selector (ALL 4 matches in ONE chosen host nation!)
+static inline bool nl_stage5_host_venue_spec_pure(int32_t host_nat_uid, uint32_t stg_nm_id, uint32_t sf_seq,
+                                                  int32_t* out_nat_uid, uint32_t* out_rank,
+                                                  int32_t* out_min_cap, bool* out_is_final) {
+    if (host_nat_uid <= 0) return false;
+    if (stg_nm_id != 0x12u && stg_nm_id != 0x13u && stg_nm_id != 0x14u) return false;
+    if (out_nat_uid)  *out_nat_uid  = host_nat_uid;
+    if (out_is_final) *out_is_final = (stg_nm_id == 0x14u);
+    if (stg_nm_id == 0x14u) {
+        if (out_rank)    *out_rank    = 0u;      // Final: host's flagship #1 stadium
+        if (out_min_cap) *out_min_cap = 35000;
+    } else if (stg_nm_id == 0x13u) {
+        if (out_rank)    *out_rank    = 1u;      // 3rd Place: host's #2 large stadium (graceful fallback to #1)
+        if (out_min_cap) *out_min_cap = 22000;
+    } else {
+        if (out_rank)    *out_rank    = (sf_seq & 1u); // SF1 -> #1 stadium, SF2 -> #2 stadium (same host country!)
+        if (out_min_cap) *out_min_cap = 25000;
+    }
+    return true;
+}
+
 static void __cdecl mh_assign_pre_inner(void* raw) {
     auto* c = reinterpret_cast<MhAssignPreCtx*>(raw);
     c->new_vtype          = c->orig_vtype;
@@ -1245,8 +1315,55 @@ static void __cdecl mh_assign_pre_inner(void* raw) {
     void* comp = *reinterpret_cast<void* const*>(fx + 0x08);
     if (!is_plausible_ptr(comp)) return;
     int32_t cuid = safe_get_uid(comp);
-    if (!mf_comp_uses_multihost(cuid)) return;
     uint16_t yr = mf_comp_year(comp);
+    uint16_t f_doy = *reinterpret_cast<const uint16_t*>(fx + 0x3Cu);
+    uint16_t f_yr  = *reinterpret_cast<const uint16_t*>(fx + 0x3Eu);
+
+    // UEFA Nations League Stage 5 (Final Four: Semi-Finals 0x12, 3rd Place 0x13, Final 0x14):
+    // Route ALL 4 matches to verified top stadium(s) of the ONE selected finalist host nation!
+    if (cuid == 131306 && g_nl_finals_host_nat_uid > 0) {
+        uint32_t nl_stg_nm = mf_read_fixture_stage_name_id(fx);
+        int32_t nl_nat = 0, nl_cap = 25000;
+        uint32_t nl_rank = 0u;
+        bool nl_is_fin = false;
+        if (nl_stage5_host_venue_spec_pure(g_nl_finals_host_nat_uid, nl_stg_nm, g_nl_finals_host_sf_seq,
+                                           &nl_nat, &nl_rank, &nl_cap, &nl_is_fin)) {
+            if (nl_stg_nm == 0x12u) ++g_nl_finals_host_sf_seq;
+            c->is_target          = true;
+            c->is_final           = nl_is_fin;
+            c->locked_stadium_uid = 0;
+            c->new_vtype          = 6u;
+            c->picked_nat_uid     = nl_nat;
+            c->picked_rank        = nl_rank;
+            c->min_capacity       = nl_cap;
+            c->cyc.comp_uid       = 131306;
+            c->cyc.year           = (g_nl_finals_host_cycle_yr >= 2020u) ? g_nl_finals_host_cycle_yr : yr;
+            c->cyc.total_hosts    = 1u;
+            c->cyc.host_uids[0]   = nl_nat;
+            fx[0x14]              = 1u;
+            return;
+        }
+    }
+
+    // UEFA Super Cup (1301397): rotating top European stadiums from 2013/14+ (Monaco <=2012)
+    if (cuid == MF_UID_SUPER_CUP) {
+        uint16_t sc_yr = (f_yr >= 1995u && f_yr <= 2200u) ? f_yr : yr;
+        int32_t sc_stad_uid = mh_pick_super_cup_stadium_uid_pure(sc_yr);
+        if (sc_stad_uid > 0) {
+            c->is_target          = true;
+            c->is_final           = true;
+            c->locked_stadium_uid = sc_stad_uid;
+            c->new_vtype          = 6u;
+            c->min_capacity       = 18000;
+            c->cyc.comp_uid       = MF_UID_SUPER_CUP;
+            c->cyc.year           = sc_yr;
+            c->cyc.total_hosts    = 0u;
+            fx[0x14]              = 1u;
+        }
+        return;
+    }
+
+    if (!mf_multihost_active() || !mf_comp_uses_multihost(cuid)) return;
     if (yr < 2024u) return;
 
     MultiHostCycle cyc = mh_resolve_cycle(cuid, yr);
@@ -1257,8 +1374,6 @@ static void __cdecl mh_assign_pre_inner(void* raw) {
     int32_t h_nat = mf_get_team_nation_uid(home_tm);
     int32_t a_nat = mf_get_team_nation_uid(away_tm);
     // Binary-verified FIXTURE_CORE offsets: +0x3C = doy, +0x3E = year, +0x5C = STAGE_NAME*!
-    uint16_t f_doy = *reinterpret_cast<const uint16_t*>(fx + 0x3Cu);
-    uint16_t f_yr  = *reinterpret_cast<const uint16_t*>(fx + 0x3Eu);
     uint16_t eff_yr = (f_yr >= 2024u && f_yr <= 2200u) ? f_yr : yr;
     uint32_t stg_nm_id = mf_read_fixture_stage_name_id(fx);
     MhFixtureRoundTier rtier = mh_classify_fixture_round_pure(cuid, eff_yr, f_doy, stg_nm_id);
@@ -1305,6 +1420,7 @@ static void __cdecl mh_assign_post_inner(void* raw) {
         void* fin_st = (c->locked_stadium_uid > 0) ? mf_find_stadium_by_uid(c->locked_stadium_uid) : nullptr;
         if (!fin_st && c->cyc.total_hosts > 0u) {
             fin_st = mf_find_host_stadium_in_db_ex(&c->cyc, c->cyc.host_uids[0], 0u, c->min_capacity);
+            if (!fin_st) fin_st = mf_find_host_stadium_in_db_ex(&c->cyc, c->cyc.host_uids[0], 0u, 5000);
         }
         if (fin_st) {
             *reinterpret_cast<void**>(fx + 0x10) = fin_st;
@@ -1331,6 +1447,12 @@ static void __cdecl mh_assign_post_inner(void* raw) {
         return; // Valid host-nation stadium meeting round capacity floor!
     }
     void* db_st = mf_find_host_stadium_in_db_ex(&c->cyc, c->picked_nat_uid, c->picked_rank, c->min_capacity);
+    if (!db_st && c->picked_rank > 0u) {
+        db_st = mf_find_host_stadium_in_db_ex(&c->cyc, c->picked_nat_uid, 0u, c->min_capacity);
+    }
+    if (!db_st && c->min_capacity > 5000) {
+        db_st = mf_find_host_stadium_in_db_ex(&c->cyc, c->picked_nat_uid, 0u, 5000);
+    }
     if (!db_st && c->cyc.total_hosts > 0u) {
         db_st = mf_find_host_stadium_in_db_ex(&c->cyc, c->cyc.host_uids[0], c->picked_rank, c->min_capacity);
     }
@@ -1352,7 +1474,7 @@ static void __fastcall hook_mh_assign_stadium(void* sched, void* /*edx*/,
                                               void* fixture, uint32_t venue_type) {
     uint32_t eff_vtype = venue_type;
     MhAssignPreCtx pre{ fixture, venue_type, venue_type, false, false, 0, 0, 0u, 5000, {} };
-    if (mf_multihost_active() && is_plausible_ptr(fixture)) {
+    if (is_plausible_ptr(fixture)) {
         if (run_guarded_call(&mh_assign_pre_inner, &pre) && pre.is_target) {
             eff_vtype = pre.new_vtype;
         }

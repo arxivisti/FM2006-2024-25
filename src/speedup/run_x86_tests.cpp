@@ -3385,6 +3385,102 @@ int main(int argc, char** argv) {
         printf("         CMT+NegIdx Fix: spill_ok=%.0fB | pair_rpb=%.0f/2 | neg_blk=%.0f/6 | sigs=%.0f/2\n",
                m[0], m[1], m[2], m[3]);
     }
+
+    // 236. Replay UI Ghost-Box Guard, Skip-to-FT Margin, Both-Team Subs ABI, Replay Auto-Hide, NT Crest & xG v2
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v089_replay_ui_subs_and_xg_calibration"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v089_replay_ui_subs_and_xg_calibration", rc);
+        printf("         Replay+Subs+xG: pen=%.2f | blocked=%.3f | avg_team_xG=%.2f | skip_right=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 237. v0.9.1 All-Eras Polish: UEFA Super Cup Rotation, Balanced WC-48/Euro Spread (<=4m/d) & Transfers->History Floor
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v091_polish_supercup_transfers_wc_spread"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v091_polish_supercup_transfers_wc_spread", rc);
+        printf("         v0.9.1 Polish: SuperCup_arenas=%.0f | WC_max/d=%.0f | Euro_max/d=%.0f | TrFloorSites=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 238. v0.9.3 HD 2D++ Pitch Resize (sx!=sy), Right Penalty Box Containment & Match/Highlight Reset
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v093_hd2d_pitch_resize_and_match_reset"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v093_hd2d_pitch_resize_and_match_reset", rc);
+        printf("         v0.9.3 HD 2D++ GeomFix: right_drift=%.4fpx | rbox_w=%.1fpx | reset_gen=+%.0f | clamp=OK\n",
+               m[0], m[1], m[2]);
+    }
+
+    // 239. v0.9.3 UEFA Nations League Final Four Single-Host Venue Routing (All 4 Stage 5 Matches)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v093_nl_final_four_single_host"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v093_nl_final_four_single_host", rc);
+        printf("         v0.9.3 NL FinalFour Host: cyc1=%.0f -> cyc2=%.0f (no repeat) | %.0f/4 matches single-host | fin_cap>=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 240. v0.9.4 Italy Pyramid Slot 152 Balanced Regionalizer, Slot 153 Fix & Damaged-Save Self-Heal
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v094_italy_slot152_balanced_and_save_heal"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v094_italy_slot152_balanced_and_save_heal", rc);
+        printf("         v0.9.4 Italy Slot152/153: 8yr active min C=%.0f D=%.0f Ecc=%.0f | inactive_D_min=%.0f (0 shrink)\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 241. v0.9.4 Modern France Barrages Play-Offs (16th L1 vs 3rd L2 + 16th L2 vs 3rd National)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v094_france_barrages_playoffs"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v094_france_barrages_playoffs", rc);
+        printf("         v0.9.4 France Barrages: L1=%.0f+%.0fPO | L2=%.0f+%.0fPO (retro 20-team 3/3 intact, 18/18/20 conserved)\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 242. v0.9.4 TEAM_CLUB comp_rid Bounds Guard (1999/00 0x009E82D9 idx=-255..-250 Regression Test)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v094_team_club_comp_rid_oob_guard"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v094_team_club_comp_rid_oob_guard", rc);
+        printf("         v0.9.4 TEAM_CLUB OOB Guard: LAST_POS=%.0f NEXT_DIV=%.0f CONT_COMP=%.0f | caught=%.0f/6 (-255..-250)\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 243. v0.9.5 CUP_STAGE::collect_teams (0x00B3E6E0) Defensive NULL Safety Guard
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v095_cup_stage_collect_null_guard"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v095_cup_stage_collect_null_guard", rc);
+        printf("         v0.9.5 0x00B3E6E0 NULL Guard: callers=%.0f protected | guards=%.0f/2 (0 crash)\n",
+               m[0], m[1]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

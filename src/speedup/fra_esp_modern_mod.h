@@ -60,11 +60,35 @@ static constexpr uintptr_t FRA_GET_SETTINGS_PUSH = 0x00AEA213u; // 68 00 35 BD 0
 static constexpr uintptr_t FRA_SETUP_COMPS_PUSH  = 0x00AEA255u; // 68 30 56 BD 00
 static constexpr uintptr_t FRA_MIN_TEAMS_PUSH    = 0x00AEA323u; // 68 30 36 BD 00
 
-static bool g_fra_18_active         = false;
-static bool g_fra_patches_applied   = false;
-static bool g_esp_cdr_patch_applied = false;
-static bool g_fra_keep_league_cup   = false;
-static bool g_fra_esp_disabled      = false;
+// Verified vtable slots in fm2006_2024.exe (6.0.2f72973) for native 2-legged Barrages play-offs
+static constexpr uintptr_t FRA_L1_VT_SLOT71      = 0x011439CCu + 71u * 4u; // 0x00BD5BD0 -> hook_fra_l1_lss
+static constexpr uintptr_t FRA_L1_VT_SLOT72      = 0x011439CCu + 72u * 4u; // 0x007560A0 -> hook_fra_on_stage_finished
+static constexpr uintptr_t FRA_L2_VT_SLOT71      = 0x011441F4u + 71u * 4u; // 0x00BD60D0 -> hook_fra_l2_lss
+static constexpr uintptr_t FRA_L2_VT_SLOT72      = 0x011441F4u + 72u * 4u; // 0x007560A0 -> hook_fra_on_stage_finished
+static constexpr uintptr_t FRA_NAT_VT_SLOT71     = 0x01143F3Cu + 71u * 4u; // 0x00BD5E40 -> hook_fra_nat_lss
+static constexpr uintptr_t FRA_NAT_VT_SLOT72     = 0x01143F3Cu + 72u * 4u; // 0x007560A0 -> hook_fra_on_stage_finished
+
+enum FraLssCtx {
+    FRA_CTX_NONE = 0,
+    FRA_CTX_L1   = 1,
+    FRA_CTX_L2   = 2,
+    FRA_CTX_NAT  = 3,
+};
+
+static bool      g_fra_18_active         = false;
+static bool      g_fra_playoffs_active   = false;
+static bool      g_fra_patches_applied   = false;
+static bool      g_esp_cdr_patch_applied = false;
+static bool      g_fra_keep_league_cup   = false;
+static bool      g_fra_esp_disabled      = false;
+static bool      g_fra_playoffs_disabled = false;
+static int       g_fra_ctx               = FRA_CTX_NONE;
+static uintptr_t g_fra_l1_s71_orig       = 0;
+static uintptr_t g_fra_l1_s72_orig       = 0;
+static uintptr_t g_fra_l2_s71_orig       = 0;
+static uintptr_t g_fra_l2_s72_orig       = 0;
+static uintptr_t g_fra_nat_s71_orig      = 0;
+static uintptr_t g_fra_nat_s72_orig      = 0;
 
 struct FraEspBytePatch {
     uintptr_t va;
@@ -115,14 +139,25 @@ static inline bool fra_should_disable_league_cup_pure(bool modern_18_db, bool ke
     return modern_18_db && !keep_env_flag;
 }
 
+static inline bool fra_should_enable_barrages_pure(bool modern_18_db, bool no_playoffs_flag) {
+    // Barrages play-offs (16th L1 vs 3rd L2 + 16th L2 vs 3rd National) activate ONLY on modern 18-team France
+    // (2024/25 & 2026/27); retro 20-team eras (1999/00..2013/14) strictly retain classic 3 down / 3 up.
+    return modern_18_db && !no_playoffs_flag;
+}
+
 struct FraEspModernSpec {
     int  fra_l1_teams;
     int  fra_l2_teams;
     int  fra_nat_teams;
     int  fra_l1_releg;
+    int  fra_l1_releg_po;
     int  fra_l2_promo;
+    int  fra_l2_promo_po;
     int  fra_l2_releg;
+    int  fra_l2_releg_po;
     int  fra_nat_promo;
+    int  fra_nat_promo_po;
+    bool fra_barrages_enabled;
     bool fra_league_cup_enabled;
     int  esp_l1_teams;
     int  esp_l2_teams;
@@ -130,21 +165,127 @@ struct FraEspModernSpec {
     int  esp_l2_non_eu;
 };
 
-static inline FraEspModernSpec fra_esp_get_modern_spec_pure(bool fra_modern_18, bool keep_lc) {
+static inline FraEspModernSpec fra_esp_get_modern_spec_pure(bool fra_modern_18, bool keep_lc,
+                                                            bool no_playoffs = false) {
     FraEspModernSpec s{};
+    const bool barrages      = fra_should_enable_barrages_pure(fra_modern_18, no_playoffs);
     s.fra_l1_teams           = fra_modern_18 ? 18 : 20;
     s.fra_l2_teams           = fra_modern_18 ? 18 : 20;
     s.fra_nat_teams          = 20;
-    s.fra_l1_releg           = 3;
-    s.fra_l2_promo           = 3;
-    s.fra_l2_releg           = 3;
-    s.fra_nat_promo          = 3;
+    s.fra_l1_releg           = barrages ? 2 : 3;
+    s.fra_l1_releg_po        = barrages ? 1 : 0;
+    s.fra_l2_promo           = barrages ? 2 : 3;
+    s.fra_l2_promo_po        = barrages ? 1 : 0;
+    s.fra_l2_releg           = barrages ? 2 : 3;
+    s.fra_l2_releg_po        = barrages ? 1 : 0;
+    s.fra_nat_promo          = barrages ? 2 : 3;
+    s.fra_nat_promo_po       = barrages ? 1 : 0;
+    s.fra_barrages_enabled   = barrages;
     s.fra_league_cup_enabled = !fra_should_disable_league_cup_pure(fra_modern_18, keep_lc);
     s.esp_l1_teams           = 20;
     s.esp_l2_teams           = 22;
     s.esp_l1_non_eu          = 3;
     s.esp_l2_non_eu          = 2;
     return s;
+}
+
+// Called from hook_lss_promo / hook_lss_releg in germany_pyramid.h (only inside FRA_L1/L2/NAT Stage 0)
+static void fra_fix_lss_target(bool is_promo, int32_t& uid, int32_t& places, int32_t& a3) {
+    if (!g_fra_playoffs_active || g_fra_ctx == FRA_CTX_NONE) return;
+    if (!is_promo && g_fra_ctx == FRA_CTX_L1 && uid == FRA_LIGUE_2) {
+        places = 2; a3 = 3; // 2 direct down (17th/18th) + 1 Barrage play-off (16th)
+    } else if (is_promo && g_fra_ctx == FRA_CTX_L2 && uid == FRA_LIGUE_1) {
+        places = 2; a3 = 3; // 2 direct up (1st/2nd) + 1 Barrage play-off (3rd)
+    } else if (!is_promo && g_fra_ctx == FRA_CTX_L2 && uid == FRA_NATIONAL) {
+        places = 2; a3 = 3; // 2 direct down (17th/18th) + 1 Barrage play-off (16th)
+    } else if (is_promo && g_fra_ctx == FRA_CTX_NAT && uid == FRA_LIGUE_2) {
+        places = 2; a3 = 3; // 2 direct up (1st/2nd) + 1 Barrage play-off (3rd)
+    }
+}
+
+// Native 2-legged Barrages Stage 1 creator (reuses battle-tested SWE_Allsvenskan / GER_BL CUP_STAGE helper)
+static void fra_try_create_playoff(int32_t upper_uid, int32_t lower_uid) {
+    if (!g_fra_playoffs_active) return;
+    GerPlayoffCreateArg a{ upper_uid, lower_uid };
+    run_guarded_call(&ger_try_create_playoff_inner, &a);
+}
+
+static void __fastcall hook_fra_on_stage_finished(void* comp, void*, void* stage) {
+    if (!g_fra_playoffs_active || !is_plausible_ptr(comp) || !is_plausible_ptr(stage)) return;
+    if (reinterpret_cast<uint8_t*>(stage)[8] != 0) return;
+    int32_t uid = call_get_uid(comp);
+    if (uid == FRA_LIGUE_1)       { fra_try_create_playoff(FRA_LIGUE_1, FRA_LIGUE_2); }
+    else if (uid == FRA_LIGUE_2)  { fra_try_create_playoff(FRA_LIGUE_1, FRA_LIGUE_2);
+                                    fra_try_create_playoff(FRA_LIGUE_2, FRA_NATIONAL); }
+    else if (uid == FRA_NATIONAL) { fra_try_create_playoff(FRA_LIGUE_2, FRA_NATIONAL); }
+}
+
+static void* __fastcall hook_fra_l1_lss(void* comp, void*, uint32_t a1, void* a2) {
+    auto orig = reinterpret_cast<GerStageSettingsFn>(g_fra_l1_s71_orig);
+    if (!g_fra_playoffs_active) return orig(comp, a1, a2);
+    if ((a1 & 0xFFu) == 1u) {
+        // Ligue 1 (16th) vs Ligue 2 (3rd) Barrages: Draw May 19, Leg 1 May 22, Leg 2 May 26 (reset Jul 3)
+        return ger_build_playoff_stage1_settings(comp, a2, FRA_LIGUE_1, FRA_LIGUE_2, 19, 22);
+    }
+    int prev = g_fra_ctx; g_fra_ctx = FRA_CTX_L1;
+    void* r = orig(comp, a1, a2);
+    g_fra_ctx = prev;
+    if ((a1 & 0xFFu) == 0u && is_plausible_ptr(r)) {
+        uint8_t* l = reinterpret_cast<uint8_t*>(r);
+        l[0x13] = 1; l[0x14] = 2;
+        ger_add_playoff_zone_rule(r, 3u, GER_PO_STATUS_RELEG);
+    }
+    return r;
+}
+
+static void* __fastcall hook_fra_l2_lss(void* comp, void*, uint32_t a1, void* a2) {
+    auto orig = reinterpret_cast<GerStageSettingsFn>(g_fra_l2_s71_orig);
+    if (!g_fra_playoffs_active) return orig(comp, a1, a2);
+    if ((a1 & 0xFFu) == 1u) {
+        // Ligue 2 (16th) vs National (3rd) Barrages: Draw May 21, Leg 1 May 24, Leg 2 May 28 (reset Jul 3)
+        return ger_build_playoff_stage1_settings(comp, a2, FRA_LIGUE_2, FRA_NATIONAL, 21, 24);
+    }
+    int prev = g_fra_ctx; g_fra_ctx = FRA_CTX_L2;
+    void* r = orig(comp, a1, a2);
+    g_fra_ctx = prev;
+    if ((a1 & 0xFFu) == 0u && is_plausible_ptr(r)) {
+        uint8_t* l = reinterpret_cast<uint8_t*>(r);
+        l[0x11] = 2; l[0x12] = 1; l[0x13] = 1; l[0x14] = 2;
+        ger_add_playoff_zone_rule(r, 2u, GER_PO_STATUS_PROMO);
+        ger_add_playoff_zone_rule(r, 3u, GER_PO_STATUS_RELEG);
+    }
+    return r;
+}
+
+static void* __fastcall hook_fra_nat_lss(void* comp, void*, uint32_t a1, void* a2) {
+    auto orig = reinterpret_cast<GerStageSettingsFn>(g_fra_nat_s71_orig);
+    if (!g_fra_playoffs_active) return orig(comp, a1, a2);
+    if ((a1 & 0xFFu) == 1u) return nullptr;
+    int prev = g_fra_ctx; g_fra_ctx = FRA_CTX_NAT;
+    void* r = orig(comp, a1, a2);
+    g_fra_ctx = prev;
+    if ((a1 & 0xFFu) == 0u && is_plausible_ptr(r)) {
+        uint8_t* l = reinterpret_cast<uint8_t*>(r);
+        l[0x11] = 2; l[0x12] = 1; l[0x13] = 0; l[0x14] = 4;
+        ger_add_playoff_zone_rule(r, 2u, GER_PO_STATUS_PROMO);
+    }
+    return r;
+}
+
+static void fra_sync_playoff_vtables() {
+    g_fra_playoffs_active = fra_should_enable_barrages_pure(g_fra_18_active, g_fra_playoffs_disabled);
+    ger_patch_vt_slot(FRA_L1_VT_SLOT71,  g_fra_l1_s71_orig,
+                      g_fra_playoffs_active ? reinterpret_cast<uintptr_t>(&hook_fra_l1_lss) : g_fra_l1_s71_orig);
+    ger_patch_vt_slot(FRA_L1_VT_SLOT72,  g_fra_l1_s72_orig,
+                      g_fra_playoffs_active ? reinterpret_cast<uintptr_t>(&hook_fra_on_stage_finished) : g_fra_l1_s72_orig);
+    ger_patch_vt_slot(FRA_L2_VT_SLOT71,  g_fra_l2_s71_orig,
+                      g_fra_playoffs_active ? reinterpret_cast<uintptr_t>(&hook_fra_l2_lss) : g_fra_l2_s71_orig);
+    ger_patch_vt_slot(FRA_L2_VT_SLOT72,  g_fra_l2_s72_orig,
+                      g_fra_playoffs_active ? reinterpret_cast<uintptr_t>(&hook_fra_on_stage_finished) : g_fra_l2_s72_orig);
+    ger_patch_vt_slot(FRA_NAT_VT_SLOT71, g_fra_nat_s71_orig,
+                      g_fra_playoffs_active ? reinterpret_cast<uintptr_t>(&hook_fra_nat_lss) : g_fra_nat_s71_orig);
+    ger_patch_vt_slot(FRA_NAT_VT_SLOT72, g_fra_nat_s72_orig,
+                      g_fra_playoffs_active ? reinterpret_cast<uintptr_t>(&hook_fra_on_stage_finished) : g_fra_nat_s72_orig);
 }
 
 static bool fra_detect_modern_18() {
@@ -188,10 +329,12 @@ static void* __cdecl hook_fra_get_settings() {
     bool was = g_fra_18_active;
     g_fra_18_active = fra_detect_modern_18();
     fra_apply_18_patches(g_fra_18_active);
+    fra_sync_playoff_vtables();
     static int logged = 0;
     if (++logged <= 4 || was != g_fra_18_active) {
-        log_newgame_diag("FRA_ESP_MODERN fra_get_settings: %s (league_cup=%s)",
-                         g_fra_18_active ? "ACTIVE (Ligue 1=18, Ligue 2=18, National=20, 3==3 parity)" : "inactive (stock 20-team France)",
+        log_newgame_diag("FRA_ESP_MODERN fra_get_settings: %s (barrages=%d, league_cup=%s)",
+                         g_fra_18_active ? "ACTIVE (Ligue 1=18, Ligue 2=18, National=20)" : "inactive (stock 20-team France)",
+                         g_fra_playoffs_active ? 1 : 0,
                          fra_should_disable_league_cup_pure(g_fra_18_active, g_fra_keep_league_cup) ? "ABOLISHED(off)" : "enabled");
     }
     return reinterpret_cast<void* (__cdecl*)()>(FRA_GET_SETTINGS_ADDR)();
@@ -200,12 +343,14 @@ static void* __cdecl hook_fra_get_settings() {
 static void __cdecl hook_fra_min_teams(void* a1, void* obj) {
     g_fra_18_active = fra_detect_modern_18();
     fra_apply_18_patches(g_fra_18_active);
+    fra_sync_playoff_vtables();
     reinterpret_cast<void (__cdecl*)(void*, void*)>(FRA_MIN_TEAMS_ADDR)(a1, obj);
 }
 
 static void __cdecl hook_fra_setup_comps(void* rg) {
     g_fra_18_active = fra_detect_modern_18();
     fra_apply_18_patches(g_fra_18_active);
+    fra_sync_playoff_vtables();
     if (!fra_should_disable_league_cup_pure(g_fra_18_active, g_fra_keep_league_cup)) {
         reinterpret_cast<void (__cdecl*)(void*)>(FRA_SETUP_COMPS_ADDR)(rg);
         return;
@@ -233,8 +378,9 @@ static void __cdecl hook_fra_setup_comps(void* rg) {
 }
 
 static void install_fra_esp_modern_hooks() {
-    g_fra_esp_disabled    = (GetEnvironmentVariableA("FM2006_NO_FRA_ESP_MODERN", nullptr, 0) > 0);
-    g_fra_keep_league_cup = (GetEnvironmentVariableA("FM2006_KEEP_FRA_LEAGUE_CUP", nullptr, 0) > 0);
+    g_fra_esp_disabled      = (GetEnvironmentVariableA("FM2006_NO_FRA_ESP_MODERN", nullptr, 0) > 0);
+    g_fra_keep_league_cup   = (GetEnvironmentVariableA("FM2006_KEEP_FRA_LEAGUE_CUP", nullptr, 0) > 0);
+    g_fra_playoffs_disabled = (GetEnvironmentVariableA("FM2006_NO_FRA_PLAYOFFS", nullptr, 0) > 0);
     if (g_fra_esp_disabled) {
         log_newgame_diag("FRA_ESP_MODERN: disabled by FM2006_NO_FRA_ESP_MODERN");
         return;
@@ -245,9 +391,20 @@ static void install_fra_esp_modern_hooks() {
     bool ok3 = rus_patch_push_imm32(FRA_MIN_TEAMS_PUSH,    FRA_MIN_TEAMS_ADDR,    reinterpret_cast<void*>(&hook_fra_min_teams));
     g_esp_cdr_patch_applied = fra_esp_apply_single_patch(kEspCdrCodePatch, true);
 
-    log_newgame_diag("FRA_ESP_MODERN installed: fra_settings=%d fra_setup=%d fra_min=%d esp_cdr_clean=%d (keep_lc=%d)",
-                     ok1 ? 1 : 0, ok2 ? 1 : 0, ok3 ? 1 : 0, g_esp_cdr_patch_applied ? 1 : 0,
-                     g_fra_keep_league_cup ? 1 : 0);
+    int vt_ok = 0;
+    auto cap = [&](uintptr_t slot, uintptr_t exp, uintptr_t& dst) {
+        if (*reinterpret_cast<uintptr_t*>(slot) == exp) { dst = exp; ++vt_ok; }
+    };
+    cap(FRA_L1_VT_SLOT71,  0x00BD5BD0u, g_fra_l1_s71_orig);
+    cap(FRA_L1_VT_SLOT72,  0x007560A0u, g_fra_l1_s72_orig);
+    cap(FRA_L2_VT_SLOT71,  0x00BD60D0u, g_fra_l2_s71_orig);
+    cap(FRA_L2_VT_SLOT72,  0x007560A0u, g_fra_l2_s72_orig);
+    cap(FRA_NAT_VT_SLOT71, 0x00BD5E40u, g_fra_nat_s71_orig);
+    cap(FRA_NAT_VT_SLOT72, 0x007560A0u, g_fra_nat_s72_orig);
+
+    log_newgame_diag("FRA_ESP_MODERN installed: fra_settings=%d fra_setup=%d fra_min=%d barrages_vt=%d/6 esp_cdr_clean=%d (keep_lc=%d, no_po=%d)",
+                     ok1 ? 1 : 0, ok2 ? 1 : 0, ok3 ? 1 : 0, vt_ok, g_esp_cdr_patch_applied ? 1 : 0,
+                     g_fra_keep_league_cup ? 1 : 0, g_fra_playoffs_disabled ? 1 : 0);
 }
 
 static void fra_esp_refresh_flags() {
@@ -255,8 +412,9 @@ static void fra_esp_refresh_flags() {
     bool was = g_fra_18_active;
     g_fra_18_active = fra_detect_modern_18();
     bool patches_ok = fra_apply_18_patches(g_fra_18_active);
-    log_newgame_diag("FRA_ESP_MODERN refresh: fra_18_active=%d (was=%d) code_patches=%d/%d (ok=%d) esp_cdr=%d",
-                     g_fra_18_active ? 1 : 0, was ? 1 : 0,
+    fra_sync_playoff_vtables();
+    log_newgame_diag("FRA_ESP_MODERN refresh: fra_18_active=%d (was=%d) barrages=%d code_patches=%d/%d (ok=%d) esp_cdr=%d",
+                     g_fra_18_active ? 1 : 0, was ? 1 : 0, g_fra_playoffs_active ? 1 : 0,
                      g_fra_patches_applied ? kFra18CodePatchCount : 0, kFra18CodePatchCount,
                      patches_ok ? 1 : 0, g_esp_cdr_patch_applied ? 1 : 0);
 }

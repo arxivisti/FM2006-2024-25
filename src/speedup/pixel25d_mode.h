@@ -277,15 +277,18 @@ static void pixel25d_var(Px25Var& o, const HD2DPitchGeom* g, int64_t now_qpc) {
 static void pixel25d_stats(Px25Stats& o, const HD2DPitchGeom& g) {
     const MatchAnalyticsState& a = g_ana;
     o.view = a.active_view; o.heat_mode = a.heatmap_mode; o.net_side = a.pass_net_side; o.own_side = a.user_team_side;
-    o.panel = (a.show_sidebar && g_ana_cfg.show_xg_hud) ? 1u : 0u;
+    o.panel = ana_is_sidebar_visible_pure(a, g_ana_cfg.show_xg_hud) ? 1u : 0u;
     o.shape = a.show_tactical;
     o.table = (a.show_live_table && a.standings.valid && a.standings.row_count >= 4) ? 1u : 0u;
     o.minute = a.cur_minute;
     o.territory = ana_field_tilt_home_pct(a);
-    int subs = 0, subs_max = 5, breaks = 0, breaks_max = 3;
-    mr_get_live_sub_hud(static_cast<int>(a.user_team_side), &subs, &subs_max, &breaks, &breaks_max);
-    o.subs = static_cast<uint8_t>(subs);     o.subs_max = static_cast<uint8_t>(subs_max);
-    o.breaks = static_cast<uint8_t>(breaks); o.breaks_max = static_cast<uint8_t>(breaks_max);
+    int subs_h = 0, subs_a = 0, subs_max = 5, breaks_h = 0, breaks_a = 0, breaks_max = 3;
+    mr_get_live_sub_hud(0, &subs_h, &subs_max, &breaks_h, &breaks_max);
+    mr_get_live_sub_hud(1, &subs_a, &subs_max, &breaks_a, &breaks_max);
+    o.subs = static_cast<uint8_t>(subs_h);        o.subs_away = static_cast<uint8_t>(subs_a);
+    o.subs_max = static_cast<uint8_t>(subs_max);
+    o.breaks = static_cast<uint8_t>(breaks_h);    o.breaks_away = static_cast<uint8_t>(breaks_a);
+    o.breaks_max = static_cast<uint8_t>(breaks_max);
 
     o.shot_count = static_cast<uint16_t>(a.shot_count < PX25_SHOTS ? a.shot_count : PX25_SHOTS);
     int seen[2] = { 0, 0 }, on[2] = { 0, 0 };

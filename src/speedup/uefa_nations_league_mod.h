@@ -186,6 +186,7 @@ struct NlSidecarState {
     uint8_t        tier_d_count;        // 6 (54 teams) or 7 (55 teams)
     int32_t        stage4_ties[14][2];  // 0..3 QF, 4..7 A/B PO, 8..11 B/C PO, 12..13 C/D PO
     int32_t        qf_winners[4];
+    int32_t        finals_host_uid;     // Single selected host nation among the 4 League A finalists!
     int32_t        ab_po_winners[4];
     int32_t        bc_po_winners[4];
     int32_t        cd_po_winners[2];
@@ -266,7 +267,8 @@ static inline bool nl_serialize_sidecar_json(const NlSidecarState& st, char* buf
              "  \"champion_uid\": %d,\n"
              "  \"runner_up_uid\": %d,\n"
              "  \"third_uid\": %d,\n"
-             "  \"fourth_uid\": %d,\n",
+             "  \"fourth_uid\": %d,\n"
+             "  \"finals_host_uid\": %d,\n",
              st.enabled ? "true" : "false",
              st.locked ? "true" : "false",
              st.deferred_until_next_cycle ? "true" : "false",
@@ -278,7 +280,8 @@ static inline bool nl_serialize_sidecar_json(const NlSidecarState& st, char* buf
              st.stage5_spawned ? "true" : "false",
              static_cast<unsigned>(st.cycles_completed),
              static_cast<unsigned>(st.tier_d_count),
-             st.champion_uid, st.runner_up_uid, st.third_uid, st.fourth_uid)) return false;
+             st.champion_uid, st.runner_up_uid, st.third_uid, st.fourth_uid,
+             st.finals_host_uid)) return false;
 
     if (!app_arr("tier_a", st.tier_a, 16, true)) return false;
     if (!app_arr("tier_b", st.tier_b, 16, true)) return false;
@@ -359,6 +362,7 @@ static inline bool nl_parse_sidecar_json(const char* buf, NlSidecarState& out) {
     tmp.runner_up_uid             = read_int("runner_up_uid", 0);
     tmp.third_uid                 = read_int("third_uid", 0);
     tmp.fourth_uid                = read_int("fourth_uid", 0);
+    tmp.finals_host_uid           = read_int("finals_host_uid", 0);
 
     read_arr("tier_a", tmp.tier_a, 16);
     read_arr("tier_b", tmp.tier_b, 16);
@@ -1222,13 +1226,44 @@ static inline NlCupTiebreakSpec nl_stage4_tiebreak_spec_pure() {
     };
 }
 
+// Pure deterministic single-host selector for UEFA Nations League Final Four (Stage 5):
+// Picks ONE valid host nation strictly from the 4 League A QF winners, avoiding back-to-back repeat hosts
+// whenever at least one other finalist is available (matching real UEFA Nations League Finals hosting!).
+static inline int32_t nl_select_finals_host_pure(const int32_t qf_winners[4],
+                                                 uint16_t cycle_year,
+                                                 int32_t prev_host_uid) {
+    if (!qf_winners) return 0;
+    int32_t valid[4] = {};
+    int nv = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (qf_winners[i] > 0) {
+            bool dup = false;
+            for (int k = 0; k < nv; ++k) if (valid[k] == qf_winners[i]) { dup = true; break; }
+            if (!dup) valid[nv++] = qf_winners[i];
+        }
+    }
+    if (nv == 0) return 0;
+    if (nv == 1) return valid[0];
+    int32_t fresh[4] = {};
+    int nf = 0;
+    for (int i = 0; i < nv; ++i) {
+        if (valid[i] != prev_host_uid) fresh[nf++] = valid[i];
+    }
+    const int32_t* pool = (nf > 0) ? fresh : valid;
+    int np = (nf > 0) ? nf : nv;
+    uint32_t h = (static_cast<uint32_t>(cycle_year) * 2654435761u) ^
+                 static_cast<uint32_t>(pool[0] * 131u) ^
+                 static_cast<uint32_t>(pool[np - 1] * 17u);
+    return pool[h % static_cast<uint32_t>(np)];
+}
+
 static inline NlCupTiebreakSpec nl_stage5_tiebreak_spec_pure() {
     return NlCupTiebreakSpec{
         NL_CUP_DRAW_FIXED_BRACKET,
         NL_CUP_TIEBREAK_ET_PENS, // Single-leg SF / 3rd Place / Final: Extra Time + Penalties (0 replays!)
         NL_CUP_TIEBREAK_ET_PENS, // Defensive fallback
         NL_CUP_TIEBREAK_ET_PENS, // Defensive fallback
-        1u,                      // Hosted at home finalist's national stadium (guaranteed non-NULL!)
+        1u,                      // Safe non-NULL fallback; hook_mh_assign_stadium routes ALL 4 matches to single chosen host nation!
         0u,                      // No replay mode
         1u,                      // Single leg
         false                    // Replays strictly forbidden
@@ -1873,6 +1908,9 @@ static void __cdecl nl_confed_s69_inner(void* raw) {
     g_nl_state.stage_done_mask= 0u;
     g_nl_state.stage4_spawned = false;
     g_nl_state.stage5_spawned = false;
+    g_nl_finals_host_nat_uid  = 0;
+    g_nl_finals_host_cycle_yr = yr;
+    g_nl_finals_host_sf_seq   = 0u;
     memset(g_nl_state.stage4_ties, 0, sizeof(g_nl_state.stage4_ties));
     memset(&g_nl_last_league_res,  0, sizeof(g_nl_last_league_res));
     memset(&g_nl_last_stage4_plan, 0, sizeof(g_nl_last_stage4_plan));
@@ -2208,6 +2246,15 @@ static void __cdecl nl_confed_s72_inner(void* raw) {
         }
         for (int i = 0; i < 4; ++i) g_nl_state.qf_winners[i] = picked_qf[i];
 
+        // Select ONE single host nation among the 4 League A finalists for ALL 4 Stage 5 matches
+        // (both Semi-Finals, 3rd Place, and Final -> stadium(s) of that chosen host country!).
+        int32_t chosen_host = nl_select_finals_host_pure(
+            g_nl_state.qf_winners, g_nl_state.cycle_year, g_nl_state.finals_host_uid);
+        g_nl_state.finals_host_uid = chosen_host;
+        g_nl_finals_host_nat_uid   = chosen_host;
+        g_nl_finals_host_cycle_yr  = g_nl_state.cycle_year;
+        g_nl_finals_host_sf_seq    = 0u;
+
         if (fin_vec.count == 4u) {
             using GameNewFn = void*   (__cdecl*)(uint32_t);
             using CupCtorFn = void*   (__thiscall*)(void*, uint8_t, void*, void*, uint8_t);
@@ -2218,8 +2265,9 @@ static void __cdecl nl_confed_s72_inner(void* raw) {
                 reinterpret_cast<AttachFn>(VA_COMP_ATTACH_STAGE)(c->comp, cs, 1u);
                 g_nl_modern_history_active = true;
                 if (g_nl_cfg.log_events) {
-                    log_newgame_diag("NATIONS_LEAGUE_STAGE5: cycle=%u -> 4-team Finals attached (Jun 04/08, teams=%d,%d,%d,%d, cup_w=%d/%d)!",
+                    log_newgame_diag("NATIONS_LEAGUE_STAGE5: cycle=%u -> 4-team Finals attached (Jun 04/08, host=%d, teams=%d,%d,%d,%d, cup_w=%d/%d)!",
                                      static_cast<unsigned>(g_nl_state.cycle_year),
+                                     chosen_host,
                                      g_nl_state.qf_winners[0], g_nl_state.qf_winners[1],
                                      g_nl_state.qf_winners[2], g_nl_state.qf_winners[3], nw, nl);
                 }
@@ -2424,6 +2472,9 @@ static void nl_on_return_to_main_menu() {
     g_nl_cfg.active_in_save = g_nl_cfg.ini_enabled;
     g_nl_modern_history_active = g_nl_cfg.ini_enabled;
     memset(&g_nl_state, 0, sizeof(g_nl_state));
+    g_nl_finals_host_nat_uid  = 0;
+    g_nl_finals_host_cycle_yr = 0u;
+    g_nl_finals_host_sf_seq   = 0u;
     memset(&g_nl_last_league_res,  0, sizeof(g_nl_last_league_res));
     memset(&g_nl_last_stage4_plan, 0, sizeof(g_nl_last_stage4_plan));
     g_nl_has_last_league_res = false;
@@ -2438,6 +2489,9 @@ static void nl_on_fm_save_loaded_w(const wchar_t* fm_path) {
     NlSidecarState parsed{};
     if (nl_read_sidecar_safe_w(sc, parsed)) {
         g_nl_state = parsed;
+        g_nl_finals_host_nat_uid  = (parsed.enabled && parsed.finals_host_uid > 0) ? parsed.finals_host_uid : 0;
+        g_nl_finals_host_cycle_yr = parsed.cycle_year;
+        g_nl_finals_host_sf_seq   = 0u;
         g_nl_cfg.active_in_save = parsed.enabled;
         g_nl_modern_history_active = parsed.enabled && !parsed.deferred_until_next_cycle;
         if (parsed.enabled && g_in_fm2006_host) {
@@ -2446,6 +2500,9 @@ static void nl_on_fm_save_loaded_w(const wchar_t* fm_path) {
     } else {
         // Pre-NL save loaded: honor ini_enabled ONLY at next clean even-year boundary!
         memset(&g_nl_state, 0, sizeof(g_nl_state));
+        g_nl_finals_host_nat_uid  = 0;
+        g_nl_finals_host_cycle_yr = 0u;
+        g_nl_finals_host_sf_seq   = 0u;
         g_nl_cfg.active_in_save = g_nl_cfg.ini_enabled;
         g_nl_modern_history_active = false;
         if (g_nl_cfg.ini_enabled) {

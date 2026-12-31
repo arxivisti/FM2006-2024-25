@@ -555,9 +555,58 @@ static inline bool bt_extract_node_path_view(const void* const* node_handle,
     return true;
 }
 
+// Pure unit-testable National Team logo/icon -> Nation Federation logo fallback:
+//   Ensures Montenegro (68002127 -> FSCG 62002127.png), Kosovo (68002128), Gibraltar (68002129),
+//   and Serbia (802) display their authentic federation crest on National Team headers when
+//   "pictures/team/<uid>/logo|icon" has no direct team entry (only "nation/<uid>/logo|fed_icon").
+static inline bool bteams_rewrite_nt_logo_path_pure(const wchar_t* in_path, size_t in_len,
+                                                    wchar_t* out_path, size_t out_cap,
+                                                    int32_t* out_uid = nullptr) {
+    if (out_uid) *out_uid = 0;
+    if (!in_path || in_len < 18u || in_len > 220u || !out_path || out_cap < 40u) return false;
+    wchar_t norm[240];
+    if (in_len >= sizeof(norm) / sizeof(norm[0])) return false;
+    for (size_t i = 0; i < in_len; ++i) norm[i] = in_path[i];
+    norm[in_len] = 0;
+
+    size_t pfx_len = 0u;
+    bool has_gfx = false;
+    if (bt_wstarts_ci(norm, L"pictures/team/", &pfx_len)) {
+        has_gfx = false;
+    } else if (bt_wstarts_ci(norm, L"graphics/pictures/team/", &pfx_len)) {
+        has_gfx = true;
+    } else {
+        return false;
+    }
+
+    size_t dig0 = pfx_len, p = dig0;
+    uint64_t val = 0u;
+    while (p < in_len && norm[p] >= L'0' && norm[p] <= L'9') {
+        val = val * 10u + static_cast<uint64_t>(norm[p] - L'0');
+        if (val > 2147483647ull) return false;
+        ++p;
+    }
+    if (p == dig0 || p >= in_len || (norm[p] != L'/' && norm[p] != L'\\')) return false;
+
+    int32_t uid = static_cast<int32_t>(val);
+    if (uid != 68002127 && uid != 68002128 && uid != 68002129 && uid != 802) return false;
+
+    const wchar_t* suffix = norm + p;
+    const wchar_t* target_suf = nullptr;
+    if (bt_wstarts_ci(suffix, L"/logo"))      target_suf = suffix;
+    else if (bt_wstarts_ci(suffix, L"/icon")) target_suf = L"/fed_icon";
+    else return false;
+
+    _snwprintf(out_path, out_cap - 1u, L"%lspictures/nation/%d%ls",
+               has_gfx ? L"graphics/" : L"", uid, target_suf);
+    out_path[out_cap - 1u] = L'\0';
+    if (out_uid) *out_uid = uid;
+    return true;
+}
+
 static uint8_t __cdecl hook_bt_has_picture(const void* const* node_handle) {
     uint8_t ok = g_orig_bt_has_picture ? g_orig_bt_has_picture(node_handle) : 0u;
-    if (ok != 0u || !g_bteams_cfg.enabled || !g_bteams_cfg.logo_fallback || !g_orig_bt_has_picture) return ok;
+    if (ok != 0u || !g_orig_bt_has_picture) return ok;
 
     static thread_local bool t_in_has = false;
     if (t_in_has) return 0u;
@@ -565,6 +614,21 @@ static uint8_t __cdecl hook_bt_has_picture(const void* const* node_handle) {
     const wchar_t* wbuf = nullptr;
     uint16_t wlen = 0;
     if (!bt_extract_node_path_view(node_handle, &wbuf, &wlen)) return 0u;
+
+    // National Team logo/icon -> Nation Federation logo fallback (e.g. Montenegro 68002127 -> FSCG!)
+    wchar_t nt_buf[256];
+    int32_t nt_uid = 0;
+    if (bteams_rewrite_nt_logo_path_pure(wbuf, wlen, nt_buf, 256, &nt_uid)) {
+        BtSiStringData nsd{ 0xFFFFu, 0u, static_cast<uint16_t>(wcslen(nt_buf)), 256u, nt_buf };
+        BtFakePathNode nfn{ 0u, 0u, &nsd };
+        const void* nfn_ptr = &nfn;
+        t_in_has = true;
+        uint8_t nres = g_orig_bt_has_picture(&nfn_ptr);
+        t_in_has = false;
+        if (nres != 0u) return nres;
+    }
+
+    if (!g_bteams_cfg.enabled || !g_bteams_cfg.logo_fallback) return 0u;
 
     wchar_t fb_buf[256];
     int32_t cuid = 0, puid = 0;
@@ -590,7 +654,7 @@ static BtSiImageHandle* __cdecl hook_bt_load_picture(BtSiImageHandle* out_ret, c
                                                      int32_t a3, int32_t a4, uint32_t a5) {
     BtSiImageHandle* res = g_orig_bt_load_picture
         ? g_orig_bt_load_picture(out_ret, node_handle, a3, a4, a5) : out_ret;
-    if (!res || res->img != nullptr || !g_bteams_cfg.enabled || !g_bteams_cfg.logo_fallback || !g_orig_bt_load_picture) {
+    if (!res || res->img != nullptr || !g_orig_bt_load_picture) {
         return res;
     }
 
@@ -600,6 +664,21 @@ static BtSiImageHandle* __cdecl hook_bt_load_picture(BtSiImageHandle* out_ret, c
     const wchar_t* wbuf = nullptr;
     uint16_t wlen = 0;
     if (!bt_extract_node_path_view(node_handle, &wbuf, &wlen)) return res;
+
+    // National Team logo/icon -> Nation Federation logo fallback (e.g. Montenegro 68002127 -> FSCG!)
+    wchar_t nt_buf[256];
+    int32_t nt_uid = 0;
+    if (bteams_rewrite_nt_logo_path_pure(wbuf, wlen, nt_buf, 256, &nt_uid)) {
+        BtSiStringData nsd{ 0xFFFFu, 0u, static_cast<uint16_t>(wcslen(nt_buf)), 256u, nt_buf };
+        BtFakePathNode nfn{ 0u, 0u, &nsd };
+        const void* nfn_ptr = &nfn;
+        t_in_load = true;
+        BtSiImageHandle* nres = g_orig_bt_load_picture(out_ret, &nfn_ptr, a3, a4, a5);
+        t_in_load = false;
+        if (nres && nres->img != nullptr) return nres;
+    }
+
+    if (!g_bteams_cfg.enabled || !g_bteams_cfg.logo_fallback) return res;
 
     wchar_t fb_buf[256];
     int32_t cuid = 0, puid = 0;
