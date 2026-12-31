@@ -35,7 +35,7 @@ static int g_checks = 0, g_failed = 0;
         ++g_checks;                                                             \
         if (!(cond)) {                                                          \
             ++g_failed;                                                         \
-            std::printf("  FAILED %s:%d  %s  ", std::strstr(__FILE__, "juice") ? "test_juice.h" : (std::strstr(__FILE__, "retro") ? "test_retro.h" : "test_main.cpp"), __LINE__, #cond); \
+            std::printf("  FAILED %s:%d  %s  ", std::strstr(__FILE__, "juice") ? "test_juice.h" : (std::strstr(__FILE__, "retro") ? "test_retro.h" : (std::strstr(__FILE__, "eras") ? "test_eras.h" : "test_main.cpp")), __LINE__, #cond); \
             std::printf("" __VA_ARGS__);                                        \
             std::printf("\n");                                                  \
         }                                                                       \
@@ -1734,12 +1734,13 @@ static void test_game_speed() { // the largest arena, all of it, in the rain, wi
 #include "test_juice.h"
 #include "test_retro.h"
 #include "test_v23.h"
+#include "test_eras.h"
 
 int main(int argc, char** argv) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const struct { const char* name; void (*fn)(); } groups[] = {
         { "contract", test_contract }, { "shm", test_shm }, { "palette", test_palette }, { "sprites", test_sprites }, { "anim", test_anim }, { "buffer", test_buffer },
-        { "ball", test_ball }, { "looks", test_looks }, { "traits", test_traits }, { "scene", test_scene }, { "cards", test_cards }, { "folding", test_folding }, { "goal", test_goal }, { "drama", test_drama }, { "sha", test_sha }, { "extra", test_extra }, { "strips", test_strips }, { "real_match", test_real_match }, { "game_memory", test_game_memory }, { "frames", test_frames }, { "woodwork", test_woodwork }, { "saves", test_saves }, { "pool", test_pool }, { "officials", test_officials }, { "stands", test_stands }, { "micro", test_micro }, { "zoom", test_zoom }, { "clubs", test_clubs }, { "crowding", test_crowding }, { "grounds", test_grounds }, { "game", test_game }, { "game_speed", test_game_speed }, { "render", test_render }, { "leaks", test_leaks }, { "era", test_era }, { "then", test_then }, { "icons", test_icons }, { "heights", test_heights }, { "captains", test_captains }, { "strikes", test_strikes }, { "joy", test_joy }, { "wind", test_wind }, { "live_captain", test_live_captain }, { "light", test_light }, { "boards", test_boards }, { "turf", test_turf }, { "wall", test_wall }, { "lens", test_lens }, { "tv", test_tv }, { "showcase", test_showcase }, { "memory", test_memory } };
+        { "ball", test_ball }, { "looks", test_looks }, { "traits", test_traits }, { "scene", test_scene }, { "cards", test_cards }, { "folding", test_folding }, { "goal", test_goal }, { "drama", test_drama }, { "sha", test_sha }, { "extra", test_extra }, { "strips", test_strips }, { "real_match", test_real_match }, { "game_memory", test_game_memory }, { "frames", test_frames }, { "woodwork", test_woodwork }, { "saves", test_saves }, { "pool", test_pool }, { "officials", test_officials }, { "stands", test_stands }, { "micro", test_micro }, { "zoom", test_zoom }, { "clubs", test_clubs }, { "crowding", test_crowding }, { "grounds", test_grounds }, { "game", test_game }, { "game_speed", test_game_speed }, { "render", test_render }, { "leaks", test_leaks }, { "era", test_era }, { "then", test_then }, { "icons", test_icons }, { "heights", test_heights }, { "captains", test_captains }, { "strikes", test_strikes }, { "joy", test_joy }, { "wind", test_wind }, { "live_captain", test_live_captain }, { "light", test_light }, { "boards", test_boards }, { "turf", test_turf }, { "wall", test_wall }, { "lens", test_lens }, { "tv", test_tv }, { "showcase", test_showcase }, { "memory", test_memory }, { "styles", test_styles }, { "faces", test_faces }, { "goggles", test_goggles }, { "nineties", test_nineties }, { "replay", test_replay }, { "resize", test_resize } };
     int bad_groups = 0, ran = 0;
     for (const auto& g : groups) {
         bool wanted = argc < 2;

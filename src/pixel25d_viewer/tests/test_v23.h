@@ -108,9 +108,9 @@ static void test_light() {
     };
     const int bare = darkest(1, false), one = darkest(1, true), two = darkest(2, true);
     CHECK(one < bare - 14 && std::abs(two - one) <= 2, "grass %d, under one shadow %d, under two of the same sun %d", bare, one, two);
-    for (const bool then : { false, true }) for (int d = 0; d < kDirs; ++d) for (int k = 0; k < kBallPhases; ++k) { // the ball grows with the height, and stays a ball
+    for (int kind = 0; kind < PropBank::kBalls; ++kind) for (int d = 0; d < kDirs; ++d) for (int k = 0; k < kBallPhases; ++k) { // the ball grows with the height, and stays a ball
         int px_[3] = {};
-        for (int big = 0; big < 3; ++big) { const Image8 b = make_ball(d, k, then, big); for (const uint8_t v : b.px) px_[big] += v != 0; CHECK(b.w == kBallCell + big && b.h == b.w); }
+        for (int big = 0; big < 3; ++big) { const Image8 b = make_ball(d, k, kind, big); for (const uint8_t v : b.px) px_[big] += v != 0; CHECK(b.w == kBallCell + big && b.h == b.w); }
         CHECK(px_[0] < px_[1] && px_[1] < px_[2] && px_[2] < 2 * px_[0], "%d, %d, %d", px_[0], px_[1], px_[2]);
     }
     // The mark under a high ball is a light of its own: it is seen in the middle of a man's shadow as well.
@@ -124,7 +124,7 @@ static void test_light() {
     std::printf("  shadows: %d sprites in the sun, %d under four masts; %d pixels checked; grass %d, in the shadow of one man %d, of two %d\n", sun, night, all, bare, one, two);
 }
 
-// Painted boards up to 2012, a band of light from 2013 on.
+// Painted boards up to 2009, a band of light from 2010 on.
 static void test_boards() {
     Pitch22 p(1280, 720); Scene& s = *p.s; World& w = p.w;
     w.capacity = 52000; w.attendance = 50000; w.context |= FM3D_CTX_CROWD_VALID; w.ball.y = -24.0f; w.clock = 600;

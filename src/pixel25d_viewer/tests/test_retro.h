@@ -39,7 +39,7 @@ int figure_px(const SpriteBank& b, int build) { const SpriteFrame& f = b.get(A_I
 
 // In which year is it? And what happens when nobody can say.
 static void test_era() {
-    CHECK(!Season{}.retro() && Season{ 2005 }.retro() && Season{ 2012 }.retro() && !Season{ 2013 }.retro() && !Season{ 2024 }.retro() && !Season{ 2026 }.retro());
+    CHECK(!Season{}.retro() && Season{ 2005 }.retro() && Season{ 2014 }.retro() && !Season{ 2015 }.retro() && !Season{ 2024 }.retro() && !Season{ 2026 }.retro());
     const struct { int day, year, month; } k[] = { { 0, 2006, 1 }, { 30, 2006, 1 }, { 31, 2006, 2 }, { 58, 2006, 2 }, { 59, 2006, 3 }, { 59, 2008, 2 }, { 60, 2008, 3 }, { 181, 2005, 7 }, { 364, 2005, 12 }, { 365, 2008, 12 }, { 366, 2008, 12 } };
     for (const auto& q : k) { const GameDate d{ static_cast<uint16_t>(q.day), static_cast<uint16_t>(q.year) }; CHECK(d.month() == q.month, "day %d of %d is in month %d", q.day, q.year, d.month()); }
     auto sane = [](int day, int year, int month) { return GameDate{ static_cast<uint16_t>(day), static_cast<uint16_t>(year) }.sane(month); };
@@ -72,7 +72,7 @@ static void test_era() {
     write_text(l, log + std::string(9 << 20, 'x') + "\n"); // too long ago to be looked for
     { const Season s = look(0, 0, 9); CHECK(s.year == 2005 && s.from == Season::Settings, "%d", s.year); }
     { const Season s = look(2012, 0, 9); CHECK(s.year == 2012 && s.retro() && s.from == Season::Asked); }
-    { const Season s = look(2014, 0, 9); CHECK(!s.retro() && s.grown() && s.begun == 2005, "a career of 2005 in the year 2014"); }
+    { const Season s = look(2016, 0, 9); CHECK(!s.retro() && s.grown() && s.begun == 2005, "a career of 2005 in the year 2016"); }
     CHECK(!Season{ 2014 }.grown() && !Season{ 2006 }.grown() && !Season{}.grown());
     { // the databases of the season that was started, if they are there
         Calendar c; c.open(0, here); CHECK(c.databases() == here + L"data\\db");
@@ -85,11 +85,11 @@ static void test_era() {
     if (auto* page = static_cast<uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(uintptr_t{ 0x014E0000 }), 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))) {
         auto set = [&](int day, int year) { const GameDate d{ static_cast<uint16_t>(day), static_cast<uint16_t>(year) }; std::memcpy(page + (kGameDateAt - 0x014E0000), &d, sizeof(d)); };
         const uint32_t pid = GetCurrentProcessId();
-        for (const auto& q : { std::pair{ 2005, true }, { 2009, true }, { 2012, true }, { 2013, false }, { 2024, false }, { 2031, false } }) { set(250, q.first); const Season s = look(0, pid, 9); CHECK(s.year == q.first && s.retro() == q.second && s.from == Season::Game, "%d taken for %d", q.first, s.year); }
+        for (const auto& q : { std::pair{ 2005, true }, { 1999, true }, { 2012, true }, { 2014, true }, { 2015, false }, { 2024, false }, { 2031, false } }) { set(250, q.first); const Season s = look(0, pid, 9); CHECK(s.year == q.first && s.retro() == q.second && s.from == Season::Game, "%d taken for %d", q.first, s.year); }
         set(250, 2009); { const Season s = look(0, pid, 2); CHECK(s.from == Season::Settings, "September is not February: that is no date"); }
-        { Calendar c; c.open(0, here); set(250, 2012); const bool before = c.look(pid, 9).retro(); set(5, 2013); CHECK(before && !c.look(pid, 1).retro(), "a career goes on into 2013, and with the next match everybody looks as he does today"); }
+        { Calendar c; c.open(0, here); set(250, 2014); const bool before = c.look(pid, 9).retro(); set(5, 2015); CHECK(before && !c.look(pid, 1).retro(), "a career goes on into 2015, and with the next match everybody looks as he does today"); }
         VirtualFree(page, 0, MEM_RELEASE);
-        std::printf("  read where the game keeps it: 2005, 2009, 2012 as then, 2013, 2024, 2031 as today\n");
+        std::printf("  read where the game keeps it: 1999, 2005, 2012, 2014 as then, 2015, 2024, 2031 as today\n");
     } else std::printf("  the place of the game's date is taken in this process\n");
     DeleteFileW(l.c_str()); DeleteFileW(ini.c_str()); RemoveDirectoryW(dir.c_str());
 }
@@ -109,7 +109,7 @@ static void test_then() {
     CHECK(is(look_of(only_now, &now, nullptr, &then), now_), "no picture of that time: as he looks today");
     CHECK(is(look_of(half, &now, nullptr, &then), now_) && build_tall(look_of(half, &now, nullptr, &then).build) == 3 && build_tall(look_of(half, &now, nullptr).build) == 0, "the height of then under the face of today");
     CHECK(look_of(nobody, &now, nullptr, &then).skin == 2 && look_of(nobody, &now, nullptr).skin == 1, "a countryman of then, a countryman of today");
-    { // the same career after 2012: the face of today comes first, the one he had is better than a stranger's
+    { // the same career after 2014: the face of today comes first, the one he had is better than a stranger's
         const auto g = traits_file({ { 77u, then_ }, { 10u, then_ } }, {}, {}); (void)g;
         const auto h = traits_file({ { 10u, then_ }, { 77u, then_ } }, {}, {}); TraitTable had; CHECK(!TraitTable{}.parse(g.data(), g.size()) && had.parse(h.data(), h.size()));
         CHECK(is(look_of(known, &now, nullptr, nullptr, &had), now_) && is(look_of(nobody, &now, nullptr, nullptr, &had), then_) && look_of(nobody, &now, nullptr).hair_style == HS_QUIFF);
@@ -192,11 +192,11 @@ static void test_captains() {
     const auto file = leaders_file({ { 2005, { { 101u, 90u }, { 102u, 160u }, { 103u, 120u } } }, { 2008, { { 101u, 200u }, { 102u, 100u } } }, { 2024, { { 103u, 77u } } } });
     Leaders l;
     CHECK(l.parse(file.data(), file.size()) && l.parts() == 3 && l.size() == 6);
-    CHECK(l.of(102u, { 2005 }) == 160 && l.of(102u, { 2007 }) == 160 && l.of(102u, { 2008 }) == 100 && l.of(101u, { 2012 }) == 200 && l.of(103u, { 2008 }) == 0 && l.of(103u, { 2013 }) == 77 && l.of(101u, { 2024 }) == 0 && l.of(103u, {}) == 77 && l.of(0u, {}) == 0 && l.of(102u, { 1999 }) == 160);
+    CHECK(l.of(102u, { 2005 }) == 160 && l.of(102u, { 2007 }) == 160 && l.of(102u, { 2008 }) == 100 && l.of(101u, { 2012 }) == 200 && l.of(103u, { 2008 }) == 0 && l.of(103u, { 2013 }) == 0 && l.of(103u, { 2015 }) == 77 && l.of(101u, { 2024 }) == 0 && l.of(103u, {}) == 77 && l.of(0u, {}) == 0 && l.of(102u, { 1999 }) == 160);
     for (size_t at = 0; at < file.size(); at += 3) { auto bad = file; bad[at] ^= 0x35; CHECK(!l.parse(bad.data(), bad.size()) && l.size() == 0, "byte %zu", at); }
     for (size_t n = 0; n < file.size(); ++n) CHECK(!l.parse(file.data(), n));
     if (Leaders real; real.load(L"assets\\pixel25d_leaders.bin")) { // Gerrard was captain of his club in 2005, Messi was eighteen
-        CHECK(real.parts() == 3 && real.size() > 80000 && real.of(108658u, { 2005 }) > 180 && real.of(7458500u, { 2005 }) < 120, "%d and %d", real.of(108658u, { 2005 }), real.of(7458500u, { 2005 }));
+        CHECK(real.parts() == 5 && real.size() > 80000 && real.of(108658u, { 2005 }) > 180 && real.of(7458500u, { 2005 }) < 120, "%d and %d", real.of(108658u, { 2005 }), real.of(7458500u, { 2005 }));
         std::printf("  pixel25d_leaders.bin: %zu men in %zu seasons\n", real.size(), real.parts());
     }
 
@@ -218,19 +218,19 @@ static void test_captains() {
     w.men[1].uid = 555u; show({ 2009, Season::Asked }); CHECK(s->captain(0) == 102u, "he goes off, the armband goes to the next one");
     w.men[1].uid = 101u;
 
-    // Boots and ball. What is worn from 2013 on is what was worn before there were eras.
+    // Boots and ball. What is worn from 2015 on is what was worn before there were eras.
     auto worn = [&] { std::set<std::pair<uint32_t, uint32_t>> k; for (uint32_t u = 1; u < 600; ++u) { Man m = w.men[5]; m.uid = 70000u + u; const Kit q = s->dress(m); k.insert({ rgba8(q.boots), q.two_tone ? rgba8(q.boot_trim) : 0u }); } return k; };
-    auto ball_of = [&] { int e = -1; for (const Inst& q : s->instances()) for (int then = 0; then < 2; ++then) for (const auto& d : s->props.ball[then]) for (const AtlasRect& r : d) if (q.pal == ROW_PROPS && q.u == r.x && q.v == r.y && q.w == r.w) e = then; return e; };
+    auto ball_of = [&] { int e = -1; for (const Inst& q : s->instances()) for (int then = 0; then < PropBank::kBalls; ++then) for (const auto& d : s->props.ball[then]) for (const AtlasRect& r : d) if (q.pal == ROW_PROPS && q.u == r.x && q.v == r.y && q.w == r.w) e = then; return e; };
     show({ 2012, Season::Asked }); const auto old_boots = worn(); CHECK(s->then() && old_boots.size() == 6 && ball_of() == 1, "%zu pairs, ball %d", old_boots.size(), ball_of());
     const int made = s->looks_made();
-    show({ 2013, Season::Asked }); const auto new_boots = worn(); CHECK(!s->then() && new_boots.size() == 4 && ball_of() == 0, "%zu pairs, ball %d", new_boots.size(), ball_of());
+    show({ 2015, Season::Asked }); const auto new_boots = worn(); CHECK(!s->then() && new_boots.size() == 4 && ball_of() == 0, "%zu pairs, ball %d", new_boots.size(), ball_of());
     CHECK(s->looks_made() == made + 22, "everybody is dressed afresh: %d", s->looks_made() - made);
     for (const auto& q : new_boots) CHECK(q.second == 0u && !old_boots.count(q));
     for (const uint32_t c : { 0x2C2830u, 0xE9E3D6u, 0xC9553Cu, 0x3B5C86u }) CHECK(new_boots.count({ rgba8(hex(c)), 0u }), "%06X", c);
     show({}); CHECK(!s->then() && worn() == new_boots && ball_of() == 0, "nobody knows the year: a match of today");
     for (const auto& q : old_boots) { const Rgb c = from_rgba8(q.first); CHECK(std::max({ c.r, c.g, c.b }) - std::min({ c.r, c.g, c.b }) < 0.12f, "leather is black, white or silver"); }
     std::set<std::vector<uint8_t>> faces; int gold = 0, black = 0;
-    for (int p = 0; p < kBallPhases; ++p) { const Image8 b = make_ball(0, p, true); faces.insert(b.px); for (uint8_t v : b.px) { gold += v == PX_BALL_G; black += v == PX_BALL_K; } CHECK(b.px != make_ball(0, p).px); }
+    for (int p = 0; p < kBallPhases; ++p) { const Image8 b = make_ball(0, p, 1); faces.insert(b.px); for (uint8_t v : b.px) { gold += v == PX_BALL_G; black += v == PX_BALL_K; } CHECK(b.px != make_ball(0, p).px); }
     CHECK(faces.size() >= 4 && gold >= kBallPhases && black >= kBallPhases * 2, "%zu faces, %d golden and %d black pixels", faces.size(), gold, black);
 }
 
