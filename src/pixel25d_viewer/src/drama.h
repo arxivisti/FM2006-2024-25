@@ -52,11 +52,11 @@ public:
     int      told = 0, saves = 0, told_restarts = 0; // how much of it came from the game
     int      punches = 0, planes = 0, fists = 0, wides = 0, pumps = 0, huddles = 0, strikes = 0;
     struct Knock { float t = 99.0f, y = 0.0f, z = 0.0f, power = 0.0f; int goal = 0; bool bar = false; } knock; // the ball against post or bar, and how long ago
-    int      knocks = 0, sighs = 0, falls = 0;
+    int      knocks = 0, sighs = 0, falls = 0, walls = 0, pleas = 0; // walls that jumped; men who lifted an arm or both palms
     float    save_in = -1.0f;       // seconds until the keeper acts, as the game says; negative when there is nothing
     bool     save_high = false, rooted = false, woodwork = false; // over the bar with it; he does not even move; post or bar was hit just now
 
-    static constexpr float kCardTime = 2.7f, kFlagTime = 2.6f, kThrowSign = 1.4f, kKneesTime = 2.5f, kSighTime = 1.55f, kFallTime = 1.16f;
+    static constexpr float kCardTime = 2.7f, kFlagTime = 2.6f, kThrowSign = 1.4f, kKneesTime = 2.5f, kSighTime = 1.55f, kFallTime = 1.16f, kPleaTime = 1.5f;
 
     bool card_up() const { return card.t < kCardTime && card.t > 0.24f; }
     bool card_red() const { return card.red && (!card.second || card.t > 1.35f); } // a second booking: first the yellow one, then the red one
@@ -78,6 +78,8 @@ public:
         see_falls(dt, w);
         see_offside(dt, w, c);
         officials(dt, w, c);
+        see_wall(dt, w);
+        plead(dt, w, c);
         takers(dt, w);
         if (replay || restart.kind == Restart::KickOff || kicked_off_) { end_party(); sliding_ = false; top_speed_ = 0.0f; } // joy belongs to the moment itself: not to its repetition, and not to what comes after it
         else celebrate(dt, w, c);
@@ -118,11 +120,11 @@ private:
             if (e.id == 405) rooted_ = 0.8f;
             if (e.id == 52) kicked_off_ = true;
             if (e.id >= 136 && e.id <= 139) woodwork = true;
-            if (e.id >= 168 && e.id <= 180) fouled_ = 0.0f;
+            if (e.id >= 168 && e.id <= 180) { fouled_ = 0.0f; if (e.side <= 1) complain(w, w.ball.x, w.ball.y, e.side ^ 1, nearest_of(w, e.side, w.ball.x, w.ball.y, 6.0f)); }
             if (e.id < 52 || e.id > 58) continue;
             static constexpr Restart::Kind kKind[7] = { Restart::KickOff, Restart::Corner, Restart::Throw, Restart::GoalKick, Restart::FreeKick, Restart::FreeKick, Restart::Penalty };
             word_ = kKind[e.id - 52]; word_side_ = e.side <= 1 ? e.side : -1; word_age_ = 0.0f;
-            if (e.id == 56) { if (word_side_ >= 0) word_side_ ^= 1; call_offside(w, w.ball.x, w.ball.y); } // the side that was caught does not get the ball
+            if (e.id == 56) { call_offside(w, w.ball.x, w.ball.y, word_side_); if (word_side_ >= 0) word_side_ ^= 1; } // the side that was caught does not get the ball
             if (restart.kind == word_) { told_restarts += !restart.told; restart.told = true; word_ = Restart::None; continue; } // the ball lay there already
             restart = {}; still_ = 0.0f; // whatever lay still before is over
             sign(w, word_, w.ball.x, w.ball.y, word_side_ >= 0 ? attack(word_side_) : 0.0f);
@@ -137,7 +139,12 @@ private:
             point_at_ = kind == Restart::Corner ? Vec2{ gx, cy } : (kind == Restart::GoalKick ? Vec2{ gx * 0.9f, 0.0f } : (kind == Restart::Penalty ? Vec2{ gx - (x > 0.0f ? 11.0f : -11.0f), 0.0f } : Vec2{ x + dir * 30.0f, y }));
         }
     }
-    void call_offside(const World& w, float x, float y) { if (flag.t > kFlagTime) { ++offsides; watch_n_ = 0; raise(w, x, y, true, 0.0f); } }
+    void call_offside(const World& w, float x, float y, int caught = -1) { // caught: the side whose man stood there
+        if (flag.t <= kFlagTime) return;
+        ++offsides; watch_n_ = 0; raise(w, x, y, true, 0.0f);
+        if (caught < 0) caught = attack(0) * x > 0.0f ? 0 : 1; // nobody says so: those who attack this goal
+        complain(w, x, y, caught ^ 1, nearest_of(w, caught, x, y, 14.0f));
+    }
 
     // ---- a ball at rest ---------------------------------------------------------------
     void see_ball(float dt, const World& w, bool game_tells) {
@@ -335,7 +342,7 @@ private:
                 if (v > tackle_.was) { tackle_.was = v; }
                 if (v > 1.2f) tackle_.aim = std::atan2(on->vy, on->vx);
                 tackle_.met = tackle_.met || std::hypot(by->x - on->x, by->y - on->y) < 1.7f;
-                if (tackle_.met && tackle_.was > 2.6f && (v < 0.62f * tackle_.was || fouled_ < 0.25f)) { drop(on->uid, tackle_.aim); tackle_.on = 0; }
+                if (tackle_.met && tackle_.was > 2.6f && (v < 0.62f * tackle_.was || fouled_ < 0.25f)) { drop(w, on->uid, tackle_.aim); tackle_.on = 0; }
             }
         }
         for (Fall& f : fall_) {
@@ -348,11 +355,12 @@ private:
             give(*m, ACT_FALL, f.t, f.aim);
         }
     }
-    void drop(uint32_t uid, float aim) {
+    void drop(const World& w, uint32_t uid, float aim) {
         for (const Fall& f : fall_) if (f.uid == uid) return;
         Fall& f = fall_[0].uid ? fall_[1] : fall_[0];
         f = { uid, 0.0f, aim };
         ++falls;
+        if (const Man* on = w.find(uid)) complain(w, on->x, on->y, on->side, tackle_.by);
     }
 
     // ---- bookings -----------------------------------------------------------------------
@@ -406,7 +414,98 @@ private:
             const Man* a = w.find(watch_[i].uid);
             if (std::hypot(watch_[i].at.x - restart.at.x, watch_[i].at.y - restart.at.y) < 9.0f || (a && std::hypot(a->x - restart.at.x, a->y - restart.at.y) < 6.0f)) call = true;
         }
-        if (call) call_offside(w, restart.at.x, restart.at.y);
+        if (call) call_offside(w, restart.at.x, restart.at.y, watch_side_);
+    }
+
+    // ---- arms in the air ------------------------------------------------------------------------
+    // After a foul, and when somebody was offside: two or three of the side that wants the whistle lift an
+    // arm, and the one it is about shows his empty hands. Whoever runs on has other things to do.
+    static uint32_t nearest_of(const World& w, int side, float x, float y, float reach) {
+        uint32_t who = 0;
+        for (int i = 0; i < w.count; ++i) {
+            const Man& m = w.men[i];
+            const float d = std::hypot(m.x - x, m.y - y);
+            if (m.footballer() && !m.keeper() && m.side == side && d < reach) { reach = d; who = m.uid; }
+        }
+        return who;
+    }
+    void complain(const World& w, float x, float y, int side, uint32_t about) {
+        if (plea_t_ < 3.0f) return; // one thing at a time
+        plea_t_ = 0.0f;
+        for (Plea& p : plea_) p = {};
+        if (about) plea_[0] = { about, 0.0f, 0.30f, true };
+        bool used[kMaxMen] = {};
+        for (int n = 1; n < 4; ++n) {
+            int   best = -1;
+            float bd = n < 3 ? 24.0f : 14.0f;
+            for (int i = 0; i < w.count; ++i) {
+                const Man& m = w.men[i];
+                const float d = std::hypot(m.x - x, m.y - y);
+                if (!used[i] && m.footballer() && !m.keeper() && m.side == side && d < bd && d > 1.2f) { bd = d; best = i; } // not the one who lies there
+            }
+            if (best < 0) break;
+            used[best] = true;
+            plea_[n] = { w.men[best].uid, 0.0f, 0.06f + 0.13f * static_cast<float>(n), false };
+        }
+    }
+    void plead(float dt, World& w, const DramaCues& c) {
+        plea_t_ += dt;
+        if (w.cut || c.goal_age < 9.0f || w.phase == FM3D_PHASE_REPLAY) { for (Plea& p : plea_) p = {}; if (w.cut) plea_t_ = 9.0f; return; }
+        const Man* judge = nullptr;
+        for (int i = 0; i < w.count; ++i) if (w.men[i].side == FM3D_SIDE_REFEREE) { judge = &w.men[i]; break; }
+        for (Plea& p : plea_) {
+            if (!p.uid) continue;
+            if (plea_t_ > 3.4f || p.t > kPleaTime) { p = {}; continue; }
+            for (int i = 0; i < w.count; ++i) {
+                Man& m = w.men[i];
+                if (m.uid != p.uid || plea_t_ < p.late || m.act != ACT_NONE || w.ball.owner == i || m.uid == restart.taker || m.hint == FM3D_ANIM_TACKLE || speed_of(m) > (p.t > 0.0f ? 3.4f : 2.4f)) continue;
+                if (p.t <= 0.0f) ++pleas;
+                p.t += dt;
+                give(m, p.palms ? ACT_PLEAD : ACT_RAISE, p.t, judge ? std::atan2(judge->y - m.y, judge->x - m.x) : m.facing);
+            }
+        }
+    }
+
+    // ---- the wall -------------------------------------------------------------------------------
+    // At a free kick within reach of the goal: those who stand shoulder to shoulder ten yards from the
+    // ball, in its way to the goal, are the wall. As the ball is struck they jump.
+    static constexpr float kWallFrom = 6.0f, kWallTo = 12.5f, kWallReach = 38.0f;
+    void see_wall(float dt, World& w) {
+        if (w.cut || w.phase == FM3D_PHASE_REPLAY) { wall_n_ = 0; wall_t_ = -1.0f; if (w.cut) return; }
+        const Touch& t = w.next_touch;
+        if (restart.kind == Restart::FreeKick && restart.taker && restart.age > 0.25f && wall_t_ < 0.0f) {
+            const Man*  taker = w.find(restart.taker);
+            const float gx = taker ? attack(taker->side) * w.length * 0.5f : 0.0f;
+            const Vec2  to{ gx - restart.at.x, -restart.at.y };
+            wall_n_ = 0;
+            if (taker && to.len() < kWallReach && to.len() > 10.0f) {
+                int near_[kWall], n = 0;
+                for (int i = 0; i < w.count && n < kWall; ++i) {
+                    const Man& m = w.men[i];
+                    if (!m.footballer() || m.keeper() || m.side == taker->side || speed_of(m) > 1.8f) continue;
+                    const Vec2 d{ m.x - restart.at.x, m.y - restart.at.y };
+                    const float l = d.len();
+                    if (l > kWallFrom && l < kWallTo && (d.x * to.x + d.y * to.y) / (l * to.len()) > 0.88f) near_[n++] = i;
+                }
+                for (int a = 0; a < n; ++a) { // nobody is a wall alone
+                    bool beside = false;
+                    for (int b = 0; b < n; ++b) beside = beside || (a != b && std::hypot(w.men[near_[a]].x - w.men[near_[b]].x, w.men[near_[a]].y - w.men[near_[b]].y) < 1.9f);
+                    if (beside) wall_[wall_n_++] = w.men[near_[a]].uid;
+                }
+            }
+            wall_at_ = restart.at;
+        }
+        if (wall_n_ && wall_t_ < 0.0f) {
+            const bool struck = t.time > 0.0 && t.time - w.time < std::max(0.02, static_cast<double>(dt)) && std::hypot(t.ball.x - wall_at_.x, t.ball.y - wall_at_.y) < 2.0f;
+            if (struck || (restart.kind == Restart::None && since_cut_ > 0.1f)) { wall_t_ = 0.0f; if (std::hypot(w.ball.vx, w.ball.vy) > 9.0f || (struck && t.speed > 9.0f)) ++walls; else wall_n_ = 0; } // laid off to somebody else: they stay where they are
+        } else if (wall_t_ >= 0.0f) { wall_t_ += dt; if (wall_t_ > 0.80f) { wall_n_ = 0; wall_t_ = -1.0f; } }
+        for (int k = 0; k < wall_n_; ++k)
+            for (int i = 0; i < w.count; ++i) {
+                Man& m = w.men[i];
+                if (m.uid != wall_[k] || speed_of(m) > (wall_t_ >= 0.0f ? 4.5f : 2.0f)) continue;
+                const float lag = 0.022f * static_cast<float>(mix32(m.uid) % 4u); // four men never leave the ground as one
+                give(m, ACT_WALL, wall_t_ >= 0.0f ? std::max(0.0f, wall_t_ - lag) : -1.0f, std::atan2(wall_at_.y - m.y, wall_at_.x - m.x));
+            }
     }
 
     // The assistant nearest to the spot puts up his flag.
@@ -648,6 +747,13 @@ private:
     Vec3     last_v_, last_p_;            // of the ball, a picture ago
     double   shot_touch_ = -1.0;
     float    before_over_ = -99.0f, fouled_ = 99.0f;
+    struct Plea { uint32_t uid = 0; float t = 0.0f, late = 0.0f; bool palms = false; } plea_[4]; // the first is the one it is about
+    float    plea_t_ = 9.0f;
+    static constexpr int kWall = 7;
+    uint32_t wall_[kWall] = {};
+    int      wall_n_ = 0;
+    float    wall_t_ = -1.0f;             // since the ball was struck; below 0 it still lies there
+    Vec2     wall_at_;
     struct Known { uint32_t uid = 0; uint8_t cards = 0; };
     struct Watched { uint32_t uid = 0; Vec2 at; };
     uint8_t  defends_[2] = { 0, 1 };

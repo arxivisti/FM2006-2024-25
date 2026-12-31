@@ -74,7 +74,12 @@ inline FrameIssues sanitize(Fm3dMatchFrame& f) {
 // What the view works with at one instant.
 // -----------------------------------------------------------------------------
 // What the view lets somebody do besides running and kicking, see drama.h.
-enum Act : uint8_t { ACT_NONE, ACT_KNEES, ACT_HUG, ACT_CARD, ACT_POINT, ACT_FLAG_UP, ACT_FLAG_OUT, ACT_HOLD, ACT_RAISE, ACT_PLANE, ACT_FISTS, ACT_PUNCH, ACT_HEAD, ACT_FALL, ACT_WIDE, ACT_PUMP, ACT_HUDDLE };
+enum Act : uint8_t { ACT_NONE, ACT_KNEES, ACT_HUG, ACT_CARD, ACT_POINT, ACT_FLAG_UP, ACT_FLAG_OUT, ACT_HOLD, ACT_RAISE, ACT_PLANE, ACT_FISTS, ACT_PUNCH, ACT_HEAD, ACT_FALL, ACT_WIDE, ACT_PUMP, ACT_HUDDLE, ACT_WALL, ACT_PLEAD };
+
+// The captain of the match. The contract names bits 0 to 4 of Fm3dPlayer::role_flags and leaves the others
+// free, so its layout stays as it is: a game that sets bit 5 for a man says that he leads his side right
+// now. One that never does (every DLL so far) says nothing, and Scene::choose_captains has to guess.
+inline constexpr uint8_t kRoleCaptain = 1u << 5;
 
 struct Man {
     uint32_t uid = 0;
@@ -90,6 +95,7 @@ struct Man {
     uint8_t  cm = 0, kg = 0;  // height and weight
     char     name[10] = {};   // plain capitals and small letters, as the telemetry has room for
     bool keeper() const { return (role & FM3D_ROLE_GK) != 0; }
+    bool captain() const { return (role & kRoleCaptain) != 0; }
     bool footballer() const { return side == FM3D_SIDE_HOME || side == FM3D_SIDE_AWAY; }
 };
 struct BallState { float x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0; int owner = -1; bool valid = false; };
@@ -125,6 +131,7 @@ struct World {
     uint32_t  clock = 0, events = 0;
     float     length = 105.0f, width = 68.0f;
     uint8_t   weather = 0, wind = 0, turf = 0, hour = 15, month = 9, context = 0;
+    int       temp = 15; // degrees
     float     wind_dir = 0.45f;
     uint32_t  capacity = 25000, attendance = 18500;
 
@@ -362,6 +369,7 @@ private:
         w.length = f.pitch_length_m; w.width = f.pitch_width_m;
         w.weather = f.weather_type; w.wind = f.wind_strength; w.wind_dir = f.wind_dir_rad; w.turf = f.pitch_condition;
         w.hour = f.kickoff_hour; w.month = f.month; w.context = f.context_flags;
+        w.temp = (f.context_flags & FM3D_CTX_WX_VALID) ? clampv<int>(f.temperature_c, -30, 45) : 15;
         w.capacity = f.stadium_capacity; w.attendance = f.attendance;
     }
 

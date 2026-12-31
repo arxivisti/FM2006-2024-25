@@ -16,7 +16,7 @@
 
 namespace px {
 
-inline constexpr uint16_t ROW_CHALK = 124, ROW_BENCH = 192;
+inline constexpr uint16_t ROW_WARM = 100, ROW_CHALK = 124, ROW_BENCH = 192; // the first of them only while no sheet of sprites is shown
 
 enum Ck : uint8_t {
     CK_NONE, CK_HEAT0, CK_HEAT_LAST = CK_HEAT0 + 7, CK_HOME, CK_HOME_S, CK_HOME_T, CK_AWAY, CK_AWAY_S, CK_AWAY_T,

@@ -62,6 +62,33 @@ protected:
     virtual void   tell(Fm3dMatchFrame& f, float t) const = 0;      // score, events, hints, jumps
     virtual Vec2   official(int man, float, Vec3 b) const { return man == kRef ? Vec2{ b.x * 0.80f - 7.0f, b.y * 0.55f + 6.5f } : Vec2{ clampv(b.x * 0.55f + 20.0f, 0.0f, 51.0f), 35.3f }; }
 
+    virtual DemoWeather sky() const { return kDemoWeather[clampv(weather, 0, kDemoWeatherCount - 1)]; }
+
+    // A stretch of the ball's way, between two moments of a passage.
+    enum Way : uint8_t { Still, Fly, Roll, Skid, Carry, Hold }; // Skid: along the ground and hardly slower for it
+    struct Leg { int in; float t0, t1; Way way; Vec3 a, b; int man; float swerve = 0.0f; }; // swerve: how far it bends out of the straight line, metres
+    Vec3 on_leg(const Leg& l, float u, float t) const { // u: in the passage, t: on the clock of the men
+        const float s = clampv(u - l.t0, 0.0f, l.t1 - l.t0), dur = l.t1 - l.t0, k = s / dur;
+        switch (l.way) {
+            case Still: return l.a;
+            case Fly: {
+                constexpr float g = 9.81f;
+                const float vz = (l.b.z - l.a.z + 0.5f * g * dur * dur) / dur;
+                return { lerpf(l.a.x, l.b.x, k), lerpf(l.a.y, l.b.y, k) + l.swerve * std::sin(k * kPi), std::max(0.0f, l.a.z + vz * s - 0.5f * g * s * s) };
+            }
+            case Roll: { const float r = 1.0f - std::pow(1.0f - k, 1.6f); return { lerpf(l.a.x, l.b.x, r), lerpf(l.a.y, l.b.y, r), 0.0f }; }
+            case Skid: return { lerpf(l.a.x, l.b.x, k), lerpf(l.a.y, l.b.y, k), 0.0f };
+            case Hold: { Vec2 p; leads(l.man, t, p); return { p.x - 0.7f, p.y, 0.0f }; }
+            default: { // at his feet
+                Vec2 p, q;
+                leads(l.man, t, p); leads(l.man, t + 0.05f, q);
+                const Vec2  d = q - p;
+                const float n = std::max(d.len(), 1.0e-3f);
+                return { p.x + d.x / n * 0.9f, p.y + d.y / n * 0.9f, 0.0f };
+            }
+        }
+    }
+
     static Vec2 path(const Key* k, size_t n, float t) { // Catmull-Rom through timed points
         if (t <= k[0].t) return { k[0].x, k[0].y };
         for (size_t i = 0; i + 1 < n; ++i) {
@@ -137,7 +164,7 @@ private:
 
     void publish(float t) {
         Fm3dMatchFrame&    f = frame_;
-        const DemoWeather& w = kDemoWeather[clampv(weather, 0, kDemoWeatherCount - 1)];
+        const DemoWeather  w = sky();
         std::memset(&f, 0, sizeof(f));
         f.tick_id         = static_cast<uint32_t>(tick_);
         f.match_clock_sec = 67u * 60u + 12u + static_cast<uint32_t>(t);

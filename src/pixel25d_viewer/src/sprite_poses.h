@@ -45,9 +45,12 @@ enum AnimId : uint8_t {
     A_HUDDLE,   // arms on the shoulders left and right, heads together
     A_GK_STAR,  // a shot from close by: arms and legs as wide as they go
     A_GK_SCOOP, // a ball along the ground straight at him: down on one knee behind it, up to the chest with it
+    A_WALL,     // shoulder to shoulder at a free kick, hands before him; bends his knees, jumps
+    A_PLEAD,    // both palms up: what have I done?
+    A_STRETCH,  // a substitute warms up: a lunge, a heel to the seat, a bend to the side
     A_COUNT
 };
-inline constexpr int kFrameCount[A_COUNT] = { 6, 8, 8, 8, 8, 6, 7, 6, 5, 6, 4, 6, 6, 4, 8, 4, 5, 5, 4, 2, 3, 2, 4, 4, 8, 6, 4, 4, 4, 8, 4, 5, 5, 8, 8, 5, 3, 2, 2, 3, 7, 8, 8, 4, 4, 3, 4, 5 };
+inline constexpr int kFrameCount[A_COUNT] = { 6, 8, 8, 8, 8, 6, 7, 6, 5, 6, 4, 6, 6, 4, 8, 4, 5, 5, 4, 2, 3, 2, 4, 4, 8, 6, 4, 4, 4, 8, 4, 5, 5, 8, 8, 5, 3, 2, 2, 3, 7, 8, 8, 4, 4, 3, 4, 5, 3, 2, 3 };
 inline constexpr int kMaxFrames = 8, kDirs = 8;
 
 inline const char* anim_name(int a) {
@@ -55,7 +58,7 @@ inline const char* anim_name(int a) {
                                             "GK READY", "GK DIVE L", "GK DIVE R", "GK CATCH", "CELEBRATE", "GOAL JUMP", "THROW IN", "DOWNCAST", "KNEE SLIDE", "HUG", "SIGNAL", "POINT", "GK LEAP",
                                             "GK PUNCH", "GK CARRY", "GK PUNT", "GK THROW", "TIRED", "OUT OF BREATH", "AEROPLANE", "FISTS UP",
                                             "GK LOW L", "GK LOW R", "GK HIGH L", "GK HIGH R", "GK CLAIM", "BRAKE", "LEAN L", "LEAN R", "HANDS TO HEAD", "FALL",
-                                            "DIVING HEADER", "OVERHEAD KICK", "ARMS WIDE", "FIST PUMP", "HUDDLE", "GK STAR", "GK SCOOP" };
+                                            "DIVING HEADER", "OVERHEAD KICK", "ARMS WIDE", "FIST PUMP", "HUDDLE", "GK STAR", "GK SCOOP", "THE WALL", "WHO, ME?", "WARMING UP" };
     return (a >= 0 && a < A_COUNT) ? n[a] : "?";
 }
 
@@ -72,6 +75,7 @@ inline constexpr bool hair_flies(int a, int f) {
         case A_CELEB_JUMP: case A_FISTS: case A_GK_LEAP: case A_GK_PUNCH: case A_GK_CLAIM: return f == 3;
         case A_BRAKE: case A_LEAN_L: case A_LEAN_R: return f == 0;
         case A_FALL: return f == 1;
+        case A_WALL: return f == 2;
         case A_DIVE_HEAD: return f > 0 && f < 4;
         case A_BICYCLE: return f > 1 && f < 5;
         case A_KNEES: return f == 1;
@@ -620,6 +624,32 @@ inline Pose make_pose(int anim, int frame) {
             p.arm_l = p.arm_r = arm[frame];
             p.head_up  = frame == 1 ? -1.2f : (frame == 2 ? -0.6f : 0.0f);
             p.reach = frame == 1 ? 1.34f : 1.08f;
+            break;
+        }
+        case A_WALL: { // stands, bends his knees, is in the air with his legs tucked under him; the hands stay where they are
+            p.left  = frame == 1 ? LegPose{ 34.0f, 4.0f, 62.0f } : (frame == 2 ? LegPose{ -4.0f, 3.0f, 34.0f } : LegPose{ 2.0f, 3.0f, 5.0f });
+            p.right = frame == 1 ? LegPose{ 26.0f, 4.0f, 56.0f } : (frame == 2 ? LegPose{ -16.0f, 3.0f, 52.0f } : LegPose{ -2.0f, 3.0f, 5.0f });
+            p.arm_l = p.arm_r = frame == 2 ? ArmPose{ 26.0f, 6.0f, 34.0f, -22.0f } : ArmPose{ 20.0f, 4.0f, 34.0f, -26.0f };
+            p.lean    = frame == 1 ? 15.0f : (frame == 2 ? -4.0f : 4.0f);
+            p.head_up = frame == 2 ? 0.8f : (frame == 1 ? -0.8f : -0.4f); // he pulls it in
+            p.lift    = frame == 2 ? 1.0f : 0.0f;
+            p.reach   = 1.06f;
+            break;
+        }
+        case A_PLEAD: { // the shoulders go up with the hands
+            p.left  = { 4.0f, 10.0f, 7.0f };
+            p.right = { -4.0f, 10.0f, 7.0f };
+            p.arm_l = p.arm_r = { 14.0f, frame ? 44.0f : 34.0f, 58.0f, frame ? 98.0f : 84.0f };
+            p.lean     = frame ? 1.0f : 5.0f;
+            p.head_up  = frame ? -0.7f : 0.0f;
+            p.open  = 58.0f;
+            p.reach = 1.20f;
+            break;
+        }
+        case A_STRETCH: {
+            if (frame == 0) { p.left = { 62.0f, 5.0f, 66.0f }; p.right = { -34.0f, 5.0f, 8.0f }; p.arm_l = p.arm_r = { 48.0f, 6.0f, 22.0f, 4.0f }; p.lean = 12.0f; }
+            if (frame == 1) { p.left = { 2.0f, 4.0f, 6.0f }; p.right = { -10.0f, 5.0f, 128.0f }; p.arm_r = { -34.0f, 12.0f, 20.0f, 8.0f }; p.arm_l = { 30.0f, 62.0f, 20.0f, 58.0f }; p.lean = 3.0f; }
+            if (frame == 2) { p.left = { 3.0f, 19.0f, 5.0f }; p.right = { -3.0f, 19.0f, 5.0f }; p.arm_l = { 10.0f, 164.0f, 14.0f, 176.0f }; p.arm_r = { 6.0f, 34.0f, 60.0f, -4.0f }; p.side = 20.0f; p.open = 40.0f; p.reach = 1.18f; }
             break;
         }
         default: break;

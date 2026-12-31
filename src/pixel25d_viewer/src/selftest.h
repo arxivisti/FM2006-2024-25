@@ -429,7 +429,7 @@ private:
                     last_fan = n;
                     if (q.x + q.w * q.zoom > left + z && q.x < right - z && q.y + q.h * q.zoom > top + z && q.y < bottom - z) { ++over; lowest = std::max(lowest, static_cast<float>(bottom - q.y) / static_cast<float>(z)); }
                 }
-                if (q.pal == ROW_TEXT) first_letter = std::min(first_letter, n);
+                if (q.pal == ROW_TEXT && !(q.flags & (IF_WORLD | IF_SHADOW))) first_letter = std::min(first_letter, n); // those in the world run along the boards
                 ++n;
             }
             late += last_fan > first_letter;
@@ -475,7 +475,12 @@ private:
             shot(); ++pictures_;
             cameras += scene_->flashes() > 0;
             odd += scene_->sprites() >= limit;
-            for (const Inst& q : scene_->instances()) if (!(q.flags & IF_SOLID)) odd += q.w == 0 || q.h == 0 || q.u + q.w > scene_->atlas.sheet.w || q.v + q.h > scene_->atlas.sheet.h || q.pal >= kPaletteRows;
+            for (const Inst& q : scene_->instances()) {
+                if (q.flags & IF_SOLID) continue;
+                const bool cast = (q.flags & IF_SHADOW) != 0; // where a shadow has the size of the sprite that throws it, others name their palette
+                const int  w = cast ? q.pal & 255 : q.w, h = cast ? q.pal >> 8 : q.h;
+                odd += w == 0 || h == 0 || q.w == 0 || q.h == 0 || q.u + w > scene_->atlas.sheet.w || q.v + h > scene_->atlas.sheet.h || (!cast && q.pal >= kPaletteRows);
+            }
         };
         gpu_.offscreen(960, 540);
         scene_->camera.mode = Camera::Broadcast; scene_->camera.base_zoom = 2;
