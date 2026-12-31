@@ -123,6 +123,10 @@ static uint64_t g_stat_cmt_vopens            = 0;
 static uint64_t g_stat_cmt_rb_vopens         = 0;
 static uint64_t g_stat_cmt_rw_ops            = 0;
 static uint64_t g_stat_cmt_flushes           = 0;
+static uint64_t g_stat_cmt_spills            = 0;
+static uint32_t g_stat_cmt_rpb_pair_removed  = 0;
+static uint32_t g_stat_cmt_neg_seek_blocked  = 0;
+static uint32_t g_cmt_test_max_file_bytes_override = 0u; // 0 = use CMT_RAMDISK_MAX_FILE_BYTES (unit test only)
 static uint64_t g_stat_fast_2d_blit_calls    = 0;
 static uint64_t g_stat_fast_ai_helper_hits   = 0;
 static uint64_t g_stat_bkt_builds            = 0;
@@ -1264,10 +1268,15 @@ using CrtFcloseFn = int32_t (__cdecl*)(void* fp);
 //   external _wfsopen, CopyFileW/MoveFileW, and clears cleanly on DeleteFileW,
 //   DATABASE::clear, New Game, RGM::load, and DLL_PROCESS_DETACH.
 // ============================================================================
-static constexpr uint32_t CMT_RAMDISK_MAX_FILES       = 64u;
-static constexpr uint32_t CMT_RAMDISK_MAX_STREAMS     = 16u;
-static constexpr uint32_t CMT_RAMDISK_MAX_FILE_BYTES  = 24u * 1024u * 1024u;
-static constexpr uint64_t CMT_RAMDISK_MAX_TOTAL_BYTES = 48ull * 1024ull * 1024ull;
+static constexpr uint32_t CMT_RAMDISK_MAX_FILES        = 64u;
+static constexpr uint32_t CMT_RAMDISK_MAX_STREAMS      = 16u;
+static constexpr uint32_t CMT_RAMDISK_ATTACH_MAX_BYTES = 24u * 1024u * 1024u;
+static constexpr uint32_t CMT_RAMDISK_MAX_FILE_BYTES   = 32u * 1024u * 1024u;
+static constexpr uint64_t CMT_RAMDISK_MAX_TOTAL_BYTES  = 64ull * 1024ull * 1024ull;
+
+static inline uint32_t cmt_ramdisk_effective_max_file_bytes() {
+    return (g_cmt_test_max_file_bytes_override != 0u) ? g_cmt_test_max_file_bytes_override : CMT_RAMDISK_MAX_FILE_BYTES;
+}
 
 struct CmtRamFile {
     bool        active;
@@ -1313,8 +1322,8 @@ static uint64_t                 g_cmt_total_bytes                      = 0;
 static uint32_t                 g_cmt_lru_clock                        = 0;
 static uint32_t                 g_virtual_cmt_fp_sentinel              = 0x434D5452u; // "CMTR"
 
-static bool cmt_ramdisk_flush_entry_locked(CmtRamFile* f) {
-    if (!f || !f->active || !f->dirty) return true;
+static bool cmt_ramdisk_flush_entry_force_locked(CmtRamFile* f, bool force) {
+    if (!f || !f->active || (!force && !f->dirty)) return true;
     if (!f->norm_path[0]) { f->dirty = false; return true; }
     fs_ensure_parent_dirs_w(f->norm_path);
     HANDLE h = CreateFileW(f->norm_path, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
@@ -1343,6 +1352,10 @@ static bool cmt_ramdisk_flush_entry_locked(CmtRamFile* f) {
         return true;
     }
     return false;
+}
+
+static bool cmt_ramdisk_flush_entry_locked(CmtRamFile* f) {
+    return cmt_ramdisk_flush_entry_force_locked(f, false);
 }
 
 static void cmt_ramdisk_free_entry_locked(CmtRamFile* f) {
@@ -1379,11 +1392,14 @@ static void cmt_ramdisk_evict_lru_idle_locked(uint64_t need_bytes, bool need_slo
 static bool cmt_ramdisk_grow_locked(CmtRamFile* f, int32_t min_size) {
     if (!f || !f->active || min_size < 0) return false;
     if (min_size <= f->cap) return true;
-    if (static_cast<uint32_t>(min_size) > CMT_RAMDISK_MAX_FILE_BYTES) return false;
-    int32_t new_cap = (f->cap >= 4096) ? f->cap : 4096;
+    const uint32_t max_bytes = cmt_ramdisk_effective_max_file_bytes();
+    if (static_cast<uint32_t>(min_size) > max_bytes) return false;
+    int32_t base_cap = (max_bytes < 4096u) ? static_cast<int32_t>(max_bytes) : 4096;
+    if (base_cap < 1) base_cap = 1;
+    int32_t new_cap = (f->cap >= base_cap) ? f->cap : base_cap;
     while (new_cap < min_size) {
-        if (new_cap >= static_cast<int32_t>(CMT_RAMDISK_MAX_FILE_BYTES / 2u)) {
-            new_cap = static_cast<int32_t>(CMT_RAMDISK_MAX_FILE_BYTES);
+        if (static_cast<uint32_t>(new_cap) >= (max_bytes / 2u)) {
+            new_cap = static_cast<int32_t>(max_bytes);
             break;
         }
         new_cap *= 2;
@@ -1494,13 +1510,15 @@ static bool cmt_ramdisk_attach_buffer(void* fs, const void* dir, const void* nam
                                       uint32_t flags_54, bool big_endian, uint32_t mode_val,
                                       bool write_fs_fields, bool read_only = false) {
     if (!fs || !wpath || !wpath[0] || init_size < 0 || cur_pos < 0 || header_base < 0) return false;
-    if (static_cast<uint32_t>(init_size) > CMT_RAMDISK_MAX_FILE_BYTES) return false;
+    const uint32_t max_bytes = cmt_ramdisk_effective_max_file_bytes();
+    if (static_cast<uint32_t>(init_size) > max_bytes) return false;
     wchar_t norm[512];
     ram_norm_wpath(wpath, norm, 512);
-    int32_t init_cap = 4096;
+    int32_t init_cap = (max_bytes < 4096u) ? static_cast<int32_t>(max_bytes) : 4096;
+    if (init_cap < 1) init_cap = 1;
     while (init_cap < init_size) {
-        if (init_cap >= static_cast<int32_t>(CMT_RAMDISK_MAX_FILE_BYTES / 2u)) {
-            init_cap = static_cast<int32_t>(CMT_RAMDISK_MAX_FILE_BYTES);
+        if (static_cast<uint32_t>(init_cap) >= (max_bytes / 2u)) {
+            init_cap = static_cast<int32_t>(max_bytes);
             break;
         }
         init_cap *= 2;
@@ -1710,17 +1728,99 @@ static uint32_t cmt_stream_raw_fread_impl(CmtOpenStream* cs, void* dst, uint32_t
     return elems;
 }
 
-static uint32_t cmt_stream_raw_fwrite_impl(CmtOpenStream* cs, const void* src, uint32_t size, uint32_t count) {
+// v59: Seamless spill-to-disk when a .cmt file grows beyond cmt_ramdisk_effective_max_file_bytes()
+// (e.g. player_stats_hist_dt.cmt crossing 24/32 MB in multi-season huge-DB saves).
+// Flushes full RAM buffer to disk, reopens EVERY active CmtOpenStream with a real FILE* positioned at
+// its exact byte offset, detaches all streams from RAM-disk, and frees the RAM entry so the pending
+// write and all subsequent reads/writes proceed natively on disk with zero truncation!
+static bool cmt_stream_spill_file_to_disk_locked(CmtRamFile* f) {
+    if (!f || !f->active || !f->norm_path[0]) return false;
+    if (g_in_fm2006_host && !g_orig_crt_wfsopen) return false;
+    if (!cmt_ramdisk_flush_entry_force_locked(f, true)) return false;
+
+    CmtOpenStream* refs[CMT_RAMDISK_MAX_STREAMS] = {};
+    void*          fps[CMT_RAMDISK_MAX_STREAMS]  = {};
+    uint32_t       n_refs = 0u;
+    for (uint32_t i = 0u; i < CMT_RAMDISK_MAX_STREAMS; ++i) {
+        if (g_cmt_streams[i].active && g_cmt_streams[i].file == f) {
+            refs[n_refs++] = &g_cmt_streams[i];
+        }
+    }
+
+    auto close_fp = [](void* fp) {
+        if (!fp) return;
+        if (g_in_fm2006_host) reinterpret_cast<CrtFcloseFn>(0x00D7F129u)(fp);
+        else fclose(static_cast<FILE*>(fp));
+    };
+
+    for (uint32_t i = 0u; i < n_refs; ++i) {
+        const wchar_t* mode_w = refs[i]->read_only ? L"rb" : L"r+b";
+        void* fp = g_in_fm2006_host
+            ? g_orig_crt_wfsopen(f->norm_path, mode_w)
+            : static_cast<void*>(_wfopen(f->norm_path, mode_w));
+        if (!fp) {
+            for (uint32_t j = 0u; j < i; ++j) close_fp(fps[j]);
+            return false;
+        }
+        int seek_rc = g_in_fm2006_host
+            ? reinterpret_cast<CrtFseekFn>(0x00D80CA4u)(fp, refs[i]->pos, 0 /*SEEK_SET*/)
+            : fseek(static_cast<FILE*>(fp), refs[i]->pos, SEEK_SET);
+        if (seek_rc != 0) {
+            close_fp(fp);
+            for (uint32_t j = 0u; j < i; ++j) close_fp(fps[j]);
+            return false;
+        }
+        fps[i] = fp;
+    }
+
+    const int32_t old_size = f->size;
+    wchar_t spilled_path[512];
+    wcsncpy(spilled_path, f->norm_path, 511);
+    spilled_path[511] = L'\0';
+
+    for (uint32_t i = 0u; i < n_refs; ++i) {
+        CmtOpenStream* st = refs[i];
+        void* fs = st->fs;
+        if (is_plausible_ptr(fs)) {
+            *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(fs) + 0x10) = fps[i];
+        }
+        if (g_mru_cmt == st) g_mru_cmt = nullptr;
+        st->active = 0u;
+        MemoryBarrier();
+        st->fs        = nullptr;
+        st->file      = nullptr;
+        st->pos       = 0;
+        st->read_only = false;
+        InterlockedDecrement(&g_cmt_open_cnt);
+    }
+
+    f->open_count = 0;
+    cmt_ramdisk_free_entry_locked(f);
+    const uint64_t spills = ++g_stat_cmt_spills;
+    if (spills <= 32u) {
+        char p8[300] = {};
+        fs_wpath_to_utf8(spilled_path, p8, sizeof(p8));
+        log_newgame_diag("CMT_RAMDISK_SPILL_TO_DISK #%llu: size=%d streams=%u path='%s'",
+                         static_cast<unsigned long long>(spills), old_size, n_refs, p8);
+    }
+    return true;
+}
+
+static uint32_t cmt_stream_raw_fwrite_impl(CmtOpenStream* cs, const void* src, uint32_t size, uint32_t count,
+                                           bool* out_spilled = nullptr) {
+    if (out_spilled) *out_spilled = false;
     if (!cs || !src || size == 0u || count == 0u) return 0u;
     const uint64_t total64 = static_cast<uint64_t>(size) * static_cast<uint64_t>(count);
-    if (total64 > CMT_RAMDISK_MAX_FILE_BYTES) return 0u;
     ram_ensure_cs();
     EnterCriticalSection(&g_ram_cs);
     CmtRamFile* f = cs->file;
     uint32_t ret = 0u;
+    bool spilled = false;
     if (f && f->active && cs->pos >= 0) {
+        const uint32_t max_bytes = cmt_ramdisk_effective_max_file_bytes();
         const uint64_t end64 = static_cast<uint64_t>(cs->pos) + total64;
-        if (end64 <= CMT_RAMDISK_MAX_FILE_BYTES) {
+        bool need_spill = (end64 > static_cast<uint64_t>(max_bytes)) || (end64 > 0x7FFFFFFFull);
+        if (!need_spill) {
             const int32_t end_pos = static_cast<int32_t>(end64);
             if (cmt_ramdisk_grow_locked(f, end_pos)) {
                 if (cs->pos > f->size) {
@@ -1733,10 +1833,16 @@ static uint32_t cmt_stream_raw_fwrite_impl(CmtOpenStream* cs, const void* src, u
                 f->lru_seq = ++g_cmt_lru_clock;
                 ++g_stat_cmt_rw_ops;
                 ret = count;
+            } else {
+                need_spill = true;
             }
+        }
+        if (need_spill) {
+            spilled = cmt_stream_spill_file_to_disk_locked(f);
         }
     }
     LeaveCriticalSection(&g_ram_cs);
+    if (out_spilled) *out_spilled = spilled;
     return ret;
 }
 
@@ -1920,6 +2026,88 @@ static bool perf_cleanup_failed_datafile_stream(void* fs, void* dir, void* name,
     return true;
 }
 
+static void __fastcall hook_fs_close(void* stream_sub, void* /*edx*/);
+
+// v59: Derive paired DATA_FILE .cmt path (*_dt.cmt <-> *_id.cmt, case-insensitive).
+// Removing only one file leaves stale byte offsets in _id.cmt that later seek mid-record into a
+// regrown _dt.cmt -> corrupted DB indices -> Warning: array access out of bounds.
+static bool perf_derive_paired_cmt_wpath(const wchar_t* path, wchar_t* out_pair, size_t cap) {
+    if (!path || !out_pair || cap < 8u) return false;
+    out_pair[0] = L'\0';
+    const size_t len = wcslen(path);
+    if (len < 7u || len + 1u > cap) return false;
+    const wchar_t* suf = path + (len - 7u);
+    if (suf[0] != L'_' || suf[3] != L'.') return false;
+    auto low = [](wchar_t c) -> wchar_t {
+        return (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c + (L'a' - L'A')) : c;
+    };
+    if (low(suf[4]) != L'c' || low(suf[5]) != L'm' || low(suf[6]) != L't') return false;
+    const wchar_t c1 = low(suf[1]);
+    const wchar_t c2 = low(suf[2]);
+    wchar_t r1 = 0, r2 = 0;
+    if (c1 == L'd' && c2 == L't')      { r1 = L'i'; r2 = L'd'; }
+    else if (c1 == L'i' && c2 == L'd') { r1 = L'd'; r2 = L't'; }
+    else return false;
+    memcpy(out_pair, path, (len + 1u) * sizeof(wchar_t));
+    out_pair[len - 6u] = r1;
+    out_pair[len - 5u] = r2;
+    return true;
+}
+
+static bool perf_rpb_remove_corrupt_cmt_pair_w(const wchar_t* retry_path, bool* out_removed_pair) {
+    if (out_removed_pair) *out_removed_pair = false;
+    if (!retry_path || !retry_path[0]) return false;
+    auto remove_one = [](const wchar_t* p) -> bool {
+        if (!p || !p[0]) return false;
+        hdb_stat_cache_invalidate_path(p);
+        cmt_ramdisk_sync_path(p, false, true);
+        DWORD attr = GetFileAttributesW(p);
+        if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            return false;
+        }
+        fs_clear_readonly_w(p);
+        for (int tries = 0; tries < 3; ++tries) {
+            if (DeleteFileW(p)) return true;
+            Sleep(20u);
+        }
+        return false;
+    };
+    const bool removed_primary = remove_one(retry_path);
+    wchar_t pair_path[512] = {};
+    if (perf_derive_paired_cmt_wpath(retry_path, pair_path, 512u)) {
+        if (remove_one(pair_path)) {
+            if (out_removed_pair) *out_removed_pair = true;
+            ++g_stat_cmt_rpb_pair_removed;
+        }
+    }
+    return removed_primary;
+}
+
+static bool perf_close_datafile_sibling_stream(void* fs, void* dir, void* name, void* ext) {
+    if (!g_in_fm2006_host || !is_plausible_ptr(dir)) return false;
+    const uintptr_t d = reinterpret_cast<uintptr_t>(dir);
+    const uintptr_t n = reinterpret_cast<uintptr_t>(name);
+    const uintptr_t e = reinterpret_cast<uintptr_t>(ext);
+    if (e != d + 0x40u) return false;
+    size_t sib_off = 0;
+    if (n == d + 0x28u)      sib_off = 0x60u; // opening _id -> close _dt sibling
+    else if (n == d + 0x34u) sib_off = 0x5Cu; // opening _dt -> close _id sibling
+    else return false;
+
+    void** sib_slot = reinterpret_cast<void**>(d + sib_off);
+    void* sib_fs = *sib_slot;
+    if (!sib_fs || sib_fs == fs || !is_plausible_ptr(sib_fs)) return false;
+    const uint32_t vt0   = *reinterpret_cast<const uint32_t*>(sib_fs);
+    const uint32_t vt_sb = *reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(sib_fs) + 0x48);
+    if (vt0 != 0x01164C00u || vt_sb != 0x01164BCCu) return false;
+    void* sib_sub = reinterpret_cast<uint8_t*>(sib_fs) + 0x48;
+    hook_fs_close(sib_sub, nullptr);
+    using FsDeletingDtorFn = void (__thiscall*)(void* stream_sub, uint32_t flags);
+    reinterpret_cast<FsDeletingDtorFn>(0x00C5FE50u)(sib_sub, 1u);
+    *sib_slot = nullptr;
+    return true;
+}
+
 static uint32_t __fastcall hook_fs_raw_fwrite(void* fs, void* /*edx*/, void* buf, uint32_t size, uint32_t count) {
     if (!fs || !buf || size == 0u || count == 0u) return 0u;
     if (g_hdb_rslot_active_cnt > 0) {
@@ -1929,7 +2117,15 @@ static uint32_t __fastcall hook_fs_raw_fwrite(void* fs, void* /*edx*/, void* buf
     if (fp == &g_virtual_cmt_fp_sentinel) {
         if (CmtOpenStream* cs = cmt_stream_find(fs)) {
             if (cs->read_only) return 0u;
-            return cmt_stream_raw_fwrite_impl(cs, buf, size, count);
+            bool spilled = false;
+            uint32_t rc = cmt_stream_raw_fwrite_impl(cs, buf, size, count, &spilled);
+            if (!spilled) return rc;
+            fp = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(fs) + 0x10);
+            if (!fp || fp == &g_virtual_cmt_fp_sentinel) return 0u;
+            if (!g_in_fm2006_host && !g_orig_fs_raw_fwrite) {
+                return static_cast<uint32_t>(fwrite(buf, size, count, static_cast<FILE*>(fp)));
+            }
+            return g_orig_fs_raw_fwrite ? g_orig_fs_raw_fwrite(fs, buf, size, count) : 0u;
         }
         return 0u;
     }
@@ -2093,15 +2289,9 @@ static bool __fastcall hook_fs_open(void* fs, void* /*edx*/, void* dir, void* na
             wcsncpy(retry_path, g_fs_open_last_attempted_wpath, 511);
             retry_path[511] = L'\0';
             fs_ensure_parent_dirs_w(retry_path);
-            DWORD attr = GetFileAttributesW(retry_path);
-            bool removed_corrupt = false;
-            if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-                fs_clear_readonly_w(retry_path);
-                for (int tries = 0; tries < 3; ++tries) {
-                    if (DeleteFileW(retry_path)) { removed_corrupt = true; break; }
-                    Sleep(20u);
-                }
-            }
+            const bool closed_sib = is_datafile_call ? perf_close_datafile_sibling_stream(fs, dir, name, ext) : false;
+            bool removed_pair = false;
+            const bool removed_corrupt = perf_rpb_remove_corrupt_cmt_pair_w(retry_path, &removed_pair);
             if (cap) {
                 g_fs_open_captured_wpath[0] = L'\0';
                 g_fs_open_capture_active = true;
@@ -2113,8 +2303,8 @@ static bool __fastcall hook_fs_open(void* fs, void* /*edx*/, void* dir, void* na
                 if (rec <= 32u) {
                     char p8[300] = {};
                     fs_wpath_to_utf8(retry_path, p8, sizeof(p8));
-                    log_newgame_diag("FILESTREAM_RPB_RECOVERED #%u: removed_corrupt=%d path='%s'",
-                                     rec, removed_corrupt ? 1 : 0, p8);
+                    log_newgame_diag("FILESTREAM_RPB_RECOVERED #%u: removed_corrupt=%d removed_pair=%d closed_sib=%d path='%s'",
+                                     rec, removed_corrupt ? 1 : 0, removed_pair ? 1 : 0, closed_sib ? 1 : 0, p8);
                 }
             }
         }
@@ -2151,7 +2341,7 @@ static bool __fastcall hook_fs_open(void* fs, void* /*edx*/, void* dir, void* na
             const int32_t cur_pos = crt_ftell(fp);
             if (cur_pos >= 0 && header_base >= 0 && crt_fseek(fp, 0, 2 /*SEEK_END*/) == 0) {
                 const int32_t fsz = crt_ftell(fp);
-                if (fsz >= header_base && fsz <= static_cast<int32_t>(CMT_RAMDISK_MAX_FILE_BYTES) && cur_pos <= fsz) {
+                if (fsz >= header_base && fsz <= static_cast<int32_t>(CMT_RAMDISK_ATTACH_MAX_BYTES) && cur_pos <= fsz) {
                     uint8_t* tmp = (fsz > 0) ? reinterpret_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), 0, static_cast<SIZE_T>(fsz))) : nullptr;
                     bool rd_ok = (fsz == 0);
                     if (fsz > 0 && tmp && crt_fseek(fp, 0, 0 /*SEEK_SET*/) == 0) {
@@ -2395,9 +2585,16 @@ static bool __fastcall hook_fs_seek(void* stream_sub, void* /*edx*/, int32_t off
         if (g_cmt_open_cnt > 0) {
             if (CmtOpenStream* cs = cmt_stream_find(fs)) {
                 if (cs->file && cs->file->active) {
-                    int32_t target = cs->file->header_base + offset;
-                    if (target < 0) target = 0;
-                    cs->pos = target;
+                    if (offset < 0) {
+                        ++g_stat_cmt_neg_seek_blocked;
+                        return false;
+                    }
+                    const int64_t target64 = static_cast<int64_t>(cs->file->header_base) + static_cast<int64_t>(offset);
+                    if (target64 < static_cast<int64_t>(cs->file->header_base) || target64 > 0x7FFFFFFFll) {
+                        ++g_stat_cmt_neg_seek_blocked;
+                        return false;
+                    }
+                    cs->pos = static_cast<int32_t>(target64);
                     return true;
                 }
             }
@@ -8359,7 +8556,7 @@ static uint32_t __fastcall hook_prof_init_ents(void* db, void*, void* a1, void* 
 static uint32_t __fastcall hook_prof_create_new_game(void* game, void*, uint32_t a1) {
     comp_reset_uefa55_retention_counters();
     huge_db_perf_invalidate_all("new_game");
-    cmt_ramdisk_clear_all(true);
+    cmt_ramdisk_clear_all(false);
     perf_ai_bucket_index_invalidate(true);
     log_newgame_diag("ERA_NEW_GAME_BEGIN: active=%s loaded_srv=%s start_year=%u db_redirects=%u",
                      g_era.profile_id,

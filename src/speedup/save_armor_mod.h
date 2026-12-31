@@ -433,6 +433,7 @@ static HANDLE WINAPI hook_sa_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAcce
             } else if (dwCreationDisposition == OPEN_EXISTING &&
                        (dwDesiredAccess & GENERIC_READ) != 0u) {
                 huge_db_perf_invalidate_all("fm_save_load");
+                cmt_ramdisk_clear_all(false);
                 dof_on_fm_save_loaded_w(lpFileName);
             }
         }
@@ -448,6 +449,9 @@ static uint8_t __fastcall hook_sa_pack_folder_to_file(void* packer, void* /*edx*
                                                       void* a1, void* a2, void* a3, void* a4, void* a5) {
     int depth = g_sa_in_pack_folder.fetch_add(1, std::memory_order_acq_rel);
     if (depth == 0) {
+        // v59: Flush all dirty in-memory .cmt temp files BEFORE SAVE_PACKER enumerates/packs temp folder
+        // (covers both compressed and uncompressed saves, before deflateInit_ is ever reached).
+        cmt_ramdisk_flush_all(false);
         g_sa_save_aborted.store(false, std::memory_order_release);
         g_sa_last_write_err.store(0u, std::memory_order_release);
         sa_set_pending_write_fm_path(L"");

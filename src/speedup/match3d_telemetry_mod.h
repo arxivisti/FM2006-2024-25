@@ -309,6 +309,13 @@ static inline void match3d_read_match_player_bio(const uint8_t* mp, Fm3dPlayer* 
     uintptr_t mp_vt = *reinterpret_cast<const uintptr_t*>(mp);
     if (mp_vt != VA_M3D_MATCH_PLAYER_VTBL && mp_vt != VA_M3D_GAME_MATCH_PLAYER_VTBL) return;
 
+    // Pixel 2.5D v2.3: 1-bit live captain flag in Fm3dPlayer::role_flags (bit 5 = 0x20, zero SHM ABI change).
+    // mp + 0x914 = player slot index in match team; mp + 0xF28 -> match team block, +0x8D = current captain slot.
+    if (const uint8_t* ts = *reinterpret_cast<const uint8_t* const*>(mp + 0xF28);
+        hd2d_ptr_plausible(ts) && ts[0x8D] == mp[0x914]) {
+        pl->role_flags |= 0x20u;
+    }
+
     int32_t real_uid = *reinterpret_cast<const int32_t*>(mp + 0x0C);
     if (real_uid > 0) {
         pl->uid = static_cast<uint32_t>(real_uid);

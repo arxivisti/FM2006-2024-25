@@ -909,7 +909,7 @@ static void __fastcall hook_database_clear(void* db, void* /*edx*/) {
     free_all_caches_locked();
     LeaveCriticalSection(&g_cache_cs);
     huge_db_perf_invalidate_all("database_clear");
-    cmt_ramdisk_clear_all(true);
+    cmt_ramdisk_clear_all(false);
     perf_ai_bucket_index_invalidate(true);
     ram_mmap_cache_clear();
     reset_virtual_league_state();
@@ -947,9 +947,36 @@ static inline int32_t calc_geometric_cap(int32_t old_cap, int32_t min_needed) {
     return cap;
 }
 
+static void log_newgame_diag(const char* fmt, ...);
+static volatile LONG g_stat_step_neg_idx_blocked      = 0;
+static volatile LONG g_stat_db_set_at_neg_idx_blocked = 0;
+using DbTableSetAtFn = uint8_t (__thiscall*)(void* self, void* elem, int32_t index, int32_t flag);
+static DbTableSetAtFn g_orig_db_table_set_at = nullptr;
+
+static uint8_t __fastcall hook_db_table_set_at(void* self, void* /*edx*/,
+                                               void* elem, int32_t index, int32_t flag) {
+    if (index < 0) {
+        LONG n = InterlockedIncrement(&g_stat_db_set_at_neg_idx_blocked);
+        if (n <= 16) {
+            log_newgame_diag("DB_SET_AT_NEG_IDX_GUARD #%ld: table=%p elem=%p index=%d",
+                             n, self, elem, index);
+        }
+        return 0u;
+    }
+    return g_orig_db_table_set_at ? g_orig_db_table_set_at(self, elem, index, flag) : 0u;
+}
+
 // 0x004558A0: void __thiscall set_at_A(void* elem, int32_t index, int32_t unused)
 static void __fastcall hook_step_set_at_a(StepArray* self, void* /*edx*/,
                                           void* elem, int32_t index, int32_t /*flag*/) {
+    if (index < 0) {
+        LONG n = InterlockedIncrement(&g_stat_step_neg_idx_blocked);
+        if (n <= 16) {
+            log_newgame_diag("STEP_ARR_NEG_IDX_GUARD #%ld [set_at_a]: self=%p index=%d count=%d",
+                             n, self, index, self ? self->count : -1);
+        }
+        return;
+    }
     if (index < self->count) {
         self->data[index] = elem;
         invalidate_array_cache(self);
@@ -976,6 +1003,14 @@ static void __fastcall hook_step_set_at_a(StepArray* self, void* /*edx*/,
 // 0x00442BD0: void __thiscall set_at_B(void* elem, int32_t index, int32_t flag)
 static void __fastcall hook_step_set_at_b(StepArray* self, void* /*edx*/,
                                           void* elem, int32_t index, int32_t flag) {
+    if (index < 0) {
+        LONG n = InterlockedIncrement(&g_stat_step_neg_idx_blocked);
+        if (n <= 16) {
+            log_newgame_diag("STEP_ARR_NEG_IDX_GUARD #%ld [set_at_b]: self=%p index=%d count=%d",
+                             n, self, index, self ? self->count : -1);
+        }
+        return;
+    }
     if (index < self->count) {
         invalidate_array_cache(self);
         if (g_orig_step_set_at_b) {
@@ -1004,6 +1039,14 @@ static void __fastcall hook_step_set_at_b(StepArray* self, void* /*edx*/,
 // 0x009F9D20: void __thiscall insert(void* elem, int32_t index)
 static void __fastcall hook_step_insert(StepArray* self, void* /*edx*/,
                                         void* elem, int32_t index) {
+    if (index < 0) {
+        LONG n = InterlockedIncrement(&g_stat_step_neg_idx_blocked);
+        if (n <= 16) {
+            log_newgame_diag("STEP_ARR_NEG_IDX_GUARD #%ld [insert]: self=%p index=%d count=%d",
+                             n, self, index, self ? self->count : -1);
+        }
+        return;
+    }
     if (self->count == self->cap) {
         int32_t new_cap = calc_geometric_cap(self->cap, self->count + 1);
         self->cap = new_cap;
@@ -5630,6 +5673,31 @@ static void install_all_hooks() {
     install_hook(VA_STEP_INSERT, exp_ins, sizeof(exp_ins),
                  reinterpret_cast<void*>(&hook_step_insert), false);
 
+    // 2b. v59 Negative-Index DB Table Guards:
+    //   - 0x0042EA20 (DbTable::get_by_index): signed jge (0x7D) -> unsigned jae (0x73) at 0x0042EA2A
+    //     so corrupt negative DB indices (e.g. 0xFD010400 in legacy damaged .cmt) cleanly return NULL
+    //     instead of triggering SIOS::ARRAY OOB popups!
+    //   - 0x00A93F10 (DbTable::set_at): guard index < 0 before forwarding to StepArray::set_at (0x00D2F930).
+    {
+        static const uint8_t exp_db_get[12] = { 0x8B, 0x49, 0x04, 0x8B, 0x44, 0x24, 0x04, 0x3B, 0x41, 0x08, 0x7D, 0x09 };
+        bool db_get_ok = false;
+        if (memcmp(reinterpret_cast<const void*>(0x0042EA20u), exp_db_get, sizeof(exp_db_get)) == 0) {
+            DWORD oldp = 0;
+            if (VirtualProtect(reinterpret_cast<void*>(0x0042EA2Au), 1, PAGE_EXECUTE_READWRITE, &oldp)) {
+                *reinterpret_cast<uint8_t*>(0x0042EA2Au) = 0x73u; // jae (unsigned >=)
+                VirtualProtect(reinterpret_cast<void*>(0x0042EA2Au), 1, oldp, &oldp);
+                FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(0x0042EA2Au), 1);
+                db_get_ok = true;
+            }
+        }
+        static const uint8_t exp_db_set[9] = { 0x8B, 0x54, 0x24, 0x0C, 0x8B, 0x49, 0x04, 0x8B, 0x01 };
+        g_orig_db_table_set_at = reinterpret_cast<DbTableSetAtFn>(
+            install_hook(0x00A93F10u, exp_db_set, sizeof(exp_db_set),
+                         reinterpret_cast<void*>(&hook_db_table_set_at), true));
+        log_newgame_diag("DB_NEG_IDX_GUARDS: get_by_index_jae=%d set_at_hook=%d",
+                         db_get_ok ? 1 : 0, g_orig_db_table_set_at ? 1 : 0);
+    }
+
     // 3. Embedded zlib 1.2.2 -> SIMD zlib-ng 2.3.3 (all 7 entry points)
     static const uint8_t exp_di[8] = { 0x8B, 0x44, 0x24, 0x10, 0x8B, 0x4C, 0x24, 0x0C };
     static const uint8_t exp_df[5] = { 0x53, 0x8B, 0x5C, 0x24, 0x08 };
@@ -5865,7 +5933,7 @@ static void era_invalidate_all_db_caches(const char* reason) {
     hdb_gfx_invalidate_overlay_slot();
     hdb_stat_cache_invalidate_all();
     huge_db_perf_invalidate_all(reason ? reason : "era_cache_inval");
-    cmt_ramdisk_clear_all(true);
+    cmt_ramdisk_clear_all(false);
     perf_ai_bucket_index_invalidate(true);
     ram_mmap_cache_clear();
     reset_virtual_league_state();
@@ -9315,7 +9383,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v47_match3d_shm(void) {
     wchar_t vpath[MAX_PATH] = {}, vdir[MAX_PATH] = {};
     if (!match3d_build_viewer_exe_path(vpath, vdir) || !wcsstr(vpath, L"fm2006_3d_viewer.exe")) return 21;
 
-    // 7. v48 binary-verified MATCH_PLAYER -> PERSON -> ACTUAL_PLAYER bio extraction + safe fallback
+    // 7. v48/v2.3 binary-verified MATCH_PLAYER -> PERSON -> ACTUAL_PLAYER bio + live captain bit (0x20)
     {
         alignas(16) uint8_t fake_ap[0x160] = {};
         *reinterpret_cast<uintptr_t*>(fake_ap + 0x00) = VA_M3D_ACTUAL_PLAYER_VTBL;
@@ -9323,29 +9391,46 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v47_match3d_shm(void) {
         *reinterpret_cast<uint16_t*>(fake_ap + 0x94)  = 194u; // height_cm
         *reinterpret_cast<uintptr_t*>(fake_ap + 0xCC) = VA_M3D_ACTUAL_PLAYER_PERSON_VT;
 
-        alignas(16) uint8_t fake_mp[0x880] = {};
+        alignas(16) uint8_t fake_ts[0x100] = {};
+        fake_ts[0x8D] = 7u; // live captain slot index = 7
+
+        alignas(16) uint8_t fake_mp[0xF40] = {};
         *reinterpret_cast<uintptr_t*>(fake_mp + 0x00) = VA_M3D_MATCH_PLAYER_VTBL;
         *reinterpret_cast<int32_t*>(fake_mp + 0x0C)   = 145357;
         *reinterpret_cast<int32_t*>(fake_mp + 0x390)  = 769;       // France
         *reinterpret_cast<int32_t*>(fake_mp + 0x394)  = 41;        // Senegal
         *reinterpret_cast<const uint8_t**>(fake_mp + 0x868) = fake_ap + 0xCC;
+        fake_mp[0x914] = 7u; // matches captain slot -> bit 5 (0x20) MUST be set!
+        *reinterpret_cast<const uint8_t**>(fake_mp + 0xF28) = fake_ts;
 
         Fm3dPlayer bio{};
         bio.uid = 999u;
+        bio.role_flags = FM3D_ROLE_ACTIVE;
         match3d_read_match_player_bio(fake_mp, &bio);
         if (bio.uid != 145357u || bio.nation_id != 769u || bio.second_nation_id != 41u ||
-            bio.height_cm != 194u || bio.weight_kg != 87u) return 22;
+            bio.height_cm != 194u || bio.weight_kg != 87u ||
+            (bio.role_flags & 0x20u) == 0u) return 22;
 
-        // Virtual/grey player (uid=-1, person=NULL) must retain safe 180 cm / 76 kg fallback!
+        // Non-captain player (slot 9 != captain slot 7) must NOT set bit 5 (0x20)!
+        fake_mp[0x914] = 9u;
+        Fm3dPlayer non_cap{};
+        non_cap.role_flags = FM3D_ROLE_ACTIVE;
+        match3d_read_match_player_bio(fake_mp, &non_cap);
+        if ((non_cap.role_flags & 0x20u) != 0u) return 22;
+
+        // Virtual/grey player (uid=-1, person=NULL, ts=NULL) must retain safe 180 cm / 76 kg fallback!
         *reinterpret_cast<int32_t*>(fake_mp + 0x0C) = -1;
         *reinterpret_cast<int32_t*>(fake_mp + 0x390) = -1;
         *reinterpret_cast<int32_t*>(fake_mp + 0x394) = -1;
         *reinterpret_cast<const uint8_t**>(fake_mp + 0x868) = nullptr;
+        *reinterpret_cast<const uint8_t**>(fake_mp + 0xF28) = nullptr;
         Fm3dPlayer virt{};
         virt.uid = 0xAABBCCDDu;
+        virt.role_flags = FM3D_ROLE_ACTIVE;
         match3d_read_match_player_bio(fake_mp, &virt);
         if (virt.uid != 0xAABBCCDDu || virt.height_cm != 180u || virt.weight_kg != 76u ||
-            virt.nation_id != 0u || virt.second_nation_id != 0u) return 23;
+            virt.nation_id != 0u || virt.second_nation_id != 0u ||
+            (virt.role_flags & 0x20u) != 0u) return 23;
     }
 
     // 8. v49 Pause Persistence & Duplicate-Repaint Velocity Hold tests
@@ -36875,6 +36960,237 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v088_transfer_market_mo
         out_m[1] = static_cast<double>(ask_24) / 1000000.0; // ~26.2M raw GBP (2024 pre-display)
         out_m[2] = static_cast<double>(ask_fyd5) / 1000000.0; // ~13.3M (-33%)
         out_m[3] = 6.0; // 6/6 binary prologues + live mock layout/OOB/clause regression verified
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v59_cmt_integrity_and_neg_idx(double* out_m) {
+    // 1. Verify paired .cmt path derivation (*_dt.cmt <-> *_id.cmt, case-insensitive)
+    wchar_t pair_out[512] = {};
+    if (!perf_derive_paired_cmt_wpath(L"C:\\Temp\\tc_records_history_dt.cmt", pair_out, 512u) ||
+        wcscmp(pair_out, L"C:\\Temp\\tc_records_history_id.cmt") != 0) return -1;
+    if (!perf_derive_paired_cmt_wpath(L"C:\\Temp\\PERSON_RECORD_MANAGER_ID.CMT", pair_out, 512u) ||
+        wcscmp(pair_out, L"C:\\Temp\\PERSON_RECORD_MANAGER_dt.CMT") != 0) return -2;
+    if (perf_derive_paired_cmt_wpath(L"C:\\Temp\\matches.cmt", pair_out, 512u)) return -3;
+    if (perf_derive_paired_cmt_wpath(L"C:\\Temp\\foo_dt.dat", pair_out, 512u)) return -4;
+
+    // Prepare isolated scratch directory in Windows temp
+    wchar_t tmp_dir[MAX_PATH] = {};
+    if (GetTempPathW(MAX_PATH, tmp_dir) == 0u) return -5;
+    wchar_t test_dir[MAX_PATH] = {};
+    swprintf(test_dir, MAX_PATH, L"%sfm2006_v59_cmt_test_%lu", tmp_dir, static_cast<unsigned long>(GetCurrentProcessId()));
+    CreateDirectoryW(test_dir, nullptr);
+
+    auto write_file_raw = [](const wchar_t* path, const void* data, DWORD len) -> bool {
+        HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        DWORD wr = 0;
+        BOOL ok = WriteFile(h, data, len, &wr, nullptr);
+        CloseHandle(h);
+        return ok && wr == len;
+    };
+
+    // 2. Verify paired RPB removal deletes BOTH _dt.cmt and _id.cmt on disk AND evicts both from cmt_ramdisk
+    cmt_ramdisk_clear_all(false);
+    wchar_t dt_path[MAX_PATH] = {}, id_path[MAX_PATH] = {};
+    swprintf(dt_path, MAX_PATH, L"%s\\tc_records_history_dt.cmt", test_dir);
+    swprintf(id_path, MAX_PATH, L"%s\\tc_records_history_id.cmt", test_dir);
+    const uint8_t hdr9[9] = { 0x02, 0x01, 't', 'm', 'c', 0x00, 0x00, 0x01, 0x00 };
+    if (!write_file_raw(dt_path, hdr9, 9) || !write_file_raw(id_path, hdr9, 9)) return -6;
+    alignas(16) uint8_t fs_dt[0x80] = {};
+    alignas(16) uint8_t fs_id[0x80] = {};
+    if (!cmt_ramdisk_attach_buffer(fs_dt, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                   dt_path, L"tc_records_history_dt", L"cmt",
+                                   hdr9, 9, 9, 9, 0u, 1u, 0u, false, 0u, true, false)) return -7;
+    if (!cmt_ramdisk_attach_buffer(fs_id, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                   id_path, L"tc_records_history_id", L"cmt",
+                                   hdr9, 9, 9, 9, 0u, 1u, 0u, false, 0u, true, false)) return -8;
+    cmt_stream_detach(fs_dt);
+    cmt_stream_detach(fs_id);
+    if (g_cmt_file_cnt != 2) return -9;
+    bool removed_pair = false;
+    bool removed_primary = perf_rpb_remove_corrupt_cmt_pair_w(dt_path, &removed_pair);
+    if (!removed_primary || !removed_pair) return -10;
+    if (GetFileAttributesW(dt_path) != INVALID_FILE_ATTRIBUTES) return -11;
+    if (GetFileAttributesW(id_path) != INVALID_FILE_ATTRIBUTES) return -12;
+    if (g_cmt_file_cnt != 0) return -13;
+
+    // 3. Verify cmt_ramdisk automatic spill-to-disk past max file ceiling (override = 1024 B -> write 4096 B!)
+    const uint32_t saved_override = g_cmt_test_max_file_bytes_override;
+    const uint64_t spills_before  = g_stat_cmt_spills;
+    g_cmt_test_max_file_bytes_override = 1024u;
+    wchar_t spill_path[MAX_PATH] = {};
+    swprintf(spill_path, MAX_PATH, L"%s\\player_stats_hist_dt.cmt", test_dir);
+    DeleteFileW(spill_path);
+    alignas(16) uint8_t fs_spill[0x80] = {};
+    if (!cmt_ramdisk_attach_buffer(fs_spill, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                   spill_path, L"player_stats_hist_dt", L"cmt",
+                                   hdr9, 9, 9, 9, 0u, 1u, 0u, false, 0u, true, false)) {
+        g_cmt_test_max_file_bytes_override = saved_override;
+        return -14;
+    }
+
+    // 4. Verify hook_fs_seek rejects negative offsets (-1 and -9) on CmtOpenStream so 9-byte header is protected
+    void* spill_sub = fs_spill + 0x48;
+    const uint32_t neg_seek_before = g_stat_cmt_neg_seek_blocked;
+    if (hook_fs_seek(spill_sub, nullptr, -1) != false) {
+        g_cmt_test_max_file_bytes_override = saved_override;
+        cmt_ramdisk_clear_all(false);
+        return -15;
+    }
+    if (hook_fs_seek(spill_sub, nullptr, -9) != false) {
+        g_cmt_test_max_file_bytes_override = saved_override;
+        cmt_ramdisk_clear_all(false);
+        return -16;
+    }
+    if (g_stat_cmt_neg_seek_blocked != neg_seek_before + 2u) {
+        g_cmt_test_max_file_bytes_override = saved_override;
+        cmt_ramdisk_clear_all(false);
+        return -17;
+    }
+    if (hook_fs_tell(spill_sub, nullptr) != 0) {
+        g_cmt_test_max_file_bytes_override = saved_override;
+        cmt_ramdisk_clear_all(false);
+        return -18;
+    }
+
+    // Write 4096 bytes in 256-byte chunks through hook_fs_raw_fwrite (crosses 1024 B limit -> auto-spills to disk!)
+    uint8_t expected[9 + 4096];
+    memcpy(expected, hdr9, 9);
+    for (int i = 0; i < 4096; ++i) expected[9 + i] = static_cast<uint8_t>((i * 37 + 11) & 0xFF);
+
+    for (int off = 0; off < 4096; off += 256) {
+        void* fp_cur = *reinterpret_cast<void**>(fs_spill + 0x10);
+        uint32_t wrote = 0u;
+        if (fp_cur == &g_virtual_cmt_fp_sentinel) {
+            wrote = hook_fs_raw_fwrite(fs_spill, nullptr, expected + 9 + off, 1u, 256u);
+        } else if (fp_cur != nullptr) {
+            wrote = static_cast<uint32_t>(fwrite(expected + 9 + off, 1u, 256u, static_cast<FILE*>(fp_cur)));
+        }
+        if (wrote != 256u) {
+            g_cmt_test_max_file_bytes_override = saved_override;
+            void* fp_end = *reinterpret_cast<void**>(fs_spill + 0x10);
+            if (fp_end && fp_end != &g_virtual_cmt_fp_sentinel) fclose(static_cast<FILE*>(fp_end));
+            cmt_ramdisk_clear_all(false);
+            return -19;
+        }
+    }
+    g_cmt_test_max_file_bytes_override = saved_override;
+
+    void* fp_after = *reinterpret_cast<void**>(fs_spill + 0x10);
+    if (!fp_after || fp_after == &g_virtual_cmt_fp_sentinel) return -20;
+    fclose(static_cast<FILE*>(fp_after));
+    *reinterpret_cast<void**>(fs_spill + 0x10) = nullptr;
+
+    if (g_stat_cmt_spills != spills_before + 1u) return -21;
+    if (g_cmt_file_cnt != 0 || g_cmt_open_cnt != 0) return -22;
+
+    // Verify all 9 + 4096 = 4105 bytes match byte-for-byte on disk!
+    uint8_t disk_buf[9 + 4096] = {};
+    HANDLE hchk = CreateFileW(spill_path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hchk == INVALID_HANDLE_VALUE) return -23;
+    DWORD got = 0;
+    BOOL rd_ok = ReadFile(hchk, disk_buf, sizeof(disk_buf), &got, nullptr);
+    LARGE_INTEGER fsz_li{};
+    GetFileSizeEx(hchk, &fsz_li);
+    CloseHandle(hchk);
+    DeleteFileW(spill_path);
+    if (!rd_ok || got != sizeof(expected) || fsz_li.QuadPart != static_cast<LONGLONG>(sizeof(expected))) return -24;
+    if (memcmp(disk_buf, expected, sizeof(expected)) != 0) return -25;
+
+    // 5. Verify cmt_ramdisk_clear_all(false) NEVER overwrites newly unpacked disk .cmt,
+    //    whereas cmt_ramdisk_flush_all(false) DOES persist dirty RAM edits to disk!
+    wchar_t coh_path[MAX_PATH] = {};
+    swprintf(coh_path, MAX_PATH, L"%s\\coh_test_dt.cmt", test_dir);
+    const uint8_t disk_v2[16] = { 0x02, 0x01, 't', 'm', 'c', 0, 0, 1, 0, 'N', 'E', 'W', 'S', 'A', 'V', 'E' };
+    const uint8_t ram_old[16] = { 0x02, 0x01, 't', 'm', 'c', 0, 0, 1, 0, 'O', 'L', 'D', 'D', 'I', 'R', 'T' };
+    if (!write_file_raw(coh_path, disk_v2, 16)) return -26;
+    alignas(16) uint8_t fs_coh[0x80] = {};
+    if (!cmt_ramdisk_attach_buffer(fs_coh, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                   coh_path, L"coh_test_dt", L"cmt",
+                                   hdr9, 9, 9, 9, 0u, 1u, 0u, false, 0u, true, false)) return -27;
+    if (hook_fs_raw_fwrite(fs_coh, nullptr, const_cast<uint8_t*>(ram_old + 9), 1u, 7u) != 7u) return -28;
+    // Simulate save load: clear_all(false) MUST discard stale dirty RAM and preserve disk_v2!
+    cmt_ramdisk_clear_all(false);
+    uint8_t verify_buf[16] = {};
+    HANDLE hcoh = CreateFileW(coh_path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hcoh == INVALID_HANDLE_VALUE) return -29;
+    got = 0;
+    ReadFile(hcoh, verify_buf, 16, &got, nullptr);
+    CloseHandle(hcoh);
+    if (got != 16 || memcmp(verify_buf, disk_v2, 16) != 0) return -30;
+
+    // Now simulate save commit: attach, dirty write, flush_all(false) MUST write ram_old to disk!
+    if (!cmt_ramdisk_attach_buffer(fs_coh, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                   coh_path, L"coh_test_dt", L"cmt",
+                                   hdr9, 9, 9, 9, 0u, 1u, 0u, false, 0u, true, false)) return -31;
+    if (hook_fs_raw_fwrite(fs_coh, nullptr, const_cast<uint8_t*>(ram_old + 9), 1u, 7u) != 7u) return -32;
+    cmt_ramdisk_flush_all(false);
+    cmt_ramdisk_clear_all(false);
+    hcoh = CreateFileW(coh_path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hcoh == INVALID_HANDLE_VALUE) return -33;
+    got = 0;
+    ReadFile(hcoh, verify_buf, 16, &got, nullptr);
+    CloseHandle(hcoh);
+    DeleteFileW(coh_path);
+    RemoveDirectoryW(test_dir);
+    if (got != 16 || memcmp(verify_buf, ram_old, 16) != 0) return -34;
+
+    // 6. Verify negative-index guards on StepArray hooks & DbTable::set_at (0 canaries clobbered!)
+    void* backing[16];
+    void* canary = reinterpret_cast<void*>(0xDEADBEEFu);
+    void* bad_elem = reinterpret_cast<void*>(0xCAFEBABEu);
+    for (int i = 0; i < 16; ++i) backing[i] = canary;
+    StepArray sa{};
+    sa.data  = &backing[8];
+    sa.count = 4;
+    sa.cap   = 8;
+    const LONG step_blk_before = g_stat_step_neg_idx_blocked;
+    hook_step_set_at_a(&sa, nullptr, bad_elem, -1, 0);
+    hook_step_set_at_a(&sa, nullptr, bad_elem, static_cast<int32_t>(0xFD010400u), 0);
+    hook_step_set_at_b(&sa, nullptr, bad_elem, -1, 0);
+    hook_step_insert(&sa, nullptr, bad_elem, -1);
+    if (g_stat_step_neg_idx_blocked != step_blk_before + 4) return -35;
+    if (sa.count != 4) return -36;
+    for (int i = 0; i < 16; ++i) {
+        if (backing[i] != canary) return -37;
+    }
+
+    const LONG db_blk_before = g_stat_db_set_at_neg_idx_blocked;
+    if (hook_db_table_set_at(nullptr, nullptr, bad_elem, -1, 0) != 0u) return -38;
+    if (hook_db_table_set_at(nullptr, nullptr, bad_elem, static_cast<int32_t>(0xFD010400u), 0) != 0u) return -39;
+    if (g_stat_db_set_at_neg_idx_blocked != db_blk_before + 2) return -40;
+
+    // 7. Verify exact binary signatures of 0x0042EA20 (DbTable::get_by_index) & 0x00A93F10 (DbTable::set_at) in fm2006_2024.exe
+    wchar_t exe_path[MAX_PATH] = {};
+    HMODULE hm = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&fm2006_test_v59_cmt_integrity_and_neg_idx), &hm) && hm) {
+        GetModuleFileNameW(hm, exe_path, MAX_PATH);
+        wchar_t* sl = wcsrchr(exe_path, L'\\');
+        if (sl) wcscpy(sl + 1, L"fm2006_2024.exe");
+    }
+    HANDLE hf = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return -41;
+    auto chk_exe = [&](uintptr_t va, const uint8_t* exp, DWORD len) -> bool {
+        uint8_t buf[16] = {}; DWORD rd = 0;
+        SetFilePointer(hf, static_cast<LONG>(va - 0x00400000u), nullptr, FILE_BEGIN);
+        return ReadFile(hf, buf, len, &rd, nullptr) && rd == len && memcmp(buf, exp, len) == 0;
+    };
+    static const uint8_t exp_db_get[12] = { 0x8B, 0x49, 0x04, 0x8B, 0x44, 0x24, 0x04, 0x3B, 0x41, 0x08, 0x7D, 0x09 };
+    static const uint8_t exp_db_set[9]  = { 0x8B, 0x54, 0x24, 0x0C, 0x8B, 0x49, 0x04, 0x8B, 0x01 };
+    const bool sigs_ok = chk_exe(0x0042EA20u, exp_db_get, sizeof(exp_db_get)) &&
+                         chk_exe(0x00A93F10u, exp_db_set, sizeof(exp_db_set));
+    CloseHandle(hf);
+    if (!sigs_ok) return -42;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(sizeof(expected)); // 4105 B seamlessly spilled past 1024 B cap
+        out_m[1] = 2.0; // paired _dt/_id deleted + evicted
+        out_m[2] = 6.0; // 4 StepArray + 2 DbTable::set_at neg-idx blocks
+        out_m[3] = 2.0; // 2/2 binary signatures verified (0x0042EA20 & 0x00A93F10)
     }
     return 0;
 }
