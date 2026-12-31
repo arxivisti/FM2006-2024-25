@@ -91,7 +91,7 @@ public:
     static constexpr double kLength = 1100.0, kWidth = 750.0;
     int px0 = 534, py0 = 143, pw = kW, ph = kH;
     alignas(8) uint8_t pwp[0xD00] = {}, mpp[0x100] = {}, mc[0x3200] = {}, mi[0xAB400] = {}, fx[0xE00] = {}, core[0x100] = {}, stadium[0x80] = {}, city[0x80] = {}, nation[0x100] = {}, continent[0x40] = {};
-    alignas(8) uint8_t team[2][0x100] = {}, club[2][0x100] = {}, manager[2][0x20] = {}, stats[2][24 * 0x50] = {}, mp[56][0x900] = {}, sides[2][0x700] = {};
+    alignas(8) uint8_t team[2][0x100] = {}, club[2][0x100] = {}, manager[2][0x20] = {}, stats[2][24 * 0x50] = {}, mp[56][0xF40] = {}, sides[2][0x700] = {};
     uint8_t list[0x10] = {};
     std::vector<Icon> icons = std::vector<Icon>(1 + 22 + 32 + 3 + 4);
     std::vector<const void*> arr;
@@ -232,7 +232,8 @@ public:
     }
 
     void step(double dt) {
-        t += dt;
+        t += dt; gone += dt;
+        name_captains();
         if (t >= loop) { t -= loop; demo->restart(); extra_goals += 1; }
         demo->advance(t, [&](const Fm3dMatchFrame& g, double) { f = g; });
         static const wchar_t* const kNames[22] = { L"Kane", L"Müller", L"Šeško", L"Mbappé", L"Гончар", L"Ødegaard", L"Vinícius Jr", L"Saka", L"Rice", L"White", L"Raya",
@@ -286,7 +287,13 @@ public:
         if (weather == 1) core[0x40] = 21;
     }
 
+    double gone = 0.0; // since the curtain rose, however often the passage has begun again
+    static constexpr int kCaptain = 5, kVice = 7; // of the home side; the captain is taken off after a while
+    void name_captains() { fx[0xB80 + 0x8D] = static_cast<uint8_t>(gone < 6.0 ? kCaptain : kVice); fx[0xC70 + 0x8D] = 3; }
     void link(int icon_ix, int k, uint32_t uid) { // which person an icon stands for
+        const bool visitors = k < 22 ? k >= 11 : k - 22 >= bench;
+        mp[k][0x914] = static_cast<uint8_t>(k < 22 ? k % 11 : 11 + (k - 22) % bench); // his number in the list of his team, and the block of the match in which the captain's number stands
+        put<const void*>(mp[k], 0xF28, fx + (visitors ? 0xC70 : 0xB80));
         put<uint32_t>(mp[k], 0, 0x010DE398u);
         put<uint32_t>(mp[k], 0x0C, uid);
         put<int32_t>(mp[k], 0x390, 765);

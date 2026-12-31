@@ -31,7 +31,7 @@ static void test_woodwork() {
         n.strike(0.6f, 1.2f, 24.0f);
         std::vector<float> peaks;
         float was = 0.0f, before = 0.0f, near_ = 0.0f, far_ = 0.0f;
-        for (int i = 0; i < 300; ++i) {
+        for (int i = 0; i < static_cast<int>(GoalNet::kSwing * 120.0f) + 12; ++i) {
             const float b = n.bulge(0.6f, 1.2f);
             if (was > before && was >= b && was > 0.06f) peaks.push_back(was); // half a pixel and more
             near_ = std::max(near_, std::fabs(b)); far_ = std::max(far_, std::fabs(n.bulge(-3.4f, 1.2f)));
@@ -51,7 +51,7 @@ static void test_woodwork() {
         const int foot = GoalNet::kAy + iround(GoalNet::kHalf * kPxY) - 3, high = foot - iround(1.9f * kPxZ);
         auto post_at = [&](const Image8& img, int y) { for (int x = GoalNet::kAx - 3; x < GoalNet::kAx + 3; ++x) { const uint8_t v = img.get(left ? GoalNet::kW - 1 - x : x, y); if (v == PX_POST || v == PX_POST_D) return x; } return -1; };
         int shown = 0, swings = 0, last = 0, wrong = 0, loose = 0; std::set<std::vector<uint8_t>> nets;
-        for (int i = 0; i < 160; ++i) {
+        for (int i = 0; i < static_cast<int>(GoalNet::kSwing * 60.0f) + 6; ++i) {
             const int j = n.jolt();
             shown += j != 0; swings += j != 0 && j != last; last = j;
             n.draw(left, b, f);
