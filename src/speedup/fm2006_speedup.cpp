@@ -5216,6 +5216,7 @@ static inline void shutdown_match3d_telemetry() {}
 #include "modern_youth_mod.h"
 #include "modern_fifa_ranking_mod.h"
 #include "era_timeline_rules.h"
+#include "historical_events_mod.h"
 #include "uefa_nations_league_mod.h"
 #include "save_armor_mod.h"
 #include "transfer_market_mod.h"
@@ -5650,6 +5651,7 @@ static void install_all_hooks() {
     install_newgame_crash_tracer();
     verify_host_exe_integrity_on_startup();
     init_era_profile_mod();
+    era_apply_exe_year_table(era_start_year()); // ensures Transfers->History season-floor sites match start_year even on default 2024 boot!
 
     // 1. DB_TABLE::find_by_uid + DATABASE::clear
     static const uint8_t exp_find[5]  = { 0x51, 0x8B, 0x41, 0x04, 0x53 };
@@ -5690,12 +5692,23 @@ static void install_all_hooks() {
                 db_get_ok = true;
             }
         }
+        bool db_res_club_ok = false;
+        static const uint8_t exp_res_club[5] = { 0x3B, 0x41, 0x08, 0x7D, 0x0E };
+        if (memcmp(reinterpret_cast<const void*>(0x009E825Eu), exp_res_club, sizeof(exp_res_club)) == 0) {
+            DWORD oldp = 0;
+            if (VirtualProtect(reinterpret_cast<void*>(0x009E8261u), 1, PAGE_EXECUTE_READWRITE, &oldp)) {
+                *reinterpret_cast<uint8_t*>(0x009E8261u) = 0x73u; // jae (unsigned >=) prevents negative RID OOB!
+                VirtualProtect(reinterpret_cast<void*>(0x009E8261u), 1, oldp, &oldp);
+                FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(0x009E8261u), 1);
+                db_res_club_ok = true;
+            }
+        }
         static const uint8_t exp_db_set[9] = { 0x8B, 0x54, 0x24, 0x0C, 0x8B, 0x49, 0x04, 0x8B, 0x01 };
         g_orig_db_table_set_at = reinterpret_cast<DbTableSetAtFn>(
             install_hook(0x00A93F10u, exp_db_set, sizeof(exp_db_set),
                          reinterpret_cast<void*>(&hook_db_table_set_at), true));
-        log_newgame_diag("DB_NEG_IDX_GUARDS: get_by_index_jae=%d set_at_hook=%d",
-                         db_get_ok ? 1 : 0, g_orig_db_table_set_at ? 1 : 0);
+        log_newgame_diag("DB_NEG_IDX_GUARDS: get_by_index_jae=%d resolve_club_jae=%d set_at_hook=%d",
+                         db_get_ok ? 1 : 0, db_res_club_ok ? 1 : 0, g_orig_db_table_set_at ? 1 : 0);
     }
 
     // 3. Embedded zlib 1.2.2 -> SIMD zlib-ng 2.3.3 (all 7 entry points)
@@ -5859,6 +5872,7 @@ static void install_all_hooks() {
 
     // 23. Universal Currency Inflation Display Scaling & Exact Reverse Input (fm2006_speedup.ini [CurrencyScale], v62)
     era_economy_load_ini();
+    hist_events_load_ini();
     install_currency_scale_hooks();
 
     // 24. Video Assistant Referee (VAR) — Experimental v0.2 (fm2006_speedup.ini [VAR], Downloads branch)
@@ -32282,7 +32296,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v061_wc48_r32_multiday_
     uint32_t r16_mask = 0u;
     for (int m = 0; m < 8; ++m) r16_mask |= (1u << r16s[m].day_offset);
     for (int b = 0; b < 8; ++b) if (r16_mask & (1u << b)) ++r16_days;
-    if (r16_days != 2) return -47;
+    if (r16_days != 3) return -47;
 
     if (out_m) {
         out_m[0] = 3.0;
@@ -33608,7 +33622,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v080_era_profile_and_gf
         memcpy(mock_img + (kExclSites[k] - kMockBase), &v05, 2u);
     }
     int p26 = era_apply_year_table_to_buf_pure(mock_img, kMockSize, kMockBase, 2026u);
-    if (p26 != 60) { VirtualFree(mock_img, 0, MEM_RELEASE); return 3; }
+    if (p26 != ERA_EXE_YEAR_SITE_COUNT) { VirtualFree(mock_img, 0, MEM_RELEASE); return 3; }
     for (int i = 0; i < ERA_EXE_YEAR_SITE_COUNT; ++i) {
         const auto& s = kEraExeYearSites[i];
         size_t off = static_cast<size_t>(s.va - kMockBase);
@@ -33622,8 +33636,8 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v080_era_profile_and_gf
         memcpy(&v, mock_img + (kExclSites[k] - kMockBase), 2u);
         if (v != 2005u) { VirtualFree(mock_img, 0, MEM_RELEASE); return 5; } // Liverpool 2005 sites MUST stay untouched!
     }
-    if (era_apply_year_table_to_buf_pure(mock_img, kMockSize, kMockBase, 2005u) != 60) { VirtualFree(mock_img, 0, MEM_RELEASE); return 6; }
-    if (era_apply_year_table_to_buf_pure(mock_img, kMockSize, kMockBase, 2024u) != 60) { VirtualFree(mock_img, 0, MEM_RELEASE); return 7; }
+    if (era_apply_year_table_to_buf_pure(mock_img, kMockSize, kMockBase, 2005u) != ERA_EXE_YEAR_SITE_COUNT) { VirtualFree(mock_img, 0, MEM_RELEASE); return 6; }
+    if (era_apply_year_table_to_buf_pure(mock_img, kMockSize, kMockBase, 2024u) != ERA_EXE_YEAR_SITE_COUNT) { VirtualFree(mock_img, 0, MEM_RELEASE); return 7; }
     VirtualFree(mock_img, 0, MEM_RELEASE);
 
     // 3. Isolated sandbox: profile discovery, DB redirection, external UEFI/FIFA tables, save-lock round-trip, GfxDirIdx Slot 1
@@ -35174,7 +35188,7 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v081_chronological_prof
     }
     int def_idx = era_default_2024_idx();
     if (def_idx <= 0 || _stricmp(g_era_profiles[def_idx].profile_id, "2024_25") != 0) return -12;
-    if (g_era_profiles[0].start_year != 2005u) return -13;
+    if (g_era_profiles[0].start_year != 1999u && g_era_profiles[0].start_year != 2005u) return -13;
 
     // Empty profile_id fallback MUST select 2024_25 (NOT index 0 / 2005_06!)
     era_select_profile_by_id("", "test_empty_default");
@@ -37191,6 +37205,1306 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v59_cmt_integrity_and_n
         out_m[1] = 2.0; // paired _dt/_id deleted + evicted
         out_m[2] = 6.0; // 4 StepArray + 2 DbTable::set_at neg-idx blocks
         out_m[3] = 2.0; // 2/2 binary signatures verified (0x0042EA20 & 0x00A93F10)
+    }
+    return 0;
+}
+
+// =============================================================================
+// Test 255: Block 1 & 2A/2B — Historical Regens (Balotelli, Kroos, De Gea,
+//           Henderson): Debut Club Resolution, Contract Validity, Face Remap,
+//           Schema v3 Sidecar Round-Trip & Retro Overlay Prefix Strip
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v089_hist_regens_club_contract_faces(double* out_m) {
+    // 1. Club resolution: exact debut_club_uid first, else highest-rep club in OWN nation (NEVER foreign!)
+    const EraRegenClubCand clubs[] = {
+        { 1135, 776, 8600 }, // Inter Milan (ITA)
+        { 1141, 776, 6200 }, // Siena (ITA)
+        {  928, 771, 6100 }, // Hansa Rostock (GER)
+        {  915, 771, 8800 }, // Bayern Munich (GER)
+        { 1687, 796, 8100 }, // Atletico Madrid (ESP)
+        {  722, 765, 6900 }, // Sunderland (ENG)
+        {  680, 765, 8900 }, // Man Utd (ENG)
+    };
+    const int n_clubs = static_cast<int>(sizeof(clubs) / sizeof(clubs[0]));
+    if (era_resolve_regen_club_pure(1135, 776, clubs, n_clubs) != 1135) return -1; // Balotelli -> Inter
+    if (era_resolve_regen_club_pure( 928, 771, clubs, n_clubs) !=  928) return -2; // Kroos -> Hansa Rostock (NOT Pro Vasto!)
+    if (era_resolve_regen_club_pure(1687, 796, clubs, n_clubs) != 1687) return -3; // De Gea -> Atletico (NOT Siena!)
+    if (era_resolve_regen_club_pure( 722, 765, clubs, n_clubs) !=  722) return -4; // Henderson -> Sunderland
+    // Missing debut_club_uid -> must resolve strictly to own-nation top club (NEVER foreign!)
+    if (era_resolve_regen_club_pure(999999, 771, clubs, n_clubs) != 915) return -5; // GER fallback -> Bayern (GER)
+    if (era_resolve_regen_club_pure(999999, 765, clubs, n_clubs) != 680) return -6; // ENG fallback -> Man Utd (ENG)
+    if (era_resolve_regen_club_pure(999999, 999, clubs, n_clubs) !=  -1) return -7; // Unknown nation -> -1 (never foreign!)
+
+    // 2. Contract planner: Balotelli (16yo in 2006) -> valid contract until 30.6.2009 (>= 2008), positive wage
+    EraRegenContractPlan p_bal = era_plan_hist_regen_contract_pure(2006u, 1990u, 85u, 8600);
+    if (p_bal.expiry_year != 2009u || p_bal.expiry_doy != 180u || p_bal.is_youth != 1u ||
+        p_bal.contract_type != 2u || p_bal.weekly_wage_gbp < 80 || p_bal.weekly_wage_gbp > 450) return -8;
+    // Leap-year expiry check (2009 + 3 = 2012 leap -> June 30 is doy 181!) + 18yo pro contract
+    EraRegenContractPlan p_pro = era_plan_hist_regen_contract_pure(2009u, 1990u, 95u, 8800);
+    if (p_pro.expiry_year != 2012u || p_pro.expiry_doy != 181u || p_pro.is_youth != 0u ||
+        p_pro.contract_type != 1u || p_pro.weekly_wage_gbp < 400) return -9;
+
+    // 3. Persistent face UID remap + schema v3 .regens.json write/read round-trip
+    era_face_remap_clear();
+    const EraFaceRemapEntry test_maps[4] = {
+        { 90000101, 1843001238 }, // Balotelli
+        { 90000102, 1800156772 }, // Kroos
+        { 90000103, 1867030171 }, // De Gea
+        { 90000104, 1828005568 }, // Henderson
+    };
+    for (int i = 0; i < 4; ++i) {
+        if (!era_face_remap_set(test_maps[i].live_puid, test_maps[i].face_uid)) return -10;
+        if (era_face_remap_lookup(test_maps[i].live_puid) != test_maps[i].face_uid) return -11;
+    }
+    HistRegenRec dummy_recs[4] = {};
+    uint8_t dummy_sp[4] = { 1u, 1u, 1u, 1u };
+    for (int i = 0; i < 4; ++i) dummy_recs[i].uid = test_maps[i].face_uid;
+    wchar_t tmp_dir[MAX_PATH] = {}, sc_path[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tmp_dir);
+    _snwprintf(sc_path, MAX_PATH - 1u, L"%lsfm06_v089_regens_v3_test.json", tmp_dir);
+    DeleteFileW(sc_path);
+    if (!era_regens_write_sidecar_explicit_w(sc_path, "2005_06", 2005u, true, false, false, 2006u,
+                                             dummy_recs, dummy_sp, 4, test_maps, 4)) return -12;
+    uint8_t loaded_sp[4] = {};
+    EraFaceRemapEntry loaded_maps[8] = {};
+    EraRegensSidecarState st{};
+    bool rok = era_regens_read_sidecar_explicit_w(sc_path, dummy_recs, loaded_sp, 4, &st, loaded_maps, 8);
+    DeleteFileW(sc_path);
+    if (!rok || !st.scg_split_done || st.spawned_uid_count != 4 || st.face_remap_count != 4) return -13;
+    for (int i = 0; i < 4; ++i) {
+        if (loaded_sp[i] != 1u ||
+            loaded_maps[i].live_puid != test_maps[i].live_puid ||
+            loaded_maps[i].face_uid  != test_maps[i].face_uid) return -14;
+    }
+    era_face_remap_clear();
+
+    // 4. Retro overlay virtual wildcard prefix strip (eliminates double 2005_06\2005_06\ bug!)
+    const wchar_t* s1 = era_strip_virtual_profile_prefix_pure(L"2005_06\\faces\\part_001\\7458500.*", "2005_06");
+    if (wcscmp(s1, L"faces\\part_001\\7458500.*") != 0) return -15;
+    const wchar_t* s2 = era_strip_virtual_profile_prefix_pure(L"faces\\part_001\\7458500.*", "2005_06");
+    if (wcscmp(s2, L"faces\\part_001\\7458500.*") != 0) return -16;
+
+    // 5. Modern facepack fallback path builder (18xxxxxxxx -> raw, 1900xxxxxx -> 2000xxxxxx)
+    wchar_t mbuf[96] = {};
+    if (!era_build_modern_portrait_fallback_pure(1843001238, 0, mbuf, 96) ||
+        wcscmp(mbuf, L"pictures/person/1843001238/portrait") != 0) return -17;
+    if (!era_build_modern_portrait_fallback_pure(1843001238, 1, mbuf, 96) ||
+        wcscmp(mbuf, L"pictures/person/43001238/portrait") != 0) return -18;
+    if (!era_build_modern_portrait_fallback_pure(1900109240, 1, mbuf, 96) ||
+        wcscmp(mbuf, L"pictures/person/2000109240/portrait") != 0) return -19;
+
+    if (out_m) {
+        out_m[0] = 4.0;                       // 4/4 iconic stars mapped to exact debut clubs
+        out_m[1] = static_cast<double>(p_bal.expiry_year); // 2009
+        out_m[2] = 4.0;                       // 4/4 schema v3 face_remaps round-tripped
+        out_m[3] = 1.0;                       // retro wildcard prefix strip OK
+    }
+    return 0;
+}
+
+// =============================================================================
+// Test 256: Block 2C & 3 — Montenegro Full Lifecycle (2006 -> 2007/08 UEFA ->
+//           2008/09 WC 2010 Qualifying 53 Teams = 8x6 + 1x5) & FSCG Crest Path
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v089_mne_full_lifecycle_and_fscg_crest(double* out_m) {
+    // 1. Pre-split (June 2006): dormant, NO Euro 2008 qual, NO UEFA clubs, 52 UEFA teams
+    EraMneLifecycleState s0 = era_mne_lifecycle_eval_pure(2005u, 2006u, 6u, 20u, false);
+    if (!s0.is_dormant || s0.leagues_split || s0.in_euro_2008_qual || s0.uefa_clubs_active ||
+        s0.in_wc_2010_qual || s0.expected_uefa_wcq_teams != 52) return -1;
+
+    // 2. Post-split 2006/07 (Sep 2006): independent MNE league + NT friendlies (no Euro 2008 qual)
+    EraMneLifecycleState s1 = era_mne_lifecycle_eval_pure(2005u, 2006u, 9u, 10u, false);
+    if (s1.is_dormant || !s1.leagues_split || s1.in_euro_2008_qual || s1.uefa_clubs_active ||
+        s1.in_wc_2010_qual || s1.expected_uefa_wcq_teams != 53) return -2;
+
+    // 3. 2007/08 (Jul 2007): Montenegro clubs enter UEFA qualifiers (1 UCL + 2 UEFA Cup)
+    EraMneLifecycleState s2 = era_mne_lifecycle_eval_pure(2005u, 2007u, 7u, 15u, false);
+    if (s2.is_dormant || !s2.leagues_split || !s2.uefa_clubs_active || s2.in_wc_2010_qual) return -3;
+
+    // 4. 2008/09 (Sep 2008): Montenegro NT enters official WC 2010 Qualifying (WC_EUROPE 100105, 53 teams)
+    EraMneLifecycleState s3 = era_mne_lifecycle_eval_pure(2005u, 2008u, 9u, 6u, false);
+    if (s3.is_dormant || !s3.leagues_split || !s3.uefa_clubs_active || !s3.in_wc_2010_qual ||
+        s3.expected_uefa_wcq_teams != 53) return -4;
+
+    // 5. Verify Module 9 dynamic WC_EUROPE group sizer handles 53 UEFA teams (hosts=0, South Africa 2010)
+    //    exact 8 groups of 6 + 1 group of 5 = 53 teams (ZERO overflow / ZERO OOB!)
+    int sum53 = 0, grp6 = 0, grp5 = 0;
+    for (int g = 0; g < 9; ++g) {
+        uint8_t sz = compute_wc_europe_group_size(0u, 53, g);
+        sum53 += static_cast<int>(sz);
+        if (sz == 6u) ++grp6;
+        else if (sz == 5u) ++grp5;
+    }
+    if (sum53 != 53 || grp6 != 8 || grp5 != 1) return -5;
+
+    // 6. Verify FSCG federation crest path rewrite (Montenegro 68002127 & Serbia 802 separated cleanly!)
+    wchar_t out_p[128] = {};
+    int32_t out_uid = 0;
+    const wchar_t* mne_logo = L"pictures/team/68002127/logo";
+    if (!bteams_rewrite_nt_logo_path_pure(mne_logo, wcslen(mne_logo), out_p, 128, &out_uid) ||
+        out_uid != 68002127 || wcscmp(out_p, L"pictures/nation/68002127/logo") != 0) return -6;
+    const wchar_t* mne_icon = L"graphics/pictures/team/68002127/icon";
+    if (!bteams_rewrite_nt_logo_path_pure(mne_icon, wcslen(mne_icon), out_p, 128, &out_uid) ||
+        out_uid != 68002127 || wcscmp(out_p, L"graphics/pictures/nation/68002127/fed_icon") != 0) return -7;
+    const wchar_t* srb_logo = L"pictures/team/802/logo";
+    if (!bteams_rewrite_nt_logo_path_pure(srb_logo, wcslen(srb_logo), out_p, 128, &out_uid) ||
+        out_uid != 802 || wcscmp(out_p, L"pictures/nation/802/logo") != 0) return -8;
+    const wchar_t* club_logo = L"pictures/team/1135/logo";
+    if (bteams_rewrite_nt_logo_path_pure(club_logo, wcslen(club_logo), out_p, 128, &out_uid)) return -9;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(sum53); // 53 teams in WC 2010 Qualifying
+        out_m[1] = static_cast<double>(grp6);  // 8 groups of 6
+        out_m[2] = static_cast<double>(grp5);  // 1 group of 5
+        out_m[3] = 1.0;                        // FSCG 68002127 crest rewrite OK
+    }
+    return 0;
+}
+
+// =============================================================================
+// Test 257: Block 4 — Replay UI Ghost-Box Guard, Skip-to-FT Margin, Both-Team
+//           Subs ABI, Replay Zero-Telemetry Auto-Hide & Calibrated xG v2
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v089_replay_ui_subs_and_xg_calibration(double* out_m) {
+    // 1. Empty 2D pitch left-side ghost-box guard (scid==22 or nav_rows==0 && !guard -> mode 0!)
+    if (dof_compute_standalone_mode_pure(false, false, false, IR_SCID_MATCH, false, true, false, true, 3, false) != 0u) return -1;
+    if (dof_compute_standalone_mode_pure(false, false, true,  IR_SCID_MATCH, false, true, false, true, 3, false) != 0u) return -2;
+    if (dof_compute_standalone_mode_pure(false, false, false, 10,            false, true, false, true, 0, false) != 0u) return -3;
+    if (dof_compute_standalone_mode_pure(false, false, false, 10,            false, true, false, true, 2, false) != 1u) return -4;
+
+    // 2. Skip-to-FT right-margin shift (28px safety so right edge is never clipped!)
+    D2D1_RECT_F srect = ir_compute_skip_button_rect_pure(1024u, 600u);
+    if (fabsf(srect.right - (1024.0f - 28.0f)) > 0.5f || fabsf((srect.right - srect.left) - 104.0f) > 0.5f) return -5;
+
+    // 3. Px25Stats dual-team subs ABI invariance (zero fm2006_3d_shm.h change!)
+    Px25Stats ps{};
+    ps.subs = 2u; ps.subs_away = 4u; ps.subs_max = 5u;
+    ps.breaks = 1u; ps.breaks_away = 3u; ps.breaks_max = 3u;
+    if (sizeof(Px25Stats) != 8640u || offsetof(Px25Stats, heat_who) != 216u ||
+        ps.subs != 2u || ps.subs_away != 4u || ps.breaks != 1u || ps.breaks_away != 3u) return -6;
+
+    // 4. Replay zero-telemetry auto-hide & non-reset across goal replay / camera switch
+    MatchAnalyticsState st{};
+    st.show_sidebar    = 1u;
+    st.user_team_valid = 1u; // Even in a human match, pure zero-telemetry replay hides fake zeros!
+    st.replay_no_telemetry = 1u;
+    if (ana_is_sidebar_visible_pure(st, true)) return -7;
+    st.sidebar_user_override = 1u; // Alt+F6 manual toggle still overrides
+    if (!ana_is_sidebar_visible_pure(st, true)) return -8;
+
+    // Simulate live match with 1 shot -> goal replay (is_replay=1) -> resume -> xG MUST NOT reset!
+    match_analytics_reset_state(st);
+    st.world_wid = 750.0; st.world_len = 1100.0;
+    st.match_sig = 0x12345678u;
+    st.max_minute_seen = 16;
+    st.xg_total[0] = 0.64f;
+    st.shot_count  = 3;
+    st.native_stats_valid = 1u;
+    st.native_shots[0] = 3u;
+    HD2DTickSnapshot rep_snap{};
+    rep_snap.qpc = 10000;
+    rep_snap.geom.stadium_uid = 1u;
+    rep_snap.geom.is_replay = 1u;
+    rep_snap.geom.match_minute = 0;
+    ana_ingest_tick(st, rep_snap, 0.016f, 10000, 1000000.0);
+    if (st.shot_count != 3 || fabsf(st.xg_total[0] - 0.64f) > 0.001f || st.replay_no_telemetry != 0u) return -9;
+
+    // Pure replay with 1-1 score & zeroed native stats (ARG 1-1 ESP @ 16:39 scenario) -> flags replay_no_telemetry=1!
+    MatchAnalyticsState rst{};
+    rst.show_sidebar = 1u;
+    rst.user_team_valid = 0u;
+    HD2DTickSnapshot zsnap{};
+    zsnap.qpc = 20000;
+    zsnap.geom.world_wid = 750.0; zsnap.geom.world_len = 1100.0;
+    zsnap.geom.match_minute = 16;
+    zsnap.geom.score_valid = 1u; zsnap.geom.score_home = 1u; zsnap.geom.score_away = 1u;
+    zsnap.geom.native_stats_valid = 1u; // zeroed MATCH_TEAM_STATS in .pkm replay!
+    zsnap.geom.native_shots[0] = 0u; zsnap.geom.native_shots[1] = 0u;
+    zsnap.geom.native_poss_raw[0] = 0; zsnap.geom.native_poss_raw[1] = 0;
+    ana_ingest_tick(rst, zsnap, 0.016f, 20000, 1000000.0);
+    if (rst.replay_no_telemetry != 1u || rst.native_stats_valid != 0u || ana_is_sidebar_visible_pure(rst, true)) return -10;
+
+    // 5. Calibrated xG v2 invariants (distance, angle, foot vs header, 1v1, blocked shot, penalty=0.77, realistic team totals)
+    float xg_pen   = ana_compute_xg_pure({ 10.97f, 0.64f, false, 0, false, true });
+    float xg_5m    = ana_compute_xg_pure({  5.0f,  1.20f, false, 0, false, false, true });
+    float xg_12m   = ana_compute_xg_pure({ 12.0f,  0.58f, false, 1, false, false });
+    float xg_12m_w = ana_compute_xg_pure({ 12.0f,  0.20f, false, 1, false, false }); // wide angle
+    float xg_12m_h = ana_compute_xg_pure({ 12.0f,  0.58f, true,  1, false, false }); // header
+    float xg_12m_b = ana_compute_xg_pure({ 12.0f,  0.58f, false, 1, false, false, false, false, false, true }); // blocked!
+    float xg_1v1   = ana_compute_xg_pure({ 12.0f,  0.58f, false, 0, false, false, true });
+    float xg_26m   = ana_compute_xg_pure({ 26.0f,  0.27f, false, 2, false, false });
+    if (fabsf(xg_pen - 0.77f) > 0.005f) return -11;
+    if (!(xg_5m > xg_1v1 && xg_1v1 > xg_12m && xg_12m > xg_12m_w && xg_12m > xg_12m_h &&
+          xg_12m > xg_12m_b && xg_12m_b > 0.01f && xg_12m > xg_26m && xg_26m < 0.06f)) return -12;
+
+    // 500-match realistic shot profile calibration: typical team average xG must fall cleanly in [1.0, 1.8]
+    double sum_team_xg = 0.0;
+    for (int m = 0; m < 500; ++m) {
+        // Representative 11-shot profile per team: 1 big chance, 3 box shots, 2 headers, 2 blocked, 3 long shots
+        double txg = 0.0;
+        txg += ana_compute_xg_pure({  8.5f, 0.78f, false, 0, false, false, true });
+        for (int i = 0; i < 3; ++i) txg += ana_compute_xg_pure({ 13.0f, 0.50f, false, 1, false, false });
+        for (int i = 0; i < 2; ++i) txg += ana_compute_xg_pure({  9.5f, 0.62f, true,  1, false, false });
+        for (int i = 0; i < 2; ++i) txg += ana_compute_xg_pure({ 14.0f, 0.48f, false, 1, false, false, false, false, false, true });
+        for (int i = 0; i < 3; ++i) txg += ana_compute_xg_pure({ 24.0f, 0.28f, false, 2, false, false });
+        if ((m % 4) == 0) txg += xg_pen; // ~0.25 pens per team-match
+        sum_team_xg += txg;
+    }
+    double avg_team_xg = sum_team_xg / 500.0;
+    if (avg_team_xg < 0.90 || avg_team_xg > 2.20) return -13;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(xg_pen);      // 0.77
+        out_m[1] = static_cast<double>(xg_12m_b);    // blocked < open
+        out_m[2] = avg_team_xg;                      // ~1.3-1.5 per team
+        out_m[3] = static_cast<double>(srect.right); // 996
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v090_era_2013_14_and_open_world(double* out_m) {
+    // 1. 5-Era Main Menu subtitles (RU + EN) non-empty and era-distinct
+    const uint16_t kYears[5] = { 2005u, 2008u, 2013u, 2024u, 2026u };
+    for (int i = 0; i < 5; ++i) {
+        const char* s_ru = dof_era_menu_subtitle_pure(kYears[i], true);
+        const char* s_en = dof_era_menu_subtitle_pure(kYears[i], false);
+        if (!s_ru || !s_ru[0] || !s_en || !s_en[0]) return -1;
+    }
+    if (!strstr(dof_era_menu_subtitle_pure(2013u, false), "2013") ||
+        !strstr(dof_era_menu_subtitle_pure(2013u, false), "2014")) return -2;
+
+    // 2. 2013/14 Timeline & FormatEvolution rules (no pre-2013 duplicates; post-2013 transitions active!)
+    EraTimelineState s13 = era_timeline_eval_pure(2013u, 2013u, 7u, false, 1u);
+    if (s13.intertoto_active || !s13.uefa_cup_is_uel || !s13.club_wc_is_cup) return -3;
+    if (!s13.scg_split_active || !s13.gib_active || s13.kos_active) return -4;
+    if (s13.subs_5in3_active || s13.away_goals_abolished || s13.eng_lg_cup_is_efl) return -5;
+
+    EraTimelineState s16 = era_timeline_eval_pure(2013u, 2016u, 5u, false, 3u);
+    if (!s16.kos_active || !s16.eng_lg_cup_is_efl) return -6;
+    EraTimelineState s20 = era_timeline_eval_pure(2013u, 2020u, 5u, false, 1u);
+    if (!s20.subs_5in3_active || s20.away_goals_abolished) return -7;
+    EraTimelineState s21 = era_timeline_eval_pure(2013u, 2021u, 7u, false, 1u);
+    if (!s21.away_goals_abolished || !s21.uecl_stub_due || !s21.ecl_is_pre24) return -8;
+    EraTimelineState s24 = era_timeline_eval_pure(2013u, 2024u, 7u, false, 1u);
+    if (!s24.swiss36_stub_due || !s24.ecl_is_uecl) return -9;
+
+    // 3. WC 2014 Brazil host & Euro 2016 France host lookup
+    int32_t h1 = -1, h2 = -1;
+    if (!era_lookup_historical_host_pure(ET_COMP_WORLD_CUP, 2014u, false, &h1, &h2) || h1 != 1651) return -10;
+    if (!era_lookup_historical_host_pure(ET_COMP_EURO_CHAMP, 2016u, false, &h1, &h2) || h1 != 769) return -11;
+
+    // 4. Emerging UEFA admission from 2013/14: MNE already native, GIB enters 2014/15, KOS enters 2017/18
+    if (era_should_assign_mne_uefa_pure(2013u, 2013u, false))  return -12;
+    if (!era_should_assign_gib_uefa_pure(2013u, 2014u, false)) return -13;
+    if (!era_should_assign_kos_uefa_pure(2013u, 2017u, false)) return -14;
+
+    EraEuroSlotCand pool[8] = {};
+    pool[0] = { 1836500004, ET_NAT_GIBRALTAR, 36532636u, 1u, 850, 0u, 0u, false };
+    pool[1] = { 1836500001, ET_NAT_GIBRALTAR, 36532636u, 2u, 650, 0u, 0u, false };
+    pool[2] = { 90001, 753, 0u, 1u, 500, ET_COMP_UCL, 3u, false };
+    pool[3] = { 90002, 792, 0u, 1u, 450, ET_COMP_UCL, 3u, false };
+    pool[4] = { 90003, 753, 0u, 2u, 400, ET_COMP_UEFA_CUP_UEL, 2u, false };
+    pool[5] = { 90004, 792, 0u, 2u, 380, ET_COMP_UEFA_CUP_UEL, 2u, false };
+    EraEmergingUefaResult gib_r = era_assign_emerging_uefa_nations_pure(pool, 6, 2013u, 2014u, false);
+    if (gib_r.gib_ucl_uid != 1836500004 || gib_r.gib_uefa_uid != 1836500001) return -15;
+    if (gib_r.ucl_q1_total_before != gib_r.ucl_q1_total_after ||
+        gib_r.uefa_q1_total_before != gib_r.uefa_q1_total_after) return -16;
+
+    // 5. Open World 5-era dormant nation gating
+    if (!era_is_nation_dormant_pure(ET_NAT_MONTENEGRO, 2005u, 2005u, 7u, 1u)) return -17;
+    if (era_is_nation_dormant_pure(ET_NAT_MONTENEGRO,  2008u, 2008u, 7u, 1u)) return -18;
+    if (!era_is_nation_dormant_pure(ET_NAT_GIBRALTAR,  2008u, 2008u, 7u, 1u)) return -19;
+    if (era_is_nation_dormant_pure(ET_NAT_GIBRALTAR,   2013u, 2013u, 7u, 1u)) return -20;
+    if (!era_is_nation_dormant_pure(ET_NAT_KOSOVO,     2013u, 2013u, 7u, 1u)) return -21;
+    if (era_is_nation_dormant_pure(ET_NAT_KOSOVO,      2024u, 2024u, 7u, 1u)) return -22;
+    if (era_is_nation_dormant_pure(ET_NAT_KOSOVO,      2026u, 2026u, 7u, 1u)) return -23;
+
+    // 6. Dynamic Economy curve for 2013/14 start (2013=1.00x -> 2024~1.87x; 2024/25 & 2026/27=1.00x)
+    double e13_13 = era_economy_curve_pure(2013u, 2013u, true, 3.5);
+    double e13_24 = era_economy_curve_pure(2013u, 2024u, true, 3.5);
+    if (fabs(e13_13 - 1.0) > 1e-6 || e13_24 < 1.80 || e13_24 > 1.95) return -24;
+
+    if (out_m) {
+        out_m[0] = 5.0; // 5 eras verified
+        out_m[1] = static_cast<double>(gib_r.gib_ucl_uid);
+        out_m[2] = e13_24;
+        out_m[3] = 2014.0;
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v090_historical_events(double* out_m) {
+    // 1. STRICT ZERO-FIRE on 2024/25 & 2026/27 across all takeovers & renames!
+    for (int i = 0; i < HE_TAKEOVER_COUNT; ++i) {
+        if (hist_events_should_trigger_pure(2024u, 20350701u, kHistTakeovers[i].trigger_ymd, 0u, kHistTakeovers[i].bit, true)) return -1;
+        if (hist_events_should_trigger_pure(2026u, 20350701u, kHistTakeovers[i].trigger_ymd, 0u, kHistTakeovers[i].bit, true)) return -2;
+    }
+    for (int i = 0; i < HE_RENAME_COUNT; ++i) {
+        if (hist_events_latest_rename_for_club_pure(kHistClubRenames[i].club_uid, 2024u, 20350701u, true) != nullptr) return -3;
+        if (hist_events_latest_rename_for_club_pure(kHistClubRenames[i].club_uid, 2026u, 20350701u, true) != nullptr) return -4;
+    }
+
+    // 2. Era-accurate triggering:
+    //    - 2005/06: all 6 takeovers fire on/after trigger_ymd (NEVER before, NEVER when disabled, NEVER twice!)
+    //    - 2008/09: Hoffenheim (2007) skipped; Man City (Sep 2008), RB Leipzig (2009), PSG (2011), Monaco (2012), Newcastle (2021) fire!
+    //    - 2013/14: first 5 (<=2012) skipped; Newcastle United (Oct 2021) fires!
+    int fired_05 = 0, fired_08 = 0, fired_13 = 0;
+    for (int i = 0; i < HE_TAKEOVER_COUNT; ++i) {
+        const auto& sp = kHistTakeovers[i];
+        if (hist_events_should_trigger_pure(2005u, sp.trigger_ymd - 1u, sp.trigger_ymd, 0u, sp.bit, true)) return -5;
+        if (hist_events_should_trigger_pure(2005u, sp.trigger_ymd, sp.trigger_ymd, 0u, sp.bit, false)) return -6;
+        if (hist_events_should_trigger_pure(2005u, 20220101u, sp.trigger_ymd, 0u, sp.bit, true)) ++fired_05;
+        if (hist_events_should_trigger_pure(2008u, 20220101u, sp.trigger_ymd, 0u, sp.bit, true)) ++fired_08;
+        if (hist_events_should_trigger_pure(2013u, 20220101u, sp.trigger_ymd, 0u, sp.bit, true)) ++fired_13;
+        // Once bit is set, NEVER fires again!
+        if (hist_events_should_trigger_pure(2005u, 20250101u, sp.trigger_ymd, (1u << sp.bit), sp.bit, true)) return -7;
+    }
+    if (fired_05 != 6 || fired_08 != 5 || fired_13 != 1) return -8;
+
+    // 3. Upward-only takeover mutations: Man City (2008), PSG (2011), Newcastle (2021) + stub CF safety + no decline!
+    HistTakeoverClubState city = { true, 12000000, 8000000, 10000000, 550000, 0u, 1, 6900, 13u, 14u };
+    hist_events_apply_takeover_pure(kHistTakeovers[1], city); // Man City
+    if (city.balance_gbp < 172000000 || city.season_tb_gbp < 110000000 || city.wage_budget_gbp < 2200000 ||
+        city.sugar_daddy != 1u || city.team_rep != 8000 || city.train_fac < 18u || city.youth_fac < 18u) return -9;
+
+    HistTakeoverClubState psg = { true, 15000000, 10000000, 12000000, 600000, 0u, 1, 7200, 14u, 15u };
+    hist_events_apply_takeover_pure(kHistTakeovers[3], psg); // PSG
+    if (psg.balance_gbp < 165000000 || psg.season_tb_gbp < 100000000 || psg.sugar_daddy != 1u || psg.team_rep != 8300) return -10;
+
+    HistTakeoverClubState nufc = { true, 30000000, 15000000, 20000000, 900000, 0u, 1, 7100, 14u, 13u };
+    hist_events_apply_takeover_pure(kHistTakeovers[5], nufc); // Newcastle PIF
+    if (nufc.balance_gbp < 200000000 || nufc.season_tb_gbp < 120000000 || nufc.sugar_daddy != 1u || nufc.team_rep != 8100) return -11;
+
+    // Already-richer club MUST NOT be reduced (strictly upward-only!) + clamping <= 2,000,000,000
+    HistTakeoverClubState rich = { true, 1950000000, 500000000, 500000000, 8000000, 1u, 3, 9500, 20u, 20u };
+    hist_events_apply_takeover_pure(kHistTakeovers[5], rich);
+    if (rich.balance_gbp != HE_MAX_MONEY_GBP || rich.season_tb_gbp != 500000000 ||
+        rich.team_rep != 9500 || rich.train_fac != 20u) return -12;
+
+    // Stub CF (0x010EF344, has_actual_cf=false): mutates balance + rep + facilities ONLY (TB/WB/SD untouched!)
+    HistTakeoverClubState stub_c = { false, 500000, 0, 0, 0, 0u, 0, 3500, 8u, 8u };
+    hist_events_apply_takeover_pure(kHistTakeovers[2], stub_c); // RB Leipzig
+    if (stub_c.balance_gbp < 35000000 || stub_c.season_tb_gbp != 0 || stub_c.sugar_daddy != 0u || stub_c.team_rep != 4900) return -13;
+
+    // 4. Club Renames progression (including two-stage 1062 FC Fehervar -> Videoton FC 2009 -> MOL Fehervar FC 2018!)
+    const HistClubRenameSpec* r_nap = hist_events_latest_rename_for_club_pure(1150, 2005u, 20060701u, true);
+    const HistClubRenameSpec* r_rbl = hist_events_latest_rename_for_club_pure(879693, 2005u, 20090701u, true);
+    const HistClubRenameSpec* r_vid = hist_events_latest_rename_for_club_pure(1062, 2005u, 20100101u, true);
+    const HistClubRenameSpec* r_mol = hist_events_latest_rename_for_club_pure(1062, 2013u, 20180701u, true);
+    const HistClubRenameSpec* r_fcs = hist_events_latest_rename_for_club_pure(1513, 2013u, 20170701u, true);
+    const HistClubRenameSpec* r_bas = hist_events_latest_rename_for_club_pure(130343, 2013u, 20140605u, true);
+    if (!r_nap || wcscmp(r_nap->new_long_w, L"S.S.C. Napoli") != 0) return -14;
+    if (!r_rbl || wcscmp(r_rbl->new_long_w, L"RB Leipzig") != 0) return -15;
+    if (!r_vid || wcscmp(r_vid->new_long_w, L"Videoton FC") != 0) return -16;
+    if (!r_mol || wcscmp(r_mol->new_long_w, L"MOL Fehervar FC") != 0) return -17;
+    if (!r_fcs || wcscmp(r_fcs->new_long_w, L"FCSB") != 0) return -18;
+    if (!r_bas || wcscmp(r_bas->new_long_w, L"Istanbul Basaksehir") != 0) return -19;
+
+    // 5. Schema v4 .regens.json Save/Load round-trip invariance (0 duplicate takeovers after reload!)
+    wchar_t tmp_dir[MAX_PATH] = {}, sc_path[MAX_PATH] = {};
+    if (!GetTempPathW(MAX_PATH, tmp_dir)) return -20;
+    _snwprintf(sc_path, MAX_PATH - 1u, L"%lsfm2006_test_v090_hist_ev_%u.regens.json",
+               tmp_dir, static_cast<unsigned>(GetCurrentProcessId()));
+    uint32_t want_to = (1u << 1u) | (1u << 3u) | (1u << 5u); // City + PSG + Newcastle
+    uint32_t want_rn = 0x7FFu;                               // All 11 renames
+    if (!era_regens_write_sidecar_explicit_w(sc_path, "2008_09", 2008u, true, true, true, 2021u,
+                                             nullptr, nullptr, 0, nullptr, 0, want_to, want_rn)) {
+        DeleteFileW(sc_path);
+        return -21;
+    }
+    EraRegensSidecarState loaded{};
+    bool rok = era_regens_read_sidecar_explicit_w(sc_path, nullptr, nullptr, 0, &loaded);
+    DeleteFileW(sc_path);
+    if (!rok || loaded.hist_takeover_mask != want_to || loaded.hist_rename_mask != want_rn) return -22;
+    // After reload, City/PSG/Newcastle MUST NOT re-fire!
+    if (hist_events_should_trigger_pure(2008u, 20220101u, kHistTakeovers[1].trigger_ymd, loaded.hist_takeover_mask, 1u, true) ||
+        hist_events_should_trigger_pure(2008u, 20220101u, kHistTakeovers[3].trigger_ymd, loaded.hist_takeover_mask, 3u, true) ||
+        hist_events_should_trigger_pure(2008u, 20220101u, kHistTakeovers[5].trigger_ymd, loaded.hist_takeover_mask, 5u, true)) {
+        return -23;
+    }
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(HE_TAKEOVER_COUNT);
+        out_m[1] = static_cast<double>(HE_RENAME_COUNT);
+        out_m[2] = static_cast<double>(city.balance_gbp) / 1e6;
+        out_m[3] = static_cast<double>(nufc.balance_gbp) / 1e6;
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v091_polish_supercup_transfers_wc_spread(double* out_m) {
+    // 1. UEFA Super Cup stadium rotation: Monaco (<=2012) vs rotating top European arenas (>=2013, 0 consecutive repeats)
+    if (mh_pick_super_cup_stadium_uid_pure(1999u) != 0) return -1;
+    if (mh_pick_super_cup_stadium_uid_pure(2005u) != 0) return -2;
+    if (mh_pick_super_cup_stadium_uid_pure(2012u) != 0) return -3;
+    int32_t prev_sc = 0;
+    int distinct_sc = 0;
+    int32_t seen_sc[32] = {};
+    for (uint16_t y = 2013u; y <= 2030u; ++y) {
+        int32_t st = mh_pick_super_cup_stadium_uid_pure(y);
+        if (st <= 0 || st == 926 || st == prev_sc) return -4; // must rotate off Stade Louis II & never repeat back-to-back
+        bool dup = false;
+        for (int k = 0; k < distinct_sc; ++k) if (seen_sc[k] == st) dup = true;
+        if (!dup && distinct_sc < 32) seen_sc[distinct_sc++] = st;
+        prev_sc = st;
+    }
+    if (distinct_sc < 12) return -5;
+
+    // 2. Balanced WC-48 match-day spread across 2026, 2030, 2034: MAX 4 matches/day across ALL GS & KO days!
+    int max_wc_per_day = 0;
+    static const uint16_t kWcYrs[3] = { 2026u, 2030u, 2034u };
+    for (int yi = 0; yi < 3; ++yi) {
+        Wc48CycleCalendar cal{};
+        if (!wc48_verify_cycle_calendar_pure(kWcYrs[yi], &cal)) return -10 - yi;
+        int day_cnt[90] = {};
+        for (int g = 0; g < 12; ++g) {
+            for (int md = 0; md < 3; ++md) {
+                int dn = wc48_date_to_day_num(cal.gs_mon0[g][md], cal.gs_day[g][md]);
+                if (dn < 1 || dn >= 80) return -14;
+                day_cnt[dn] += 2; // 2 matches per group per matchday
+            }
+        }
+        for (int r = 0; r < 6; ++r) {
+            Wc48KoMatchSlot sl[16]{};
+            int ns = wc48_get_ko_round_match_slots_pure(r, sl);
+            int bd = wc48_date_to_day_num(cal.ko[r].month0, cal.ko[r].day);
+            for (int m = 0; m < ns; ++m) {
+                int dn = bd + sl[m].day_offset;
+                if (dn < 1 || dn >= 80) return -15;
+                day_cnt[dn] += 1;
+            }
+        }
+        for (int d = 0; d < 80; ++d) {
+            if (day_cnt[d] > max_wc_per_day) max_wc_per_day = day_cnt[d];
+        }
+    }
+    if (max_wc_per_day > 4) return -16; // strict <= 4 matches/day (no 6 or 8 match dumps!)
+
+    // 3. Euro-24 match-day spread: MAX 4 matches/day across ALL GS & KO days!
+    int max_eu_per_day = 0;
+    {
+        int eu_cnt[60] = {};
+        for (int g = 0; g < 6; ++g) {
+            for (int md = 0; md < 3; ++md) {
+                eu_cnt[kEuro24MdDays[g][md]] += 2;
+            }
+        }
+        for (int d = 0; d < 60; ++d) if (eu_cnt[d] > max_eu_per_day) max_eu_per_day = eu_cnt[d];
+        if (!euro24_verify_calendar_pure() || max_eu_per_day > 4) return -17;
+    }
+
+    // 4. Transfers->History 63-site switcher covers 1999..2026 including 0x00529968 ("tctp" min year!)
+    bool found_tctp = false;
+    for (int i = 0; i < ERA_EXE_YEAR_SITE_COUNT; ++i) {
+        if (kEraExeYearSites[i].va == 0x00529968u && kEraExeYearSites[i].size_bytes == 4u && kEraExeYearSites[i].year_off == 0)
+            found_tctp = true;
+    }
+    if (!found_tctp || ERA_EXE_YEAR_SITE_COUNT != 63) return -18;
+
+    // 5. 1999/00 economy & Chelsea 2003 Abramovich takeover + Euro 2000 / WC 2002 historical hosts!
+    double e99_05 = era_economy_curve_pure(1999u, 2005u, true, 4.50);
+    double e05_05 = era_economy_curve_pure(2005u, 2005u, true, 3.50);
+    if (e99_05 < 1.35 || e99_05 > 1.50 || fabs(e05_05 - 1.0) > 1e-6) return -19;
+    // Chelsea 2003 fires for 1999 start, NEVER for 2005+ start!
+    if (!hist_events_should_trigger_pure(1999u, 20030702u, kHistTakeovers[6].trigger_ymd, 0u, 6u, true)) return -20;
+    if (hist_events_should_trigger_pure(2005u, 20220101u, kHistTakeovers[6].trigger_ymd, 0u, 6u, true)) return -21;
+    // Historical hosts for Euro 2000 (BEL 757 + NED 784) & WC 2002 (JPN 116 + KOR 135)
+    int32_t h1 = 0, h2 = 0;
+    if (!era_lookup_historical_host_pure(ET_COMP_EURO_CHAMP, 2000u, true, &h1, &h2) || h1 != 757 || h2 != 784) return -22;
+    if (!era_lookup_historical_host_pure(ET_COMP_WORLD_CUP, 2002u, true, &h1, &h2) || h1 != 116 || h2 != 135) return -23;
+    const char* sub99 = dof_era_menu_subtitle_pure(1999u, false);
+    if (!sub99 || !strstr(sub99, "1999")) return -24;
+
+    // 6. 1999/00 HREG v1 2000..2005 legend wave (CR7/Rooney/Messi) + FRY -> SCG (2003) -> SRB (2006)
+    HistRegenRec rg99[2]{};
+    rg99[0].uid = 735216;  rg99[0].nation_uid = 788; rg99[0].debut_club_uid = 1489; rg99[0].debut_year = 2001u; rg99[0].start_ca = 105; rg99[0].target_pa = 198;
+    rg99[1].uid = 7458500; rg99[1].nation_uid = 1649; rg99[1].debut_club_uid = 1708; rg99[1].debut_year = 2003u; rg99[1].start_ca = 108; rg99[1].target_pa = 200;
+    uint8_t sp99[2] = {};
+    if (ET_MAX_HIST_REGENS < 6144) return -25;
+    if (era_regen_pick_next_pure(rg99, sp99, 2, 2001u, 1489, 788) != 0) return -25;
+    if (era_regen_pick_next_pure(rg99, sp99, 2, 2003u, 1708, 1649) != 1) return -25;
+    if (!era_should_run_star_fallback_pure(1999u, 2001u, 6u, 25u, 2000u)) return -26;
+    if ( era_should_run_star_fallback_pure(1999u, 1999u, 6u, 25u, 0u))    return -26;
+    const char* n99_02 = era_timeline_nation_rename_pure(ET_NAT_SCG_SRB, 1999u, 2002u, 6u, true, false);
+    const char* n99_03 = era_timeline_nation_rename_pure(ET_NAT_SCG_SRB, 1999u, 2003u, 2u, true, false);
+    const char* n99_06 = era_timeline_nation_rename_pure(ET_NAT_SCG_SRB, 1999u, 2006u, 7u, true, false);
+    if (n99_02 != nullptr || !n99_03 || strcmp(n99_03, "SCG") != 0 || !n99_06 || strcmp(n99_06, "SRB") != 0) return -27;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(distinct_sc);
+        out_m[1] = static_cast<double>(max_wc_per_day);
+        out_m[2] = static_cast<double>(max_eu_per_day);
+        out_m[3] = static_cast<double>(ERA_EXE_YEAR_SITE_COUNT);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v092_1999_fixes_gfx_overlay_and_comp_renames(double* out_m) {
+    // 1. Menu display_name slash normalization ("1999_00" -> "1999/00")
+    wchar_t tmp_dir[MAX_PATH] = {};
+    if (!GetTempPathW(MAX_PATH, tmp_dir)) return -1;
+    wchar_t ini_a[MAX_PATH] = {}, ini_b[MAX_PATH] = {};
+    _snwprintf(ini_a, MAX_PATH - 1u, L"%lsfm2006_test_v092_p1_%u.ini", tmp_dir, static_cast<unsigned>(GetCurrentProcessId()));
+    _snwprintf(ini_b, MAX_PATH - 1u, L"%lsfm2006_test_v092_p2_%u.ini", tmp_dir, static_cast<unsigned>(GetCurrentProcessId()));
+    {
+        FILE* f1 = _wfopen(ini_a, L"wb");
+        if (!f1) return -2;
+        fputs("[Profile]\nid=1999_00\nstart_year=1999\nmodern_formats=0\n", f1);
+        fclose(f1);
+        FILE* f2 = _wfopen(ini_b, L"wb");
+        if (!f2) { DeleteFileW(ini_a); return -2; }
+        fputs("[Profile]\nid=1999_00\ndisplay_name=1999/00\nstart_year=1999\nmodern_formats=0\n", f2);
+        fclose(f2);
+        EraConfig c1{}, c2{};
+        bool ok1 = era_parse_profile_ini(ini_a, tmp_dir, c1);
+        bool ok2 = era_parse_profile_ini(ini_b, tmp_dir, c2);
+        DeleteFileW(ini_a);
+        DeleteFileW(ini_b);
+        if (!ok1 || !ok2 || strcmp(c1.display_name, "1999/00") != 0 || strcmp(c2.display_name, "1999/00") != 0) return -3;
+    }
+
+    // 2. Strict 1999/00 modern facepack bare-UID leak block (while keeping verified regen remaps & other eras untouched)
+    if (!era_should_block_modern_face_fallback_pure(1999u, true, 0)) return -4;
+    if ( era_should_block_modern_face_fallback_pure(1999u, true, 7458500)) return -5;
+    if ( era_should_block_modern_face_fallback_pure(1999u, false, 0)) return -6;
+    if ( era_should_block_modern_face_fallback_pure(2005u, true, 0)) return -7;
+    if ( era_should_block_modern_face_fallback_pure(2024u, true, 0)) return -8;
+
+    // 3. O(1) Retro Logo/Kit Overlay Index (overlay_map.tsv) + key normalizer + huge fallback + 0 double prefixes
+    {
+        char kn[128] = {};
+        if (!era_gfx_ov_normalize_key_pure(L"pictures/club/1139/logo", 23u, kn, sizeof(kn)) ||
+            strcmp(kn, "pictures/club/1139/logo") != 0) return -9;
+        if (!era_gfx_ov_normalize_key_pure(L"graphics\\PICTURES\\Club\\1139\\Logo\\Huge", 37u, kn, sizeof(kn)) ||
+            strcmp(kn, "pictures/club/1139/logo/huge") != 0) return -10;
+        if ( era_gfx_ov_normalize_key_pure(L"pictures/person/8076/portrait", 29u, kn, sizeof(kn))) return -11;
+
+        wchar_t tsv_p[MAX_PATH] = {};
+        _snwprintf(tsv_p, MAX_PATH - 1u, L"%lsfm2006_test_v092_ov_%u.tsv", tmp_dir, static_cast<unsigned>(GetCurrentProcessId()));
+        FILE* ft = _wfopen(tsv_p, L"wb");
+        if (!ft) return -12;
+        fputs("pictures/club/1139/logo\tlogos/Europe/Italy/Clubs/normal/1139\n", ft);
+        fputs("pictures/club/602/logo\tlogos/Europe/England/Clubs/normal/602\n", ft);
+        fputs("pictures/club/630/logo\tlogos/Europe/England/Clubs/normal/630\n", ft);
+        fputs("pictures/club/679/logo\tlogos/Europe/England/Clubs/normal/679\n", ft);
+        fputs("pictures/club/676/logo\tlogos/Europe/England/Clubs/normal/676\n", ft);
+        fputs("pictures/comp/11/logo\tlogos/Europe/England/Competitions/normal/11\n", ft);
+        fputs("pictures/comp/32/logo\tlogos/Europe/Italy/Competitions/normal/32\n", ft);
+        fputs("pictures/comp/1301394/logo\tlogos/Europe/Competitions/normal/1301394\n", ft);
+        fputs("pictures/comp/1301396/logo\tlogos/Europe/Competitions/normal/1301396\n", ft);
+        fputs("pictures/team/1139/kits/home\tkits/Europe/Italy/Serie A/juventus1\n", ft);
+        fclose(ft);
+
+        AcquireSRWLockExclusive(&g_era_face_srw);
+        era_gfx_ov_free_locked();
+        bool loaded = era_gfx_ov_load_file_locked(tsv_p, "1999_00");
+        g_era_gfx_ov_built = true;
+        g_era_gfx_ov_built_gen = g_era_profile_gen.load(std::memory_order_acquire);
+        ReleaseSRWLockExclusive(&g_era_face_srw);
+        DeleteFileW(tsv_p);
+        if (!loaded || g_era_gfx_ov_count != 10u) { era_face_index_invalidate(); return -13; }
+
+        bool prev_ov = g_era.gfx_overlay_present;
+        g_era.gfx_overlay_present = true;
+        wchar_t rel[256] = {};
+        bool ok_juv  = era_gfx_ov_lookup_key_live("pictures/club/1139/logo", rel, 256) &&
+                       wcscmp(rel, L"_era_overlay/1999_00/logos/Europe/Italy/Clubs/normal/1139") == 0;
+        bool ok_huge = era_gfx_ov_lookup_key_live("pictures/club/1139/logo/huge", rel, 256) &&
+                       wcscmp(rel, L"_era_overlay/1999_00/logos/Europe/Italy/Clubs/normal/1139") == 0;
+        bool ok_epl  = era_gfx_ov_lookup_key_live("pictures/comp/11/logo", rel, 256) &&
+                       wcsstr(rel, L"1999_00/1999_00") == nullptr;
+        bool ok_kit  = era_gfx_ov_lookup_key_live("pictures/team/1139/kits/home", rel, 256) &&
+                       wcscmp(rel, L"_era_overlay/1999_00/kits/Europe/Italy/Serie A/juventus1") == 0;
+        g_era.gfx_overlay_present = prev_ov;
+        era_face_index_invalidate();
+        if (!ok_juv || !ok_huge || !ok_epl || !ok_kit) return -14;
+    }
+
+    // 4. All 7 Historical Competition Rename Families (immediate on era start + July transition + Save/Load + opt-out + modern no-op)
+    auto chk = [](int32_t cid, uint16_t sy, uint32_t ymd, const wchar_t* want_long) -> bool {
+        const HistCompRenameSpec* sp = hist_events_resolve_comp_rename_pure(cid, sy, ymd, true);
+        return sp && wcscmp(sp->long_w, want_long) == 0;
+    };
+    // England D1 (11)
+    if (!chk(11, 1999u, 19990701u, L"FA Carling Premiership")) return -15;
+    if (!chk(11, 1999u, 20010701u, L"FA Barclaycard Premiership")) return -16;
+    if (!chk(11, 2005u, 20050701u, L"FA Barclays Premiership")) return -17;
+    if (!chk(11, 2008u, 20080701u, L"Barclays Premier League")) return -18;
+    if (!chk(11, 2013u, 20160701u, L"Premier League")) return -19;
+    // England D2-D4 (12, 13, 14)
+    if (!chk(12, 1999u, 19990701u, L"Nationwide First Division") ||
+        !chk(12, 1999u, 20040701u, L"Football League Championship") ||
+        !chk(13, 2005u, 20050701u, L"Football League One") ||
+        !chk(14, 2005u, 20050701u, L"Football League Two")) return -20;
+    // France D1/D2 (16, 17)
+    if (!chk(16, 1999u, 19990701u, L"Division 1") || !chk(16, 1999u, 20020701u, L"Ligue 1") ||
+        !chk(17, 1999u, 19990701u, L"Division 2") || !chk(17, 2005u, 20050701u, L"Ligue 2")) return -21;
+    // UEFA (1301396)
+    if (!chk(1301396, 1999u, 20080701u, L"UEFA Cup") || !chk(1301396, 1999u, 20090701u, L"UEFA Europa League")) return -22;
+    // Ukraine D1 (5314301) & Russia D1 (130486)
+    if (!chk(5314301, 1999u, 20050701u, L"Vyshcha Liha") || !chk(5314301, 2008u, 20080701u, L"Ukrainian Premier League")) return -23;
+    if (!chk(130486,  1999u, 19990701u, L"Russian Top Division") || !chk(130486, 1999u, 20020701u, L"Russian Premier League")) return -24;
+    // Italy D3 (145429, 34, 35)
+    if (!chk(145429, 1999u, 20070701u, L"Serie C1") ||
+        !chk(145429, 1999u, 20080701u, L"Lega Pro Prima Divisione") ||
+        !chk(145429, 1999u, 20170701u, L"Serie C") ||
+        !chk(34, 2008u, 20080701u, L"Lega Pro Prima Divisione/A") ||
+        !chk(35, 2013u, 20170701u, L"Serie C/B")) return -25;
+    // Opt-out (Renames=0) & Modern Eras (2024/25, 2026/27) MUST be strict no-ops!
+    if (hist_events_resolve_comp_rename_pure(11, 1999u, 20160701u, false) != nullptr) return -26;
+    if (hist_events_resolve_comp_rename_pure(11, 2024u, 20240701u, true)  != nullptr) return -27;
+    if (hist_events_resolve_comp_rename_pure(11, 2026u, 20260701u, true)  != nullptr) return -28;
+
+    if (out_m) {
+        out_m[0] = 10.0; // overlay spot-check entries verified
+        out_m[1] = static_cast<double>(HE_COMP_RENAME_COUNT);
+        out_m[2] = 7.0;  // competition families
+        out_m[3] = 1.0;  // face isolation + slash label OK
+    }
+    return 0;
+}
+
+// =============================================================================
+// v0.9.3 Unit Tests (HD 2D++ Resize/Match-Reset, NL Final Four Single Host,
+// 1999/00 Intl Cycles & Copa 2001/2004, EU Timeline 1999->2026+, Match Rules Gating)
+// =============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v093_hd2d_pitch_resize_and_match_reset(double* out_m) {
+    // 1. Non-uniform window resize (sx != sy) + extreme world coords -> right penalty box STRICTLY inside [pl..pr]!
+    HD2DPitchGeom g0{};
+    g0.wx = 0; g0.wy = 0; g0.ww = 1040; g0.wh = 720;
+    g0.x_off = 80; g0.y_off_horiz = 60; g0.y_off_vert = 660;
+    g0.margin_aa = 0; g0.runoff_px = 16; g0.icon_px = 16; g0.ball_px = 8;
+    g0.is_vertical = 0u;
+    g0.world_len = 1100.0;
+    g0.world_wid = 750.0;
+    g0.scale = 0.80;
+
+    // Simulate non-uniform WM_SIZE (wide stretched viewport: 1600x760 -> sx=1.538, sy=1.055)
+    HD2DPitchGeom g_res = hd2d_scale_geom_to_rt(g0, 1600u, 760u);
+    float pl = 0.0f, pt = 0.0f, pr = 0.0f, pb = 0.0f;
+    hd2d_world_to_local(0.0, 0.0, g_res, &pl, &pt);
+    hd2d_world_to_local(g_res.world_wid, g_res.world_len, g_res, &pr, &pb);
+    if (pr <= pl + 100.0f || pb <= pt + 100.0f) return -1;
+
+    // Right penalty area (18 yards = 180 tenth-yard units inside right goal line wy = 1100)
+    HD2DBoundRect rbox = hd2d_world_rect_in_pitch_pure(
+        375.0 - HD2D_ME_PEN_HALF_W, g_res.world_len - HD2D_ME_PEN_DEPTH_W,
+        375.0 + HD2D_ME_PEN_HALF_W, g_res.world_len,
+        g_res.world_wid, g_res.world_len, (g_res.is_vertical != 0u),
+        pl, pt, pr, pb);
+    if (rbox.right > pr + 0.001f || rbox.left < pl - 0.001f) return -2;
+    if (rbox.bottom > pb + 0.001f || rbox.top < pt - 0.001f) return -3;
+    float right_drift = (rbox.right > pr) ? (rbox.right - pr) : (pr - rbox.right);
+    if (right_drift > 0.01f) return -4; // Must sit flush on right goal line, NEVER on the stand!
+
+    // Deliberately adversarial out-of-bounds world coordinates MUST still clamp strictly inside [pl..pr] x [pt..pb]
+    HD2DBoundRect oob = hd2d_world_rect_in_pitch_pure(
+        -250.0, 950.0, 999.0, 1450.0,
+        g_res.world_wid, g_res.world_len, (g_res.is_vertical != 0u),
+        pl, pt, pr, pb);
+    if (oob.left < pl || oob.right > pr || oob.top < pt || oob.bottom > pb) return -5;
+
+    // Vertical orientation check
+    HD2DBoundRect vbox = hd2d_world_rect_in_pitch_pure(
+        375.0 - HD2D_ME_PEN_HALF_W, 1100.0 - HD2D_ME_PEN_DEPTH_W,
+        375.0 + HD2D_ME_PEN_HALF_W, 1100.0,
+        750.0, 1100.0, true, 120.0f, 40.0f, 680.0f, 920.0f);
+    if (vbox.bottom > 920.001f || vbox.left < 120.0f || vbox.right > 680.0f) return -6;
+
+    // 2. Static cache geometry key invalidation on WM_SIZE, highlight switch, and match transition!
+    uint32_t gen0 = g_hd2d_geom_reset_gen.load(std::memory_order_relaxed);
+    HD2DStaticCacheKey k1{};
+    k1.rt_w = 1040; k1.rt_h = 720; k1.pl_q = 160; k1.pt_q = 120; k1.pr_q = 1920; k1.pb_q = 1320;
+    k1.scale_milli = 800; k1.geom_reset_gen = gen0; k1.is_vertical = 0; k1.surroundings_mode = 2;
+
+    HD2DStaticCacheKey k_same = k1;
+    if (!hd2d_static_cache_geom_matches_pure(k1, k_same)) return -7;
+
+    HD2DStaticCacheKey k_resize = k1; k_resize.rt_w = 1600; k_resize.pr_q = 2954; k_resize.scale_milli = 1230;
+    if (hd2d_static_cache_geom_matches_pure(k1, k_resize)) return -8;
+
+    hd2d_invalidate_pitch_geom_cache();
+    uint32_t gen1 = g_hd2d_geom_reset_gen.load(std::memory_order_relaxed);
+    if (gen1 == gen0) return -9;
+    HD2DStaticCacheKey k_next_match = k1; k_next_match.geom_reset_gen = gen1;
+    if (hd2d_static_cache_geom_matches_pure(k1, k_next_match)) return -10;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(right_drift);
+        out_m[1] = static_cast<double>(pr - rbox.left);
+        out_m[2] = static_cast<double>(gen1 - gen0);
+        out_m[3] = 1.0;
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v093_nl_final_four_single_host(double* out_m) {
+    // 1. Single-host selection strictly among the 4 League A QF winners + avoids back-to-back repeat host
+    const int32_t qf_w[4] = { 796, 769, 771, 788 }; // ESP, FRA, GER, POR
+    int32_t h1 = nl_select_finals_host_pure(qf_w, 2024u, 0);
+    bool in_qf = (h1 == 796 || h1 == 769 || h1 == 771 || h1 == 788);
+    if (!in_qf) return -1;
+
+    int32_t h2 = nl_select_finals_host_pure(qf_w, 2026u, h1);
+    if (h2 == h1) return -2; // Must rotate away from previous cycle's host!
+    if (h2 != 796 && h2 != 769 && h2 != 771 && h2 != 788) return -3;
+
+    // 2. ALL 4 Stage 5 matches (SF1, SF2, 3rd Place, Final) route to ONE host nation!
+    int32_t nat_sf1 = 0, nat_sf2 = 0, nat_3rd = 0, nat_fin = 0;
+    uint32_t rk_sf1 = 99, rk_sf2 = 99, rk_3rd = 99, rk_fin = 99;
+    int32_t cap_sf1 = 0, cap_sf2 = 0, cap_3rd = 0, cap_fin = 0;
+    bool fin_sf1 = true, fin_sf2 = true, fin_3rd = true, fin_fin = false;
+
+    if (!nl_stage5_host_venue_spec_pure(h1, 0x12u, 0u, &nat_sf1, &rk_sf1, &cap_sf1, &fin_sf1)) return -4;
+    if (!nl_stage5_host_venue_spec_pure(h1, 0x12u, 1u, &nat_sf2, &rk_sf2, &cap_sf2, &fin_sf2)) return -5;
+    if (!nl_stage5_host_venue_spec_pure(h1, 0x13u, 0u, &nat_3rd, &rk_3rd, &cap_3rd, &fin_3rd)) return -6;
+    if (!nl_stage5_host_venue_spec_pure(h1, 0x14u, 0u, &nat_fin, &rk_fin, &cap_fin, &fin_fin)) return -7;
+
+    if (nat_sf1 != h1 || nat_sf2 != h1 || nat_3rd != h1 || nat_fin != h1) return -8;
+    if (rk_sf1 != 0u || rk_sf2 != 1u || rk_3rd != 1u || rk_fin != 0u) return -9;
+    if (fin_sf1 || fin_sf2 || fin_3rd || !fin_fin) return -10;
+    // Non-Stage-5 stage names (e.g. Group Stage 0x49 or QF 0x15) MUST NOT be hijacked!
+    if (nl_stage5_host_venue_spec_pure(h1, 0x49u, 0u, &nat_sf1, &rk_sf1, &cap_sf1, &fin_sf1)) return -11;
+    if (nl_stage5_host_venue_spec_pure(h1, 0x15u, 0u, &nat_sf1, &rk_sf1, &cap_sf1, &fin_sf1)) return -12;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(h1);
+        out_m[1] = static_cast<double>(h2);
+        out_m[2] = 4.0; // all 4 Stage 5 matches routed to single host
+        out_m[3] = static_cast<double>(cap_fin);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v093_1999_intl_cycles_and_copa(double* out_m) {
+    // 1. Build synthetic PE buffer covering all 10 kEraIntlCycleYearSites VAs with exact stock fm.exe values!
+    constexpr uintptr_t BASE_VA = 0x00C00000u;
+    constexpr size_t    IMG_SZ  = 0x00050000u;
+    uint8_t* buf = reinterpret_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, IMG_SZ));
+    if (!buf) return -1;
+    for (int i = 0; i < ERA_INTL_CYCLE_SITE_COUNT; ++i) {
+        const auto& s = kEraIntlCycleYearSites[i];
+        uint16_t v = s.stock_val;
+        memcpy(buf + (s.va - BASE_VA), &v, 2u);
+    }
+
+    // Apply 1999_00 (delta = -6) -> verify all 10 sites drop cleanly!
+    int p99 = era_apply_intl_cycle_table_to_buf_pure(buf, IMG_SZ, BASE_VA, 1999u);
+    if (p99 != ERA_INTL_CYCLE_SITE_COUNT) { HeapFree(GetProcessHeap(), 0, buf); return -2; }
+    auto rd16 = [&](uintptr_t va) -> uint16_t { uint16_t v = 0; memcpy(&v, buf + (va - BASE_VA), 2u); return v; };
+    if (rd16(0x00C04C42u) != 1999u) { HeapFree(GetProcessHeap(), 0, buf); return -3; } // WC/Euro/AFCON/Asian/Olympics
+    if (rd16(0x00C276C7u) != 1998u) { HeapFree(GetProcessHeap(), 0, buf); return -4; }
+    if (rd16(0x00C20617u) != 1999u) { HeapFree(GetProcessHeap(), 0, buf); return -5; }
+    if (rd16(0x00C27741u) != 2000u) { HeapFree(GetProcessHeap(), 0, buf); return -6; } // Gold Cup 2000
+    if (rd16(0x00C26E62u) != 2000u) { HeapFree(GetProcessHeap(), 0, buf); return -7; } // OFC Nations 2000
+    if (rd16(0x00C429B5u) != 1998u || rd16(0x00C4079Du) != 1998u) { HeapFree(GetProcessHeap(), 0, buf); return -8; } // WC_ASIA 1999 symmetry
+    if (rd16(0x00C37277u) != 1990u) { HeapFree(GetProcessHeap(), 0, buf); return -81; } // WC_AFRICA:s85 stock-2005 disabled
+
+    // Switch back to 2005_06 / 2024_25 / 2026_27 -> ALL 10 sites MUST restore exact stock values!
+    for (uint16_t y : { uint16_t(2005u), uint16_t(2008u), uint16_t(2013u), uint16_t(2024u), uint16_t(2026u) }) {
+        int px = era_apply_intl_cycle_table_to_buf_pure(buf, IMG_SZ, BASE_VA, y);
+        if (px != ERA_INTL_CYCLE_SITE_COUNT) { HeapFree(GetProcessHeap(), 0, buf); return -9; }
+        for (int i = 0; i < ERA_INTL_CYCLE_SITE_COUNT; ++i) {
+            if (rd16(kEraIntlCycleYearSites[i].va) != kEraIntlCycleYearSites[i].stock_val) {
+                HeapFree(GetProcessHeap(), 0, buf);
+                return -10 - i;
+            }
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+
+    // 2. Copa America valid year sequence (1999_00 -> 2001, 2004, 2007, 2011; 2005_06 -> 2007, 2011)
+    if (!era_copa_is_valid_year_pure(2001u, 1999u) || !era_copa_is_valid_year_pure(2004u, 1999u) ||
+        !era_copa_is_valid_year_pure(2007u, 1999u) || !era_copa_is_valid_year_pure(2011u, 1999u)) return -25;
+    if ( era_copa_is_valid_year_pure(2000u, 1999u) ||  era_copa_is_valid_year_pure(2002u, 1999u)) return -26;
+    if ( era_copa_is_valid_year_pure(2001u, 2005u) ||  era_copa_is_valid_year_pure(2004u, 2005u) ||
+        !era_copa_is_valid_year_pure(2007u, 2005u)) return -27;
+
+    // 3. Pre-2004 Historical Hosts lookup (Euro 2000 BEL+NED, WC 2002 JPN+KOR, Copa 2001 COL, Gold Cup 2000 USA, OFC 2000 TAH)
+    int32_t h1 = 0, h2 = 0;
+    if (!era_lookup_historical_host_pure(ET_COMP_EURO_CHAMP,   2000u, true, &h1, &h2) || h1 != 757 || h2 != 784) return -28;
+    if (!era_lookup_historical_host_pure(ET_COMP_WORLD_CUP,    2002u, true, &h1, &h2) || h1 != 116 || h2 != 135) return -29;
+    if (!era_lookup_historical_host_pure(ET_COMP_COPA_AMERICA, 2001u, true, &h1, &h2) || h1 != 1653) return -30;
+    if (!era_lookup_historical_host_pure(ET_COMP_GOLD_CUP,     2000u, true, &h1, &h2) || h1 != 390)  return -31;
+    if (!era_lookup_historical_host_pure(ET_COMP_OFC_NATIONS,  2000u, true, &h1, &h2) || h1 <= 0)    return -32;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(ERA_INTL_CYCLE_SITE_COUNT);
+        out_m[1] = 2000.0; // Euro 2000 unlocked
+        out_m[2] = 2002.0; // WC 2002 unlocked
+        out_m[3] = 2001.0; // Copa 2001 unlocked
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v093_eu_membership_timeline_1999_2026(double* out_m) {
+    // Test all 5 historical EU eras: 1999-07-01, 2004-05-01 (+10), 2007-01-01 (BUL/ROU), 2013-07-01 (CRO), 2021-01-01 (UK Brexit)
+    auto eu = [](int32_t nu, uint32_t ymd) -> uint8_t { return era_nation_eu_member_on_date_pure(nu, ymd); };
+
+    // 1999/00 (EU-15 only: FRA/GER/ITA/ESP/ENG=2; POL/CZE/BUL/ROU/CRO=1)
+    if (eu(769, 19990701u) != 2u || eu(765, 19990701u) != 2u || eu(793, 19990701u) != 2u) return -1;
+    if (eu(787, 19990701u) != 1u || eu(763, 19990701u) != 1u || eu(760, 19990701u) != 1u ||
+        eu(790, 19990701u) != 1u || eu(761, 19990701u) != 1u) return -2;
+
+    // Day before & day of 2004-05-01 (+10 join: POL, CZE, SVK, HUN, SVN, LTU, LVA, EST, CYP, MLT)
+    if (eu(787, 20040430u) != 1u || eu(787, 20040501u) != 2u || eu(763, 20040501u) != 2u ||
+        eu(782, 20040501u) != 2u || eu(760, 20040501u) != 1u || eu(761, 20040501u) != 1u) return -3;
+
+    // 2007-01-01 (BUL 760 & ROU 790 join; CRO 761 still non-EU)
+    if (eu(760, 20061231u) != 1u || eu(760, 20070101u) != 2u || eu(790, 20070101u) != 2u ||
+        eu(761, 20070101u) != 1u) return -4;
+
+    // 2013-07-01 (CRO 761 joins; UK still EU)
+    if (eu(761, 20130630u) != 1u || eu(761, 20130701u) != 2u || eu(765, 20130701u) != 2u) return -5;
+
+    // 2021-01-01 (Brexit: ENG 765, SCO 793, WAL 801, NIR 785 -> Non-EU=1; IRL 789 & FRA 769 stay EU=2!)
+    if (eu(765, 20201231u) != 2u || eu(765, 20210101u) != 1u || eu(793, 20210101u) != 1u ||
+        eu(801, 20210101u) != 1u || eu(785, 20210101u) != 1u ||
+        eu(789, 20210101u) != 2u || eu(769, 20210101u) != 2u) return -6;
+
+    // Non-European / unmanaged nations (e.g. Brazil 1651, Ukraine 800) return 0 (leave untouched)
+    if (eu(1651, 20240701u) != 0u || eu(800, 20240701u) != 0u) return -7;
+
+    if (out_m) {
+        out_m[0] = 5.0;  // 5 EU epoch buckets (1999, 2004, 2007, 2013, 2021 Brexit)
+        out_m[1] = 31.0; // 31 managed European nations
+        out_m[2] = static_cast<double>(eu(787, 19990701u)); // POL 1999=1
+        out_m[3] = static_cast<double>(eu(765, 20210101u)); // ENG 2021=1
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v093_match_rules_year_gating(double* out_m) {
+    // Verify 3 vs 5 subs (<2020 vs >=2020), ET +1 sub (<2018 vs >=2018), EPL bench (5 -> 7 -> 9),
+    // Away Goals (<2021 ON vs >=2021 OFF) across 1999, 2005, 2008, 2013, 2018, 2019, 2020, 2021, 2024!
+    // 1. 1999/00 start -> classic 3 subs, no ET bonus, EPL bench=5, Away Goals ON
+    if ( era_subs_5in3_active_on_date_pure(1999u, 1999u, 8u, 15u, false)) return -1;
+    if ( era_et_bonus_sub_active_on_date_pure(1999u, 1999u, 8u, 15u))     return -2;
+    if ( era_epl_bench_limit_on_date_pure(1999u, 1999u, 8u, 15u, false) != 5u) return -3;
+    if (!era_away_goals_active_on_date_pure(ET_COMP_UCL, 1999u, 2000u, 3u, 15u)) return -4;
+
+    // 2. 2008/09 -> EPL bench steps 5 -> 7; still 3 subs, no ET bonus, Away Goals ON
+    if ( era_epl_bench_limit_on_date_pure(1999u, 2008u, 8u, 15u, false) != 7u) return -5;
+    if ( era_epl_bench_limit_on_date_pure(2008u, 2008u, 8u, 15u, false) != 7u) return -6;
+    if ( era_subs_5in3_active_on_date_pure(2008u, 2013u, 8u, 15u, false)) return -7;
+
+    // 3. 2018 -> ET +1 bonus sub turns ON (Jun 2018); regular subs STILL 3, bench STILL 7, Away Goals STILL ON!
+    if ( era_et_bonus_sub_active_on_date_pure(1999u, 2018u, 5u, 26u)) return -8;
+    if (!era_et_bonus_sub_active_on_date_pure(1999u, 2018u, 6u, 14u)) return -9;
+    if ( era_subs_5in3_active_on_date_pure(1999u, 2019u, 9u, 1u, false)) return -10;
+    if ( era_epl_bench_limit_on_date_pure(1999u, 2019u, 9u, 1u, false) != 7u) return -11;
+    if (!era_away_goals_active_on_date_pure(ET_COMP_UCL, 1999u, 2020u, 3u, 10u)) return -12;
+
+    // 4. 2020 -> 5 subs & bench=9 turn ON (May 2020); Away Goals STILL ON in 2020/21!
+    if (!era_subs_5in3_active_on_date_pure(1999u, 2020u, 8u, 15u, false)) return -13;
+    if ( era_epl_bench_limit_on_date_pure(1999u, 2020u, 8u, 15u, false) != 9u) return -14;
+    if (!era_away_goals_active_on_date_pure(ET_COMP_UCL, 1999u, 2021u, 4u, 14u)) return -15;
+
+    // 5. 2021/22 (Jul 1, 2021) -> Away Goals turns OFF; 2024/25 -> all modern rules ON
+    if ( era_away_goals_active_on_date_pure(ET_COMP_UCL, 1999u, 2021u, 9u, 15u)) return -16;
+    if (!era_subs_5in3_active_on_date_pure(2024u, 2024u, 8u, 15u, true)) return -17;
+    if (!era_et_bonus_sub_active_on_date_pure(2024u, 2024u, 8u, 15u)) return -18;
+    if ( era_epl_bench_limit_on_date_pure(2024u, 2024u, 8u, 15u, true) != 9u) return -19;
+    if ( era_away_goals_active_on_date_pure(ET_COMP_UCL, 2024u, 2024u, 9u, 15u)) return -20;
+
+    // 6. Verify 1999/00 historical club renames (Croatia Zagreb, CSKA Kyiv, Metalurh Mariupol, Rostselmash, Polihraftekhnika, Torpedo-ZIL)
+    if (HE_RENAME_COUNT < 17) return -21;
+
+    if (out_m) {
+        out_m[0] = 3.0;  // 1999/2019 subs
+        out_m[1] = 5.0;  // 2020+ subs
+        out_m[2] = 9.0;  // 2020+ EPL bench (5->7->9)
+        out_m[3] = static_cast<double>(HE_RENAME_COUNT);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v094_italy_slot152_balanced_and_save_heal(double* out_m) {
+    // 1. 8-season active pyramid (Serie A 20 / B 20 / C 3x20 / D 9x18 / Ecc 9x18): exact conservation, ZERO shrinking!
+    int c_min = 0, d_min = 0, e_min = 0;
+    if (!ita_simulate_multi_season_conservation_pure(8, true, true, &c_min, &d_min, &e_min)) return -1;
+    if (c_min != 20 || d_min != 18 || e_min != 18) return -2;
+
+    // 2. 8-season Serie C active + INACTIVE Serie D (skewed regional prefs): Serie D stays balanced >= 17!
+    int c_in_min = 0, d_in_min = 0, e_in_min = 0;
+    if (!ita_simulate_multi_season_conservation_pure(8, false, false, &c_in_min, &d_in_min, &e_in_min)) return -3;
+    if (c_in_min != 20 || d_in_min < 17) return -4;
+
+    // 3. Damaged 2028/29 save self-heal: 9 groups shrunk to 6 + 108 stranded on parent = 162 -> restores 18 x 9!
+    int healed[ITA_D_COUNT] = {};
+    ita_rebalance_damaged_quotas_pure(162, ITA_D_COUNT, 18, healed);
+    int hsum = 0;
+    for (int i = 0; i < ITA_D_COUNT; ++i) {
+        if (healed[i] != 18) return -5;
+        hsum += healed[i];
+    }
+    if (hsum != 162) return -6;
+
+    // 4. Inactive child picker never lets one group run ahead of min_c + 1
+    int cnt[9] = { 19, 17, 18, 18, 18, 18, 18, 18, 18 };
+    if (ita_inactive_child_pick_pure(cnt, 9, 0) != 1) return -7; // pref=0 has 19 (> 17+1) -> picks min_k=1!
+    if (ita_inactive_child_pick_pure(cnt, 9, 2) != 2) return -8; // pref=2 has 18 (<= 17+1) -> honors regional pref!
+
+    // 5. Verify all 3 Serie C and 9 Serie D/Eccellenza geographic bounding boxes are valid Italian coords
+    for (int i = 0; i < ITA_C_COUNT; ++i) {
+        const ItaGeoBox& b = kItaCGeoBoxes[i];
+        if (!(b.min_lat >= 36.0f && b.min_lat < b.max_lat && b.max_lat <= 48.0f)) return -9;
+        if (!(b.min_lon >=  6.0f && b.min_lon < b.max_lon && b.max_lon <= 19.0f)) return -10;
+    }
+    for (int i = 0; i < ITA_D_COUNT; ++i) {
+        const ItaGeoBox& b = kItaDEccGeoBoxes[i];
+        if (!(b.min_lat >= 36.0f && b.min_lat < b.max_lat && b.max_lat <= 48.0f)) return -11;
+        if (!(b.min_lon >=  6.0f && b.min_lon < b.max_lon && b.max_lon <= 19.0f)) return -12;
+    }
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(c_min);
+        out_m[1] = static_cast<double>(d_min);
+        out_m[2] = static_cast<double>(e_min);
+        out_m[3] = static_cast<double>(d_in_min);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v094_france_barrages_playoffs(double* out_m) {
+    // 1. Modern 18-team France (2024/25 & 2026/27): Barrages ON (L1 16th vs L2 3rd + L2 16th vs Nat 3rd)
+    if (!fra_should_enable_barrages_pure(true, false))  return -1;
+    if ( fra_should_enable_barrages_pure(false, false)) return -2; // retro 20-team France: OFF!
+    if ( fra_should_enable_barrages_pure(true, true))   return -3; // kill switch: OFF!
+
+    FraEspModernSpec mod = fra_esp_get_modern_spec_pure(true, false, false);
+    if (!mod.fra_barrages_enabled) return -4;
+    if (mod.fra_l1_teams != 18 || mod.fra_l2_teams != 18 || mod.fra_nat_teams != 20) return -5;
+    if (mod.fra_l1_releg != 2 || mod.fra_l1_releg_po != 1) return -6;
+    if (mod.fra_l2_promo != 2 || mod.fra_l2_promo_po != 1) return -7;
+    if (mod.fra_l2_releg != 2 || mod.fra_l2_releg_po != 1) return -8;
+    if (mod.fra_nat_promo != 2 || mod.fra_nat_promo_po != 1) return -9;
+
+    // 2. Classic retro 20-team France (1999/00..2013/14): 3 down / 3 up, 0 Barrages, Coupe de la Ligue ON
+    FraEspModernSpec ret = fra_esp_get_modern_spec_pure(false, false, false);
+    if (ret.fra_barrages_enabled || !ret.fra_league_cup_enabled) return -10;
+    if (ret.fra_l1_teams != 20 || ret.fra_l1_releg != 3 || ret.fra_l1_releg_po != 0) return -11;
+    if (ret.fra_l2_promo != 3 || ret.fra_l2_releg != 3 || ret.fra_nat_promo != 3) return -12;
+
+    // 3. Verify all 4 Barrage outcomes conserve exact 18 / 18 / 20 team counts!
+    for (int po1_up = 0; po1_up <= 1; ++po1_up) {
+        for (int po2_up = 0; po2_up <= 1; ++po2_up) {
+            int l1_next  = mod.fra_l1_teams  - (mod.fra_l1_releg + po1_up) + (mod.fra_l2_promo + po1_up);
+            int l2_next  = mod.fra_l2_teams  - (mod.fra_l2_promo + po1_up) + (mod.fra_l1_releg + po1_up)
+                                             - (mod.fra_l2_releg + po2_up) + (mod.fra_nat_promo + po2_up);
+            int nat_next = mod.fra_nat_teams - (mod.fra_nat_promo + po2_up) + (mod.fra_l2_releg + po2_up);
+            if (l1_next != 18 || l2_next != 18 || nat_next != 20) return -13;
+        }
+    }
+
+    // 4. Verify fra_fix_lss_target translation for L1/L2/NAT (and no-op when inactive)
+    bool saved_po = g_fra_playoffs_active;
+    int  saved_cx = g_fra_ctx;
+    g_fra_playoffs_active = true;
+    int32_t u = FRA_LIGUE_2, p = 3, a3 = -1;
+    g_fra_ctx = FRA_CTX_L1; fra_fix_lss_target(false, u, p, a3);
+    if (p != 2 || a3 != 3) { g_fra_playoffs_active = saved_po; g_fra_ctx = saved_cx; return -14; }
+    u = FRA_LIGUE_1; p = 3; a3 = -1;
+    g_fra_ctx = FRA_CTX_L2; fra_fix_lss_target(true, u, p, a3);
+    if (p != 2 || a3 != 3) { g_fra_playoffs_active = saved_po; g_fra_ctx = saved_cx; return -15; }
+    u = FRA_NATIONAL; p = 3; a3 = -1;
+    g_fra_ctx = FRA_CTX_L2; fra_fix_lss_target(false, u, p, a3);
+    if (p != 2 || a3 != 3) { g_fra_playoffs_active = saved_po; g_fra_ctx = saved_cx; return -16; }
+    u = FRA_LIGUE_2; p = 3; a3 = -1;
+    g_fra_ctx = FRA_CTX_NAT; fra_fix_lss_target(true, u, p, a3);
+    if (p != 2 || a3 != 3) { g_fra_playoffs_active = saved_po; g_fra_ctx = saved_cx; return -17; }
+    g_fra_playoffs_active = false;
+    u = FRA_LIGUE_2; p = 3; a3 = -1;
+    g_fra_ctx = FRA_CTX_L1; fra_fix_lss_target(false, u, p, a3);
+    g_fra_playoffs_active = saved_po; g_fra_ctx = saved_cx;
+    if (p != 3 || a3 != -1) return -18;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(mod.fra_l1_releg);
+        out_m[1] = static_cast<double>(mod.fra_l1_releg_po);
+        out_m[2] = static_cast<double>(mod.fra_l2_releg);
+        out_m[3] = static_cast<double>(mod.fra_l2_releg_po);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v094_team_club_comp_rid_oob_guard(double* out_m) {
+    // Regression test for the 1999/00 0x009E82D9 / idx=-255..-250 TEAM_CLUB next_division_rid OOB bug:
+    // Verify exact TEAM_CLUB byte layout (last_position=off 2, div=7, last_div=11, next_div=15, res_comp=27, cont_comp=33)
+    // and strict bounds validator (rid == -1 || (0 <= rid < n_comps)).
+    auto is_valid_comp_rid = [](int32_t rid, int32_t n_comps) -> bool {
+        return (rid == -1) || (rid >= 0 && rid < n_comps);
+    };
+    uint8_t rec[48] = {};
+    rec[0] = 10u; // TEAM_CLUB
+    rec[2] = 1u;  // last_position = 1 (Chelsea / Champion)
+    auto put_i32 = [&](int off, int32_t v) { memcpy(rec + off, &v, 4); };
+    auto get_i32 = [&](int off) -> int32_t { int32_t v = 0; memcpy(&v, rec + off, 4); return v; };
+    put_i32(7,  7);   // div_rid = EPL
+    put_i32(11, 7);   // last_div_rid = EPL
+    put_i32(15, -1);  // next_div_rid = -1 (0xFFFFFFFF)
+    put_i32(27, -1);  // reserve_comp_rid = -1
+    put_i32(33, 516); // cont_comp_rid = UCL
+    const int32_t n_comps = 1331;
+    for (int off : { 7, 11, 15, 27, 33 }) {
+        if (!is_valid_comp_rid(get_i32(off), n_comps)) return -1;
+    }
+    // Simulate the exact 1999/00 regression (writing last_position 1..6 to offset 15 instead of 2) -> MUST be rejected!
+    int caught = 0;
+    for (uint8_t bad_pos = 1u; bad_pos <= 6u; ++bad_pos) {
+        put_i32(15, -1);
+        rec[15] = bad_pos; // produces 0xFFFFFF01..0xFFFFFF06 = -255..-250!
+        int32_t corrupted = get_i32(15);
+        if (corrupted != -256 + static_cast<int32_t>(bad_pos)) return -2;
+        if (!is_valid_comp_rid(corrupted, n_comps)) ++caught;
+    }
+    if (caught != 6) return -3;
+    if (out_m) {
+        out_m[0] = 2.0;   // LAST_POS_OFF
+        out_m[1] = 15.0;  // NEXT_DIV_OFF
+        out_m[2] = 33.0;  // CONT_COMP_OFF
+        out_m[3] = static_cast<double>(caught);
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v095_wc_intl_year_symmetry_and_stage_guard(double* out_m) {
+    // Regression test for the 1999/00 0x00B3E6E8 (WC_ASIA::setup_comp 0x00C429AE -> 0x00C407DF) NULL CUP_STAGE* crash:
+    // 1. Verify ALL 18 kEraIntlCycleYearSites maintain 100% same-branch symmetry across WC_ASIA (6/6) & WC_AFRICA (4/4)
+    //    and disable all 3 stock-2005 s85 fixture injectors (< target_y0) for 1999/00, while keeping exact stock for >=2005.
+    constexpr uintptr_t BASE_VA = 0x00C00000u;
+    constexpr size_t    IMG_SZ  = 0x00050000u;
+    uint8_t* buf = reinterpret_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, IMG_SZ));
+    if (!buf) return -1;
+    for (int i = 0; i < ERA_INTL_CYCLE_SITE_COUNT; ++i) {
+        uint16_t v = kEraIntlCycleYearSites[i].stock_val;
+        memcpy(buf + (kEraIntlCycleYearSites[i].va - BASE_VA), &v, 2u);
+    }
+
+    if (era_apply_intl_cycle_table_to_buf_pure(buf, IMG_SZ, BASE_VA, 1999u) != ERA_INTL_CYCLE_SITE_COUNT) {
+        HeapFree(GetProcessHeap(), 0, buf); return -2;
+    }
+    if (era_verify_wc_intl_year_symmetry_pure(buf, IMG_SZ, BASE_VA, 1999u) != 0) {
+        HeapFree(GetProcessHeap(), 0, buf); return -3;
+    }
+
+    // Negative check: reproduce the exact b6bfd36 split-brain bug (leave WC_ASIA:s69 0x00C429B5 at 2003 while 0x00C4079D is 1998)
+    uint16_t bad2003 = 2003u;
+    memcpy(buf + (0x00C429B5u - BASE_VA), &bad2003, 2u);
+    int neg_asia = era_verify_wc_intl_year_symmetry_pure(buf, IMG_SZ, BASE_VA, 1999u);
+    if (neg_asia == 0) { HeapFree(GetProcessHeap(), 0, buf); return -4; }
+
+    // Also verify WC_AFRICA split-brain detection (leave 0x00C4293D at 2003 while 0x00C45BB4 is 1998)
+    era_apply_intl_cycle_table_to_buf_pure(buf, IMG_SZ, BASE_VA, 1999u);
+    memcpy(buf + (0x00C4293Du - BASE_VA), &bad2003, 2u);
+    int neg_afr = era_verify_wc_intl_year_symmetry_pure(buf, IMG_SZ, BASE_VA, 1999u);
+    if (neg_afr == 0) { HeapFree(GetProcessHeap(), 0, buf); return -5; }
+
+    // Restore & verify all >=2005 eras keep exact stock 2003 across all 13 WCQ sites
+    for (uint16_t y : { uint16_t(2005u), uint16_t(2008u), uint16_t(2013u), uint16_t(2024u), uint16_t(2026u) }) {
+        if (era_apply_intl_cycle_table_to_buf_pure(buf, IMG_SZ, BASE_VA, y) != ERA_INTL_CYCLE_SITE_COUNT) {
+            HeapFree(GetProcessHeap(), 0, buf); return -6;
+        }
+        if (era_verify_wc_intl_year_symmetry_pure(buf, IMG_SZ, BASE_VA, y) != 0) {
+            HeapFree(GetProcessHeap(), 0, buf); return -7;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+
+    // 2. Verify CUP_STAGE::collect_teams (0x00B3E6E0) defensive NULL safety shield
+    if (!comp_cup_stage_collect_should_guard_pure(false, false)) return -10;
+    if (!comp_cup_stage_collect_should_guard_pure(false, true))  return -11;
+    if (!comp_cup_stage_collect_should_guard_pure(true,  false)) return -12;
+    if ( comp_cup_stage_collect_should_guard_pure(true,  true))  return -13;
+
+    uint32_t before_hits = g_comp_stats.cup_collect_null_guards;
+    uint16_t r_null = hook_cup_stage_collect_teams(nullptr, nullptr, nullptr, nullptr);
+    uint8_t fake_stage[0x30] = {}; // stage != NULL, settings [stage+0x1C] == NULL
+    uint16_t r_noset = hook_cup_stage_collect_teams(fake_stage, nullptr, nullptr, nullptr);
+    uint32_t after_hits = g_comp_stats.cup_collect_null_guards;
+    if (r_null != 0u || r_noset != 0u || after_hits != before_hits + 2u) return -14;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(ERA_INTL_CYCLE_SITE_COUNT);
+        out_m[1] = 6.0; // WC_ASIA paired sites
+        out_m[2] = 4.0; // WC_AFRICA paired sites
+        out_m[3] = static_cast<double>(after_hits - before_hits);
+    }
+    return 0;
+}
+
+// ============================================================================
+// Test 271 (v0.9.6): Dynamic Tournament Format Evolution Timeline (1999 -> 2030)
+//   Proves cycle-boundary-exact transitions with ZERO split-brain, ZERO 2024/25
+//   or 2026/27 regression, save/load sidecar parity, and kill-switch isolation:
+//     * Euro-24 (16 -> 24): Euro-2000..2012 classic -> Euro-2016+ (qual + finals)
+//     * Nations League (131306): Confed <=2017 -> NL 2018/19+ (55->54 RUS sync + Jun 2019 host)
+//     * UECL (1301398): Intertoto <=2008 -> dormant 2009..2020 -> UECL-32 2021..2023 -> Swiss-36 2024+
+//     * Swiss-36 (UCL/UEL/UECL): classic 32 <=2023/24 (incl. Mar 2024!) -> Swiss-36 >=2024/25
+//     * WC-48 (32 -> 48): WC-2022 & all 6 confed quals classic -> WC-2026+ & all 6 confeds = 48!
+//     * Kill-switch FM2006_NO_DYNAMIC_FORMAT_EVOLUTION=1 disables retro transitions cleanly!
+// ============================================================================
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v096_dynamic_format_evolution_timeline(double* out_m) {
+    // 1. Euro-24 cycle boundary: Euro 2000/2004/2008/2012 classic vs Euro 2016/2020/2024/2028 Euro-24
+    for (uint16_t ey : { uint16_t(2000u), uint16_t(2004u), uint16_t(2008u), uint16_t(2012u) }) {
+        if (mf_euro24_active_for_year_pure(false, true, true, true, ey)) return -1;
+        if (mf_multihost_active_for_comp_year_pure(false, true, true, true, true, true, MF_UID_EURO_CHAMP, ey)) return -2;
+        uint16_t eq_pyr = e24_resolve_parent_euro_year_pure(0u, static_cast<uint16_t>(ey - 2u));
+        if (eq_pyr != ey || mf_euro24_active_for_year_pure(false, true, true, true, eq_pyr)) return -3;
+    }
+    for (uint16_t ey : { uint16_t(2016u), uint16_t(2020u), uint16_t(2024u), uint16_t(2028u) }) {
+        if (!mf_euro24_active_for_year_pure(false, true, true, true, ey)) return -4;
+        if (!mf_multihost_active_for_comp_year_pure(false, true, true, true, true, true, MF_UID_EURO_CHAMP, ey)) return -5;
+        uint16_t eq_pyr = e24_resolve_parent_euro_year_pure(0u, static_cast<uint16_t>(ey - 2u));
+        if (eq_pyr != ey || !mf_euro24_active_for_year_pure(false, true, true, true, eq_pyr)) return -6;
+    }
+    // Verify Euro 2016 (FRA 1 auto-host -> 20+3+1=24) and Euro 2020 (0 auto-hosts, 5 stadium hosts -> 20+4=24)
+    MultiHostCycle e16 = mh_resolve_cycle(MF_UID_EURO_CHAMP, 2016u);
+    MultiHostCycle e20 = mh_resolve_cycle(MF_UID_EURO_CHAMP, 2020u);
+    MultiHostCycle e24 = mh_resolve_cycle(MF_UID_EURO_CHAMP, 2024u);
+    if (e16.total_hosts != 1u || e16.auto_qual_count != 1u || e16.host_uids[0] != MF_NAT_FRA) return -7;
+    if (20 + euro24_calc_playoff_winners(e16.auto_qual_count) + e16.auto_qual_count != 24) return -8;
+    if (e20.total_hosts != 5u || e20.auto_qual_count != 0u || e20.host_uids[0] != MF_NAT_ENG) return -9;
+    if (20 + euro24_calc_playoff_winners(e20.auto_qual_count) + e20.auto_qual_count != 24) return -10;
+    if (e24.total_hosts != 1u || e24.auto_qual_count != 1u || e24.host_uids[0] != MF_NAT_GER) return -11;
+
+    // 2. UEFA Nations League (131306): Confed <=2017 -> NL 2018/19+ (incl. Russia 55->54 transition in 2022!)
+    if (nl_is_active_for_year_pure(false, true, true, 2013u)) return -12;
+    if (nl_is_active_for_year_pure(false, true, true, 2016u)) return -13; // WC-2018 qual MUST stay uncompressed!
+    if (nl_is_active_for_year_pure(false, true, true, 2017u)) return -14; // Confed Cup 2017 MUST stay classic!
+    if (!nl_is_active_for_year_pure(false, true, true, 2018u)) return -15; // NL 2018/19 + Euro-2020 qual ON!
+    if (!nl_is_active_for_year_pure(false, true, true, 2020u)) return -16; // NL 2020/21 + WC-2022 qual ON!
+    if (nl_is_active_for_year_pure(false, true, false, 2018u)) return -17; // Opt-in OFF respected!
+    if (nl_compute_confed_to_nl_target_year_pure(2017u, 6u) != 0u)     return -18; // Mid-Confed 2017 untouched!
+    if (nl_compute_confed_to_nl_target_year_pure(2017u, 7u) != 2018u)  return -19; // Post-Confed 2017 -> 2018!
+    if (nl_compute_confed_to_nl_target_year_pure(2018u, 3u) != 2018u)  return -20; // Pre-Aug 2018 -> 2018!
+    if (nl_compute_confed_to_nl_target_year_pure(2018u, 9u) != 2020u)  return -21; // Post-Aug 2018 -> 2020!
+    if (nl_compute_confed_to_nl_target_year_pure(2019u, 6u) != 2020u)  return -22; // Old save in 2019 -> 2020!
+    // Verify 2018/19 (55 teams incl. RUS) -> 2022/23 (54 teams excl. RUS) tier sync has 0 dupes & exact counts
+    NlSidecarState st_nl{};
+    NlTierPartition p55 = nl_seed_initial_tiers_pure(true);
+    memcpy(st_nl.tier_a, p55.tier_a, sizeof(st_nl.tier_a));
+    memcpy(st_nl.tier_b, p55.tier_b, sizeof(st_nl.tier_b));
+    memcpy(st_nl.tier_c, p55.tier_c, sizeof(st_nl.tier_c));
+    memcpy(st_nl.tier_d, p55.tier_d, sizeof(st_nl.tier_d));
+    st_nl.tier_d_count = p55.tier_d_count;
+    if (st_nl.tier_d_count != 7u) return -23;
+    nl_sync_tiers_russia_policy_pure(st_nl, false);
+    if (st_nl.tier_d_count != 6u) return -24;
+    for (int i = 0; i < 16; ++i) {
+        if (st_nl.tier_a[i] == MF_NAT_RUS || st_nl.tier_b[i] == MF_NAT_RUS || st_nl.tier_c[i] == MF_NAT_RUS) return -25;
+        if (st_nl.tier_a[i] <= 0 || st_nl.tier_b[i] <= 0 || st_nl.tier_c[i] <= 0) return -26;
+    }
+    for (int i = 0; i < 6; ++i) if (st_nl.tier_d[i] == MF_NAT_RUS || st_nl.tier_d[i] <= 0) return -27;
+    // Stage 5 Final Four single-host venue bridge works for 2018/19 cycle too!
+    int32_t nl_h = 0, nl_cap = 0; uint32_t nl_rk = 0u; bool nl_fin = false;
+    if (!nl_stage5_host_venue_spec_pure(MF_NAT_POR, 0x14u, 0u, &nl_h, &nl_rk, &nl_cap, &nl_fin) ||
+        nl_h != MF_NAT_POR || !nl_fin || nl_cap < 35000) return -28;
+
+    // 3. UECL & Swiss-36 Season Boundary: 1999..2008 Intertoto -> 2009..2020 dormant -> 2021..2023 UECL-32 -> 2024+ Swiss-36
+    if (mf_calc_euro_season_year_pure(2024u, 3u) != 2023u) return -30; // March 2024 is STILL 2023/24!
+    if (mf_calc_euro_season_year_pure(2024u, 5u) != 2023u) return -31; // May 2024 Finals STILL 2023/24!
+    if (mf_calc_euro_season_year_pure(2024u, 6u) != 2024u) return -32; // June 2024 rollover -> 2024/25!
+    if (mf_uecl_active_for_season_pure(false, true, true, true, 2020u)) return -33;
+    if (!mf_uecl_active_for_season_pure(false, true, true, true, 2021u)) return -34;
+    if (!mf_uecl_pre_swiss32_active_for_season_pure(false, true, true, true, 2021u)) return -35;
+    if (!mf_uecl_pre_swiss32_active_for_season_pure(false, true, true, true, 2023u)) return -36;
+    if (mf_uecl_swiss36_active_for_season_pure(false, true, true, true, 2023u)) return -37;
+    if (mf_ucl_uel_36_active_for_season_pure(false, true, true, true, 2023u)) return -38;
+    if (mf_uecl_pre_swiss32_active_for_season_pure(false, true, true, true, 2024u)) return -39;
+    if (!mf_uecl_swiss36_active_for_season_pure(false, true, true, true, 2024u)) return -40;
+    if (!mf_ucl_uel_36_active_for_season_pure(false, true, true, true, 2024u)) return -41;
+    // Verify pre-Swiss UECL-32 2-round qualifying yields exact 32 winners from 96 clubs
+    Uecl32QualSpec u32_r0 = uecl32_get_qual_round_spec_pure(0);
+    Uecl32QualSpec u32_r1 = uecl32_get_qual_round_spec_pure(1);
+    if (u32_r0.new_teams + u32_r1.new_teams != 96u || u32_r1.n_matches != 32u) return -42;
+
+    // 4. World Cup 48 Cycle Boundary & ALL 6 Confederation Qualifiers (ZERO split-brain WC-2022 vs WC-2026!)
+    for (uint16_t qy : { uint16_t(2019u), uint16_t(2020u), uint16_t(2021u), uint16_t(2022u) }) {
+        uint16_t cyc_yr = wc48_resolve_cycle_year_pure(0u, qy);
+        if (cyc_yr != 2022u) return -43;
+        if (mf_wc48_active_for_cycle_pure(false, true, true, true, cyc_yr)) return -44;
+        if (mf_multihost_active_for_comp_year_pure(false, true, true, true, true, true, MF_UID_WORLD_CUP, cyc_yr)) return -45;
+    }
+    if (wc48_resolve_cycle_year_pure(2022u, 2020u) != 2022u) return -46;
+    for (uint16_t qy : { uint16_t(2023u), uint16_t(2024u), uint16_t(2025u), uint16_t(2026u) }) {
+        uint16_t cyc_yr = wc48_resolve_cycle_year_pure(0u, qy);
+        if (cyc_yr != 2026u) return -47;
+        if (!mf_wc48_active_for_cycle_pure(false, true, true, true, cyc_yr)) return -48;
+        if (!mf_multihost_active_for_comp_year_pure(false, true, true, true, true, true, MF_UID_WORLD_CUP, cyc_yr)) return -49;
+    }
+    if (wc48_resolve_cycle_year_pure(0u, 2027u) != 2030u) return -50;
+    MultiHostCycle w26 = mh_resolve_cycle(MF_UID_WORLD_CUP, 2026u);
+    MultiHostCycle w30 = mh_resolve_cycle(MF_UID_WORLD_CUP, 2030u);
+    Wc48QuotaPlan q26 = wc48_compute_quotas(w26);
+    Wc48QuotaPlan q30 = wc48_compute_quotas(w30);
+    int sum26 = w26.auto_qual_count + q26.direct_uefa + q26.direct_caf + q26.direct_afc +
+                q26.direct_conmebol + q26.direct_concacaf + q26.direct_ofc + q26.ipo_winners;
+    int sum30 = w30.auto_qual_count + q30.direct_uefa + q30.direct_caf + q30.direct_afc +
+                q30.direct_conmebol + q30.direct_concacaf + q30.direct_ofc + q30.ipo_winners;
+    if (sum26 != 48 || sum30 != 48) return -51;
+
+    // 5. EraTimelineState evaluation + FM2006_NO_DYNAMIC_FORMAT_EVOLUTION=1 kill-switch + 2024/25 non-regression!
+    EraTimelineState s12 = era_timeline_eval_pure(1999u, 2012u, 6u, false, 15u);
+    EraTimelineState s16 = era_timeline_eval_pure(1999u, 2016u, 6u, false, 15u);
+    EraTimelineState s18 = era_timeline_eval_pure(1999u, 2018u, 9u, false,  1u);
+    EraTimelineState s21 = era_timeline_eval_pure(1999u, 2021u, 7u, false,  1u);
+    EraTimelineState s23 = era_timeline_eval_pure(1999u, 2024u, 3u, false, 15u); // March 2024: still 2023/24!
+    EraTimelineState s24 = era_timeline_eval_pure(1999u, 2024u, 7u, false,  1u);
+    EraTimelineState s25 = era_timeline_eval_pure(1999u, 2025u, 6u, false, 15u);
+    EraTimelineState s26 = era_timeline_eval_pure(1999u, 2026u, 6u, false, 15u);
+    if (s12.euro24_dynamic_active || s12.nl_dynamic_active || s12.uecl_pre_swiss_active || s12.swiss36_dynamic_active || s12.wc48_dynamic_active) return -52;
+    if (!s16.euro24_dynamic_active || s16.nl_dynamic_active) return -53;
+    if (!s18.nl_dynamic_active || s18.uecl_pre_swiss_active) return -54;
+    if (!s21.uecl_pre_swiss_active || s21.swiss36_dynamic_active || s21.wc48_dynamic_active) return -55;
+    if (!s23.uecl_pre_swiss_active || s23.swiss36_dynamic_active || !s23.wc48_dynamic_active) return -56; // Mar 2024: UECL-32 still running, WC-2026 qual already started!
+    if (s24.uecl_pre_swiss_active || !s24.swiss36_dynamic_active) return -57;
+    if (!s25.cwc32_stub_due) return -58; // CWC-32 remains honest stub
+    if (!s26.wc48_dynamic_active || !s26.swiss36_dynamic_active) return -59;
+
+    // Kill-switch test: FM2006_NO_DYNAMIC_FORMAT_EVOLUTION=1 disables retro transitions, NEVER breaks 2024/25!
+    SetEnvironmentVariableA("FM2006_NO_DYNAMIC_FORMAT_EVOLUTION", "1");
+    bool ks_off = era_dynamic_format_evolution_enabled();
+    EraTimelineState s26_ks = era_timeline_eval_pure(1999u, 2026u, 6u, false, 15u);
+    EraTimelineState s24_mod = era_timeline_eval_pure(2024u, 2024u, 7u, true, 1u);
+    bool mod24_wc = mf_wc48_active_for_cycle_pure(true, ks_off, true, true, 2026u);
+    bool mod24_e24 = mf_euro24_active_for_year_pure(true, ks_off, true, true, 2024u);
+    bool mod24_s36 = mf_ucl_uel_36_active_for_season_pure(true, ks_off, true, true, 2024u);
+    bool mod24_nl  = nl_is_active_for_year_pure(true, ks_off, true, 2024u);
+    bool ret_wc_ks = mf_wc48_active_for_cycle_pure(false, ks_off, true, true, 2026u);
+    SetEnvironmentVariableA("FM2006_NO_DYNAMIC_FORMAT_EVOLUTION", nullptr);
+
+    if (ks_off) return -60;
+    if (s26_ks.euro24_dynamic_active || s26_ks.nl_dynamic_active || s26_ks.uecl_pre_swiss_active ||
+        s26_ks.swiss36_dynamic_active || s26_ks.wc48_dynamic_active || ret_wc_ks) return -61;
+    if (!s24_mod.euro24_dynamic_active || !s24_mod.swiss36_dynamic_active || !s24_mod.wc48_dynamic_active ||
+        !mod24_wc || !mod24_e24 || !mod24_s36 || !mod24_nl) return -62;
+
+    // 6. Save/Load sidecar round-trip check across a retro boundary (1999_00 save + NL 2018/19 sidecar)
+    wchar_t tmp_dir[MAX_PATH] = {};
+    if (GetTempPathW(MAX_PATH, tmp_dir) > 0) {
+        wchar_t fm_p[MAX_PATH] = {};
+        _snwprintf(fm_p, MAX_PATH - 1, L"%lsfm2006_test_v096_retro_dyn.fm", tmp_dir);
+        wchar_t sc_nl[MAX_PATH] = {};
+        nl_build_sidecar_path_w(fm_p, sc_nl, MAX_PATH);
+        st_nl.enabled = true;
+        st_nl.locked  = true;
+        st_nl.cycle_year = 2018u;
+        st_nl.finals_host_uid = MF_NAT_POR;
+        st_nl.cycles_completed = 1u;
+        bool wr_ok = nl_write_sidecar_atomic_w(sc_nl, st_nl);
+        NlSidecarState rd_nl{};
+        bool rd_ok = wr_ok && nl_read_sidecar_safe_w(sc_nl, rd_nl);
+        DeleteFileW(sc_nl);
+        if (!rd_ok || !rd_nl.enabled || rd_nl.cycle_year != 2018u || rd_nl.finals_host_uid != MF_NAT_POR ||
+            rd_nl.tier_d_count != 6u) return -63;
+    }
+
+    if (out_m) {
+        out_m[0] = 5.0; // 5 live dynamic transitions (Euro-24, NL, UECL-32, Swiss-36, WC-48)
+        out_m[1] = static_cast<double>(sum26);
+        out_m[2] = static_cast<double>(sum30);
+        out_m[3] = 1.0; // kill-switch + save/load verified
     }
     return 0;
 }

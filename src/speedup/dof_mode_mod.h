@@ -5331,6 +5331,32 @@ struct DofClubValueInfo {
 };
 static bool owner2_read_club_value_info(DofClubValueInfo& out);
 
+// Pure localized era description line for the Main Menu card (supports all 6+ eras)
+static inline const char* dof_era_menu_subtitle_pure(uint16_t start_year, bool ru) {
+    if (start_year <= 1999u) {
+        return ru ? "Июль 1999 · Евро-2000, ЧМ-2002, Кубок УЕФА, Серия А 7 сестёр"
+                  : "July 1999 · Euro 2000, WC 2002, UEFA Cup, Classic 99/00";
+    }
+    if (start_year <= 2005u) {
+        return ru ? "Июль 2005 · ЧМ-2006, Кубок УЕФА, Интертото, SCG->SRB+MNE"
+                  : "July 2005 · WC 2006, UEFA Cup, Intertoto, SCG->SRB+MNE";
+    }
+    if (start_year <= 2008u) {
+        return ru ? "Июль 2008 · ЧМ-2010, финал Кубка УЕФА, 3. Liga, MNE"
+                  : "July 2008 · WC 2010, final UEFA Cup, 3. Liga, MNE";
+    }
+    if (start_year <= 2013u) {
+        return ru ? "Июль 2013 · ЧМ-2014 (Бразилия), ЛЧ-32, ЛЕ, Гибралтар"
+                  : "July 2013 · WC 2014 (Brazil), UCL-32, UEL, Gibraltar";
+    }
+    if (start_year >= 2026u) {
+        return ru ? "Июль 2026 · ЛЧ/ЛЕ/ЛК-36 (Швейцарка), ЧМ-2030 (48), Лига наций"
+                  : "July 2026 · UCL/UEL/UECL-36 Swiss, WC 2030 (48), Nations League";
+    }
+    return ru ? "Июль 2024 · ЛЧ/ЛЕ/ЛК-36 (Швейцарка), ЧМ-2026 (48), Лига наций"
+              : "July 2024 · UCL/UEL/UECL-36 Swiss, WC 2026 (48), Nations League";
+}
+
 // ---- Main menu card ---------------------------------------------------------
 static void dof_paint_menu_card(FmUi& u) {
     const bool ru = u.ru;
@@ -5342,12 +5368,19 @@ static void dof_paint_menu_card(FmUi& u) {
     auto line = [&](float y) { fmui_row_bg(u, x0, x1, y, false, false, 25.f); };
     float y = c.top + 5.f;
 
-    // Optional Season / Database profile pills right-aligned in panel title header (zero vertical height change!)
+    // Optional Season / Database profile pills right-aligned in panel title header (supports 5+ eras responsively!)
     for (int e = 0; e < ERA_MAX_PROFILES; ++e) g_dof_rt.rc_mm_era[e] = d2d_rc(0.f, 0.f, 0.f, 0.f);
     const int n_era = era_profile_count();
     if (n_era > 1) {
-        const int show_n = (n_era > 4) ? 4 : n_era;
-        const float pill_w = 78.f, pill_gap = 6.f;
+        const int show_n = (n_era > ERA_MAX_PROFILES) ? ERA_MAX_PROFILES : n_era;
+        const float max_span = (x1 - x0) - 132.f; // preserve panel title on the left
+        const float pill_gap = (show_n >= 5) ? 4.f : 6.f;
+        float pill_w = (show_n >= 5) ? 58.f : 76.f;
+        float need_w = show_n * pill_w + (show_n - 1) * pill_gap;
+        if (max_span > 120.f && need_w > max_span) {
+            pill_w = floorf((max_span - (show_n - 1) * pill_gap) / static_cast<float>(show_n));
+            if (pill_w < 46.f) pill_w = 46.f;
+        }
         float px = x1 - 6.f - show_n * pill_w - (show_n - 1) * pill_gap;
         const float py0 = 4.f, py1 = 24.f;
         for (int e = 0; e < show_n; ++e) {
@@ -5398,8 +5431,13 @@ static void dof_paint_menu_card(FmUi& u) {
         fmui_choice(u, g_dof_rt.rc_mm_sub[m], names[m], on[m], false, FF_13);
     }
     y += 50.f + 5.f;
-    fmui_text(u, ru ? "Настройки фиксируются при создании новой игры" : "Settings are fixed when a new game is created",
-              fmui_rc(x0 + 4.f, y, x1 - 4.f, y + 20.f), FF_12, u.c->text, FA_L, 0.6f);
+    const EraConfig* cur_ep = era_get_profile(era_active_profile_idx());
+    char era_note[160] = {};
+    snprintf(era_note, sizeof(era_note), "%s: %s",
+             cur_ep ? cur_ep->display_name : g_era.display_name,
+             dof_era_menu_subtitle_pure(cur_ep ? cur_ep->start_year : g_era.start_year, ru));
+    fmui_text(u, era_note,
+              fmui_rc(x0 + 4.f, y, x1 - 4.f, y + 20.f), FF_12, u.c->value, FA_L, 0.85f);
 }
 
 // ---- Sidebar section --------------------------------------------------------
@@ -6701,6 +6739,25 @@ static bool dof_nav_career_running(bool at_menu) {
     return running;
 }
 
+static inline uint8_t dof_compute_standalone_mode_pure(bool intro_vis,
+                                                       bool menu_clear,
+                                                       bool hd2d_vis,
+                                                       int32_t active_scid,
+                                                       bool watch_box,
+                                                       bool any_save_hub,
+                                                       bool ir_busy,
+                                                       bool career_running,
+                                                       int nav_rows,
+                                                       bool guard) {
+    if (intro_vis && !hd2d_vis) return menu_clear ? 4u : 0u;
+    if (!any_save_hub) return 0u;
+    if (watch_box && hd2d_vis) return 3u;
+    if (hd2d_vis || ir_busy || active_scid == IR_SCID_MATCH) return 0u;
+    if (!career_running) return 0u;
+    if (nav_rows <= 0 && !guard) return 0u;
+    return 1u;
+}
+
 static void dof_sync_standalone_ui(bool force_repaint) {
     HWND parent = g_disp_hwnd.load(std::memory_order_acquire);
     if (!parent || !IsWindow(parent)) return;
@@ -6711,15 +6768,25 @@ static void dof_sync_standalone_ui(bool force_repaint) {
     bool hd2d_vis  = g_hd2d_pitch_visible.load(std::memory_order_acquire);
     bool watch_box = dof_is_watch_box_active();
     bool any_save_hub = g_dof_cfg.active || eco_is_any_enabled();
-    bool idle      = !hd2d_vis && !ir_is_simulating() && !ir_is_modal_open();
+    bool ir_busy   = ir_is_simulating() || ir_is_modal_open();
+    const int32_t cur_scid = ir_get_active_scid();
+    bool idle      = !hd2d_vis && !ir_busy && (cur_scid != IR_SCID_MATCH);
 
-    uint8_t want_mode = 0u;
-    if (intro_vis && !hd2d_vis) want_mode = menu_bg_is_clear() ? 4u : 0u;      // nothing of ours over a native dialog
-    else if (any_save_hub) {
-        if (watch_box && hd2d_vis) want_mode = 3u;
-        else if (idle) want_mode = 1u;
+    int nav_rows = 0;
+    bool guard = false;
+    if (any_save_hub && idle && !intro_vis) {
+        bool sc = false, sp = false, sm = false, stm = false, ssc = false;
+        eco_get_submodules_flags(&sc, &sp, &sm, &stm, &ssc);
+        Dof2SidebarItem tmp_it[DOF2_MAX_SIDEBAR_ITEMS];
+        int total_it = dof2_build_sidebar_menu_pure(g_dof_cfg.career_mode, sc, sp, sm, g_dof_state.active_event_idx >= 0,
+                                                    ir_is_prematch_team_selection_active(), tmp_it, stm, ssc);
+        for (int i = 0; i < total_it; ++i) if (!tmp_it[i].is_match_action) nav_rows++;
+        guard = dof_is_dof_coaching_locked();
     }
-    if (!dof_nav_career_running(intro_on) && want_mode == 1u) want_mode = 0u;
+
+    uint8_t want_mode = dof_compute_standalone_mode_pure(
+        intro_vis, intro_vis ? menu_bg_is_clear() : false, hd2d_vis, cur_scid,
+        watch_box, any_save_hub, ir_busy, dof_nav_career_running(intro_on), nav_rows, guard);
 
     int lw = g_disp_log_w.load(std::memory_order_acquire);
     int lh = g_disp_log_h.load(std::memory_order_acquire);
@@ -6784,14 +6851,6 @@ static void dof_sync_standalone_ui(bool force_repaint) {
             MainMenuStackLayout ml = menu_ui_compute_layout_pure(lw, lh);
             win = { ml.mode_x, ml.mode_y, ml.mode_w, ml.mode_h };
         } else if (want_mode == 1u) {
-            bool sc = false, sp = false, sm = false, stm = false, ssc = false;
-            eco_get_submodules_flags(&sc, &sp, &sm, &stm, &ssc);
-            Dof2SidebarItem tmp_it[DOF2_MAX_SIDEBAR_ITEMS];
-            int total_it = dof2_build_sidebar_menu_pure(g_dof_cfg.career_mode, sc, sp, sm, g_dof_state.active_event_idx >= 0,
-                                                        ir_is_prematch_team_selection_active(), tmp_it, stm, ssc);
-            int nav_rows = 0;
-            for (int i = 0; i < total_it; ++i) if (!tmp_it[i].is_match_action) nav_rows++;
-            const bool guard = dof_is_dof_coaching_locked();
             g_dof_rt.coaching_guard_visible = guard;
             const int guard_top = lh - DOF_NAV_ACT_BOTTOM - DOF_NAV_ACT_H, frame_end = view.frame.y + view.frame.h;
             int limit = frame_end - 6;

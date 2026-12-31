@@ -2388,11 +2388,24 @@ static void ir_draw_plan_modal_card(IrD2DTextCache& tc,
     draw_t(f_btn, L"CANCEL (ESC)", can_rc, d2d_rgba(0.96f, 0.92f, 0.93f, 0.95f));
 }
 
+static constexpr float IR_SKIP_BTN_W            = 104.0f;
+static constexpr float IR_SKIP_BTN_H            = 26.0f;
+static constexpr float IR_SKIP_BTN_RIGHT_MARGIN = 28.0f;
+
+static inline D2D1_RECT_F ir_compute_skip_button_rect_pure(uint32_t rt_w, uint32_t rt_h) {
+    (void)rt_h;
+    float right = static_cast<float>(rt_w) - IR_SKIP_BTN_RIGHT_MARGIN;
+    float left  = right - IR_SKIP_BTN_W;
+    if (left < 8.0f) {
+        left  = 8.0f;
+        right = left + IR_SKIP_BTN_W;
+    }
+    return d2d_rc(left, 10.0f, right, 10.0f + IR_SKIP_BTN_H);
+}
+
 static void ir_sync_trigger_rect_headless(uint32_t rt_w, uint32_t rt_h) {
     if (!g_ir_cfg.enabled || ir_is_simulating() || rt_w < 320u || rt_h < 200u) return;
-    const float bw = 104.0f, bh = 26.0f;
-    g_ir_rt.btn_trigger_rect  = d2d_rc(static_cast<float>(rt_w) - bw - 14.0f, 10.0f,
-                                       static_cast<float>(rt_w) - 14.0f, 10.0f + bh);
+    g_ir_rt.btn_trigger_rect  = ir_compute_skip_button_rect_pure(rt_w, rt_h);
     g_ir_rt.btn_trigger_valid = true;
 }
 
@@ -2429,9 +2442,8 @@ static void ir_draw_d2d_overlay(IDWriteFactory* dw,
     }
 
     // 1. Top-Right clickable [Skip to FT] pill inside live 2D match (cached GPU bitmap -> 0 per-frame DrawText!)
-    float bw = 104.0f, bh = 26.0f;
-    D2D1_RECT_F pill_rc = d2d_rc(static_cast<float>(rt_w) - bw - 14.0f, 10.0f,
-                                 static_cast<float>(rt_w) - 14.0f, 10.0f + bh);
+    float bw = IR_SKIP_BTN_W, bh = IR_SKIP_BTN_H;
+    D2D1_RECT_F pill_rc = ir_compute_skip_button_rect_pure(rt_w, rt_h);
     g_ir_rt.btn_trigger_rect  = pill_rc;
     g_ir_rt.btn_trigger_valid = true;
 

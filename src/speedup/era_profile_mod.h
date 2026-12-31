@@ -48,8 +48,30 @@ static void era_timeline_on_day_tick_live();
 static void era_timeline_maybe_apply_renames_live();
 static void era_timeline_sync_match_rules_live(const char* reason);
 static bool era_is_modern_subs_live();
+static bool era_is_et_bonus_sub_live();
 static void era_economy_on_profile_changed_live();
 static void wl_reset_nonstock_3let_cache();
+static void nl_timeline_check_2018_transition_live(uint16_t cur_year, uint8_t cur_month, uint8_t cur_day);
+
+// Dynamic Format Evolution kill-switch (default ON for retro saves: Euro-24 >=2016, NL >=2018,
+// UECL >=2021, Swiss-36 >=2024, WC-48 >=2026; disable via FM2006_NO_DYNAMIC_FORMAT_EVOLUTION=1
+// or [Era]/[MultiEra] DynamicFormatEvolution=0). Never alters 2024/25 or 2026/27 profiles!
+static std::atomic<bool> g_era_dynamic_format_evolution{ true };
+static bool              g_era_dyn_fmt_cfg_loaded = false;
+
+static inline bool era_dynamic_format_evolution_enabled_pure(bool ini_val, bool env_disable) {
+    if (env_disable) return false;
+    return ini_val;
+}
+
+static inline bool era_dynamic_format_evolution_enabled() {
+    char env_buf[16] = {};
+    if (GetEnvironmentVariableA("FM2006_NO_DYNAMIC_FORMAT_EVOLUTION", env_buf, sizeof(env_buf)) > 0 &&
+        env_buf[0] == '1') {
+        return false;
+    }
+    return g_era_dynamic_format_evolution.load(std::memory_order_acquire);
+}
 
 struct EraConfig {
     char     profile_id[32];         // "2024_25", "2026_27", "2005_06", ...
@@ -200,6 +222,7 @@ static inline uint16_t era_stale_age_birth_cutoff()  { return static_cast<uint16
 static inline uint16_t era_list_b_birth_cutoff()     { return static_cast<uint16_t>(era_start_year() - 21u); }
 static inline bool     era_is_modern_formats()       { return g_era.modern_formats; }
 static inline bool     era_is_modern_subs()          { return era_is_modern_subs_live(); }
+static inline bool     era_is_et_bonus_sub_enabled() { return era_is_et_bonus_sub_live(); }
 static inline bool     era_is_var_enabled()          { return g_era.var_enabled; }
 static inline bool     era_is_nations_league_enabled(){ return g_era.nations_league_enabled; }
 static inline bool     era_is_default_2024() {
@@ -276,7 +299,7 @@ struct EraExeYearSite {
     int8_t    year_off;   // -1, 0, +1, +2
 };
 
-static constexpr int ERA_EXE_YEAR_SITE_COUNT = 60;
+static constexpr int ERA_EXE_YEAR_SITE_COUNT = 63;
 static constexpr EraExeYearSite kEraExeYearSites[ERA_EXE_YEAR_SITE_COUNT] = {
     { 0x00464299u, 4u, +0 },
     { 0x0082E9E8u, 4u, +1 },
@@ -338,10 +361,172 @@ static constexpr EraExeYearSite kEraExeYearSites[ERA_EXE_YEAR_SITE_COUNT] = {
     { 0x00774B00u, 2u, +0 },
     { 0x00774B0Du, 2u, +1 },
     { 0x00774B2Fu, 2u, +2 },
+    // Transfers -> History season dropdown floor ("tctp" 0x00529967 push 2005 + 0x006B4885/0x006B4897):
+    // eliminates phantom empty Season 2005/06..pre-start dropdown entries in ALL eras (1999..2026+)!
+    { 0x00529968u, 4u, +0 },
+    { 0x006B488Du, 2u, -1 },
+    { 0x006B489Eu, 4u, +0 },
 };
 
 static constexpr uintptr_t VA_ERA_REF_DATE_OBJ   = 0x0132A6ECu; // SI_DATE(Jun 1, y0)
 static constexpr uintptr_t VA_ERA_REF_DATE_GUARD = 0x0132A6F8u; // bit 1 = initialized flag at 0x006F849B
+
+// Binary-verified International Tournament Cycle Floor Sites (delta < 0 eras, e.g. 1999/00 delta = -6!):
+// Stock fm.exe (6.0.2f72973) embeds hardcoded 2002..2005 year floors in international comp vtbl[+0x150]
+// and constructors. When start_year < 2005 (e.g. 1999/00), lowering ONLY these floors unlocks real
+// Euro 2000, WC 2002, AFCON 2000/2002, Asian Cup 2000, Gold Cup 2000/2002, Confed 2001/2003,
+// Olympics 2000, OFC Nations 2000, Euro U-21 2000, and Euro U-19 2000!
+// For ALL start_year >= 2005 (2005/06..2026/27), stock values are preserved 100% verbatim (ZERO regression)!
+struct EraIntlCycleYearSite {
+    uintptr_t va;
+    uint8_t   size_bytes;   // 2 or 4
+    uint16_t  stock_val;    // Stock fm.exe value (used for start_year >= 2005)
+    int8_t    pre05_off;    // Value for start_year < 2005: target_y0 + pre05_off (capped <= stock_val)
+    const char* label;
+};
+
+static constexpr int ERA_INTL_CYCLE_SITE_COUNT = 18;
+static constexpr EraIntlCycleYearSite kEraIntlCycleYearSites[ERA_INTL_CYCLE_SITE_COUNT] = {
+    // General international vtbl[+0x150] activation & constructor cycle floors (5 sites)
+    { 0x00C04C42u, 2u, 2005u,  +0, "vtbl[+0x150] WC/Euro/AFCON/Confed/EuroU19 (yr > floor)" },
+    { 0x00C276C7u, 2u, 2004u,  -1, "vtbl[+0x150] OFC/Intertoto/OlyQ (yr >= floor)" },
+    { 0x00C20617u, 2u, 2005u,  +0, "vtbl[+0x150] OlySAQ/OFCClub (yr >= floor)" },
+    { 0x00C27741u, 2u, 2003u,  +1, "CONCACAF Gold Cup (145509) ctor base_year (2000)" },
+    { 0x00C26E62u, 2u, 2002u,  +1, "OFC Nations Cup (129986) ctor base_year (2000)" },
+
+    // WC_ASIA (100102, vt=0x0115FB14) — ALL 6 >2003 format-branch sites strictly paired!
+    // Prevents split-brain where s69 (0x00C429AE) took the <=2003 mid-campaign stub (no Stage 0)
+    // while setup_stage2 (0x00C4079B) took the >2003 branch (calling 0x00AC73D0 -> NULL -> 0x00B3E6E8 crash)!
+    { 0x00C429B5u, 2u, 2003u,  -1, "WC_ASIA:s69 setup_comp (0x00C429AE cmp [esi+9C], 2003)" },
+    { 0x00C4079Du, 2u, 2003u,  -1, "WC_ASIA::setup_stage2 (0x00C4079B cmp ax, 2003)" },
+    { 0x00C4094Fu, 2u, 2003u,  -1, "WC_ASIA::stage_helper (0x00C40948 cmp [ebp+9C], 2003)" },
+    { 0x00C38D3Eu, 2u, 2003u,  -1, "WC_ASIA:s108 get_stage_settings #1 (0x00C38D3C)" },
+    { 0x00C38DD7u, 2u, 2003u,  -1, "WC_ASIA:s108 get_stage_settings #2 (0x00C38DD0)" },
+    { 0x00C43865u, 2u, 2003u,  -1, "WC_ASIA:s71 stage_finished (0x00C43863)" },
+    // Stock FM 2006 hardcoded 2003-2005 in-progress fixture injector (disable via unreachable 1990 for start_year < 2005)
+    { 0x00C38F4Au, 2u, 2003u, -10, "WC_ASIA:s85 stock-2005 fixture inject (disable <2005)" },
+
+    // WC_AFRICA (100101, vt=0x0115FDCC) — ALL 4 >2003 format-branch sites strictly paired!
+    { 0x00C4293Du, 2u, 2003u,  -1, "WC_AFRICA:s69 setup_comp (0x00C42936 cmp [esi+9C], 2003)" },
+    { 0x00C38487u, 2u, 2003u,  -1, "WC_AFRICA::get_team_cnt (0x00C38480 cmp [ecx+9C], 2003)" },
+    { 0x00C3FFB7u, 2u, 2003u,  -1, "WC_AFRICA::setup_fresh (0x00C3FFB0 cmp [esi+9C], 2003)" },
+    { 0x00C45BB4u, 2u, 2003u,  -1, "WC_AFRICA:s71 stage_finished (0x00C45BB2 cmp ax, 2003)" },
+    { 0x00C37277u, 2u, 2003u, -10, "WC_AFRICA:s85 stock-2005 fixture inject (disable <2005)" },
+
+    // WC_SOUTH_AMERICA (100103, vt=0x0115F5A4) — stock-2005 fixture injector (disable <2005)
+    { 0x00C3D5C7u, 2u, 2003u, -10, "WC_SOUTH_AMERICA:s85 stock-2005 fixture inject (disable <2005)" },
+};
+
+// Pure invariant verifier: confirms ALL WC_ASIA (6/6) and WC_AFRICA (4/4) >floor sites share the exact
+// same threshold (zero split-brain between setup_comp s69 and stage2/s71/s108), and that all 3 s85
+// stock-2005 fixture injectors are unreachable (< target_y0) for pre-2005 eras or exact 2003 for >=2005.
+static inline int era_verify_wc_intl_year_symmetry_pure(const uint8_t* img, size_t img_size,
+                                                        uintptr_t base_va, uint16_t target_y0) {
+    if (!img) return -1;
+    auto rd16 = [&](uintptr_t va, uint16_t& out) -> bool {
+        if (va < base_va || static_cast<size_t>(va - base_va) + 2u > img_size) return false;
+        memcpy(&out, img + static_cast<size_t>(va - base_va), 2u);
+        return true;
+    };
+    static const uintptr_t kAsiaBranch[6] = {
+        0x00C429B5u, 0x00C4079Du, 0x00C4094Fu, 0x00C38D3Eu, 0x00C38DD7u, 0x00C43865u
+    };
+    static const uintptr_t kAfricaBranch[4] = {
+        0x00C4293Du, 0x00C38487u, 0x00C3FFB7u, 0x00C45BB4u
+    };
+    static const uintptr_t kStockInject[3] = {
+        0x00C38F4Au, 0x00C37277u, 0x00C3D5C7u
+    };
+    uint16_t a0 = 0u, f0 = 0u;
+    if (!rd16(kAsiaBranch[0], a0) || !rd16(kAfricaBranch[0], f0)) return -2;
+    for (int i = 1; i < 6; ++i) {
+        uint16_t v = 0u;
+        if (!rd16(kAsiaBranch[i], v) || v != a0) return -10 - i;
+    }
+    for (int i = 1; i < 4; ++i) {
+        uint16_t v = 0u;
+        if (!rd16(kAfricaBranch[i], v) || v != f0) return -20 - i;
+    }
+    if (target_y0 < 2005u) {
+        if (a0 >= target_y0 || f0 >= target_y0) return -30;
+        for (int i = 0; i < 3; ++i) {
+            uint16_t v = 0u;
+            if (!rd16(kStockInject[i], v) || v >= target_y0) return -40 - i;
+        }
+    } else {
+        if (a0 != 2003u || f0 != 2003u) return -50;
+        for (int i = 0; i < 3; ++i) {
+            uint16_t v = 0u;
+            if (!rd16(kStockInject[i], v) || v != 2003u) return -60 - i;
+        }
+    }
+    return 0;
+}
+
+static inline uint16_t era_compute_intl_cycle_site_val_pure(const EraIntlCycleYearSite& s, uint16_t target_y0) {
+    if (target_y0 >= 2005u) return s.stock_val;
+    int32_t v = static_cast<int32_t>(target_y0) + static_cast<int32_t>(s.pre05_off);
+    if (v > static_cast<int32_t>(s.stock_val)) v = static_cast<int32_t>(s.stock_val);
+    if (v < 1990) v = 1990;
+    return static_cast<uint16_t>(v);
+}
+
+static inline int era_apply_intl_cycle_table_to_buf_pure(uint8_t* img, size_t img_size,
+                                                         uintptr_t base_va, uint16_t target_y0) {
+    if (!img || target_y0 < 1990u || target_y0 > 2150u) return -1;
+    int patched = 0;
+    for (int i = 0; i < ERA_INTL_CYCLE_SITE_COUNT; ++i) {
+        const auto& s = kEraIntlCycleYearSites[i];
+        if (s.va < base_va) return -2;
+        size_t off = static_cast<size_t>(s.va - base_va);
+        if (off + s.size_bytes > img_size) return -3;
+        uint32_t cur = 0u;
+        if (s.size_bytes == 4u) memcpy(&cur, img + off, 4u);
+        else { uint16_t v16 = 0u; memcpy(&v16, img + off, 2u); cur = v16; }
+        if (cur < 1990u || cur > 2155u) return -4;
+        uint16_t nv = era_compute_intl_cycle_site_val_pure(s, target_y0);
+        if (s.size_bytes == 4u) { uint32_t nv32 = nv; memcpy(img + off, &nv32, 4u); }
+        else memcpy(img + off, &nv, 2u);
+        ++patched;
+    }
+    return patched;
+}
+
+static inline int era_apply_intl_cycle_sites_live(uint16_t target_y0) {
+    if (!g_in_fm2006_host || target_y0 < 1990u || target_y0 > 2150u) return 0;
+    int patched = 0;
+    HANDLE hProc = GetCurrentProcess();
+    for (int i = 0; i < ERA_INTL_CYCLE_SITE_COUNT; ++i) {
+        const auto& s = kEraIntlCycleYearSites[i];
+        uint16_t cur = *reinterpret_cast<const uint16_t*>(s.va);
+        if (cur < 1990u || cur > 2155u) continue;
+        uint16_t want = era_compute_intl_cycle_site_val_pure(s, target_y0);
+        if (cur == want) { ++patched; continue; }
+        void* addr = reinterpret_cast<void*>(s.va);
+        DWORD old_prot = 0u;
+        if (VirtualProtect(addr, 2u, PAGE_EXECUTE_READWRITE, &old_prot)) {
+            *reinterpret_cast<uint16_t*>(s.va) = want;
+            VirtualProtect(addr, 2u, old_prot, &old_prot);
+            FlushInstructionCache(hProc, addr, 2u);
+            ++patched;
+        }
+    }
+    // Keep HOST_SELECTOR 131306 (0x00B53076) synced: 2001 (odd Confed Cup) for classic eras (<2024), 2000 for NL (>=2024)!
+    uint32_t cur_hs = *reinterpret_cast<const uint32_t*>(0x00B53076u);
+    if (cur_hs == 2000u || cur_hs == 2001u) {
+        uint32_t want_hs = (target_y0 < 2024u) ? 2001u : (g_era.nations_league_enabled ? 2000u : 2001u);
+        if (cur_hs != want_hs) {
+            void* addr = reinterpret_cast<void*>(0x00B53076u);
+            DWORD old_prot = 0u;
+            if (VirtualProtect(addr, 4u, PAGE_EXECUTE_READWRITE, &old_prot)) {
+                *reinterpret_cast<uint32_t*>(0x00B53076u) = want_hs;
+                VirtualProtect(addr, 4u, old_prot, &old_prot);
+                FlushInstructionCache(hProc, addr, 4u);
+            }
+        }
+    }
+    return patched;
+}
 
 // Pure unit-testable helper: applies all 60 year immediates to an arbitrary image buffer
 static inline int era_apply_year_table_to_buf_pure(uint8_t* img, size_t img_size,
@@ -365,10 +550,16 @@ static inline int era_apply_year_table_to_buf_pure(uint8_t* img, size_t img_size
     return patched;
 }
 
-// Live process 60-site switcher: no-op when target_y0 == g_era_applied_exe_year (0 writes for default 2024!)
+// Live process 63-site switcher: always ensures the 3 Transfers->History sites match target_y0 even on default 2024 boot!
 static inline int era_apply_exe_year_table(uint16_t target_y0) {
     if (target_y0 < 1990u || target_y0 > 2150u) return 0;
-    if (g_era_applied_exe_year.load(std::memory_order_acquire) == target_y0) return 0;
+    if (g_in_fm2006_host && g_era_applied_exe_year.load(std::memory_order_acquire) == target_y0) {
+        // Still verify the 3 Transfers->History season-floor sites (indices 60..62) on default 2024 boot!
+        uint32_t cur_th = *reinterpret_cast<const uint32_t*>(0x00529968u);
+        if (cur_th == static_cast<uint32_t>(target_y0)) return 0;
+    } else if (!g_in_fm2006_host && g_era_applied_exe_year.load(std::memory_order_acquire) == target_y0) {
+        return 0;
+    }
     if (!g_in_fm2006_host) {
         g_era_applied_exe_year.store(target_y0, std::memory_order_release);
         g_era_year_switches.fetch_add(1u, std::memory_order_relaxed);
@@ -414,8 +605,9 @@ static inline int era_apply_exe_year_table(uint16_t target_y0) {
 
     g_era_applied_exe_year.store(target_y0, std::memory_order_release);
     g_era_year_switches.fetch_add(1u, std::memory_order_relaxed);
-    log_newgame_diag("ERA_YEAR_SWITCH: applied %d/60 .text sites -> start_year=%u (0x0132A6F8 guard refreshed)",
-                     patched, static_cast<unsigned>(target_y0));
+    int intl_patched = era_apply_intl_cycle_sites_live(target_y0);
+    log_newgame_diag("ERA_YEAR_SWITCH: applied %d/%d .text sites + %d/%d intl-cycle sites -> start_year=%u (0x0132A6F8 guard refreshed)",
+                     patched, ERA_EXE_YEAR_SITE_COUNT, intl_patched, ERA_INTL_CYCLE_SITE_COUNT, static_cast<unsigned>(target_y0));
     return patched;
 }
 
@@ -572,7 +764,14 @@ static bool era_parse_profile_ini(const wchar_t* ini_w, const wchar_t* dir_w, Er
     WideCharToMultiByte(CP_ACP, 0, ini_w, -1, ini_a, MAX_PATH, nullptr, nullptr);
     GetPrivateProfileStringA("Profile", "id", "", out.profile_id, sizeof(out.profile_id), ini_a);
     if (!out.profile_id[0]) return false;
-    GetPrivateProfileStringA("Profile", "display_name", out.profile_id, out.display_name, sizeof(out.display_name), ini_a);
+    GetPrivateProfileStringA("Profile", "display_name", "", out.display_name, sizeof(out.display_name), ini_a);
+    if (!out.display_name[0]) {
+        strncpy(out.display_name, out.profile_id, sizeof(out.display_name) - 1);
+        out.display_name[sizeof(out.display_name) - 1] = '\0';
+        if (strlen(out.display_name) == 7u && out.display_name[4] == '_') {
+            out.display_name[4] = '/';
+        }
+    }
     int sy = GetPrivateProfileIntA("Profile", "start_year", 2024, ini_a);
     if (sy < 1990 || sy > 2150) return false;
     out.start_year          = static_cast<uint16_t>(sy);
@@ -778,6 +977,27 @@ static void init_era_profile_mod() {
     }
 
     era_scan_profiles_in_dir(dll_path);
+
+    // Load DynamicFormatEvolution toggle (default ON; override via [Era] / [MultiEra] or env kill-switch)
+    if (!g_era_dyn_fmt_cfg_loaded) {
+        g_era_dyn_fmt_cfg_loaded = true;
+        char kenv[16] = {};
+        bool env_dis = (GetEnvironmentVariableA("FM2006_NO_DYNAMIC_FORMAT_EVOLUTION", kenv, sizeof(kenv)) > 0 &&
+                        kenv[0] == '1');
+        bool ini_en = true;
+        if (!env_dis && dll_path[0]) {
+            wchar_t ini_w2[MAX_PATH] = {};
+            _snwprintf(ini_w2, MAX_PATH - 1, L"%ls\\fm2006_speedup.ini", dll_path);
+            char ini_a2[MAX_PATH] = {};
+            WideCharToMultiByte(CP_ACP, 0, ini_w2, -1, ini_a2, MAX_PATH, nullptr, nullptr);
+            int v_era   = static_cast<int>(GetPrivateProfileIntA("Era", "DynamicFormatEvolution", -1, ini_a2));
+            int v_multi = static_cast<int>(GetPrivateProfileIntA("MultiEra", "DynamicFormatEvolution", -1, ini_a2));
+            if (v_era >= 0)        ini_en = (v_era != 0);
+            else if (v_multi >= 0) ini_en = (v_multi != 0);
+        }
+        g_era_dynamic_format_evolution.store(
+            era_dynamic_format_evolution_enabled_pure(ini_en, env_dis), std::memory_order_release);
+    }
 
     // Boot-time selection priority:
     //   1. Env FM2006_DB_PROFILE
@@ -1344,6 +1564,26 @@ static bool era_is_base_gfx_root_wildcard_w(const wchar_t* pat) {
     return (wcscmp(tail, L"\\*") == 0 || wcscmp(tail, L"\\*.*") == 0);
 }
 
+// Pure helper: strip optional "<active_profile_id>\" scope segment right after "_era_overlay\"
+// so virtual FindFirstFileW / CreateFileW paths resolve to "data\graphics_eras\<pid>\..."
+// instead of duplicating "<pid>\<pid>\"!
+static inline const wchar_t* era_strip_virtual_profile_prefix_pure(const wchar_t* rest, const char* profile_id) {
+    if (!rest || !rest[0] || !profile_id || !profile_id[0]) return rest;
+    wchar_t pid_w[32] = {};
+    size_t pid_len = 0u;
+    while (pid_len < 31u && profile_id[pid_len]) {
+        char ch = profile_id[pid_len];
+        pid_w[pid_len] = static_cast<wchar_t>((ch >= 'A' && ch <= 'Z') ? (ch + ('a' - 'A')) : ch);
+        ++pid_len;
+    }
+    if (pid_len > 0u && _wcsnicmp(rest, pid_w, pid_len) == 0 &&
+        (rest[pid_len] == L'\\' || rest[pid_len] == L'/' || rest[pid_len] == L'\0')) {
+        rest += pid_len;
+        if (*rest == L'\\' || *rest == L'/') ++rest;
+    }
+    return rest;
+}
+
 static bool era_remap_virtual_wildcard_w(const wchar_t* pat, wchar_t* out, size_t cap) {
     if (!pat || !g_era.gfx_overlay_present || g_era_base_gfx_norm_len == 0u) return false;
     wchar_t norm[512] = {};
@@ -1355,6 +1595,7 @@ static bool era_remap_virtual_wildcard_w(const wchar_t* pat, wchar_t* out, size_
     if (tail[kEraGfxVirtualSubdirLen] != L'\\' && tail[kEraGfxVirtualSubdirLen] != L'\0') return false;
     const wchar_t* rest = tail + kEraGfxVirtualSubdirLen;
     if (*rest == L'\\') ++rest;
+    rest = era_strip_virtual_profile_prefix_pure(rest, g_era.profile_id);
 
     AcquireSRWLockShared(&g_era_srw);
     if (!g_era.gfx_overlay_present || !g_era.gfx_overlay_dir_w[0]) {
@@ -1659,9 +1900,12 @@ static void era_face_index_free_locked() {
     g_era_face_built_pid[0] = '\0';
 }
 
+static void era_gfx_ov_free_locked();
+
 static void era_face_index_invalidate() {
     AcquireSRWLockExclusive(&g_era_face_srw);
     era_face_index_free_locked();
+    era_gfx_ov_free_locked();
     ReleaseSRWLockExclusive(&g_era_face_srw);
 }
 
@@ -2007,22 +2251,417 @@ static void __cdecl era_register_retro_face_node_inner(void* raw) {
     ctx->ok = true;
 }
 
+// =============================================================================
+// 11B. Persistent Runtime Portrait UID Remap (donor_live_puid -> hist_face_uid)
+// =============================================================================
+// Allows reshaped historical regens (Balotelli, Kroos, De Gea, Henderson, and
+// all 2006-2025+ waves) to load their authentic facepack portraits via BOTH
+// retro era overlays and modern facepack fallback, persisted in .regens.json!
+static constexpr int ERA_MAX_FACE_REMAPS = 4096;
+struct EraFaceRemapEntry {
+    int32_t live_puid;
+    int32_t face_uid;
+};
+static EraFaceRemapEntry g_era_face_remaps[ERA_MAX_FACE_REMAPS] = {};
+static int               g_era_face_remap_count = 0;
+static SRWLOCK           g_era_face_remap_srw   = SRWLOCK_INIT;
+static std::atomic<uint32_t> g_era_face_remap_hits{ 0u };
+
+static inline void era_face_remap_clear() {
+    AcquireSRWLockExclusive(&g_era_face_remap_srw);
+    g_era_face_remap_count = 0;
+    ReleaseSRWLockExclusive(&g_era_face_remap_srw);
+}
+
+static inline bool era_face_remap_set(int32_t live_puid, int32_t face_uid) {
+    if (live_puid <= 0 || face_uid <= 0) return false;
+    AcquireSRWLockExclusive(&g_era_face_remap_srw);
+    for (int i = 0; i < g_era_face_remap_count; ++i) {
+        if (g_era_face_remaps[i].live_puid == live_puid) {
+            g_era_face_remaps[i].face_uid = face_uid;
+            ReleaseSRWLockExclusive(&g_era_face_remap_srw);
+            return true;
+        }
+    }
+    bool added = false;
+    if (g_era_face_remap_count < ERA_MAX_FACE_REMAPS) {
+        g_era_face_remaps[g_era_face_remap_count++] = { live_puid, face_uid };
+        added = true;
+    }
+    ReleaseSRWLockExclusive(&g_era_face_remap_srw);
+    return added;
+}
+
+static inline int32_t era_face_remap_lookup(int32_t live_puid) {
+    if (live_puid <= 0) return 0;
+    int32_t out = 0;
+    AcquireSRWLockShared(&g_era_face_remap_srw);
+    for (int i = 0; i < g_era_face_remap_count; ++i) {
+        if (g_era_face_remaps[i].live_puid == live_puid) {
+            out = g_era_face_remaps[i].face_uid;
+            break;
+        }
+    }
+    ReleaseSRWLockShared(&g_era_face_remap_srw);
+    return out;
+}
+
+static inline int era_face_remap_snapshot(EraFaceRemapEntry* out, int cap) {
+    if (!out || cap <= 0) return 0;
+    AcquireSRWLockShared(&g_era_face_remap_srw);
+    int n = (g_era_face_remap_count < cap) ? g_era_face_remap_count : cap;
+    if (n > 0) memcpy(out, g_era_face_remaps, static_cast<size_t>(n) * sizeof(EraFaceRemapEntry));
+    ReleaseSRWLockShared(&g_era_face_remap_srw);
+    return n;
+}
+
+// Pure unit-testable modern facepack fallback path builder for remapped historical regens:
+//   attempt 0: "pictures/person/<face_uid>/portrait"
+//   attempt 1: raw FM ID (18xxxxxxxx -> raw) OR modern FM24 2000xxxxxx alias (1900xxxxxx -> 2000xxxxxx)
+//   attempt 2: FM24 1950xxxxxx -> 2000xxxxxx offset alias when applicable
+static inline bool era_build_modern_portrait_fallback_pure(int32_t face_uid, int attempt,
+                                                           wchar_t* out_rel, size_t out_cap) {
+    if (face_uid <= 0 || !out_rel || out_cap < 40u) return false;
+    int32_t cand = 0;
+    if (attempt == 0) {
+        cand = face_uid;
+    } else if (attempt == 1) {
+        if (face_uid >= 1800000000 && face_uid < 1900000000)      cand = face_uid - 1800000000;
+        else if (face_uid >= 1900000000 && face_uid < 2000000000) cand = face_uid + 100000000;
+        else return false;
+    } else {
+        return false;
+    }
+    if (cand <= 0) return false;
+    _snwprintf(out_rel, out_cap - 1u, L"pictures/person/%d/portrait", cand);
+    out_rel[out_cap - 1u] = L'\0';
+    return true;
+}
+
 // Called from hook_bt_has_picture / hook_bt_load_picture BEFORE modern 2024/25 portrait lookup.
+// Also resolves persistent donor_live_puid -> historical_face_uid remappings for ALL waves (2006-2025+).
 static bool era_face_prepare_override_rel_live(const wchar_t* in_path, size_t in_len,
-                                               wchar_t* out_rel, size_t out_cap) {
-    if (!g_era.gfx_overlay_present || !out_rel || out_cap < 64u) return false;
+                                               wchar_t* out_rel, size_t out_cap,
+                                               int32_t* out_remapped_face_uid = nullptr) {
+    if (out_remapped_face_uid) *out_remapped_face_uid = 0;
+    if (!out_rel || out_cap < 64u) return false;
     int32_t uid = 0;
     if (!era_parse_person_portrait_uid_pure(in_path, in_len, &uid)) return false;
 
+    int32_t remapped = era_face_remap_lookup(uid);
+    if (remapped > 0) {
+        if (out_remapped_face_uid) *out_remapped_face_uid = remapped;
+        g_era_face_remap_hits.fetch_add(1u, std::memory_order_relaxed);
+    }
+    if (!g_era.gfx_overlay_present) return false;
+
+    int32_t query_uid = (remapped > 0) ? remapped : uid;
     uint16_t part_num = 0u;
-    int32_t resolved_uid = uid;
+    int32_t resolved_uid = query_uid;
     char pid[32] = {};
-    if (!era_face_lookup_uid_live(uid, &part_num, &resolved_uid, pid, sizeof(pid))) return false;
+    if (!era_face_lookup_uid_live(query_uid, &part_num, &resolved_uid, pid, sizeof(pid))) return false;
     if (!era_build_retro_face_res_path_pure(pid, part_num, resolved_uid, out_rel, out_cap)) return false;
 
     if (g_in_fm2006_host) {
         wchar_t full_key[256] = {};
         _snwprintf(full_key, 255u, L"graphics/%ls", out_rel);
+        EraRegFaceCtx ctx{ full_key, false };
+        run_guarded_call(&era_register_retro_face_node_inner, &ctx);
+        if (!ctx.ok) return false;
+    }
+    return true;
+}
+
+// =============================================================================
+// 11C. Strict Modern Facepack Isolation for 1999/00 + O(1) Retro Logo/Kit Overlay
+// =============================================================================
+// Prevents unvalidated bare-UID leakage from base modern data\graphics\pictures\faces\
+// into 1999/00 profiles (blank portrait is strictly better than a stranger's photo!).
+// Spawned historical regens (remapped_face_uid > 0) keep their verified remap path.
+static inline bool era_should_block_modern_face_fallback_pure(uint16_t start_year,
+                                                              bool     gfx_overlay_present,
+                                                              int32_t  remapped_face_uid) {
+    return (start_year <= 1999u && gfx_overlay_present && remapped_face_uid <= 0);
+}
+
+// O(1) open-addressed hash table loaded lazily from <gfx_overlay_dir>\overlay_map.tsv
+// (<canonical_lower_key>\t<rel_path_no_ext>\n) so retro 1999 logos, icons, flags & kits
+// override base data\graphics\ with STRICT HIGHEST PRIORITY (without Reload Skin!).
+struct EraGfxOvSlot {
+    uint64_t hash;     // 0 = empty (computed 0 remapped to 1)
+    uint32_t key_off;  // offset into g_era_gfx_ov_buf
+    uint32_t val_off;  // offset into g_era_gfx_ov_buf
+};
+
+static char*         g_era_gfx_ov_buf       = nullptr;
+static EraGfxOvSlot* g_era_gfx_ov_table     = nullptr;
+static uint32_t      g_era_gfx_ov_cap       = 0u;
+static uint32_t      g_era_gfx_ov_count     = 0u;
+static uint32_t      g_era_gfx_ov_built_gen = 0xFFFFFFFFu;
+static bool          g_era_gfx_ov_built     = false;
+static char          g_era_gfx_ov_built_pid[32] = {};
+static std::atomic<uint32_t> g_era_gfx_ov_hits{ 0u };
+
+static inline uint64_t era_gfx_ov_fnv1a64(const char* s) {
+    uint64_t h = 14695981039346656037ull;
+    while (*s) {
+        h ^= static_cast<uint8_t>(*s++);
+        h *= 1099511628211ull;
+    }
+    return h ? h : 1ull;
+}
+
+static void era_gfx_ov_free_locked() {
+    if (g_era_gfx_ov_table) {
+        VirtualFree(g_era_gfx_ov_table, 0, MEM_RELEASE);
+        g_era_gfx_ov_table = nullptr;
+    }
+    if (g_era_gfx_ov_buf) {
+        VirtualFree(g_era_gfx_ov_buf, 0, MEM_RELEASE);
+        g_era_gfx_ov_buf = nullptr;
+    }
+    g_era_gfx_ov_cap   = 0u;
+    g_era_gfx_ov_count = 0u;
+    g_era_gfx_ov_built = false;
+    g_era_gfx_ov_built_gen = 0xFFFFFFFFu;
+    g_era_gfx_ov_built_pid[0] = '\0';
+}
+
+// Pure key normalizer: strips optional "graphics/", lowercases, '\'->'/', excludes person portraits.
+static inline bool era_gfx_ov_normalize_key_pure(const wchar_t* in_path, size_t in_len,
+                                                 char* out_key, size_t out_cap) {
+    if (!in_path || in_len < 12u || in_len > 220u || !out_key || out_cap < 32u) return false;
+    char tmp[240];
+    size_t o = 0u;
+    bool prev_sl = false;
+    for (size_t i = 0u; i < in_len && o + 1u < sizeof(tmp); ++i) {
+        wchar_t wc = in_path[i];
+        if (wc == 0u || wc >= 0x80u) return false;
+        char c = static_cast<char>(wc);
+        if (c == '\\') c = '/';
+        else if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+        if (c == '/') {
+            if (o == 0u || prev_sl) continue;
+            prev_sl = true;
+        } else {
+            prev_sl = false;
+        }
+        tmp[o++] = c;
+    }
+    while (o > 0u && tmp[o - 1u] == '/') --o;
+    tmp[o] = '\0';
+
+    const char* p = tmp;
+    if (strncmp(p, "graphics/", 9u) == 0) p += 9u;
+    if (strncmp(p, "pictures/", 9u) != 0) return false;
+    if (strncmp(p + 9u, "person/", 7u) == 0) return false; // portraits handled by ERA_FACE_INDEX
+
+    size_t plen = strlen(p);
+    if (plen < 12u || plen + 1u > out_cap) return false;
+    memcpy(out_key, p, plen + 1u);
+    return true;
+}
+
+static bool era_gfx_ov_load_file_locked(const wchar_t* tsv_path_w, const char* pid_copy) {
+    HANDLE hf = CreateFileW(tsv_path_w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER fsz{};
+    if (!GetFileSizeEx(hf, &fsz) || fsz.QuadPart <= 0 || fsz.QuadPart > (64ll * 1024ll * 1024ll)) {
+        CloseHandle(hf);
+        return false;
+    }
+    SIZE_T sz = static_cast<SIZE_T>(fsz.QuadPart);
+    char* buf = reinterpret_cast<char*>(VirtualAlloc(nullptr, sz + 2u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!buf) { CloseHandle(hf); return false; }
+
+    DWORD rd = 0u;
+    BOOL ok = ReadFile(hf, buf, static_cast<DWORD>(sz), &rd, nullptr);
+    CloseHandle(hf);
+    if (!ok || rd == 0u) {
+        VirtualFree(buf, 0, MEM_RELEASE);
+        return false;
+    }
+    buf[rd] = '\0';
+    buf[rd + 1u] = '\0';
+
+    // Strip optional UTF-8 BOM
+    uint32_t start_off = 0u;
+    if (rd >= 3u && static_cast<uint8_t>(buf[0]) == 0xEFu &&
+        static_cast<uint8_t>(buf[1]) == 0xBBu && static_cast<uint8_t>(buf[2]) == 0xBFu) {
+        start_off = 3u;
+    }
+
+    uint32_t lines = 1u;
+    for (uint32_t i = start_off; i < rd; ++i) {
+        if (buf[i] == '\n') ++lines;
+    }
+    uint32_t cap = 1024u;
+    while (cap < lines * 2u) cap *= 2u;
+    EraGfxOvSlot* tbl = reinterpret_cast<EraGfxOvSlot*>(
+        VirtualAlloc(nullptr, static_cast<SIZE_T>(cap) * sizeof(EraGfxOvSlot),
+                     MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!tbl) {
+        VirtualFree(buf, 0, MEM_RELEASE);
+        return false;
+    }
+
+    const uint32_t mask = cap - 1u;
+    uint32_t count = 0u;
+    uint32_t pos = start_off;
+    while (pos < rd) {
+        uint32_t line_start = pos;
+        uint32_t tab_pos = 0xFFFFFFFFu;
+        while (pos < rd && buf[pos] != '\n') {
+            if (buf[pos] == '\t' && tab_pos == 0xFFFFFFFFu) tab_pos = pos;
+            ++pos;
+        }
+        uint32_t line_end = pos;
+        if (pos < rd && buf[pos] == '\n') ++pos;
+        while (line_end > line_start && (buf[line_end - 1u] == '\r' || buf[line_end - 1u] == ' ')) --line_end;
+        if (tab_pos == 0xFFFFFFFFu || tab_pos <= line_start || tab_pos + 1u >= line_end) continue;
+
+        buf[tab_pos]  = '\0';
+        buf[line_end] = '\0';
+        const char* k = buf + line_start;
+        const char* v = buf + tab_pos + 1u;
+        if (!k[0] || !v[0]) continue;
+
+        uint64_t h = era_gfx_ov_fnv1a64(k);
+        uint32_t idx = static_cast<uint32_t>(h) & mask;
+        bool updated = false;
+        while (tbl[idx].hash != 0ull) {
+            if (tbl[idx].hash == h && strcmp(buf + tbl[idx].key_off, k) == 0) {
+                tbl[idx].val_off = tab_pos + 1u;
+                updated = true;
+                break;
+            }
+            idx = (idx + 1u) & mask;
+        }
+        if (!updated) {
+            tbl[idx].hash    = h;
+            tbl[idx].key_off = line_start;
+            tbl[idx].val_off = tab_pos + 1u;
+            ++count;
+        }
+    }
+
+    g_era_gfx_ov_buf   = buf;
+    g_era_gfx_ov_table = tbl;
+    g_era_gfx_ov_cap   = cap;
+    g_era_gfx_ov_count = count;
+    strncpy(g_era_gfx_ov_built_pid, pid_copy ? pid_copy : "", sizeof(g_era_gfx_ov_built_pid) - 1u);
+    g_era_gfx_ov_built_pid[sizeof(g_era_gfx_ov_built_pid) - 1u] = '\0';
+    return (count > 0u);
+}
+
+static void era_gfx_ov_ensure_built() {
+    if (!g_era.gfx_overlay_present) return;
+    const uint32_t cur_gen = g_era_profile_gen.load(std::memory_order_acquire);
+    AcquireSRWLockShared(&g_era_face_srw);
+    if (g_era_gfx_ov_built && g_era_gfx_ov_built_gen == cur_gen) {
+        ReleaseSRWLockShared(&g_era_face_srw);
+        return;
+    }
+    ReleaseSRWLockShared(&g_era_face_srw);
+
+    wchar_t ov_dir[MAX_PATH] = {};
+    char pid_copy[32] = {};
+    bool ov_ok = false;
+    AcquireSRWLockShared(&g_era_srw);
+    ov_ok = g_era.gfx_overlay_present && g_era.gfx_overlay_dir_w[0] != L'\0';
+    if (ov_ok) {
+        wcsncpy(ov_dir, g_era.gfx_overlay_dir_w, MAX_PATH - 1u);
+        strncpy(pid_copy, g_era.profile_id, sizeof(pid_copy) - 1u);
+    }
+    ReleaseSRWLockShared(&g_era_srw);
+
+    AcquireSRWLockExclusive(&g_era_face_srw);
+    if (g_era_gfx_ov_built && g_era_gfx_ov_built_gen == cur_gen) {
+        ReleaseSRWLockExclusive(&g_era_face_srw);
+        return;
+    }
+    era_gfx_ov_free_locked();
+    g_era_gfx_ov_built     = true;
+    g_era_gfx_ov_built_gen = cur_gen;
+
+    if (ov_ok) {
+        wchar_t tsv_path[MAX_PATH * 2] = {};
+        _snwprintf(tsv_path, MAX_PATH * 2 - 1u, L"%ls\\overlay_map.tsv", ov_dir);
+        DWORD t0 = GetTickCount();
+        if (era_gfx_ov_load_file_locked(tsv_path, pid_copy)) {
+            log_newgame_diag("ERA_GFX_OVERLAY_INDEX: profile=%s indexed=%u logo/kit/flag overrides in %ums",
+                             pid_copy, static_cast<unsigned>(g_era_gfx_ov_count),
+                             static_cast<unsigned>(GetTickCount() - t0));
+        }
+    }
+    ReleaseSRWLockExclusive(&g_era_face_srw);
+}
+
+static bool era_gfx_ov_lookup_key_live(const char* key_norm, wchar_t* out_rel, size_t out_cap) {
+    if (!key_norm || !key_norm[0] || !out_rel || out_cap < 64u) return false;
+    era_gfx_ov_ensure_built();
+
+    bool hit = false;
+    char val_utf8[240] = {};
+    char pid[32] = {};
+    AcquireSRWLockShared(&g_era_face_srw);
+    if (g_era_gfx_ov_table && g_era_gfx_ov_buf && g_era_gfx_ov_cap > 0u && g_era_gfx_ov_count > 0u) {
+        const uint32_t mask = g_era_gfx_ov_cap - 1u;
+        auto probe = [&](const char* q) -> const char* {
+            uint64_t h = era_gfx_ov_fnv1a64(q);
+            uint32_t idx = static_cast<uint32_t>(h) & mask;
+            while (g_era_gfx_ov_table[idx].hash != 0ull) {
+                if (g_era_gfx_ov_table[idx].hash == h &&
+                    strcmp(g_era_gfx_ov_buf + g_era_gfx_ov_table[idx].key_off, q) == 0) {
+                    return g_era_gfx_ov_buf + g_era_gfx_ov_table[idx].val_off;
+                }
+                idx = (idx + 1u) & mask;
+            }
+            return nullptr;
+        };
+        const char* found = probe(key_norm);
+        if (!found) {
+            size_t klen = strlen(key_norm);
+            if (klen > 10u && strcmp(key_norm + klen - 10u, "/logo/huge") == 0) {
+                char alt[240] = {};
+                if (klen - 5u < sizeof(alt)) {
+                    memcpy(alt, key_norm, klen - 5u); // strip "/huge" -> ends in "/logo"
+                    alt[klen - 5u] = '\0';
+                    found = probe(alt);
+                }
+            }
+        }
+        if (found) {
+            strncpy(val_utf8, found, sizeof(val_utf8) - 1u);
+            strncpy(pid, g_era_gfx_ov_built_pid, sizeof(pid) - 1u);
+            hit = true;
+        }
+    }
+    ReleaseSRWLockShared(&g_era_face_srw);
+    if (!hit || !val_utf8[0] || !pid[0]) return false;
+
+    wchar_t pid_w[32] = {};
+    wchar_t val_w[240] = {};
+    MultiByteToWideChar(CP_UTF8, 0, pid, -1, pid_w, 32);
+    if (MultiByteToWideChar(CP_UTF8, 0, val_utf8, -1, val_w, 240) <= 0) return false;
+
+    int n = _snwprintf(out_rel, out_cap - 1u, L"_era_overlay/%ls/%ls", pid_w, val_w);
+    if (n <= 0 || static_cast<size_t>(n) >= out_cap - 1u) return false;
+    out_rel[out_cap - 1u] = L'\0';
+    return true;
+}
+
+static bool era_gfx_overlay_prepare_rel_live(const wchar_t* in_path, size_t in_len,
+                                             wchar_t* out_rel, size_t out_cap) {
+    if (!g_era.gfx_overlay_present || !out_rel || out_cap < 64u) return false;
+    char key_norm[240] = {};
+    if (!era_gfx_ov_normalize_key_pure(in_path, in_len, key_norm, sizeof(key_norm))) return false;
+    if (!era_gfx_ov_lookup_key_live(key_norm, out_rel, out_cap)) return false;
+
+    if (g_in_fm2006_host) {
+        wchar_t full_key[288] = {};
+        _snwprintf(full_key, 287u, L"graphics/%ls", out_rel);
         EraRegFaceCtx ctx{ full_key, false };
         run_guarded_call(&era_register_retro_face_node_inner, &ctx);
         if (!ctx.ok) return false;

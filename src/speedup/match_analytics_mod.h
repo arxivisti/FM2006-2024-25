@@ -133,6 +133,7 @@ struct AnaXgInput {
     bool    is_one_on_one = false; // Clear 1-on-1 with GK (0 defenders in cone, clean open-play angle)
     bool    is_set_piece  = false; // Direct free kick or shot immediately off corner/FK delivery
     bool    is_rebound    = false; // Follow-up strike within 0.25-3.0s after prior shot / GK save
+    bool    is_blocked    = false; // Close defender (<3m in cone) directly blocks the shot
 };
 
 struct AnaShotEvent {
@@ -152,6 +153,7 @@ struct AnaShotEvent {
     uint8_t  is_one_on_one;
     uint8_t  is_set_piece;
     uint8_t  is_rebound;
+    uint8_t  is_blocked;
     int64_t  shot_qpc;
     uint8_t  score_h_at_shot;
     uint8_t  score_a_at_shot;
@@ -304,6 +306,7 @@ struct MatchAnalyticsState {
     // Replay, save-switch, rewind & set-piece / rebound tracking (xG v2 guards)
     uint32_t save_load_gen;
     uint8_t  was_in_replay;
+    uint8_t  replay_no_telemetry; // 1 when viewing a pure/post-match replay with zero native telemetry & 0 tracked shots
     int16_t  max_minute_seen;
     int64_t  post_replay_cooldown_until_qpc;
     int64_t  last_shot_qpc_side[2];
@@ -325,6 +328,7 @@ struct MatchAnalyticsState {
         uint8_t is_one_on_one;
         uint8_t is_set_piece;
         uint8_t is_rebound;
+        uint8_t is_blocked;
         int64_t qpc;
     } shot_cand[2];
 
@@ -462,9 +466,9 @@ static inline void match_analytics_load_ini() {
 
 static inline bool ana_is_sidebar_visible_pure(const MatchAnalyticsState& st, bool cfg_show_xg_hud) {
     if (!cfg_show_xg_hud || !st.show_sidebar) return false;
-    // Auto-hide left-side Match Stats overlay on neutral AI-vs-AI matches by default
-    // (human-managed matches stay visible by default; Alt+F6 manual toggle always overrides).
-    if (!st.user_team_valid && !st.sidebar_user_override) return false;
+    // Auto-hide left-side Match Stats overlay on neutral AI-vs-AI matches OR
+    // pure zero-telemetry replays by default (Alt+F6 manual toggle always overrides).
+    if ((!st.user_team_valid || st.replay_no_telemetry != 0u) && !st.sidebar_user_override) return false;
     return true;
 }
 
@@ -658,12 +662,14 @@ static inline float ana_compute_xg_pure(const AnaXgInput& in) {
     float a_eff      = (a > 0.03f) ? a : 0.03f;
     float ang_term   = 1.05f * a + 0.36f * logf(a_eff / 0.42f);
 
-    bool eff_1v1 = in.is_one_on_one ||
-                   (defs == 0 && !in.is_header && !in.is_set_piece && !in.is_rebound &&
-                    d <= 18.0f && a >= 0.28f);
+    bool eff_1v1 = !in.is_blocked &&
+                   (in.is_one_on_one ||
+                    (defs == 0 && !in.is_header && !in.is_set_piece && !in.is_rebound &&
+                     d <= 18.0f && a >= 0.28f));
 
     float hdr_pen  = in.is_header ? -0.82f : 0.0f;
     float def_pen  = -0.34f * static_cast<float>(defs);
+    float blk_pen  = in.is_blocked ? -0.68f : 0.0f;
     float v1_bonus = eff_1v1 ? ((d <= 14.5f) ? 0.32f : 0.18f) : 0.0f;
     float fb_bonus = in.is_fast_break ? 0.24f : 0.0f;
     float sp_mod   = in.is_set_piece ? (in.is_header ? -0.24f : -0.14f) : 0.0f;
@@ -677,6 +683,7 @@ static inline float ana_compute_xg_pure(const AnaXgInput& in) {
               + ang_term
               + hdr_pen
               + def_pen
+              + blk_pen
               + v1_bonus
               + fb_bonus
               + sp_mod
@@ -1082,6 +1089,10 @@ static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapsh
     // Ironclad replay guard: never mutate xG/shots/passes/heatmaps during goal replays,
     // clear stale strike candidates & prev ball, and never lower monotonic shot high-water marks!
     if (snap.geom.is_replay != 0u) {
+        if (st.max_minute_seen == 0 && st.shot_count == 0 &&
+            (!st.native_stats_valid || (st.native_shots[0] == 0u && st.native_shots[1] == 0u))) {
+            st.replay_no_telemetry = 1u;
+        }
         st.was_in_replay       = 1u;
         st.shot_cand[0].valid  = 0u;
         st.shot_cand[1].valid  = 0u;
@@ -1120,7 +1131,9 @@ static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapsh
     // Detect new match transition cleanly (signature change OR clean restart from minute >=5 back to 0..1)
     uint32_t sig = snap.geom.stadium_uid ^ (static_cast<uint32_t>(snap.geom.home_team_uid) * 2654435761u) ^
                    (static_cast<uint32_t>(snap.geom.away_team_uid) * 2246822519u);
-    bool restarted_match = (st.max_minute_seen >= 5 && snap.geom.match_minute >= 0 && snap.geom.match_minute <= 1 &&
+    bool restarted_match = (!snap.geom.is_replay &&
+                            st.max_minute_seen >= 5 && snap.geom.match_minute >= 0 && snap.geom.match_minute <= 1 &&
+                            (!snap.geom.score_valid || (snap.geom.score_home == 0u && snap.geom.score_away == 0u)) &&
                             (!snap.geom.native_stats_valid ||
                              (snap.geom.native_shots[0] <= 1u && snap.geom.native_shots[1] <= 1u)));
     if ((sig != 0u && st.match_sig != 0u && sig != st.match_sig) || restarted_match) {
@@ -1162,7 +1175,15 @@ static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapsh
     }
 
     // Bug 2 fix: read authoritative native MATCH_TEAM_STATS (+0xB80/+0xC70) for 1-to-1 shot & possession sync!
-    if (snap.geom.native_stats_valid) {
+    // In saved/post-match replays (.pkm / View Match), MATCH_TEAM_STATS is often zero-initialized (0 shots, 0 poss)
+    // even when score > 0 (e.g. 1-1 at 16:39). Detect that cleanly so we NEVER display fake zeros or block trajectory fallback!
+    const bool native_zeros_mismatch = (snap.geom.native_stats_valid &&
+                                        snap.geom.native_shots[0] == 0u && snap.geom.native_shots[1] == 0u &&
+                                        snap.geom.native_poss_raw[0] == 0 && snap.geom.native_poss_raw[1] == 0 &&
+                                        snap.geom.score_valid &&
+                                        (snap.geom.score_home + snap.geom.score_away > 0u));
+    const bool eff_native_valid = (snap.geom.native_stats_valid && !native_zeros_mismatch);
+    if (eff_native_valid) {
         st.native_stats_valid = 1u;
         st.native_shots[0]    = snap.geom.native_shots[0];
         st.native_shots[1]    = snap.geom.native_shots[1];
@@ -1173,6 +1194,14 @@ static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapsh
         if (ps_tot > 0) {
             st.native_poss_pct[0] = 100.0f * static_cast<float>(snap.geom.native_poss_raw[0]) / static_cast<float>(ps_tot);
             st.native_poss_pct[1] = 100.0f - st.native_poss_pct[0];
+        }
+        if (snap.geom.native_shots[0] > 0u || snap.geom.native_shots[1] > 0u || ps_tot > 0) {
+            st.replay_no_telemetry = 0u;
+        }
+    } else if (native_zeros_mismatch) {
+        st.native_stats_valid = 0u;
+        if (st.shot_count == 0 && (st.poss_touches[0] + st.poss_touches[1]) < 4u) {
+            st.replay_no_telemetry = 1u;
         }
     }
 
@@ -1496,6 +1525,22 @@ static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapsh
         }
         return dc;
     };
+    auto has_close_blocker = [&](uint8_t sside, float sx, float sy, float goal_wy) -> bool {
+        float pL_x = static_cast<float>(st.world_wid * 0.5) - 40.0f;
+        float pR_x = static_cast<float>(st.world_wid * 0.5) + 40.0f;
+        const float shooter_d = fabsf(goal_wy - sy);
+        for (int i = 0; i < st.player_count; ++i) {
+            const auto& tr = st.players[i];
+            if (!tr.used || !tr.on_pitch_now || tr.red_carded || tr.is_gk || tr.team_side == sside) continue;
+            if (fabsf(goal_wy - tr.last_wy) >= shooter_d) continue;
+            float dx = tr.last_wx - sx, dy = tr.last_wy - sy;
+            if ((dx * dx + dy * dy) <= (33.0f * 33.0f) &&
+                ana_point_in_triangle_2d(tr.last_wx, tr.last_wy, sx, sy, pL_x, goal_wy, pR_x, goal_wy)) {
+                return true;
+            }
+        }
+        return false;
+    };
 
     // Dead-ball / set-piece detector (stationary ball in corner or attacking FK zone >= 0.6s, then struck!)
     if (ball_ok && !is_rewind_tick) {
@@ -1582,7 +1627,8 @@ static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapsh
             double sp_dt = (qpc_freq > 0.0 && st.set_piece_qpc[cs] > 0)
                 ? (static_cast<double>(now_qpc - st.set_piece_qpc[cs]) / qpc_freq) : 99.0;
             bool is_sp  = (!is_pen && !is_reb && sp_dt >= 0.0 && sp_dt <= 4.5);
-            bool is_1v1 = (!is_pen && !is_hdr && !is_sp && !is_reb && def_c == 0 && dist_m <= 18.0f && ang_r >= 0.28f);
+            bool is_blk = (!is_pen && def_c >= 1 && has_close_blocker(cs, sx, sy, goal_wy));
+            bool is_1v1 = (!is_pen && !is_hdr && !is_sp && !is_reb && !is_blk && def_c == 0 && dist_m <= 18.0f && ang_r >= 0.28f);
 
             // Preserve a recent (<1.2s) clean strike candidate when the ball is ALREADY in flight
             // past the striker (e.g. crossing the goal line 1-2 ticks later or deflecting wide)!
@@ -1608,6 +1654,7 @@ static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapsh
                     static_cast<uint8_t>(is_1v1 ? 1u : 0u),
                     static_cast<uint8_t>(is_sp  ? 1u : 0u),
                     static_cast<uint8_t>(is_reb ? 1u : 0u),
+                    static_cast<uint8_t>(is_blk ? 1u : 0u),
                     now_qpc
                 };
             }
@@ -1632,7 +1679,7 @@ static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapsh
     // recorded on real increments of FM 2006's official shot counter (+0x15 'm_sg'),
     // eliminating ALL false pass/clearance/ricochet dots (0 discrepancy)!
     // =========================================================================
-    if (snap.geom.native_stats_valid && !is_rewind_tick) {
+    if (eff_native_valid && !is_rewind_tick) {
         if (!st.has_prev_native_stats) {
             if (st.cur_minute <= 1 && st.shot_count == 0) {
                 st.prev_native_shots[0]        = 0u;
@@ -1702,7 +1749,7 @@ static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapsh
                 float sy = atk_hi ? static_cast<float>(st.world_len - 140.0) : 140.0f;
                 int32_t spid = 0;
                 int def_cone = 1;
-                uint8_t is_hdr = 0u, is_pen = 0u, is_fb = 0u, is_1v1 = 0u, is_sp = 0u, is_reb = 0u;
+                uint8_t is_hdr = 0u, is_pen = 0u, is_fb = 0u, is_1v1 = 0u, is_sp = 0u, is_reb = 0u, is_blk = 0u;
 
                 const auto& cand = st.shot_cand[side];
                 double cand_age = (qpc_freq > 0.0 && cand.valid)
@@ -1712,6 +1759,7 @@ static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapsh
                     def_cone = cand.def_in_cone; is_hdr = cand.is_header;
                     is_pen = cand.is_penalty; is_fb = cand.is_fast_break;
                     is_1v1 = cand.is_one_on_one; is_sp = cand.is_set_piece; is_reb = cand.is_rebound;
+                    is_blk = cand.is_blocked;
                 } else if (ball_ok) {
                     // Use ball / closest attacking outfielder strictly clamped inside attacking half!
                     float bx_c = bwx, by_c = bwy;
@@ -1749,13 +1797,20 @@ static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapsh
                 if (!is_1v1 && !is_pen && !is_hdr && !is_sp && !is_reb && def_cone == 0 && dist_m <= 18.0f && ang_r >= 0.28f) {
                     is_1v1 = 1u;
                 }
-                AnaXgInput xi{ dist_m, ang_r, is_hdr != 0u, def_cone, is_fb != 0u, is_pen != 0u,
-                               is_1v1 != 0u, is_sp != 0u, is_reb != 0u };
-                float xg = ana_compute_xg_pure(xi);
-
                 uint8_t outc = ANA_SHOT_MISS;
                 if (score_delta[side] > 0) { outc = ANA_SHOT_GOAL; score_delta[side]--; if (d_on > 0) d_on--; }
                 else if (d_on > 0)         { outc = ANA_SHOT_SAVE; st.last_gk_save_qpc = now_qpc; d_on--; }
+
+                if (outc != ANA_SHOT_MISS || is_pen) {
+                    is_blk = 0u; // A goal, save, or penalty was not blocked!
+                } else if (!is_blk && def_cone >= 1 && has_close_blocker(static_cast<uint8_t>(side), sx, sy, goal_wy)) {
+                    is_blk = 1u;
+                }
+                if (is_blk) is_1v1 = 0u;
+
+                AnaXgInput xi{ dist_m, ang_r, is_hdr != 0u, def_cone, is_fb != 0u, is_pen != 0u,
+                               is_1v1 != 0u, is_sp != 0u, is_reb != 0u, is_blk != 0u };
+                float xg = ana_compute_xg_pure(xi);
 
                 // Bug 2B Fix: Fixed Shot Map goals — Home ALWAYS attacks RIGHT (y->world_len),
                 // Away ALWAYS attacks LEFT (y->0) regardless of 1st-half / 2nd-half side swap!
@@ -1763,13 +1818,13 @@ static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapsh
                 ana_to_fixed_shotmap_coords_pure(sx, sy, st.world_wid, st.world_len,
                                                  static_cast<uint8_t>(side), atk_hi, &disp_sx, &disp_sy);
 
-                // Phantom-touch duplicate guard (<0.20s identical shooter & near-identical coords)
+                // Phantom-touch duplicate guard (<0.10s identical shooter & near-identical coords; never skips rapid rebounds!)
                 if (d_shots == 1 && st.shot_count > 0 && qpc_freq > 0.0) {
                     const auto& prev_e = st.shots[st.shot_count - 1];
                     double dup_dt = static_cast<double>(now_qpc - prev_e.shot_qpc) / qpc_freq;
                     float dup_d = fabsf(disp_sx - prev_e.raw_wx) + fabsf(disp_sy - prev_e.raw_wy);
-                    if (prev_e.team_side == static_cast<uint8_t>(side) && dup_dt >= 0.0 && dup_dt < 0.20 &&
-                        prev_e.shooter_pid == spid && dup_d < 12.0f) {
+                    if (prev_e.team_side == static_cast<uint8_t>(side) && dup_dt >= 0.0 && dup_dt < 0.10 &&
+                        prev_e.shooter_pid == spid && dup_d < 10.0f) {
                         continue;
                     }
                 }
@@ -1792,12 +1847,14 @@ static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapsh
                 ev.is_one_on_one   = is_1v1;
                 ev.is_set_piece    = is_sp;
                 ev.is_rebound      = is_reb;
+                ev.is_blocked      = is_blk;
                 ev.shot_qpc        = now_qpc;
                 ev.score_h_at_shot = st.score_home;
                 ev.score_a_at_shot = st.score_away;
 
                 st.shots[st.shot_count++] = ev;
                 st.xg_total[side] += xg;
+                st.replay_no_telemetry = 0u;
                 st.last_shot_qpc   = now_qpc;
                 st.last_shot_qpc_side[side] = now_qpc;
                 st.shot_cand[side].valid = 0u;
@@ -1851,7 +1908,11 @@ static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapsh
                 double fb_dt = (qpc_freq > 0.0 && st.own_half_touch_qpc[sside] > 0)
                     ? (static_cast<double>(now_qpc - st.own_half_touch_qpc[sside]) / qpc_freq) : 99.0;
                 bool is_fb = (!is_pen && dist_m < 17.5f && fb_dt > 0.4 && fb_dt < 6.5);
-                AnaXgInput xi{ dist_m, ang_r, is_hdr, def_cone, is_fb, is_pen };
+                bool is_blk = (!is_pen && !score_inc_h && !score_inc_a && def_cone >= 1 &&
+                               has_close_blocker(sside, sx, sy, goal_wy));
+                AnaXgInput xi{ dist_m, ang_r, is_hdr, def_cone, is_fb, is_pen,
+                               (!is_pen && !is_hdr && !is_blk && def_cone == 0 && dist_m <= 18.0f && ang_r >= 0.28f),
+                               false, false, is_blk };
                 float xg = ana_compute_xg_pure(xi);
                 float disp_sx = sx, disp_sy = sy;
                 ana_to_fixed_shotmap_coords_pure(sx, sy, st.world_wid, st.world_len,
@@ -1864,9 +1925,11 @@ static inline void ana_ingest_tick(MatchAnalyticsState& st, const HD2DTickSnapsh
                 ev.wy_norm = atk_hi ? (sy / static_cast<float>(st.world_len)) : (1.0f - sy / static_cast<float>(st.world_len));
                 ev.xg = xg; ev.is_header = is_hdr ? 1u : 0u; ev.is_penalty = is_pen ? 1u : 0u;
                 ev.is_fast_break = is_fb ? 1u : 0u; ev.def_in_cone = static_cast<uint8_t>(def_cone);
+                ev.is_blocked = is_blk ? 1u : 0u;
                 ev.shot_qpc = now_qpc; ev.score_h_at_shot = st.score_home; ev.score_a_at_shot = st.score_away;
                 st.shots[st.shot_count++] = ev;
                 st.xg_total[sside] += xg;
+                st.replay_no_telemetry = 0u;
                 st.last_shot_qpc = now_qpc;
                 float mom_w = 2.6f + xg * 7.5f + ((ev.outcome == ANA_SHOT_GOAL) ? 4.5f : 0.0f);
                 if (sside == 0u) st.mom_home[min_clamped] += mom_w;
@@ -2082,7 +2145,7 @@ struct AnaKey {
 
 struct AnaSideStats {
     int   shots[2], on[2];
-    int   subs, subs_max, breaks, breaks_max;          // the user's own team
+    int   subs[2], subs_max, breaks[2], breaks_max;    // Home [0] and Away [1]
     float tilt_home, ppda[2];
 };
 
@@ -2265,6 +2328,7 @@ struct MatchAnalyticsRenderer {
         const bool ru = ana_ui_ru();
         // A small label on the grass: dark strip, thin edge in the colour it belongs to
         auto tag = [&](AnaPanel& p, float cx, float cy, const char* text, uint32_t edge) {
+            if (!text || !text[0]) return;
             FmUi m{}; m.res = &ui;
             const float w = ceilf(fmui_text_width(m, text, FF_12)) + 16.f;
             if (make_panel(rt, p, text_key(text, edge), w, 18.f, [&](FmUi& u) {
@@ -2489,15 +2553,17 @@ struct MatchAnalyticsRenderer {
         pair(ru ? "Прессинг (PPDA)" : "Pressing (PPDA)", AnaU8(p0).s, AnaU8(p1).s);
 
         if (plan.subs) {
-            auto single = [&](const char* s, int used, int max) {
+            auto sub_pair = [&](const char* s, int used_h, int used_a, int max) {
                 fmui_row_bg(u, x0, x1, y);
-                snprintf(a, sizeof(a), ru ? "%d из %d" : "%d of %d", used, max);
-                label(s, x1 - 50.f);
-                fmui_text(u, a, fmui_rc(x1 - 50.f, y - 1.f, x1 - 4.f, y + 18.f), FF_12, used >= max ? u.c->warn : u.c->value, FA_R);
+                snprintf(a, sizeof(a), "%d/%d", used_h, max);
+                snprintf(b, sizeof(b), "%d/%d", used_a, max);
+                label(s, cx[1]);
+                fmui_text(u, a, fmui_rc(cx[1], y - 1.f, cx[2] - 4.f, y + 18.f), FF_12, used_h >= max ? u.c->warn : u.c->value, FA_R);
+                fmui_text(u, b, fmui_rc(cx[2], y - 1.f, cx[3] - 4.f, y + 18.f), FF_12, used_a >= max ? u.c->warn : u.c->value, FA_R);
                 y += 20.f;
             };
-            single(ru ? "Замены" : "Substitutions", v.subs, v.subs_max);
-            if (v.breaks_max > 0) single(ru ? "Паузы для замен" : "Substitution Breaks", v.breaks, v.breaks_max);      // friendlies have no such limit
+            sub_pair(ru ? "Замены" : "Substitutions", v.subs[0], v.subs[1], v.subs_max);
+            if (v.breaks_max > 0) sub_pair(ru ? "Паузы для замен" : "Substitution Breaks", v.breaks[0], v.breaks[1], v.breaks_max);      // friendlies have no such limit
         }
         if (plan.momentum) {
             y = fmui_heading(u, x0, x1, y + 4.f, ru ? "Давление" : "Momentum");
@@ -2701,7 +2767,8 @@ struct MatchAnalyticsRenderer {
                 }
             }
             v.subs_max = 5; v.breaks_max = 3;
-            mr_get_live_sub_hud(static_cast<int>(st.user_team_side), &v.subs, &v.subs_max, &v.breaks, &v.breaks_max);
+            mr_get_live_sub_hud(0, &v.subs[0], &v.subs_max, &v.breaks[0], &v.breaks_max);
+            mr_get_live_sub_hud(1, &v.subs[1], &v.subs_max, &v.breaks[1], &v.breaks_max);
             v.tilt_home = ana_field_tilt_home_pct(st);
             v.ppda[0] = ana_ppda_side(st, 0); v.ppda[1] = ana_ppda_side(st, 1);
             const SidePlan plan = side_plan(lh - 2.f * SIDE_Y, g_ana_cfg.show_momentum, st.active_view == ANA_VIEW_SHOT_MAP, v.breaks_max > 0);
@@ -2709,7 +2776,7 @@ struct MatchAnalyticsRenderer {
             AnaKey ukey{ 0x517CC1B727220A95ull };
             ukey.add(static_cast<uint64_t>(plan.h) * 32u + (plan.view ? 1u : 0u) + (plan.subs ? 2u : 0u) + (plan.momentum ? 4u : 0u) + (plan.timeline ? 8u : 0u) + (ru ? 16u : 0u));
             ukey.add(static_cast<uint64_t>(k * 100.f) * 8u + st.active_view);
-            ukey.add(static_cast<uint64_t>((v.subs << 12) ^ (v.subs_max << 8) ^ (v.breaks << 4) ^ v.breaks_max));
+            ukey.add(static_cast<uint64_t>((v.subs[0] << 20) ^ (v.subs[1] << 16) ^ (v.subs_max << 12) ^ (v.breaks[0] << 8) ^ (v.breaks[1] << 4) ^ v.breaks_max));
             ukey.add(static_cast<uint64_t>(st.shot_count));
 
             AnaKey key{ ukey.v };
@@ -2760,7 +2827,7 @@ struct MatchAnalyticsRenderer {
             CaptionText t;
             caption_text(st, ru, t);
             const float left = side_on ? SIDE_X + SIDE_W + 8.f : 10.f, room = lw - left - 10.f;
-            if (room >= 160.f) {
+            if (t.title[0] && room >= 160.f) {
                 bool hint = false;
                 const float w = caption_width(t, ru, room, &hint);
                 float x = floorf((lw - w) * 0.5f);
@@ -2784,14 +2851,16 @@ struct MatchAnalyticsRenderer {
             double age = static_cast<double>(now_qpc - st.export_toast_qpc) / qpc_freq;
             if (age >= 0.0 && age < 2.8) {
                 const AnaU8 msg(st.export_toast_msg);
-                FmUi m{}; m.res = &ui;
-                const float w = ceilf(fmui_text_width(m, msg.s, FF_12)) + 24.f;
-                AnaKey key{ 0x165667B19E3779F9ull };
-                key.add(st.export_toast_msg); key.add(static_cast<uint64_t>(k * 100.f));
-                if (make_panel(rt, toast, key.v, w, 24.f, [&](FmUi& u) {
-                        strip_box(u);
-                        fmui_text(u, msg.s, fmui_rc(12.f, 1.f, u.w - 10.f, 21.f), FF_12, u.c->title, FA_L, 1.f, FX_DATA);
-                    })) blit(rt, toast, floorf((lw - w) * 0.5f), 38.f, (age < 2.1) ? 1.0f : static_cast<float>((2.8 - age) / 0.7));
+                if (msg.s[0]) {
+                    FmUi m{}; m.res = &ui;
+                    const float w = ceilf(fmui_text_width(m, msg.s, FF_12)) + 24.f;
+                    AnaKey key{ 0x165667B19E3779F9ull };
+                    key.add(st.export_toast_msg); key.add(static_cast<uint64_t>(k * 100.f));
+                    if (make_panel(rt, toast, key.v, w, 24.f, [&](FmUi& u) {
+                            strip_box(u);
+                            fmui_text(u, msg.s, fmui_rc(12.f, 1.f, u.w - 10.f, 21.f), FF_12, u.c->title, FA_L, 1.f, FX_DATA);
+                        })) blit(rt, toast, floorf((lw - w) * 0.5f), 38.f, (age < 2.1) ? 1.0f : static_cast<float>((2.8 - age) / 0.7));
+                }
             }
         }
     }

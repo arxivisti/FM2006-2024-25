@@ -59,7 +59,20 @@ static void currency_scale_refresh_active_live(const char* reason);
 static inline double era_economy_raw_index_2005(uint16_t year, double cap_mult) {
     if (cap_mult < 1.0) cap_mult = 1.0;
     if (cap_mult > 6.0) cap_mult = 6.0;
-    if (year <= 2005u) return 1.0;
+    if (year <= 1999u) return 0.70;
+
+    // Historical pre-2005 inflation ramp (1999..2004 -> 2005 = 1.00x exact anchor!)
+    if (year < 2005u) {
+        static const double kPre2005[6] = {
+            0.70, // 1999
+            0.74, // 2000
+            0.78, // 2001
+            0.83, // 2002
+            0.88, // 2003
+            0.94  // 2004
+        };
+        return kPre2005[year - 1999u];
+    }
 
     static const double kNodes[22] = {
         1.00, // 2005

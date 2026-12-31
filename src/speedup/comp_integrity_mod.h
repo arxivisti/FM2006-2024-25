@@ -58,6 +58,7 @@ static constexpr uintptr_t VA_NT_SMALL_POOL_FILTER   = 0x00B1A360u; // 5B: 57 8B
 static constexpr uintptr_t VA_NT_MGR_INIT_SQUADS     = 0x00B21B50u; // 6B: 55 8B EC 83 E4 F8 (__thiscall void(nt_mgr*))
 static constexpr uintptr_t VA_CUP_STAGE_BUILD_ROUNDS = 0x00B41AF0u; // 7B: 6A FF 68 48 ED DE 00 (__thiscall void(CUP_STAGE*))
 static constexpr uintptr_t VA_CUP_STAGE_DO_DRAW      = 0x00B49C10u; // 6B: 64 A1 00 00 00 00 (__thiscall void(CUP_STAGE*, round*) ret 4)
+static constexpr uintptr_t VA_CUP_STAGE_COLLECT_TEAMS= 0x00B3E6E0u; // 6B: 83 EC 10 53 55 56 (__thiscall u16(CUP_STAGE*, sel*, out*) ret 8)
 static constexpr uintptr_t VA_MATCH_INFO_GET_TEAM_A  = 0x00B3BCE0u; // 6B: 8A 44 24 04 3C 02 (__thiscall void*(MATCH_INFO*, u8 side, stage*) ret 8)
 static constexpr uintptr_t VA_MATCH_INFO_GET_TEAM_B  = 0x00B3BDB0u; // 6B: 8A 44 24 04 3C 02 (__thiscall void*(MATCH_INFO*, u8 side, stage*) ret 8)
 static constexpr uintptr_t VA_COMP_GAME_NEW          = 0x00C4E070u; // __cdecl void*(size_t)
@@ -188,10 +189,11 @@ static bool g_comp_holders_hook_ok   = false;
 static bool g_comp_nt_staff_hook_ok  = false;
 static bool g_comp_nt_pool_hook_ok   = false;
 static bool g_comp_nt_init_hook_ok   = false;
-static bool g_comp_cup_build_hook_ok = false;
-static bool g_comp_cup_draw_hook_ok  = false;
-static bool g_comp_mi_get_a_hook_ok  = false;
-static bool g_comp_mi_get_b_hook_ok  = false;
+static bool g_comp_cup_build_hook_ok   = false;
+static bool g_comp_cup_draw_hook_ok    = false;
+static bool g_comp_cup_collect_hook_ok = false;
+static bool g_comp_mi_get_a_hook_ok    = false;
+static bool g_comp_mi_get_b_hook_ok    = false;
 
 // Live-engine diagnostic audit (strictly gated by FM2006_AUDIT_UEFA55_NT=1; 0 overhead when unset)
 static bool g_audit_uefa55_nt_env = false;
@@ -273,6 +275,7 @@ struct CompIntegrityStats {
     uint32_t cup_underflow_append_rescues;
     uint32_t cup_underflow_teams_added;
     uint32_t cup_slot_oob_guards;
+    uint32_t cup_collect_null_guards;
     uint32_t suppressed_unique_cnt;
     CompSuppressedHolderRec suppressed_list[48];
 };
@@ -2128,14 +2131,39 @@ static int comp_cup_stage_apply_topup(void* stage, int32_t target_n, bool prepen
     return add_n;
 }
 
-using CupStageBuildRoundsFn = void  (__thiscall*)(void* stage);
-using CupStageDoDrawFn      = void  (__thiscall*)(void* stage, void* round_settings);
-using MatchInfoGetTeamFn    = void* (__thiscall*)(void* match_info, uint32_t side_arg, void* stage);
+using CupStageBuildRoundsFn  = void     (__thiscall*)(void* stage);
+using CupStageDoDrawFn       = void     (__thiscall*)(void* stage, void* round_settings);
+using CupStageCollectTeamsFn = uint16_t (__thiscall*)(void* stage, void* sel, void* out_list);
+using MatchInfoGetTeamFn     = void*    (__thiscall*)(void* match_info, uint32_t side_arg, void* stage);
 
-static CupStageBuildRoundsFn g_orig_cup_stage_build_rounds = nullptr;
-static CupStageDoDrawFn      g_orig_cup_stage_do_draw      = nullptr;
-static MatchInfoGetTeamFn    g_orig_match_info_get_team_a  = nullptr;
-static MatchInfoGetTeamFn    g_orig_match_info_get_team_b  = nullptr;
+static CupStageBuildRoundsFn  g_orig_cup_stage_build_rounds  = nullptr;
+static CupStageDoDrawFn       g_orig_cup_stage_do_draw       = nullptr;
+static CupStageCollectTeamsFn g_orig_cup_stage_collect_teams = nullptr;
+static MatchInfoGetTeamFn     g_orig_match_info_get_team_a   = nullptr;
+static MatchInfoGetTeamFn     g_orig_match_info_get_team_b   = nullptr;
+
+// Pure unit-testable safety predicate for CUP_STAGE::collect_teams (0x00B3E6E0):
+// Guards all 29 unchecked call sites against NULL CUP_STAGE* (EIP=0x00B3E6E8 [esi+0x1C]) or NULL settings*.
+static inline bool comp_cup_stage_collect_should_guard_pure(bool stage_ok, bool settings_ok) {
+    return (!stage_ok || !settings_ok);
+}
+
+static uint16_t __fastcall hook_cup_stage_collect_teams(void* stage, void* /*edx*/, void* sel, void* out_list) {
+    bool stage_ok = is_plausible_ptr(stage);
+    void* settings = stage_ok ? *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(stage) + 0x1Cu) : nullptr;
+    bool settings_ok = is_plausible_ptr(settings);
+    if (comp_cup_stage_collect_should_guard_pure(stage_ok, settings_ok)) {
+        uint32_t hits = ++g_comp_stats.cup_collect_null_guards;
+        if (hits <= 32u) {
+            uintptr_t caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+            log_newgame_diag(
+                "CUP_STAGE_COLLECT_NULL_GUARD #%u (0x00B3E6E0): stage=%p settings=%p caller=0x%08X -> returning 0",
+                hits, stage, settings, static_cast<unsigned>(caller));
+        }
+        return 0u;
+    }
+    return g_orig_cup_stage_collect_teams ? g_orig_cup_stage_collect_teams(stage, sel, out_list) : 0u;
+}
 
 static void __cdecl comp_cup_build_rounds_inner(void* raw) {
     void* stage = raw;
@@ -2263,6 +2291,12 @@ static void install_comp_cup_underflow_crash_guards() {
         install_hook(VA_CUP_STAGE_DO_DRAW, exp_draw, sizeof(exp_draw),
                      reinterpret_cast<void*>(&hook_cup_stage_do_draw), true));
     g_comp_cup_draw_hook_ok = (g_orig_cup_stage_do_draw != nullptr);
+
+    static const uint8_t exp_collect[6] = { 0x83, 0xEC, 0x10, 0x53, 0x55, 0x56 };
+    g_orig_cup_stage_collect_teams = reinterpret_cast<CupStageCollectTeamsFn>(
+        install_hook(VA_CUP_STAGE_COLLECT_TEAMS, exp_collect, sizeof(exp_collect),
+                     reinterpret_cast<void*>(&hook_cup_stage_collect_teams), true));
+    g_comp_cup_collect_hook_ok = (g_orig_cup_stage_collect_teams != nullptr);
 
     static const uint8_t exp_mi[6] = { 0x8A, 0x44, 0x24, 0x04, 0x3C, 0x02 };
     g_orig_match_info_get_team_a = reinterpret_cast<MatchInfoGetTeamFn>(
@@ -2708,7 +2742,7 @@ static void install_comp_integrity_hooks() {
     }
 
     log_newgame_diag(
-        "CompAudit (Module 21 v42+v073) installed: youth_fill=%d stale_holders=%d keep_nt_staff=%d nt_pool=%d nt_init=%d cup_guard=%d/%d/%d/%d nat_ru=%d audit=%d lnc_v42=%u",
+        "CompAudit (Module 21 v42+v073) installed: youth_fill=%d stale_holders=%d keep_nt_staff=%d nt_pool=%d nt_init=%d cup_guard=%d/%d/%d/%d/%d nat_ru=%d audit=%d lnc_v42=%u",
         g_comp_fill_hook_ok ? 1 : 0,
         g_comp_holders_hook_ok ? 1 : 0,
         g_comp_nt_staff_hook_ok ? 1 : 0,
@@ -2716,6 +2750,7 @@ static void install_comp_integrity_hooks() {
         g_comp_nt_init_hook_ok ? 1 : 0,
         g_comp_cup_build_hook_ok ? 1 : 0,
         g_comp_cup_draw_hook_ok ? 1 : 0,
+        g_comp_cup_collect_hook_ok ? 1 : 0,
         g_comp_mi_get_a_hook_ok ? 1 : 0,
         g_comp_mi_get_b_hook_ok ? 1 : 0,
         g_comp_cfg.fix_nation_ru_names ? 1 : 0,

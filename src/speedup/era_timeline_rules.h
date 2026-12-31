@@ -21,6 +21,15 @@
 #include <stdlib.h>
 #include <atomic>
 
+// Forward hooks implemented in historical_events_mod.h (Module 50)
+static inline void     hist_events_reset_runtime_state();
+static inline uint32_t hist_events_get_takeover_mask();
+static inline uint32_t hist_events_get_rename_mask();
+static inline void     hist_events_set_masks_from_sidecar(uint32_t to_mask, uint32_t rn_mask);
+static void            hist_events_on_date_tick_live(uint16_t cur_year, uint8_t cur_month, uint8_t cur_day);
+static void            hist_events_reapply_renames_live();
+static inline bool     hist_events_renames_enabled();
+
 // =============================================================================
 // 1. Competition & Nation UID Constants (Binary-Verified on Stock FM 2006 DB)
 // =============================================================================
@@ -30,6 +39,8 @@ static constexpr uint32_t ET_COMP_CONFED_NL    = 131306u;
 static constexpr uint32_t ET_COMP_COPA_AMERICA = 1301389u;
 static constexpr uint32_t ET_COMP_AFCON        = 1301390u;
 static constexpr uint32_t ET_COMP_ASIAN_CUP    = 102414u;
+static constexpr uint32_t ET_COMP_GOLD_CUP     = 145509u;
+static constexpr uint32_t ET_COMP_OFC_NATIONS  = 129986u;
 static constexpr uint32_t ET_COMP_OLYMPICS     = 1301387u;
 static constexpr uint32_t ET_COMP_EURO_U21     = 150783u;
 static constexpr uint32_t ET_COMP_EURO_U19     = 150786u;
@@ -73,9 +84,25 @@ static constexpr uintptr_t VA_ET_YUG_D2_GET_PROMO   = 0x00BA4BC0u; // YUG_SECOND
 static constexpr uintptr_t VA_ET_YUG_D2_SLOT71      = 0x00BA8E00u; // YUG_SECOND_DIVISION::slot71_setup(stage, *n_teams) (6B: 8A 44 24 04 84 C0)
 static constexpr uintptr_t VA_ET_EUR_SEED_SETUP_YR  = 0x00B662D0u; // EUR_SEEDING::setup_year() (7B: 6A FF 68 EB 09 DF 00)
 static constexpr uintptr_t VA_ET_EUR_SEED_FIND_NAT  = 0x00B5EB60u; // EUR_SEEDING::find_nation_entry(NATION*) (5B: 53 66 8B 59 50)
+static constexpr uintptr_t VA_ET_COPA_VALID_YEAR    = 0x00C28910u; // COPA_AMERICA::vtbl[+0x150] is_valid_year (7B: 66 8B 81 9C 00 00 00)
+static constexpr uintptr_t VA_ET_EURO_SETUP_GROUPS  = 0x00C2A630u; // EURO_CHAMP::setup_groups (7B: 6A FF 68 73 AD DF 00)
 static constexpr uintptr_t VA_ET_CLUB_DB_PTR        = 0x014EAA30u; // Global CLUB_DB*
 static constexpr uintptr_t VA_ET_TEAM_SET_CONT_COMP = 0x00A1CE50u; // TEAM_BASE::set_continental_comp(COMP*)
 static constexpr uintptr_t VA_ET_TEAM_SET_CONT_RND  = 0x00A1CE60u; // TEAM_BASE::set_continental_round(u8 rnd)
+// Binary-verified FM 2006 (6.0.2f72973) Club Transfer / Contract / Career History APIs
+// (verified directly from REGENERATION_MANAGER::regenerate_new_player 0x00779430..0x00779669 & CONTRACT_MANAGER 0x007DC9A0..0x007DD1E5)
+static constexpr uintptr_t VA_ET_CRT_NEW_OBJ        = 0x00C4E070u; // operator new (FULL_CONTRACT size 0x70)
+static constexpr uintptr_t VA_ET_POOL_NEW_OBJ       = 0x00A3BB00u; // pool operator new (PLAYER_HISTORY size 0x24)
+static constexpr uintptr_t VA_ET_FULL_CT_CTOR       = 0x0053F1E0u; // FULL_CONTRACT::ctor (vt=0x00EB3954)
+static constexpr uintptr_t VA_ET_FULL_CT_SET_EXP    = 0x0053ED20u; // FULL_CONTRACT::set_expiry(const SI_DATE*)
+static constexpr uintptr_t VA_ET_PERSON_ADD_CT      = 0x00A52790u; // PERSON_DATA::add_contract(CONTRACT*)
+static constexpr uintptr_t VA_ET_CONTRACT_MGR       = 0x01330C38u; // g_CONTRACT_MANAGER
+static constexpr uintptr_t VA_ET_RELEASE_ON_FREE    = 0x007DD0D0u; // CONTRACT_MANAGER::release_person_on_free(PERSON*, TEAM*, u8 send_news)
+static constexpr uintptr_t VA_ET_PL_HIST_CTOR       = 0x00773290u; // PLAYER_HISTORY::ctor (vt=0x010B697C, clean empty career)
+static constexpr uintptr_t VA_ET_PL_HIST_DB_PTR     = 0x014EAA58u; // g_player_history_db*
+static constexpr uintptr_t VA_ET_PERSON_INIT_HIST   = 0x00A54B10u; // PERSON_DATA::init_career_history(const SI_DATE* now, void* rng)
+static constexpr uintptr_t VA_ET_CUR_DATE_PTR       = 0x014EAB34u; // Global current SI_DATE
+static constexpr uintptr_t VA_ET_GLOBAL_RNG_PTR     = 0x014EC000u; // Global RNG instance
 
 // =============================================================================
 // 1B. Exact Calendar & Dormant Nation Guard Helpers (Pure, Unit-Testable)
@@ -156,16 +183,22 @@ struct EraTimelineState {
     bool ecl_is_uecl;           // >= 2024: UEFA Conference League
     bool club_wc_is_cup;        // >= 2006: FIFA Club World Championship -> FIFA Club World Cup
     bool eng_lg_cup_is_efl;     // >= 2016: Football League Cup -> EFL Cup
-    // Phase 2 format transition stubs (dormant until target year; NO risky structural rewrites mid-save!)
-    bool euro24_stub_due;       // >= 2016-06-01: Euro-16 -> Euro-24 (safe stub)
-    bool nl_stub_due;           // >= 2018-09-01: UEFA Nations League (safe stub)
-    bool five_subs_stub_due;    // >= 2020-05-01: 3 -> 5 substitutions (WIRED NOW!)
+    // Phase 2 dynamic format transitions (WIRED cycle-boundary-gated in retro saves when DynamicFormatEvolution=1!)
+    bool euro24_stub_due;       // >= 2016-06-01: Euro-16 -> Euro-24 (WIRED on Euro-2016 cycle!)
+    bool nl_stub_due;           // >= 2018-09-01: UEFA Nations League (WIRED on 2018/19 cycle!)
+    bool five_subs_stub_due;    // >= 2020-05-01: 3 -> 5 substitutions (WIRED!)
     bool subs_5in3_active;      // LIVE scalar toggle: classic 3 subs (<2020-05-01) -> 5-in-3 + ET sub (>=2020-05-01)
     bool away_goals_abolished;  // LIVE scalar toggle: UEFA away goals ON (<2021-07-01) -> OFF (>=2021-07-01)
-    bool uecl_stub_due;         // >= 2021-07-01: UEFA Conference League (safe stub; rename live)
-    bool swiss36_stub_due;      // >= 2024-07-01: 36-team Swiss UCL/UEL/UECL (safe stub)
-    bool cwc32_stub_due;        // >= 2025-06-01: FIFA Club World Cup 32-team (safe stub)
-    bool wc48_stub_due;         // >= 2026-06-01: WC-32 -> WC-48 (safe stub)
+    bool uecl_stub_due;         // >= 2021-07-01: UEFA Conference League (WIRED: UECL-32 2021..2023 -> Swiss-36 2024+!)
+    bool swiss36_stub_due;      // >= 2024-07-01: 36-team Swiss UCL/UEL/UECL (WIRED on 2024/25 season!)
+    bool cwc32_stub_due;        // >= 2025-06-01: FIFA Club World Cup 32-team (stub only — no CWC-32 module exists)
+    bool wc48_stub_due;         // >= 2026-06-01: WC-32 -> WC-48 (WIRED on WC-2026 cycle!)
+    // Live dynamic format evolution status (respects FM2006_NO_DYNAMIC_FORMAT_EVOLUTION=1 kill-switch)
+    bool euro24_dynamic_active; // True when Euro-24 is live for this timeline point (Euro-2016+ cycle)
+    bool nl_dynamic_active;     // True when UEFA Nations League is live for this timeline point (2018/19+)
+    bool uecl_pre_swiss_active; // True during 2021/22..2023/24 pre-Swiss 32-team UECL bridge
+    bool swiss36_dynamic_active;// True when 36-team Swiss UCL/UEL/UECL is live (2024/25+)
+    bool wc48_dynamic_active;   // True when WC-48 is live (WC-2026+ cycle)
     // Geopolitical evolution (holiday-skip-proof >= activation date)
     bool scg_split_active;      // >= 2006-07-01 (post-WC 2006): SCG -> SRB + MNE
     bool gib_active;            // >= 2013-05-24: Gibraltar UEFA/FIFA activation
@@ -323,6 +356,77 @@ static inline void era_get_live_date_clamped(uint16_t* out_yr, uint8_t* out_mon,
     if (out_day) *out_day = day;
 }
 
+static inline bool era_et_bonus_sub_active_on_date_pure(uint16_t start_year,
+                                                        uint16_t cur_year,
+                                                        uint8_t  cur_month,
+                                                        uint8_t  cur_day) {
+    if (start_year >= 2024u) return true;
+    if (cur_year < start_year) { cur_year = start_year; cur_month = 7u; cur_day = 1u; }
+    // IFAB introduced the 4th Extra-Time substitution at FIFA World Cup 2018 (June 2018) / 2018/19 UEFA cups
+    return era_pack_ymd_pure(cur_year, cur_month, cur_day) >= 20180601u;
+}
+
+static inline uint8_t era_epl_bench_limit_on_date_pure(uint16_t start_year,
+                                                       uint16_t cur_year,
+                                                       uint8_t  cur_month,
+                                                       uint8_t  cur_day,
+                                                       bool     modern_subs_cfg) {
+    if (start_year >= 2024u) return modern_subs_cfg ? 9u : 7u;
+    if (cur_year < start_year) { cur_year = start_year; cur_month = 7u; cur_day = 1u; }
+    uint32_t ymd = era_pack_ymd_pure(cur_year, cur_month, cur_day);
+    if (ymd >= 20200501u) return 9u; // 2020/21+: 5-from-9 modern bench
+    if (ymd >= 20080701u) return 7u; // 2008/09..2019/20: EPL raised bench from 5 to 7!
+    return 5u;                       // 1999/00..2007/08: classic EPL 3-from-5 bench
+}
+
+// Pure Copa America year validator (1301389):
+//   - start_year >= 2005: stock FM 2006 (2007, 2011, 2015, ...)
+//   - start_year <  2005: unlocks authentic 2001 (COL) -> 2004 (PER) -> 2007 (VEN) -> 2011 (ARG)...!
+static inline bool era_copa_is_valid_year_pure(uint16_t comp_year, uint16_t start_year) {
+    if (start_year < 2005u) {
+        if (comp_year == 2001u || comp_year == 2004u) return true;
+    }
+    return (comp_year >= 2007u && ((comp_year - 2003u) % 4u == 0u));
+}
+
+// Pure historical EU membership evaluator (NATION + 0xE5: 2 = EU member, 1 = Non-EU, 0 = unmanaged):
+//   * 1999/00       : 15 EU members (AUT, BEL, DEN, FIN, FRA, GER, GRE, IRL, ITA, LUX, NED, POR, ESP, SWE + UK)
+//   * >= 2004-05-01 : +10 join (POL, CZE, SVK, HUN, SVN, LTU, LVA, EST, CYP, MLT)
+//   * >= 2007-01-01 : +2 join  (BUL, ROU)
+//   * >= 2013-07-01 : +1 joins (CRO)
+//   * >= 2021-01-01 : UK Brexit (ENG, SCO, WAL, NIR -> Non-EU = 1)
+static inline uint8_t era_eu_epoch_bucket_pure(uint32_t cur_ymd) {
+    if (cur_ymd < 20040501u) return 0u;
+    if (cur_ymd < 20070101u) return 1u;
+    if (cur_ymd < 20130701u) return 2u;
+    if (cur_ymd < 20210101u) return 3u;
+    return 4u;
+}
+
+static inline uint8_t era_nation_eu_member_on_date_pure(int32_t nat_uid, uint32_t cur_ymd) {
+    switch (nat_uid) {
+        // Original EU-15 (non-UK): always EU (2) across 1999..2100+
+        case 755: case 757: case 764: case 768: case 769: case 771: case 772:
+        case 789: case 776: case 780: case 784: case 788: case 796: case 797:
+            return 2u;
+        // United Kingdom (ENG, SCO, WAL, NIR): EU until Brexit 01.01.2021, then Non-EU (1)
+        case 765: case 793: case 801: case 785:
+            return (cur_ymd < 20210101u) ? 2u : 1u;
+        // 2004-05-01 accession (POL, CZE, SVK, HUN, SVN, LTU, LVA, EST, CYP, MLT)
+        case 787: case 763: case 794: case 773: case 795:
+        case 779: case 777: case 766: case 762: case 782:
+            return (cur_ymd >= 20040501u) ? 2u : 1u;
+        // 2007-01-01 accession (BUL, ROU)
+        case 760: case 790:
+            return (cur_ymd >= 20070101u) ? 2u : 1u;
+        // 2013-07-01 accession (CRO)
+        case 761:
+            return (cur_ymd >= 20130701u) ? 2u : 1u;
+        default:
+            return 0u; // Unmanaged nation (leave untouched)
+    }
+}
+
 static bool era_is_modern_subs_live() {
     if (g_era.start_year >= 2024u || !g_in_fm2006_host) return g_era.modern_subs_5in3;
     uint16_t yr = 0u; uint8_t mon = 7u, day = 1u;
@@ -330,38 +434,73 @@ static bool era_is_modern_subs_live() {
     return era_subs_5in3_active_on_date_pure(g_era.start_year, yr, mon, day, g_era.modern_subs_5in3);
 }
 
+static bool era_is_et_bonus_sub_live() {
+    if (g_era.start_year >= 2024u || !g_in_fm2006_host) return true;
+    uint16_t yr = 0u; uint8_t mon = 7u, day = 1u;
+    era_get_live_date_clamped(&yr, &mon, &day);
+    return era_et_bonus_sub_active_on_date_pure(g_era.start_year, yr, mon, day);
+}
+
+static std::atomic<int> g_et_applied_epl_bench{ 9 }; // fm2006_2024.exe boots with 9
+static uint32_t         g_et_pre2004_seeded_mask = 0u;
+static std::atomic<int> g_et_last_eu_epoch{ -1 };
+static void era_timeline_sync_eu_membership_live(uint16_t cur_year, uint8_t cur_month, uint8_t cur_day, bool force = false);
+
 static void era_timeline_sync_match_rules_live(const char* reason) {
     if (!g_in_fm2006_host) return;
     bool want_subs_modern = true;
     bool want_ag_modern   = true; // modern = away goals OFF (0x03)
+    uint8_t want_epl_b    = 9u;
     uint16_t yr = g_era.start_year ? g_era.start_year : 2024u;
     uint8_t mon = 7u, day = 1u;
     if (g_era.start_year < 2024u) {
         era_get_live_date_clamped(&yr, &mon, &day);
         want_subs_modern = era_subs_5in3_active_on_date_pure(g_era.start_year, yr, mon, day, g_era.modern_subs_5in3);
         want_ag_modern   = !era_away_goals_active_on_date_pure(ET_COMP_UCL, g_era.start_year, yr, mon, day);
+        want_epl_b       = era_epl_bench_limit_on_date_pure(g_era.start_year, yr, mon, day, g_era.modern_subs_5in3);
     } else {
         want_subs_modern = g_era.modern_subs_5in3;
         want_ag_modern   = true;
+        want_epl_b       = g_era.modern_subs_5in3 ? 9u : 7u;
     }
 
     int want_s = want_subs_modern ? 1 : 0;
     int want_a = want_ag_modern   ? 1 : 0;
+    int want_b = static_cast<int>(want_epl_b);
     bool changed_s = (g_et_applied_subs_modern.load(std::memory_order_acquire) != want_s);
     bool changed_a = (g_et_applied_uefa_ag_mod.load(std::memory_order_acquire) != want_a);
+    bool changed_b = (g_et_applied_epl_bench.load(std::memory_order_acquire)   != want_b);
     if (changed_s) {
         era_patch_exe_rule_sites_live(kEraSubsRuleSites, ERA_SUBS_RULE_SITE_COUNT, want_subs_modern);
         g_et_applied_subs_modern.store(want_s, std::memory_order_release);
+    }
+    // Apply exact EPL bench tier (5 in 1999-2007, 7 in 2008-2019, 9 in 2020+) across all 4 rule-5 sites!
+    if (changed_s || changed_b) {
+        static const uintptr_t kEplBenchVas[4] = { 0x00AD5464u, 0x00AD502Eu, 0x00AD505Au, 0x00AD5166u };
+        for (uintptr_t va : kEplBenchVas) {
+            uint8_t* p = reinterpret_cast<uint8_t*>(va);
+            if (*p == want_epl_b) continue;
+            DWORD oldp = 0;
+            if (VirtualProtect(p, 1u, PAGE_EXECUTE_READWRITE, &oldp)) {
+                *p = want_epl_b;
+                VirtualProtect(p, 1u, oldp, &oldp);
+            }
+        }
+        FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+        g_et_applied_epl_bench.store(want_b, std::memory_order_release);
     }
     if (changed_a) {
         era_patch_exe_rule_sites_live(kEraUefaAgSites, ERA_UEFA_AG_SITE_COUNT, want_ag_modern);
         g_et_applied_uefa_ag_mod.store(want_a, std::memory_order_release);
     }
-    if (changed_s || changed_a) {
-        log_newgame_diag("ERA_MATCH_RULES_SYNC (%s): era=%s date=%04u-%02u-%02u subs=%s uefa_away_goals=%s",
+    era_timeline_sync_eu_membership_live(yr, mon, day, false);
+    if (changed_s || changed_a || changed_b) {
+        log_newgame_diag("ERA_MATCH_RULES_SYNC (%s): era=%s date=%04u-%02u-%02u subs=%s epl_bench=%u et_sub=%d uefa_away_goals=%s",
                          reason ? reason : "?", g_era.profile_id,
                          static_cast<unsigned>(yr), static_cast<unsigned>(mon), static_cast<unsigned>(day),
                          want_subs_modern ? "5-in-3" : "3-classic",
+                         static_cast<unsigned>(want_epl_b),
+                         era_et_bonus_sub_active_on_date_pure(g_era.start_year, yr, mon, day) ? 1 : 0,
                          want_ag_modern ? "OFF(0x03)" : "ON(0x0F)");
     }
 }
@@ -395,6 +534,14 @@ static inline EraTimelineState era_timeline_eval_pure(uint16_t start_year,
     s.swiss36_stub_due     = (ymd >= 20240701u);
     s.cwc32_stub_due       = (ymd >= 20250601u);
     s.wc48_stub_due        = (ymd >= 20260601u);
+
+    const bool dyn_en = era_dynamic_format_evolution_enabled();
+    const uint16_t euro_sy = mf_calc_euro_season_year_pure(current_year, current_month);
+    s.euro24_dynamic_active  = modern_formats_cfg || (dyn_en && ymd >= 20140701u); // Euro-2016 cycle start (qual + finals)
+    s.nl_dynamic_active      = modern_formats_cfg || (dyn_en && current_year >= 2018u);
+    s.uecl_pre_swiss_active  = (!modern_formats_cfg && dyn_en && euro_sy >= 2021u && euro_sy <= 2023u);
+    s.swiss36_dynamic_active = modern_formats_cfg || (dyn_en && euro_sy >= 2024u);
+    s.wc48_dynamic_active    = modern_formats_cfg || (dyn_en && current_year >= 2023u); // WC-2026 qualifying cycle start!
 
     s.scg_split_active = !era_is_nation_dormant_pure(ET_NAT_MONTENEGRO, start_year, current_year, current_month, current_day);
     s.gib_active       = !era_is_nation_dormant_pure(ET_NAT_GIBRALTAR,  start_year, current_year, current_month, current_day);
@@ -465,7 +612,13 @@ static inline const char* era_timeline_nation_rename_pure(int32_t  nat_uid,
                                                           bool     is_ru) {
     if (nat_uid != ET_NAT_SCG_SRB || start_year > 2005u) return nullptr;
     EraTimelineState st = era_timeline_eval_pure(start_year, current_year, current_month, false, 1u);
-    if (!st.scg_split_active) return nullptr; // Keep Serbia & Montenegro unified until July 1, 2006!
+    if (!st.scg_split_active) {
+        if (start_year <= 2002u && ((current_year > 2003u) || (current_year == 2003u && current_month >= 2u))) {
+            if (is_code3) return "SCG";
+            return is_ru ? "\xD0\xA1\xD0\xB5\xD1\x80\xD0\xB1\xD0\xB8\xD1\x8F \xD0\xB8 \xD0\xA7\xD0\xB5\xD1\x80\xD0\xBD\xD0\xBE\xD0\xB3\xD0\xBE\xD1\x80\xD0\xB8\xD1\x8F" : "Serbia & Montenegro";
+        }
+        return nullptr; // Keep FR Yugoslavia (<2003-02) or Serbia & Montenegro until July 1, 2006!
+    }
     if (is_code3) return "SRB";
     return is_ru ? "Сербия" : "Serbia";
 }
@@ -482,6 +635,7 @@ struct HistoricalHostEntry {
 
 static const HistoricalHostEntry kEraHistoricalHosts[] = {
     // --- FIFA World Cup (1301385) ---
+    { ET_COMP_WORLD_CUP, 2002u,  116,  135 }, // Japan / South Korea (1999/00 start!)
     { ET_COMP_WORLD_CUP, 2006u,  771,   -1 },
     { ET_COMP_WORLD_CUP, 2010u,   45,   -1 },
     { ET_COMP_WORLD_CUP, 2014u, 1651,   -1 },
@@ -492,6 +646,8 @@ static const HistoricalHostEntry kEraHistoricalHosts[] = {
     { ET_COMP_WORLD_CUP, 2034u,  133,   -1 },
 
     // --- UEFA Euro (1301388) ---
+    { ET_COMP_EURO_CHAMP, 2000u, 757,  784 }, // Belgium / Netherlands (1999/00 start!)
+    { ET_COMP_EURO_CHAMP, 2004u, 788,   -1 }, // Portugal
     { ET_COMP_EURO_CHAMP, 2008u, 755,  798 },
     { ET_COMP_EURO_CHAMP, 2012u, 787,  800 },
     { ET_COMP_EURO_CHAMP, 2016u, 769,   -1 },
@@ -501,11 +657,16 @@ static const HistoricalHostEntry kEraHistoricalHosts[] = {
     { ET_COMP_EURO_CHAMP, 2032u, 776,  799 },
 
     // --- FIFA Confederations Cup (131306, retired after 2017) ---
+    { ET_COMP_CONFED_NL, 2001u,  135,  116 },
+    { ET_COMP_CONFED_NL, 2003u,  769,   -1 },
+    { ET_COMP_CONFED_NL, 2005u,  771,   -1 },
     { ET_COMP_CONFED_NL, 2009u,   45,   -1 },
     { ET_COMP_CONFED_NL, 2013u, 1651,   -1 },
     { ET_COMP_CONFED_NL, 2017u,  791,   -1 },
 
     // --- Copa America (1301389) ---
+    { ET_COMP_COPA_AMERICA, 2001u, 1653, -1 }, // Colombia
+    { ET_COMP_COPA_AMERICA, 2004u, 1656, -1 }, // Peru
     { ET_COMP_COPA_AMERICA, 2007u, 1658, -1 },
     { ET_COMP_COPA_AMERICA, 2011u, 1649, -1 },
     { ET_COMP_COPA_AMERICA, 2015u, 1652, -1 },
@@ -515,6 +676,9 @@ static const HistoricalHostEntry kEraHistoricalHosts[] = {
     { ET_COMP_COPA_AMERICA, 2024u,  390, -1 },
 
     // --- AFCON (1301390) ---
+    { ET_COMP_AFCON, 2000u,   21,   38 }, // Ghana / Nigeria
+    { ET_COMP_AFCON, 2002u,   31,   -1 }, // Mali
+    { ET_COMP_AFCON, 2004u,   51,   -1 }, // Tunisia
     { ET_COMP_AFCON, 2006u,   16,   -1 },
     { ET_COMP_AFCON, 2008u,   21,   -1 },
     { ET_COMP_AFCON, 2010u,    6,   -1 },
@@ -528,6 +692,8 @@ static const HistoricalHostEntry kEraHistoricalHosts[] = {
     { ET_COMP_AFCON, 2025u,   34,   -1 },
 
     // --- AFC Asian Cup (102414) ---
+    { ET_COMP_ASIAN_CUP, 2000u,  122,   -1 }, // Lebanon
+    { ET_COMP_ASIAN_CUP, 2004u,  110,   -1 }, // China
     { ET_COMP_ASIAN_CUP, 2007u,  145,  140 },
     { ET_COMP_ASIAN_CUP, 2011u,  132,   -1 },
     { ET_COMP_ASIAN_CUP, 2015u, 1435,   -1 },
@@ -536,6 +702,8 @@ static const HistoricalHostEntry kEraHistoricalHosts[] = {
     { ET_COMP_ASIAN_CUP, 2027u,  133,   -1 },
 
     // --- Summer Olympics Football (1301387) ---
+    { ET_COMP_OLYMPICS, 2000u, 1435,   -1 }, // Australia
+    { ET_COMP_OLYMPICS, 2004u,  772,   -1 }, // Greece
     { ET_COMP_OLYMPICS, 2008u,  110,   -1 },
     { ET_COMP_OLYMPICS, 2012u,  765,   -1 },
     { ET_COMP_OLYMPICS, 2016u, 1651,   -1 },
@@ -544,7 +712,21 @@ static const HistoricalHostEntry kEraHistoricalHosts[] = {
     { ET_COMP_OLYMPICS, 2028u,  390,   -1 },
     { ET_COMP_OLYMPICS, 2032u, 1435,   -1 },
 
+    // --- CONCACAF Gold Cup (145509) ---
+    { ET_COMP_GOLD_CUP, 2000u,  390,   -1 }, // USA
+    { ET_COMP_GOLD_CUP, 2002u,  390,   -1 }, // USA
+    { ET_COMP_GOLD_CUP, 2003u,  390,  379 }, // USA / Mexico
+    { ET_COMP_GOLD_CUP, 2005u,  390,   -1 }, // USA
+
+    // --- OFC Nations Cup (129986) ---
+    { ET_COMP_OFC_NATIONS, 2000u, 1441, -1 }, // Tahiti
+    { ET_COMP_OFC_NATIONS, 2002u, 1438, -1 }, // New Zealand
+    { ET_COMP_OFC_NATIONS, 2004u, 1435, -1 }, // Australia
+
     // --- UEFA Euro U-21 (150783) ---
+    { ET_COMP_EURO_U21, 2000u,  794,   -1 }, // Slovakia
+    { ET_COMP_EURO_U21, 2002u,  798,   -1 }, // Switzerland
+    { ET_COMP_EURO_U21, 2004u,  771,   -1 }, // Germany
     { ET_COMP_EURO_U21, 2006u,  788,   -1 },
     { ET_COMP_EURO_U21, 2007u,  784,   -1 },
     { ET_COMP_EURO_U21, 2009u,  797,   -1 },
@@ -559,6 +741,12 @@ static const HistoricalHostEntry kEraHistoricalHosts[] = {
     { ET_COMP_EURO_U21, 2027u,  752,  802 },
 
     // --- UEFA Euro U-19 (150786; 2020/2021 omitted -> clean native fallback) ---
+    { ET_COMP_EURO_U19, 2000u,  771,   -1 }, // Germany
+    { ET_COMP_EURO_U19, 2001u,  768,   -1 }, // Finland
+    { ET_COMP_EURO_U19, 2002u,  786,   -1 }, // Norway
+    { ET_COMP_EURO_U19, 2003u,  778,   -1 }, // Liechtenstein
+    { ET_COMP_EURO_U19, 2004u,  798,   -1 }, // Switzerland
+    { ET_COMP_EURO_U19, 2005u,  785,   -1 }, // Northern Ireland
     { ET_COMP_EURO_U19, 2006u,  787,   -1 },
     { ET_COMP_EURO_U19, 2007u,  755,   -1 },
     { ET_COMP_EURO_U19, 2008u,  763,   -1 },
@@ -1024,7 +1212,7 @@ static inline EraEmergingUefaResult era_assign_emerging_uefa_nations_pure(
         admit_nation(ET_NAT_MONTENEGRO, ET_COMP_YUG_MNE_D1, 1, 2, &res.mne_ucl_uid, res.mne_uefa_uids, 2);
     }
     if (era_should_assign_gib_uefa_pure(start_year, cur_year, modern_formats_cfg)) {
-        admit_nation(ET_NAT_GIBRALTAR, 0u, 1, 1, &res.gib_ucl_uid, &res.gib_uefa_uid, 1);
+        admit_nation(ET_NAT_GIBRALTAR, 36532636u, 1, 1, &res.gib_ucl_uid, &res.gib_uefa_uid, 1);
     }
     if (era_should_assign_kos_uefa_pure(start_year, cur_year, modern_formats_cfg)) {
         admit_nation(ET_NAT_KOSOVO, ET_COMP_KOS_SUPERLIGA, 1, 1, &res.kos_ucl_uid, &res.kos_uefa_uid, 1);
@@ -1185,7 +1373,7 @@ struct HistRegenRec {
 #pragma pack(pop)
 static_assert(sizeof(HistRegenRec) == 128, "HistRegenRec must be exactly 128 bytes");
 
-static constexpr int     ET_MAX_HIST_REGENS       = 4096;
+static constexpr int     ET_MAX_HIST_REGENS       = 6144;
 static constexpr uint8_t ET_STAR_GLOBAL_PA_MIN    = 155u; // Always-spawn global icons on Small DB (12 stars in 2006)
 static constexpr uint8_t ET_STAR_LOADED_PA_MIN    = 145u; // Additional stars for playable/loaded nations
 static constexpr int     ET_STAR_FALLBACK_MAX_YR  = 64;
@@ -1279,7 +1467,7 @@ static inline int era_regen_pick_next_pure(const HistRegenRec* arr,
                                            uint16_t cur_year,
                                            int32_t club_uid,
                                            int32_t nation_uid) {
-    if (!arr || !spawned || count <= 0 || cur_year < 2006u) return -1;
+    if (!arr || !spawned || count <= 0 || cur_year < 2000u) return -1;
     // Pass 1: exact (debut_year == cur_year, debut_club_uid == club_uid)
     if (club_uid > 0) {
         for (int i = 0; i < count; ++i) {
@@ -1303,7 +1491,7 @@ static inline int era_regen_pick_next_pure(const HistRegenRec* arr,
         }
     }
     // Pass 3: 1-year catch-up for stars whose debut club wasn't loaded last intake
-    if (nation_uid > 0 && cur_year >= 2007u) {
+    if (nation_uid > 0 && cur_year >= 2001u) {
         for (int i = 0; i < count; ++i) {
             if (spawned[i]) continue;
             if (arr[i].debut_year == static_cast<uint16_t>(cur_year - 1u) &&
@@ -1324,7 +1512,7 @@ static inline bool era_should_run_star_fallback_pure(uint16_t start_year,
                                                      uint8_t  cur_day,
                                                      uint16_t last_intake_year) {
     if (start_year >= 2024u) return false;
-    if (cur_year <= start_year || cur_year < 2006u || cur_year > 2026u) return false;
+    if (cur_year <= start_year || cur_year < 2000u || cur_year > 2026u) return false;
     if (cur_year <= last_intake_year) return false;
     return (cur_month > 6u) || (cur_month == 6u && cur_day >= 20u);
 }
@@ -1377,6 +1565,9 @@ struct EraRegensSidecarState {
     bool     kos_active_done;
     uint16_t star_intake_last_year;
     int      spawned_uid_count;
+    int      face_remap_count;
+    uint32_t hist_takeover_mask;
+    uint32_t hist_rename_mask;
 };
 
 static bool era_regens_write_sidecar_explicit_w(const wchar_t* sc_path_w,
@@ -1388,34 +1579,55 @@ static bool era_regens_write_sidecar_explicit_w(const wchar_t* sc_path_w,
                                                 uint16_t       star_last_yr,
                                                 const HistRegenRec* recs,
                                                 const uint8_t* spawned,
-                                                int            rec_count) {
+                                                int            rec_count,
+                                                const EraFaceRemapEntry* face_remaps = nullptr,
+                                                int            face_remap_count = 0,
+                                                uint32_t       hist_to_mask = 0u,
+                                                uint32_t       hist_rn_mask = 0u) {
     if (!sc_path_w || !sc_path_w[0] || start_year >= 2024u) return false;
     wchar_t tmp_w[MAX_PATH] = {};
     _snwprintf(tmp_w, MAX_PATH - 1u, L"%ls.tmp", sc_path_w);
     HANDLE hf = CreateFileW(tmp_w, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hf == INVALID_HANDLE_VALUE) return false;
 
-    static char s_buf[65536];
-    int p = snprintf(
-        s_buf, sizeof(s_buf),
-        "{\"schema\":2,\"profile\":\"%s\",\"start_year\":%u,"
+    static constexpr size_t BUF_CAP = 262144u;
+    char* s_buf = reinterpret_cast<char*>(HeapAlloc(GetProcessHeap(), 0, BUF_CAP));
+    if (!s_buf) { CloseHandle(hf); DeleteFileW(tmp_w); return false; }
+
+    size_t p = static_cast<size_t>(snprintf(
+        s_buf, BUF_CAP,
+        "{\"schema\":4,\"profile\":\"%s\",\"start_year\":%u,"
         "\"scg_split_done\":%d,\"gib_active_done\":%d,\"kos_active_done\":%d,"
-        "\"star_intake_last_year\":%u,\"spawned_uids\":[",
+        "\"star_intake_last_year\":%u,\"hist_takeover_mask\":%u,\"hist_rename_mask\":%u,\"spawned_uids\":[",
         (profile_id && profile_id[0]) ? profile_id : "2005_06",
         static_cast<unsigned>(start_year),
         scg_done ? 1 : 0, gib_done ? 1 : 0, kos_done ? 1 : 0,
-        static_cast<unsigned>(star_last_yr));
+        static_cast<unsigned>(star_last_yr),
+        static_cast<unsigned>(hist_to_mask),
+        static_cast<unsigned>(hist_rn_mask)));
     bool first = true;
     if (recs && spawned && rec_count > 0) {
-        for (int i = 0; i < rec_count && p < static_cast<int>(sizeof(s_buf)) - 24; ++i) {
+        for (int i = 0; i < rec_count && p + 32u < BUF_CAP; ++i) {
             if (!spawned[i]) continue;
-            p += snprintf(s_buf + p, sizeof(s_buf) - p, "%s%d", first ? "" : ",", recs[i].uid);
+            p += static_cast<size_t>(snprintf(s_buf + p, BUF_CAP - p, "%s%d", first ? "" : ",", recs[i].uid));
             first = false;
         }
     }
-    p += snprintf(s_buf + p, sizeof(s_buf) - p, "]}\n");
+    p += static_cast<size_t>(snprintf(s_buf + p, BUF_CAP - p, "],\"face_remaps\":["));
+    first = true;
+    if (face_remaps && face_remap_count > 0) {
+        for (int i = 0; i < face_remap_count && p + 40u < BUF_CAP; ++i) {
+            if (face_remaps[i].live_puid <= 0 || face_remaps[i].face_uid <= 0) continue;
+            p += static_cast<size_t>(snprintf(s_buf + p, BUF_CAP - p, "%s[%d,%d]",
+                                              first ? "" : ",",
+                                              face_remaps[i].live_puid, face_remaps[i].face_uid));
+            first = false;
+        }
+    }
+    p += static_cast<size_t>(snprintf(s_buf + p, BUF_CAP - p, "]}\n"));
     DWORD wr = 0;
     BOOL wok = WriteFile(hf, s_buf, static_cast<DWORD>(p), &wr, nullptr);
+    HeapFree(GetProcessHeap(), 0, s_buf);
     FlushFileBuffers(hf);
     CloseHandle(hf);
     if (!wok || wr != static_cast<DWORD>(p)) {
@@ -1432,17 +1644,22 @@ static bool era_regens_read_sidecar_explicit_w(const wchar_t*         sc_path_w,
                                                const HistRegenRec*    recs,
                                                uint8_t*               spawned,
                                                int                    rec_count,
-                                               EraRegensSidecarState* out_state) {
+                                               EraRegensSidecarState* out_state,
+                                               EraFaceRemapEntry*     out_remaps = nullptr,
+                                               int                    out_remaps_cap = 0) {
     if (out_state) *out_state = EraRegensSidecarState{};
     if (!sc_path_w || !sc_path_w[0]) return false;
     HANDLE hf = CreateFileW(sc_path_w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hf == INVALID_HANDLE_VALUE) return false;
-    static char buf[65536];
+    DWORD fsz = GetFileSize(hf, nullptr);
+    if (fsz == INVALID_FILE_SIZE || fsz == 0 || fsz > 1048576u) { CloseHandle(hf); return false; }
+    char* buf = reinterpret_cast<char*>(HeapAlloc(GetProcessHeap(), 0, fsz + 1u));
+    if (!buf) { CloseHandle(hf); return false; }
     DWORD rd = 0;
-    BOOL ok = ReadFile(hf, buf, sizeof(buf) - 1, &rd, nullptr);
+    BOOL ok = ReadFile(hf, buf, fsz, &rd, nullptr);
     CloseHandle(hf);
-    if (!ok || rd == 0) return false;
+    if (!ok || rd == 0) { HeapFree(GetProcessHeap(), 0, buf); return false; }
     buf[rd] = '\0';
 
     auto parse_int_key = [&](const char* key, long def_val) -> long {
@@ -1459,6 +1676,8 @@ static bool era_regens_read_sidecar_explicit_w(const wchar_t*         sc_path_w,
     st.gib_active_done       = (parse_int_key("\"gib_active_done\"", 0) != 0);
     st.kos_active_done       = (parse_int_key("\"kos_active_done\"", 0) != 0);
     st.star_intake_last_year = static_cast<uint16_t>(parse_int_key("\"star_intake_last_year\"", 0));
+    st.hist_takeover_mask    = static_cast<uint32_t>(parse_int_key("\"hist_takeover_mask\"", 0));
+    st.hist_rename_mask      = static_cast<uint32_t>(parse_int_key("\"hist_rename_mask\"", 0));
 
     if (spawned && rec_count > 0) {
         memset(spawned, 0, static_cast<size_t>(rec_count));
@@ -1485,6 +1704,39 @@ static bool era_regens_read_sidecar_explicit_w(const wchar_t*         sc_path_w,
             }
         }
     }
+
+    // Schema v3: restore persistent donor_live_puid -> historical_face_uid portrait mappings
+    const char* fm = strstr(buf, "\"face_remaps\"");
+    const char* fp = fm ? strchr(fm, '[') : nullptr;
+    if (fp) {
+        ++fp;
+        while (*fp && *fp != ']') {
+            while (*fp && *fp != '[' && *fp != ']') ++fp;
+            if (*fp != '[') break;
+            ++fp;
+            char* e1 = nullptr;
+            long live_u = strtol(fp, &e1, 10);
+            if (e1 == fp) break;
+            fp = e1;
+            while (*fp && *fp != ',' && *fp != ']') ++fp;
+            if (*fp != ',') break;
+            ++fp;
+            char* e2 = nullptr;
+            long face_u = strtol(fp, &e2, 10);
+            if (e2 == fp) break;
+            fp = e2;
+            while (*fp && *fp != ']') ++fp;
+            if (*fp == ']') ++fp;
+            if (live_u > 0 && face_u > 0) {
+                if (out_remaps && st.face_remap_count < out_remaps_cap) {
+                    out_remaps[st.face_remap_count] = { static_cast<int32_t>(live_u), static_cast<int32_t>(face_u) };
+                }
+                ++st.face_remap_count;
+            }
+        }
+    }
+
+    HeapFree(GetProcessHeap(), 0, buf);
     if (out_state) *out_state = st;
     return true;
 }
@@ -1493,6 +1745,8 @@ static void era_regens_save_sidecar_w(const wchar_t* fm_path) {
     if (!fm_path || !fm_path[0] || g_era.start_year >= 2024u) return;
     wchar_t sc[MAX_PATH] = {};
     _snwprintf(sc, MAX_PATH - 1u, L"%ls.regens.json", fm_path);
+    static EraFaceRemapEntry s_snap[ERA_MAX_FACE_REMAPS];
+    int fmap_n = era_face_remap_snapshot(s_snap, ERA_MAX_FACE_REMAPS);
     AcquireSRWLockShared(&g_et_regen_srw);
     int spawned_n = 0;
     for (int i = 0; i < g_et_regen_count; ++i) if (g_et_regen_spawned[i]) ++spawned_n;
@@ -1500,12 +1754,16 @@ static void era_regens_save_sidecar_w(const wchar_t* fm_path) {
         sc, g_era.profile_id, g_era.start_year,
         g_et_scg_split_done, g_et_gib_active_done, g_et_kos_active_done,
         g_et_star_intake_last_year,
-        g_et_regens, g_et_regen_spawned, g_et_regen_count);
+        g_et_regens, g_et_regen_spawned, g_et_regen_count,
+        s_snap, fmap_n,
+        hist_events_get_takeover_mask(), hist_events_get_rename_mask());
     ReleaseSRWLockShared(&g_et_regen_srw);
-    log_newgame_diag("ERA_REGENS_SIDECAR_SAVE: ok=%d profile=%s scg=%d star_yr=%u spawned=%d",
+    log_newgame_diag("ERA_REGENS_SIDECAR_SAVE: ok=%d profile=%s scg=%d star_yr=%u spawned=%d face_remaps=%d hist_to=0x%X hist_rn=0x%X",
                      ok ? 1 : 0, g_era.profile_id,
                      g_et_scg_split_done ? 1 : 0,
-                     static_cast<unsigned>(g_et_star_intake_last_year), spawned_n);
+                     static_cast<unsigned>(g_et_star_intake_last_year), spawned_n, fmap_n,
+                     static_cast<unsigned>(hist_events_get_takeover_mask()),
+                     static_cast<unsigned>(hist_events_get_rename_mask()));
 }
 
 static void era_regens_load_sidecar_w(const wchar_t* fm_path) {
@@ -1513,30 +1771,44 @@ static void era_regens_load_sidecar_w(const wchar_t* fm_path) {
     era_ensure_hist_regens_loaded();
     g_et_last_day_key = 0u;
     g_et_reshaped_live_count = 0;
+    era_face_remap_clear();
     wchar_t sc[MAX_PATH] = {};
     _snwprintf(sc, MAX_PATH - 1u, L"%ls.regens.json", fm_path);
+    static EraFaceRemapEntry s_loaded_remaps[ERA_MAX_FACE_REMAPS];
     EraRegensSidecarState st{};
     AcquireSRWLockExclusive(&g_et_regen_srw);
-    bool ok = era_regens_read_sidecar_explicit_w(sc, g_et_regens, g_et_regen_spawned, g_et_regen_count, &st);
+    bool ok = era_regens_read_sidecar_explicit_w(
+        sc, g_et_regens, g_et_regen_spawned, g_et_regen_count, &st,
+        s_loaded_remaps, ERA_MAX_FACE_REMAPS);
     if (ok) {
-        g_et_scg_split_done        = st.scg_split_done;
-        g_et_gib_active_done       = st.gib_active_done;
-        g_et_kos_active_done       = st.kos_active_done;
+        g_et_scg_split_done          = st.scg_split_done;
+        g_et_gib_active_done         = st.gib_active_done;
+        g_et_kos_active_done         = st.kos_active_done;
         g_et_kos_clubs_migrated_done = false;
-        g_et_star_intake_last_year = st.star_intake_last_year;
+        g_et_star_intake_last_year   = st.star_intake_last_year;
+        hist_events_set_masks_from_sidecar(st.hist_takeover_mask, st.hist_rename_mask);
     } else {
         // Legacy classic save created before .regens.json existed: allow idempotent self-heal on load!
         memset(g_et_regen_spawned, 0, sizeof(g_et_regen_spawned));
-        g_et_scg_split_done        = false;
-        g_et_gib_active_done       = false;
-        g_et_kos_active_done       = false;
+        g_et_scg_split_done          = false;
+        g_et_gib_active_done         = false;
+        g_et_kos_active_done         = false;
         g_et_kos_clubs_migrated_done = false;
-        g_et_star_intake_last_year = 0u;
+        g_et_star_intake_last_year   = 0u;
+        hist_events_reset_runtime_state();
     }
     ReleaseSRWLockExclusive(&g_et_regen_srw);
-    log_newgame_diag("ERA_REGENS_SIDECAR_LOAD: found=%d scg=%d star_yr=%u spawned=%d",
+    if (ok && st.face_remap_count > 0) {
+        int lim = (st.face_remap_count < ERA_MAX_FACE_REMAPS) ? st.face_remap_count : ERA_MAX_FACE_REMAPS;
+        for (int i = 0; i < lim; ++i) {
+            era_face_remap_set(s_loaded_remaps[i].live_puid, s_loaded_remaps[i].face_uid);
+            era_record_live_puid_reshaped(s_loaded_remaps[i].live_puid);
+        }
+    }
+    log_newgame_diag("ERA_REGENS_SIDECAR_LOAD: found=%d scg=%d star_yr=%u spawned=%d face_remaps=%d",
                      ok ? 1 : 0, g_et_scg_split_done ? 1 : 0,
-                     static_cast<unsigned>(g_et_star_intake_last_year), st.spawned_uid_count);
+                     static_cast<unsigned>(g_et_star_intake_last_year),
+                     st.spawned_uid_count, st.face_remap_count);
 }
 
 static void era_timeline_reset_runtime_state() {
@@ -1546,6 +1818,7 @@ static void era_timeline_reset_runtime_state() {
     g_et_reshaped_live_count = 0;
     memset(g_et_regen_spawned, 0, sizeof(g_et_regen_spawned));
     ReleaseSRWLockExclusive(&g_et_regen_srw);
+    era_face_remap_clear();
     g_et_mne_uids_loaded       = false;
     g_et_mne_uid_count         = 0;
     g_et_scg_split_done        = false;
@@ -1555,7 +1828,10 @@ static void era_timeline_reset_runtime_state() {
     g_et_kos_clubs_migrated_done = false;
     g_et_star_intake_last_year = 0u;
     g_et_last_day_key          = 0u;
+    g_et_pre2004_seeded_mask   = 0u;
+    g_et_last_eu_epoch.store(-1, std::memory_order_release);
     g_et_europe_continent_ptr  = nullptr;
+    hist_events_reset_runtime_state();
 }
 
 // =============================================================================
@@ -1653,7 +1929,9 @@ static void __cdecl era_timeline_apply_renames_inner(void* /*arg*/) {
         };
         // Enforce BOTH pre-transition historical names AND post-transition modern names (English/Latin in EN & RU UI!)
         rename_comp(ET_COMP_UCL,          0, 1);
-        rename_comp(ET_COMP_UEFA_CUP_UEL, st.uefa_cup_is_uel   ? 4  : 2,  st.uefa_cup_is_uel   ? 5  : 3);
+        if (hist_events_renames_enabled()) {
+            rename_comp(ET_COMP_UEFA_CUP_UEL, st.uefa_cup_is_uel   ? 4  : 2,  st.uefa_cup_is_uel   ? 5  : 3);
+        }
         rename_comp(ET_COMP_INTERTOTO,    st.ecl_is_uecl       ? 10 : (st.ecl_is_pre24 ? 8 : 6),
                                           st.ecl_is_uecl       ? 11 : (st.ecl_is_pre24 ? 9 : 7));
         rename_comp(ET_COMP_CONFED_NL,    st.confed_is_nl      ? 14 : 12, st.confed_is_nl      ? 15 : 13);
@@ -1687,6 +1965,7 @@ static void __cdecl era_timeline_apply_renames_inner(void* /*arg*/) {
 static void era_timeline_maybe_apply_renames_live() {
     if (!g_in_fm2006_host || g_era.start_year >= 2024u) return;
     run_guarded_call(&era_timeline_apply_renames_inner, nullptr);
+    hist_events_reapply_renames_live();
 }
 
 // =============================================================================
@@ -1694,6 +1973,22 @@ static void era_timeline_maybe_apply_renames_live() {
 // =============================================================================
 using EtAddHostYearFn = void (__thiscall*)(void* host_comp_info, uint16_t year, void* host_choice);
 static EtAddHostYearFn g_orig_et_add_host_year = nullptr;
+
+static inline uint32_t et_pre2004_host_comp_bit(uint32_t comp_uid) {
+    switch (comp_uid) {
+        case ET_COMP_EURO_CHAMP:   return 1u << 0;
+        case ET_COMP_AFCON:        return 1u << 1;
+        case ET_COMP_ASIAN_CUP:    return 1u << 2;
+        case ET_COMP_COPA_AMERICA: return 1u << 3;
+        case ET_COMP_CONFED_NL:    return 1u << 4;
+        case ET_COMP_OLYMPICS:     return 1u << 5;
+        case ET_COMP_GOLD_CUP:     return 1u << 6;
+        case ET_COMP_OFC_NATIONS:  return 1u << 7;
+        case ET_COMP_EURO_U21:     return 1u << 8;
+        case ET_COMP_EURO_U19:     return 1u << 9;
+        default:                   return 0u;
+    }
+}
 
 static void __fastcall hook_et_add_host_for_year(void* host_comp_info, void* /*edx*/,
                                                  uint16_t year, void* host_choice) {
@@ -1703,12 +1998,38 @@ static void __fastcall hook_et_add_host_for_year(void* host_comp_info, void* /*e
         if (is_plausible_ptr(comp)) {
             uint32_t comp_uid = static_cast<uint32_t>(safe_get_uid(comp));
             bool allows_cohost = (hci[0x1F] != 0u);
+            void* nat_db = *reinterpret_cast<void**>(0x014EAA4Cu);
+            using FindUidFn = void* (__thiscall*)(void*, int32_t);
+            auto find_nat = reinterpret_cast<FindUidFn>(VA_ET_FIND_NATION_UID);
+
+            // For pre-2004 starts (e.g. 1999/00), prepend missing 2000..2003 historical host entries
+            // strictly BEFORE the first stock 2003/2004 entry so ACTUAL_COMP (0x00AC2E5D) never skips 2000..2002!
+            if (g_era.start_year < 2004u && is_plausible_ptr(nat_db) && g_orig_et_add_host_year) {
+                uint32_t bit = et_pre2004_host_comp_bit(comp_uid);
+                if (bit != 0u && (g_et_pre2004_seeded_mask & bit) == 0u) {
+                    g_et_pre2004_seeded_mask |= bit;
+                    for (int i = 0; i < ET_HIST_HOST_COUNT; ++i) {
+                        const auto& e = kEraHistoricalHosts[i];
+                        if (e.comp_uid != comp_uid) continue;
+                        if (e.year <= g_era.start_year || e.year >= year) continue;
+                        void* n1 = find_nat(nat_db, e.host1_uid);
+                        if (!is_plausible_ptr(n1)) continue;
+                        void* n2 = (allows_cohost && e.host2_uid > 0) ? find_nat(nat_db, e.host2_uid) : nullptr;
+                        if (n2 == n1) n2 = nullptr;
+                        uint8_t local_ch[0x24];
+                        memcpy(local_ch, host_choice, sizeof(local_ch));
+                        *reinterpret_cast<void**>(local_ch + 0x08) = n1;
+                        *reinterpret_cast<void**>(local_ch + 0x0C) = is_plausible_ptr(n2) ? n2 : nullptr;
+                        *reinterpret_cast<void**>(local_ch + 0x10) = nullptr;
+                        g_orig_et_add_host_year(host_comp_info, e.year, local_ch);
+                        g_et_host_overrides.fetch_add(1u, std::memory_order_relaxed);
+                    }
+                }
+            }
+
             int32_t h1_uid = -1, h2_uid = -1;
             if (era_lookup_historical_host_pure(comp_uid, year, allows_cohost, &h1_uid, &h2_uid)) {
-                void* nat_db = *reinterpret_cast<void**>(0x014EAA4Cu);
                 if (is_plausible_ptr(nat_db)) {
-                    using FindUidFn = void* (__thiscall*)(void*, int32_t);
-                    auto find_nat = reinterpret_cast<FindUidFn>(VA_ET_FIND_NATION_UID);
                     void* n1 = find_nat(nat_db, h1_uid);
                     if (is_plausible_ptr(n1)) {
                         void* n2 = (h2_uid > 0) ? find_nat(nat_db, h2_uid) : nullptr;
@@ -1724,6 +2045,122 @@ static void __fastcall hook_et_add_host_for_year(void* host_comp_info, void* /*e
         }
     }
     if (g_orig_et_add_host_year) g_orig_et_add_host_year(host_comp_info, year, host_choice);
+}
+
+// Hook A (1999/00 International Cycles): COPA_AMERICA::vtbl[+0x150] (0x00C28910)
+// Allows authentic 2001 (COL) -> 2004 (PER) -> 2007 (VEN) -> 2011 (ARG)... when start_year < 2005!
+using EtCopaValidYrFn = uint8_t (__thiscall*)(void* comp);
+static EtCopaValidYrFn g_orig_et_copa_valid_yr = nullptr;
+
+static uint8_t __fastcall hook_et_copa_valid_yr(void* comp, void* /*edx*/) {
+    if (g_era.start_year < 2005u && is_plausible_ptr(comp)) {
+        uint16_t yr = *reinterpret_cast<const uint16_t*>(reinterpret_cast<const uint8_t*>(comp) + 0x9Cu);
+        return era_copa_is_valid_year_pure(yr, g_era.start_year) ? 1u : 0u;
+    }
+    return g_orig_et_copa_valid_yr ? g_orig_et_copa_valid_yr(comp) : 0u;
+}
+
+// Hook B (1999/00 Euro 2000 Direct 16-Team Seeding): EURO_CHAMP::setup_groups (0x00C2A630)
+// In a July 1999 start, Euro 2000 has no completed 1998-99 qualifiers in EURO_QUAL (100109).
+// Seeding the exact 16 real UEFA Euro 2000 finalists (BEL/NED hosts + 14 qualifiers) into Stage 0
+// ensures UEFA Euro 2000 plays natively in June 2000 with zero stalled schedule!
+using EtEuroSetupGrpsFn = void (__thiscall*)(void* comp);
+static EtEuroSetupGrpsFn g_orig_et_euro_setup_grps = nullptr;
+
+struct Euro2000SeedCtx { void* comp; bool seeded; };
+static void __cdecl era_seed_euro2000_groups_inner(void* raw) {
+    auto* c = reinterpret_cast<Euro2000SeedCtx*>(raw);
+    c->seeded = false;
+    if (!is_plausible_ptr(c->comp)) return;
+    // Exact 16 real UEFA Euro 2000 finalists ordered by Pot 1..4 (Hosts BEL/NED + Defending GER + Top Seeds)
+    static const int32_t kEuro2000Uids[16] = {
+        757, 784, 771, 796, // Pot 1: Belgium (host), Netherlands (host), Germany (holders), Spain
+        769, 776, 765, 763, // Pot 2: France, Italy, England, Czech Republic
+        788, 797, 786, 790, // Pot 3: Portugal, Sweden, Norway, Romania
+        764, 799, 802, 795  // Pot 4: Denmark, Turkey, FR Yugoslavia, Slovenia
+    };
+    static const uint8_t kEuro2000Pots[16] = {
+        1u, 1u, 1u, 1u,  2u, 2u, 2u, 2u,  3u, 3u, 3u, 3u,  4u, 4u, 4u, 4u
+    };
+    FmTeamVec tvec;
+    fm_team_vec_init(&tvec);
+    for (int i = 0; i < 16; ++i) {
+        void* nat = mf_find_nation_by_uid(kEuro2000Uids[i]);
+        void* tm  = is_plausible_ptr(nat) ? mf_get_senior_team_of_nation(nat) : nullptr;
+        if (is_plausible_ptr(tm)) fm_team_vec_push(&tvec, tm);
+    }
+    if (tvec.count == 16u) {
+        using GameNewFn = void*   (__cdecl*)(uint32_t);
+        using GsCtorFn  = void*   (__thiscall*)(void*, uint8_t, void*, const uint8_t*);
+        using AttachFn  = uint8_t (__thiscall*)(void*, void*, uint8_t);
+        void* gs_mem = reinterpret_cast<GameNewFn>(VA_GAME_NEW)(0x34u);
+        void* gs = gs_mem ? reinterpret_cast<GsCtorFn>(VA_MF_GS_CTOR)(gs_mem, 0u, &tvec, kEuro2000Pots) : nullptr;
+        if (gs) {
+            reinterpret_cast<AttachFn>(VA_COMP_ATTACH_STAGE)(c->comp, gs, 1u);
+            c->seeded = true;
+            log_newgame_diag("ERA_EURO_2000_SEED: seeded exact 16 real Euro 2000 finalists into Stage 0 (BEL/NED hosts)!");
+        }
+    }
+    fm_team_vec_destroy(&tvec);
+}
+
+static void __fastcall hook_et_euro_setup_groups(void* comp, void* /*edx*/) {
+    if (g_era.start_year < 2001u && is_plausible_ptr(comp)) {
+        uint16_t yr = *reinterpret_cast<const uint16_t*>(reinterpret_cast<const uint8_t*>(comp) + 0x9Cu);
+        if (yr == 2000u) {
+            Euro2000SeedCtx ctx{ comp, false };
+            if (run_guarded_call(&era_seed_euro2000_groups_inner, &ctx) && ctx.seeded) {
+                return;
+            }
+        }
+    }
+    if (g_orig_et_euro_setup_grps) g_orig_et_euro_setup_grps(comp);
+}
+
+// Dynamic Historical EU Membership Runtime Sync (NATION + 0xE5: 2 = EU, 1 = Non-EU):
+// Strictly idempotent, O(1) epoch-cached across 1999 -> 2004-05-01 -> 2007-01-01 -> 2013-07-01 -> 2021-01-01!
+struct EuSyncCtx { uint32_t cur_ymd; uint32_t changed; };
+static void __cdecl era_sync_eu_membership_inner(void* raw) {
+    auto* c = reinterpret_cast<EuSyncCtx*>(raw);
+    c->changed = 0u;
+    void* nat_db = *reinterpret_cast<void**>(0x014EAA4Cu);
+    if (!is_plausible_ptr(nat_db)) return;
+    static const int32_t kManagedEuUids[31] = {
+        755, 757, 764, 768, 769, 771, 772, 789, 776, 780, 784, 788, 796, 797, // EU-14
+        765, 793, 801, 785,                                                   // UK (Brexit 2021-01-01)
+        787, 763, 794, 773, 795, 779, 777, 766, 762, 782,                     // 2004-05-01 (+10)
+        760, 790,                                                             // 2007-01-01 (BUL, ROU)
+        761                                                                   // 2013-07-01 (CRO)
+    };
+    using FindUidFn = void* (__thiscall*)(void*, int32_t);
+    auto find_nat = reinterpret_cast<FindUidFn>(VA_ET_FIND_NATION_UID);
+    for (int32_t uid : kManagedEuUids) {
+        uint8_t want = era_nation_eu_member_on_date_pure(uid, c->cur_ymd);
+        if (want == 0u) continue;
+        void* nat = find_nat(nat_db, uid);
+        if (!is_plausible_ptr(nat)) continue;
+        uint8_t* p_eu = reinterpret_cast<uint8_t*>(nat) + 0xE5u;
+        if (*p_eu != want) {
+            *p_eu = want;
+            ++c->changed;
+        }
+    }
+}
+
+static void era_timeline_sync_eu_membership_live(uint16_t cur_year, uint8_t cur_month, uint8_t cur_day, bool force) {
+    if (!g_in_fm2006_host) return;
+    uint32_t ymd = era_pack_ymd_pure(cur_year, cur_month, cur_day);
+    int epoch = static_cast<int>(era_eu_epoch_bucket_pure(ymd));
+    if (!force && g_et_last_eu_epoch.load(std::memory_order_acquire) == epoch) return;
+    EuSyncCtx ctx{ ymd, 0u };
+    if (run_guarded_call(&era_sync_eu_membership_inner, &ctx)) {
+        g_et_last_eu_epoch.store(epoch, std::memory_order_release);
+        if (ctx.changed > 0u) {
+            log_newgame_diag("ERA_EU_MEMBERSHIP_SYNC: date=%04u-%02u-%02u epoch=%d updated=%u/31 nations (NATION+0xE5)",
+                             static_cast<unsigned>(cur_year), static_cast<unsigned>(cur_month),
+                             static_cast<unsigned>(cur_day), epoch, ctx.changed);
+        }
+    }
 }
 
 static void* era_resolve_europe_continent_ptr_live() {
@@ -2316,10 +2753,170 @@ static void __fastcall hook_et_eur_setup_yr(void* seeding, void* /*edx*/) {
 }
 
 // =============================================================================
-// 6B. Live Historical Regen Shaper (Fixed PERSON* vs ACTUAL_PLAYER*, UTF-16LE
-//     SI_STRING::ctor_wchar 0x00C52090, clear stale common_name, on_name_changed)
-//     + Holiday-Skip-Proof June 20-30 Small-DB Star Regen Fallback!
+// 6B. Live Historical Regen Shaper (Club Move, Career History Wipe, Valid Fresh
+//     Contract >= 30.6.(yr+3), Persistent Portrait UID Remap -> ALL Waves!)
 // =============================================================================
+struct EraRegenContractPlan {
+    uint16_t expiry_year;
+    uint16_t expiry_doy;      // 30 June (180 normal, 181 leap)
+    int32_t  weekly_wage_gbp;
+    uint8_t  is_youth;        // 1 if age <= 17, 0 if age >= 18
+    uint8_t  contract_type;   // 2 = Youth, 1 = Full-Time
+};
+
+static inline EraRegenContractPlan era_plan_hist_regen_contract_pure(uint16_t cur_year,
+                                                                     uint16_t dob_year,
+                                                                     uint8_t  start_ca,
+                                                                     int16_t  club_rep) {
+    EraRegenContractPlan p{};
+    int age = (cur_year > dob_year) ? static_cast<int>(cur_year - dob_year) : 16;
+    p.is_youth      = (age <= 17) ? 1u : 0u;
+    p.contract_type = p.is_youth ? 2u : 1u;
+    p.expiry_year   = static_cast<uint16_t>(cur_year + 3u);
+    p.expiry_doy    = era_is_leap_year_pure(p.expiry_year) ? 181u : 180u; // June 30 (0-based DOY)
+    int rep_c = (club_rep < 1000) ? 1000 : ((club_rep > 10000) ? 10000 : static_cast<int>(club_rep));
+    if (p.is_youth) {
+        p.weekly_wage_gbp = 75 + (rep_c * 280) / 10000 + static_cast<int>(start_ca);
+        if (p.weekly_wage_gbp < 80)  p.weekly_wage_gbp = 80;
+        if (p.weekly_wage_gbp > 450) p.weekly_wage_gbp = 450;
+    } else {
+        p.weekly_wage_gbp = 350 + (rep_c * 1400) / 10000 + static_cast<int>(start_ca) * 5;
+        if (p.weekly_wage_gbp < 400)  p.weekly_wage_gbp = 400;
+        if (p.weekly_wage_gbp > 2500) p.weekly_wage_gbp = 2500;
+    }
+    return p;
+}
+
+struct EraRegenClubCand {
+    int32_t club_uid;
+    int32_t nation_uid;
+    int16_t rep;
+};
+
+// Pure unit-testable home-club resolver for historical regens:
+//   1. Exact debut_club_uid when present in DB;
+//   2. Else highest-reputation club in player's OWN nation_uid;
+//   3. NEVER picks a club from another country!
+static inline int32_t era_resolve_regen_club_pure(int32_t debut_club_uid,
+                                                  int32_t nation_uid,
+                                                  const EraRegenClubCand* clubs,
+                                                  int count) {
+    if (!clubs || count <= 0) return -1;
+    if (debut_club_uid > 0) {
+        for (int i = 0; i < count; ++i) {
+            if (clubs[i].club_uid == debut_club_uid) return clubs[i].club_uid;
+        }
+    }
+    int32_t best_uid = -1;
+    int16_t best_rep = -1;
+    for (int i = 0; i < count; ++i) {
+        if (clubs[i].nation_uid == nation_uid && clubs[i].club_uid > 0) {
+            if (best_uid < 0 || clubs[i].rep > best_rep) {
+                best_rep = clubs[i].rep;
+                best_uid = clubs[i].club_uid;
+            }
+        }
+    }
+    return best_uid;
+}
+
+// Pure Montenegro (68002127) multi-season lifecycle evaluator (Block 3):
+//   - Pre-Jul 2006 (2005/06): dormant, NO Euro 2008 Qualifying
+//   - 2006/07 (Jul 2006 - Jun 2007): independent Prva CFL Montenegro (10), MNE NT plays friendlies (no Euro 2008 qual)
+//   - 2007/08 (Jul 2007 - Jun 2008): MNE clubs enter UEFA qualifiers (1 UCL + 2 UEFA Cup)
+//   - 2008/09+ (Jul 2008+): MNE NT guaranteed into official WC 2010 Qualifying (WC_EUROPE 100105, 53 UEFA teams = 8x6 + 1x5)
+struct EraMneLifecycleState {
+    bool is_dormant;
+    bool leagues_split;
+    bool in_euro_2008_qual;
+    bool uefa_clubs_active;
+    bool in_wc_2010_qual;
+    int  expected_uefa_wcq_teams;
+};
+
+static inline EraMneLifecycleState era_mne_lifecycle_eval_pure(uint16_t start_year,
+                                                               uint16_t cur_year,
+                                                               uint8_t  cur_month,
+                                                               uint8_t  cur_day,
+                                                               bool     modern_formats) {
+    EraMneLifecycleState s{};
+    s.is_dormant        = era_is_nation_dormant_pure(ET_NAT_MONTENEGRO, start_year, cur_year, cur_month, cur_day);
+    EraTimelineState ts = era_timeline_eval_pure(start_year, cur_year, cur_month, modern_formats, cur_day);
+    s.leagues_split     = ts.scg_split_active;
+    s.in_euro_2008_qual = false; // Euro 2008 qual drew before Jul 1, 2006 split -> MNE plays friendlies in 2006/07
+    s.uefa_clubs_active = era_should_assign_mne_uefa_pure(start_year, cur_year, modern_formats);
+    uint32_t ymd        = era_pack_ymd_pure(cur_year, cur_month, cur_day);
+    s.in_wc_2010_qual   = (!s.is_dormant && ts.scg_split_active && ymd >= 20080701u);
+    s.expected_uefa_wcq_teams = s.is_dormant ? 52 : (ts.kos_active ? 55 : (ts.gib_active ? 54 : 53));
+    return s;
+}
+
+// Resolve target CLUB* (exact debut_club_uid, else highest-rep club in rec.nation_uid) & best TEAM*
+static void* era_find_regen_target_club_live(int32_t debut_club_uid, void* target_nat_ptr, int16_t* out_rep) {
+    if (out_rep) *out_rep = 5000;
+    void* club_db = *reinterpret_cast<void**>(VA_ET_CLUB_DB_PTR);
+    if (!is_plausible_ptr(club_db)) return nullptr;
+
+    // 1. Direct O(1) lookup of exact rec.debut_club_uid
+    if (debut_club_uid > 0) {
+        void* exact = hook_find_by_uid(reinterpret_cast<DbTable*>(club_db), nullptr, debut_club_uid);
+        if (is_plausible_ptr(exact)) {
+            int16_t rep = 5000;
+            void* const* teams = *reinterpret_cast<void* const* const*>(reinterpret_cast<const uint8_t*>(exact) + 0x68);
+            int8_t tcnt = *reinterpret_cast<const int8_t*>(reinterpret_cast<const uint8_t*>(exact) + 0x6C);
+            if (tcnt > 0 && tcnt <= 16 && is_plausible_ptr(teams) && is_plausible_ptr(teams[0])) {
+                rep = *reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(teams[0]) + 0x6C);
+            }
+            if (out_rep) *out_rep = rep;
+            return exact;
+        }
+    }
+
+    // 2. Fallback strictly within player's OWN nation_uid (highest-reputation club in nation!)
+    if (!is_plausible_ptr(target_nat_ptr)) return nullptr;
+    int32_t total = et_club_db_count(club_db);
+    void* best_club = nullptr;
+    int16_t best_rep = -1;
+    for (int32_t i = 0; i < total; ++i) {
+        void* cl = et_club_db_get_at(club_db, i);
+        if (!is_plausible_ptr(cl)) continue;
+        const uint8_t* cb = reinterpret_cast<const uint8_t*>(cl);
+        if (*reinterpret_cast<void* const*>(cb + 0xDC) != target_nat_ptr) continue;
+        int8_t tcnt = *reinterpret_cast<const int8_t*>(cb + 0x6C);
+        void* const* teams = *reinterpret_cast<void* const* const*>(cb + 0x68);
+        if (tcnt <= 0 || tcnt > 16 || !is_plausible_ptr(teams) || !is_plausible_ptr(teams[0])) continue;
+        int16_t rep = *reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(teams[0]) + 0x6C);
+        if (!best_club || rep > best_rep) {
+            best_rep  = rep;
+            best_club = cl;
+        }
+    }
+    if (out_rep && best_club) *out_rep = best_rep;
+    return best_club;
+}
+
+static void* era_pick_club_team_for_regen_live(void* club, bool prefer_youth) {
+    if (!is_plausible_ptr(club)) return nullptr;
+    const uint8_t* cb = reinterpret_cast<const uint8_t*>(club);
+    int8_t tcnt = *reinterpret_cast<const int8_t*>(cb + 0x6C);
+    void* const* teams = *reinterpret_cast<void* const* const*>(cb + 0x68);
+    if (tcnt <= 0 || tcnt > 16 || !is_plausible_ptr(teams)) return nullptr;
+    void* senior = is_plausible_ptr(teams[0]) ? teams[0] : nullptr;
+    if (!prefer_youth || tcnt == 1) return senior;
+    // Prefer U18 / U19 / U20 / Youth team (ttype >= 6) when club has one, else Reserve, else Senior
+    void* youth = nullptr;
+    void* resv  = nullptr;
+    for (int i = 1; i < tcnt; ++i) {
+        if (!is_plausible_ptr(teams[i])) continue;
+        int32_t tt = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(teams[i]) + 0x3C);
+        if (tt >= 6 && tt <= 16) { youth = teams[i]; break; }
+        if (!resv) resv = teams[i];
+    }
+    if (youth) return youth;
+    if (resv)  return resv;
+    return senior;
+}
+
 static bool era_shape_live_person_as_regen(void* person,
                                            const HistRegenRec& rec,
                                            void* target_nat_ptr,
@@ -2337,6 +2934,19 @@ static bool era_shape_live_person_as_regen(void* person,
     void* player = reinterpret_cast<AsPlayerFn>(fn_as_pl)(person);
     if (!is_plausible_ptr(player)) return false;
 
+    // Resolve PERSON_DATA subobject from ACTUAL_PLAYER* (verified @ 0x0077952E: [esi+4]->[+8] + esi + 4)
+    void* psub = nullptr;
+    {
+        const uint8_t* pl_raw = reinterpret_cast<const uint8_t*>(player);
+        const int32_t* vbt = *reinterpret_cast<const int32_t* const*>(pl_raw + 0x04);
+        if (is_plausible_ptr(vbt)) {
+            int32_t off8 = vbt[2];
+            if (off8 >= 0 && off8 < 0x1000) {
+                psub = reinterpret_cast<uint8_t*>(player) + 4 + off8;
+            }
+        }
+    }
+
     // 2. Optionally update nationality cleanly via native PERSON::set_nation (vtbl +0x1A4)
     using SetPtrFn = void (__thiscall*)(void*, void*);
     if (set_nation) {
@@ -2352,6 +2962,7 @@ static bool era_shape_live_person_as_regen(void* person,
     using SiStrDtorFn  = void  (__thiscall*)(void*);
     using FindAddNmFn  = void* (__thiscall*)(void*, int32_t, void*, void*);
     using SiDateCtorFn = void* (__thiscall*)(void*, int32_t, int32_t);
+    using SiDateCopyFn = void* (__thiscall*)(void*, void*, const void*);
     auto si_wctor = reinterpret_cast<SiStrWctorFn>(VA_ET_SI_STR_CTOR_WCHAR);
     auto si_dtor  = reinterpret_cast<SiStrDtorFn>(VA_ET_SI_STR_DTOR);
     auto find_nm  = reinterpret_cast<FindAddNmFn>(VA_ET_DB_FIND_OR_ADD_NM);
@@ -2385,17 +2996,12 @@ static bool era_shape_live_person_as_regen(void* person,
         reinterpret_cast<SetPtrFn>(per_vt[0x1A0u / 4])(person, dbuf);
     }
 
-    // 5. Mark PERSON dirty/name-updated (+0x1C |= 0x40) & notify DATABASE::on_name_changed (0x009E2580)
-    //    so search index & Client UI mirror reflect the new name/DOB/nation immediately!
-    *(reinterpret_cast<uint8_t*>(person) + 0x1Cu) |= 0x40u;
-    reinterpret_cast<DbOnNameChangedFn>(VA_ET_DB_ON_NAME_CHANGED)(g_db, person);
-
-    // 6. Write balanced starting CA & sustained peak_ca-derived PA on ACTUAL_PLAYER* (+0x14 CA, +0x16 PA)
+    // 5. Write balanced starting CA & sustained peak_ca-derived PA on ACTUAL_PLAYER* (+0x14 CA, +0x16 PA)
     uint8_t* plb = reinterpret_cast<uint8_t*>(player);
     *reinterpret_cast<int16_t*>(plb + 0x14) = static_cast<int16_t>(rec.start_ca);
     *reinterpret_cast<int16_t*>(plb + 0x16) = static_cast<int16_t>(rec.target_pa);
 
-    // 7. Shape PLAYING_DATA+0x1C positions via ACTUAL_PLAYER::get_playing_data (vtbl +0xF8)
+    // 6. Shape PLAYING_DATA+0x1C positions via ACTUAL_PLAYER::get_playing_data (vtbl +0xF8)
     void** pl_vt = *reinterpret_cast<void***>(player);
     if (is_plausible_ptr(pl_vt)) {
         using GetPdFn = void* (__thiscall*)(void*);
@@ -2405,9 +3011,124 @@ static bool era_shape_live_person_as_regen(void* person,
         }
     }
 
-    // Read actual club UID & live person UID for truthful diagnostic log
+    // 7. BLOCK 1 FIX: Move EVERY historical star to their REAL home club (or own-nation academy
+    //    fallback — NEVER leave in another country!), wipe donor career history completely,
+    //    and create a fresh valid contract until 30.6.(cur_year + 3)!
+    int16_t target_club_rep = 5000;
+    void* target_club = era_find_regen_target_club_live(rec.debut_club_uid, target_nat_ptr, &target_club_rep);
+    EraRegenContractPlan cplan = era_plan_hist_regen_contract_pure(cur_year, rec.dob_year, rec.start_ca, target_club_rep);
+    bool moved_club = false, hist_wiped = false, ct_fresh = false;
+
+    if (is_plausible_ptr(target_club) && is_plausible_ptr(psub)) {
+        void* target_team = era_pick_club_team_for_regen_live(target_club, cplan.is_youth != 0u);
+        if (is_plausible_ptr(target_team)) {
+            using GetPtrFn = void* (__thiscall*)(void*);
+            void* old_team = nullptr;
+            uintptr_t fn_get_ctm = reinterpret_cast<uintptr_t>(per_vt[0x164 / 4]);
+            if (fn_get_ctm >= 0x00401000u && fn_get_ctm <= 0x01000000u) {
+                old_team = reinterpret_cast<GetPtrFn>(fn_get_ctm)(person);
+            }
+            // 7A. Release cleanly from old club/team & terminate donor's old/expired contract (silent, send_news=0)
+            using ReleaseOnFreeFn = void (__thiscall*)(void*, void*, void*, uint8_t);
+            if (is_plausible_ptr(old_team)) {
+                reinterpret_cast<ReleaseOnFreeFn>(VA_ET_RELEASE_ON_FREE)(
+                    reinterpret_cast<void*>(VA_ET_CONTRACT_MGR), person, old_team, 0u);
+            } else {
+                // Ensure stale contracts on free donor are cleared before attaching new club contract
+                uint8_t* psub_b = reinterpret_cast<uint8_t*>(psub);
+                void** ct_arr_vt = *reinterpret_cast<void***>(psub_b + 0x70);
+                if (is_plausible_ptr(ct_arr_vt) && is_plausible_ptr(ct_arr_vt[0x14 / 4])) {
+                    using ClearArrFn = void (__thiscall*)(void*, uint8_t, uint8_t);
+                    reinterpret_cast<ClearArrFn>(ct_arr_vt[0x14 / 4])(psub_b + 0x70, 1u, 1u);
+                }
+            }
+
+            // 7B. Complete donor career history wipe (mirrors regenerate_new_player 0x0077960B..0x00779669):
+            //     allocates fresh empty PLAYER_HISTORY (0x24B, vt=0x010B697C) and registers in g_player_history_db!
+            using PoolNewFn   = void* (__cdecl*)(size_t);
+            using PlHistCtor  = void* (__thiscall*)(void*);
+            void* raw_hist = reinterpret_cast<PoolNewFn>(VA_ET_POOL_NEW_OBJ)(0x24u);
+            if (is_plausible_ptr(raw_hist)) {
+                void* new_hist = reinterpret_cast<PlHistCtor>(VA_ET_PL_HIST_CTOR)(raw_hist);
+                if (is_plausible_ptr(new_hist)) {
+                    uintptr_t fn_set_hist = reinterpret_cast<uintptr_t>(per_vt[0x1B4 / 4]);
+                    if (fn_set_hist >= 0x00401000u && fn_set_hist <= 0x01000000u) {
+                        reinterpret_cast<SetPtrFn>(fn_set_hist)(person, new_hist);
+                        void* hdb = *reinterpret_cast<void**>(VA_ET_PL_HIST_DB_PTR);
+                        if (is_plausible_ptr(hdb)) {
+                            void* harr = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(hdb) + 4);
+                            if (is_plausible_ptr(harr)) {
+                                void** hvt = *reinterpret_cast<void***>(harr);
+                                if (is_plausible_ptr(hvt) && is_plausible_ptr(hvt[0])) {
+                                    using RegHistFn = int32_t (__thiscall*)(void*, void*);
+                                    int32_t hid = reinterpret_cast<RegHistFn>(hvt[0])(harr, new_hist);
+                                    *reinterpret_cast<int32_t*>(reinterpret_cast<uint8_t*>(new_hist) + 0x18) = hid;
+                                }
+                            }
+                        }
+                        hist_wiped = true;
+                    }
+                }
+            }
+
+            // 7C. Allocate & attach fresh valid FULL_CONTRACT (0x70B, vt=0x00EB3954, expires 30.6.(cur_year+3))
+            using CrtNewFn      = void* (__cdecl*)(size_t);
+            using FullCtCtorFn  = void* (__thiscall*)(void*);
+            using FullCtExpFn   = void  (__thiscall*)(void*, const void*);
+            using AddContractFn = void  (__thiscall*)(void*, void*);
+            void* raw_ct = reinterpret_cast<CrtNewFn>(VA_ET_CRT_NEW_OBJ)(0x70u);
+            if (is_plausible_ptr(raw_ct)) {
+                void* new_ct = reinterpret_cast<FullCtCtorFn>(VA_ET_FULL_CT_CTOR)(raw_ct);
+                if (is_plausible_ptr(new_ct)) {
+                    uint8_t* ctb = reinterpret_cast<uint8_t*>(new_ct);
+                    *reinterpret_cast<void**>(ctb + 0x08)   = target_club;
+                    *reinterpret_cast<int32_t*>(ctb + 0x10) = cplan.weekly_wage_gbp;
+                    uint8_t tmp_d[16] = {};
+                    reinterpret_cast<SiDateCopyFn>(VA_ET_SI_DATE_COPY)(
+                        ctb + 0x14, tmp_d, reinterpret_cast<const void*>(VA_ET_CUR_DATE_PTR));
+                    uint8_t exp_d[16] = {};
+                    reinterpret_cast<SiDateCtorFn>(VA_ET_SI_DATE_CTOR)(exp_d, cplan.expiry_doy, cplan.expiry_year);
+                    reinterpret_cast<FullCtExpFn>(VA_ET_FULL_CT_SET_EXP)(new_ct, exp_d);
+                    ctb[0x3A] = 1u; // Full-Time contract status (NEVER 0!)
+                    ctb[0x3B] = 0u; // Standard contract (0/185,910 stock FM06 contracts have +0x3B!=0; avoids "No Contract"!)
+                    ctb[0x45] = 1u; // JOB_PLAYER
+                    reinterpret_cast<AddContractFn>(VA_ET_PERSON_ADD_CT)(psub, new_ct);
+                    ct_fresh = true;
+                }
+            }
+
+            // 7D. Register cleanly into target_club & target_team via CLUB::add_person (club->vt[+0x80])
+            void** cl_vt = *reinterpret_cast<void***>(target_club);
+            if (is_plausible_ptr(cl_vt) && is_plausible_ptr(cl_vt[0x80 / 4])) {
+                using ClubAddPersonFn = void (__thiscall*)(void*, void*, uint8_t, void*, const void*, int32_t, uint8_t);
+                reinterpret_cast<ClubAddPersonFn>(cl_vt[0x80 / 4])(
+                    target_club, person, 1u /*JOB_PLAYER*/, target_team,
+                    reinterpret_cast<const void*>(VA_ET_CUR_DATE_PTR), -1, 0u);
+                moved_club = true;
+            }
+
+            // 7E. Initialize clean single current-season career entry at target_club (0 apps) + refresh player status
+            using InitHistFn = void (__thiscall*)(void*, const void*, void*);
+            reinterpret_cast<InitHistFn>(VA_ET_PERSON_INIT_HIST)(
+                psub, reinterpret_cast<const void*>(VA_ET_CUR_DATE_PTR),
+                reinterpret_cast<void*>(VA_ET_GLOBAL_RNG_PTR));
+            if (is_plausible_ptr(pl_vt) && is_plausible_ptr(pl_vt[0x1C4 / 4])) {
+                using VoidCallFn = void (__thiscall*)(void*);
+                reinterpret_cast<VoidCallFn>(pl_vt[0x1C4 / 4])(player);
+            }
+        }
+    }
+
+    // 8. Mark PERSON dirty/name-updated (+0x1C |= 0x40) & notify DATABASE::on_name_changed (0x009E2580)
+    //    so search index & Client UI mirror reflect the new name/DOB/nation/club immediately!
+    *(reinterpret_cast<uint8_t*>(person) + 0x1Cu) |= 0x40u;
+    reinterpret_cast<DbOnNameChangedFn>(VA_ET_DB_ON_NAME_CHANGED)(g_db, person);
+
+    // 9. Record live_puid -> rec.uid persistent portrait remap (Block 2B: real faces across ALL waves!)
     int32_t live_puid = safe_get_uid(person);
     era_record_live_puid_reshaped(live_puid);
+    era_face_remap_set(live_puid, rec.uid);
+
     int32_t actual_club_uid = -1;
     uintptr_t fn_club = reinterpret_cast<uintptr_t>(per_vt[0xF4 / 4]);
     if (fn_club >= 0x00401000u && fn_club <= 0x01000000u) {
@@ -2418,12 +3139,13 @@ static bool era_shape_live_person_as_regen(void* person,
 
     g_et_regens_spawned_total.fetch_add(1u, std::memory_order_relaxed);
     log_newgame_diag(
-        "HIST_REGEN_SPAWN [%s]: %s %s (%s) | yr=%u | live_puid=%d | club=%d(target=%d) | nat=%d(set=%d) | age=%u | CA/PA=%u/%u",
+        "HIST_REGEN_SPAWN [%s]: %s %s (%s) | yr=%u | live_puid=%d->face_uid=%d | club=%d(target=%d,moved=%d) | hist_wiped=%d ct_exp=%u-06-30(ok=%d) | nat=%d(set=%d) | CA/PA=%u/%u",
         source_tag ? source_tag : "HOOK",
         rec.first_name, rec.second_name, rec.common_name,
-        static_cast<unsigned>(cur_year), live_puid,
-        actual_club_uid, rec.debut_club_uid, rec.nation_uid, set_nation ? 1 : 0,
-        static_cast<unsigned>(cur_year > rec.dob_year ? cur_year - rec.dob_year : 16u),
+        static_cast<unsigned>(cur_year), live_puid, rec.uid,
+        actual_club_uid, rec.debut_club_uid, moved_club ? 1 : 0,
+        hist_wiped ? 1 : 0, static_cast<unsigned>(cplan.expiry_year), ct_fresh ? 1 : 0,
+        rec.nation_uid, set_nation ? 1 : 0,
         static_cast<unsigned>(rec.start_ca), static_cast<unsigned>(rec.target_pa));
     return true;
 }
@@ -2670,7 +3392,10 @@ static void era_timeline_on_date_tick_live(uint16_t cur_year, uint8_t cur_month,
     }
 
     era_timeline_maybe_apply_renames_live();
+    nl_timeline_check_2018_transition_live(cur_year, cur_month, cur_day);
+    hist_events_on_date_tick_live(cur_year, cur_month, cur_day);
     era_timeline_sync_match_rules_live("date_tick");
+    era_timeline_sync_eu_membership_live(cur_year, cur_month, cur_day, false);
 }
 
 // Lightweight O(1) daily tick invoked via g_hook_era_day_tick_cb (never skips July 1 / June 20 on holiday!)
@@ -2740,7 +3465,7 @@ static uint8_t __fastcall hook_et_regen_new_player(void* regen_mgr, void* /*edx*
     if (!ok || g_era.start_year >= 2024u || !g_in_fm2006_host) return ok;
 
     uint16_t cur_year = *reinterpret_cast<const uint16_t*>(0x014EAB3Au);
-    if (cur_year <= g_era.start_year || cur_year < 2006u) return ok;
+    if (cur_year <= g_era.start_year || cur_year < 2000u) return ok;
     era_ensure_hist_regens_loaded();
     if (g_et_regen_count <= 0) return ok;
 
@@ -2798,6 +3523,17 @@ static void install_era_timeline_rules_hooks() {
     g_orig_et_add_host_year = reinterpret_cast<EtAddHostYearFn>(
         install_hook(VA_ET_ADD_HOST_FOR_YEAR, exp_host, sizeof(exp_host),
                      reinterpret_cast<void*>(&hook_et_add_host_for_year), true));
+
+    // 1B. 1999/00 International Cycles: Copa America valid-year hook (0x00C28910) + Euro 2000 16-team seed hook (0x00C2A630)
+    static const uint8_t exp_copa_yr[7] = { 0x66, 0x8B, 0x81, 0x9C, 0x00, 0x00, 0x00 };
+    g_orig_et_copa_valid_yr = reinterpret_cast<EtCopaValidYrFn>(
+        install_hook(VA_ET_COPA_VALID_YEAR, exp_copa_yr, sizeof(exp_copa_yr),
+                     reinterpret_cast<void*>(&hook_et_copa_valid_yr), true));
+
+    static const uint8_t exp_euro_sg[7] = { 0x6A, 0xFF, 0x68, 0x73, 0xAD, 0xDF, 0x00 };
+    g_orig_et_euro_setup_grps = reinterpret_cast<EtEuroSetupGrpsFn>(
+        install_hook(VA_ET_EURO_SETUP_GROUPS, exp_euro_sg, sizeof(exp_euro_sg),
+                     reinterpret_cast<void*>(&hook_et_euro_setup_groups), true));
 
     // 2. Historical Youth Regens hook at REGENERATION_MANAGER::regenerate_new_player (0x00775B90)
     static const uint8_t exp_regen[7] = { 0x6A, 0xFF, 0x68, 0x94, 0x62, 0xDC, 0x00 };
