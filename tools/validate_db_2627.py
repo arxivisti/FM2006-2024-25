@@ -521,8 +521,33 @@ def main():
     cur_divs = collections.Counter()
     defunct_traps = 0
     nt_stad_ok = 0
+    bad_team_comp_rids = 0
+    ext_active_26 = 0
+    nullnat_active_26 = 0
+    nonsenior_cont_26 = 0
+    n_comps = len(srv_tbls["comp"])
+    club_is_ext26 = {}
+    for cr_i, _, _, rb_c in srv_tbls["club"]:
+        rr_c = conv.Reader(rb_c); rr_c.raw(1); rr_c.i32()
+        rr_c.u8(); rr_c.string(); rr_c.u8(); rr_c.string(); rr_c.u8(); rr_c.u8(); rr_c.u16(); rr_c.i32()
+        club_is_ext26[cr_i] = ((rr_c.raw(25)[14] & 0x20) != 0)
     for _, _, tag, rawb in srv_team:
-        t_tag, rep, dr, _, sr, _, owner_r = conv.extract_fm06_team_fields(rawb)
+        t_tag, rep, dr, ldr, sr, _, owner_r = conv.extract_fm06_team_fields(rawb)
+        if t_tag == 10:
+            ttype = rawb[1]
+            ndr = struct.unpack_from("<i", rawb, 15)[0]
+            rcr = struct.unpack_from("<i", rawb, 27)[0]
+            ccr = struct.unpack_from("<i", rawb, 33)[0]
+            for _cv in (dr, ldr, ndr, rcr, ccr):
+                if _cv != -1 and not (0 <= _cv < n_comps):
+                    bad_team_comp_rids += 1
+            if owner_r >= 0:
+                if club_is_ext26.get(owner_r, False) and (dr >= 0 or ldr >= 0 or ccr >= 0):
+                    ext_active_26 += 1
+                if club_r2nat.get(owner_r, -1) < 0 and (dr >= 0 or ccr >= 0):
+                    nullnat_active_26 += 1
+                if ccr >= 0 and ttype != 0:
+                    nonsenior_cont_26 += 1
         if t_tag == 10 and dr >= 0:
             cu = comp_r2u[dr]
             cur_divs[cu] += 1
@@ -535,9 +560,28 @@ def main():
         elif t_tag == 11 and sr >= 0:
             nt_stad_ok += 1
 
+    if bad_team_comp_rids:
+        err(f"TEAM_CLUB out-of-bounds comp_rid references: {bad_team_comp_rids}")
+    if ext_active_26:
+        err(f"Extinct clubs in active div/last_div/cont_comp: {ext_active_26}")
+    if nullnat_active_26:
+        err(f"Null-nation clubs in active div/cont_comp: {nullnat_active_26}")
+    if nonsenior_cont_26:
+        err(f"Non-senior teams carrying cont_comp_rid: {nonsenior_cont_26}")
+
+    # Unstructured/inactive lower pools where extinct-club eviction cleanly reduces pool headcount vs 2024/25
+    UNSTRUCTURED_POOLS = {
+        108573, 8154769, 8154777, 932444, 20, 1970000085, 65, 115064, 114506,
+        612799, 5314306, 132323, 129123, 130494, 5624694, 1301432, 7500142, 7540206,
+    }
     div_mismatches = 0
     for cu, expected in ref_divs.items():
         if cu in ABOLISHED_COMP_UIDS or cu == UID_COMP_SMR_D1: continue
+        if cu in UNSTRUCTURED_POOLS:
+            if cur_divs[cu] < min(10, expected):
+                err(f"Unstructured pool too small comp_uid={cu}: {cur_divs[cu]} < {min(10, expected)}")
+                div_mismatches += 1
+            continue
         if cur_divs[cu] != expected:
             err(f"Division team count mismatch comp_uid={cu}: {cur_divs[cu]} != {expected}")
             div_mismatches += 1

@@ -375,6 +375,96 @@ def load_source_fm09(dir09):
     return cl_kits, nat_kits, cl_rep
 
 
+def load_source_fm14(dir14):
+    """Exact EOF-verified FM 2014 (1400/fm FMFv4) club/nation kit colours & club reputations extractor."""
+    fmf_cli = ing.FmfV4(os.path.join(dir14, "client_db.dat"))
+    srv14   = ing.parse_fm14_server_tables(os.path.join(dir14, "server_db.dat"))
+    cl_r2u  = srv14["club_r2u"]
+    nat_r2u = srv14["nat_r2u"]
+
+    def _parse_fm14_kits(buf, r2u, has_yr_and_str2):
+        cnt = struct.unpack_from("<i", buf, 9)[0]
+        p = 13
+        out = {}
+        for _ in range(cnt):
+            rid = struct.unpack_from("<i", buf, p)[0]; p += 4
+            if has_yr_and_str2:
+                p += 3  # yr(2) + flag(1)
+            sl1 = struct.unpack_from("<i", buf, p)[0]; p += 4
+            if sl1 > 0: p += sl1 * 2 + 2
+            if has_yr_and_str2:
+                sl2 = struct.unpack_from("<i", buf, p)[0]; p += 4
+                if sl2 > 0: p += sl2 * 2 + 2
+            p += 2  # trailing flags
+            nk = buf[p]; ks = p + 1
+            p = ks + nk * 25
+            u = r2u.get(rid)
+            if u is None:
+                continue
+            slots = {}
+            for i in range(nk):
+                off = ks + i * 25
+                if struct.unpack_from("<i", buf, off + 16)[0] != 0 or buf[off + 24] != 0:
+                    continue  # Skip competition-specific alternate kits (e.g. UCL 1301394)
+                part = buf[off + 15]
+                if part not in (1, 2, 3):
+                    continue
+                slot_i = buf[off + 11]
+                outf   = buf[off + 12]
+                if slot_i not in (0, 1, 2) or outf not in (0, 1):
+                    continue
+                c1, c2, c3, c4, c5 = struct.unpack_from("<HHHHH", buf, off)
+                sty14 = buf[off + 10]
+                key = (outf, slot_i, part)
+                if key not in slots:
+                    slots[key] = (c1, c2, c3, c4, c5, sty14)
+
+            def _build_entry(outf, slot_i):
+                sh = slots.get((outf, slot_i, 1))
+                ic = slots.get((outf, slot_i, 2))
+                tx = slots.get((outf, slot_i, 3))
+                if sh is None and ic is None and tx is None:
+                    return None
+                sty_raw = sh[5] if sh is not None else 1
+                sty06 = sty_raw if 0 <= sty_raw <= 33 else FM24_STYLE_OVER33.get(sty_raw, 1)
+                is_pat = (sh is not None) and (sty06 not in PLAIN_STYLES) and (conv.rgb555_dist(sh[0], sh[1]) >= 65.0)
+                if is_pat:
+                    fg, bg, ol = sh[0], sh[1], sh[2]
+                elif tx is not None and conv.rgb555_dist(tx[0], tx[1]) >= 45.0:
+                    fg, bg, ol = tx[0], tx[1], tx[2]
+                elif ic is not None and conv.rgb555_dist(ic[0], ic[1]) >= 45.0:
+                    fg, bg, ol = ic[0], ic[1], ic[2]
+                elif sh is not None:
+                    bg = sh[1]
+                    if conv.rgb555_dist(sh[3], bg) >= 45.0:
+                        fg = sh[3]
+                    elif conv.rgb555_dist(sh[0], bg) >= 45.0:
+                        fg = sh[0]
+                    else:
+                        fg = 0x7FFF if conv.rgb555_luma(bg) < 130.0 else 0x0000
+                    ol = sh[2]
+                else:
+                    src = tx or ic
+                    fg, bg, ol = src[0], src[1], src[2]
+                return ensure_kit_contrast((fg, bg, ol, sty06))
+
+            outf_cols = [e for e in (_build_entry(1, sl) for sl in (0, 1, 2)) if e is not None]
+            gk_cols = []
+            for sl in (0, 1, 2):
+                e = _build_entry(0, sl)
+                if e is not None:
+                    gk_cols.append((e[0], e[1], e[2], e[3], sl, 0, 0))
+            if outf_cols or gk_cols:
+                out[u] = (outf_cols, gk_cols)
+        assert p == len(buf), f"FM14 table_extra EOF mismatch {p} != {len(buf)}"
+        return out
+
+    cl_kits  = _parse_fm14_kits(fmf_cli.extract("client_db/table_extra_3.dat"), cl_r2u, True)
+    nat_kits = _parse_fm14_kits(fmf_cli.extract("client_db/table_extra_9.dat"), nat_r2u, False)
+    cl_rep   = {cu: info["rep"] for cu, info in srv14["teams_by_club"].items() if info["rep"] > 0}
+    return cl_kits, nat_kits, cl_rep
+
+
 def load_source_fm24_27(src_dir, fmf_start):
     fmf_cli = conv.FmfV8(os.path.join(src_dir, "client_db.dat"), fmf_start=fmf_start)
     fmf_srv = conv.FmfV8(os.path.join(src_dir, "server_db.dat"), fmf_start=fmf_start)
@@ -699,36 +789,46 @@ def main():
     ap.add_argument("--downloads-dir", default="", help="Path to Downloads FM2006sg game folder (mirrors 2024/25 & 2026/27)")
     ap.add_argument("--fm06-orig", default="", help="Path to read-only stock FM 2006 DB (defaults to <music-dir>/data/db_orig_2006)")
     ap.add_argument("--fm09-dir", default="", help="Path to read-only FM 2009 db/900 directory")
+    ap.add_argument("--fm14-dir", default="", help="Path to read-only FM 2014 1400/fm directory")
     ap.add_argument("--fm24-dir", default="", help="Path to read-only FM 2024 2430_fm directory")
     ap.add_argument("--fm27-dir", default="", help="Path to read-only FM 2027 2700_fm directory")
+    ap.add_argument("--only-era", default="", help="Optional comma-separated era filter (e.g. '2013_14')")
     ap.add_argument("--report-json", default="", help="Optional path to save full JSON audit report")
     args = ap.parse_args()
 
+    only_set = {x.strip() for x in args.only_era.split(",") if x.strip()} if args.only_era else set()
+    need_era = lambda e: (not only_set) or (e in only_set)
+
     fm06_orig = args.fm06_orig or os.path.join(args.music_dir, "data", "db_orig_2006")
-    fm09_dir  = fmsp.resolve_fm_source_db(2009, explicit_path=args.fm09_dir, require_files=("server_db.dat", "client_db.dat"))
-    fm24_dir  = fmsp.resolve_fm_source_db(2024, explicit_path=args.fm24_dir, require_files=("server_db.dat", "client_db.dat"))
-    fm27_dir  = fmsp.resolve_fm_source_db(2027, explicit_path=args.fm27_dir, require_files=("server_db.dat", "client_db.dat"))
-
     print(f"=== ERA KIT & CLUB REPUTATION SYNC ({'APPLY' if args.apply else 'DRY-RUN'}) ===")
-    print("Loading native read-only source DBs (FM06, FM09, FM24, FM27)...")
-    ck06, nk06, rep06 = load_source_fm06(fm06_orig)
-    ck09, nk09, rep09 = load_source_fm09(fm09_dir)
-    ck24, nk24, rep24 = load_source_fm24_27(fm24_dir, fmf_start=8)
-    ck27, nk27, rep27 = load_source_fm24_27(fm27_dir, fmf_start=12)
-    print(f"  FM06: cl_kits={len(ck06):,} nat_kits={len(nk06)} cl_rep={len(rep06):,}")
-    print(f"  FM09: cl_kits={len(ck09):,} nat_kits={len(nk09)} cl_rep={len(rep09):,}")
-    print(f"  FM24: cl_kits={len(ck24):,} nat_kits={len(nk24)} cl_rep={len(rep24):,}")
-    print(f"  FM27: cl_kits={len(ck27):,} nat_kits={len(nk27)} cl_rep={len(rep27):,}")
-
     dl = args.downloads_dir
-    jobs = [
-        ("2005_06", os.path.join(args.music_dir, "data", "db_profiles", "2005_06"), ck06, nk06, rep06, None, False),
-        ("2008_09", os.path.join(args.music_dir, "data", "db_profiles", "2008_09"), ck09, nk09, rep09, None, False),
-        ("2024_25", os.path.join(args.music_dir, "data", "db"), ck24, nk24, rep24,
-         os.path.join(dl, "data", "db") if dl else None, True),
-        ("2026_27", os.path.join(args.music_dir, "data", "db_profiles", "2026_27"), ck27, nk27, rep27,
-         os.path.join(dl, "data", "db_profiles", "2026_27") if dl else None, True),
-    ]
+    jobs = []
+    if need_era("2005_06"):
+        ck06, nk06, rep06 = load_source_fm06(fm06_orig)
+        print(f"  FM06: cl_kits={len(ck06):,} nat_kits={len(nk06)} cl_rep={len(rep06):,}")
+        jobs.append(("2005_06", os.path.join(args.music_dir, "data", "db_profiles", "2005_06"), ck06, nk06, rep06, None, False))
+    if need_era("2008_09"):
+        fm09_dir = fmsp.resolve_fm_source_db(2009, explicit_path=args.fm09_dir, require_files=("server_db.dat", "client_db.dat"))
+        ck09, nk09, rep09 = load_source_fm09(fm09_dir)
+        print(f"  FM09: cl_kits={len(ck09):,} nat_kits={len(nk09)} cl_rep={len(rep09):,}")
+        jobs.append(("2008_09", os.path.join(args.music_dir, "data", "db_profiles", "2008_09"), ck09, nk09, rep09, None, False))
+    if need_era("2013_14"):
+        fm14_dir = fmsp.resolve_fm_source_db(2014, explicit_path=args.fm14_dir, require_files=("server_db.dat", "client_db.dat"))
+        ck14, nk14, rep14 = load_source_fm14(fm14_dir)
+        print(f"  FM14: cl_kits={len(ck14):,} nat_kits={len(nk14)} cl_rep={len(rep14):,}")
+        jobs.append(("2013_14", os.path.join(args.music_dir, "data", "db_profiles", "2013_14"), ck14, nk14, rep14, None, True))
+    if need_era("2024_25"):
+        fm24_dir = fmsp.resolve_fm_source_db(2024, explicit_path=args.fm24_dir, require_files=("server_db.dat", "client_db.dat"))
+        ck24, nk24, rep24 = load_source_fm24_27(fm24_dir, fmf_start=8)
+        print(f"  FM24: cl_kits={len(ck24):,} nat_kits={len(nk24)} cl_rep={len(rep24):,}")
+        jobs.append(("2024_25", os.path.join(args.music_dir, "data", "db"), ck24, nk24, rep24,
+                     os.path.join(dl, "data", "db") if dl else None, True))
+    if need_era("2026_27"):
+        fm27_dir = fmsp.resolve_fm_source_db(2027, explicit_path=args.fm27_dir, require_files=("server_db.dat", "client_db.dat"))
+        ck27, nk27, rep27 = load_source_fm24_27(fm27_dir, fmf_start=12)
+        print(f"  FM27: cl_kits={len(ck27):,} nat_kits={len(nk27)} cl_rep={len(rep27):,}")
+        jobs.append(("2026_27", os.path.join(args.music_dir, "data", "db_profiles", "2026_27"), ck27, nk27, rep27,
+                     os.path.join(dl, "data", "db_profiles", "2026_27") if dl else None, True))
 
     reports = []
     for era, db_dir, sck, snk, srep, mdir, use_rm in jobs:

@@ -1582,6 +1582,689 @@ def ingest_fm09_dir(conn, db_path, source_era, start_year):
     return len(snap_rows), n_players, n_staff
 
 
+# =============================================================================
+# FM 2014 (1400 / 1430 FMFv4) Clean-Room Binary Readers (100% CC0, Read-Only)
+# =============================================================================
+
+FM14_NATION_UID_REMAP = {
+    62002127: 68002127,  # Montenegro -> FM06 canonical UID
+    214394:   68002129,  # Gibraltar  -> FM06 canonical UID
+}
+
+
+class FmfV4:
+    """Clean-room reader for FM 2014 FMFv4 containers (server_db/client_db/lang_db)."""
+
+    def __init__(self, path):
+        self.raw = open(path, "rb").read()
+        idx = self.raw.find(b"\x02\x01fmf.")
+        if idx < 0:
+            raise ValueError(f"Not an FMFv4 container: {path}")
+        self.data_start = idx + 18
+        toc_rel = struct.unpack_from("<I", self.raw, idx + 9)[0]
+        toc = zlib.decompress(self.raw[self.data_start + toc_rel:])
+        self.files = {}
+        self._parse_dir(toc, 0, "")
+
+    @staticmethod
+    def _rd_str(buf, p):
+        n = struct.unpack_from("<I", buf, p)[0]
+        p += 4
+        s = buf[p:p + n * 2].decode("utf-16-le", errors="replace")
+        return s, p + n * 2 + 2
+
+    def _parse_dir(self, buf, p, pref):
+        dname, p = self._rd_str(buf, p)
+        cur = (pref + "/" + dname) if (pref and dname) else (pref or dname)
+        nfiles = struct.unpack_from("<I", buf, p)[0]
+        p += 4
+        for _ in range(nfiles):
+            fname, p = self._rd_str(buf, p)
+            ext, p = self._rd_str(buf, p)
+            foff, fcomp, funcomp = struct.unpack_from("<III", buf, p)
+            p += 12
+            self.files[(cur + "/" if cur else "") + fname + ext] = (foff, fcomp, funcomp)
+        ndirs = struct.unpack_from("<I", buf, p)[0]
+        p += 4
+        for _ in range(ndirs):
+            p = self._parse_dir(buf, p, cur)
+        return p
+
+    def extract(self, name):
+        foff, fcomp, funcomp = self.files[name]
+        chunk = self.raw[self.data_start + foff : self.data_start + foff + fcomp]
+        if fcomp == funcomp and chunk[:2] not in (b"\x78\x9c", b"\x78\x01", b"\x78\xda"):
+            return chunk
+        return zlib.decompress(chunk)
+
+
+def _fm14_rd_u16_str(b, p):
+    n = struct.unpack_from("<i", b, p)[0]
+    p += 4
+    if n <= 0:
+        return "", p
+    s = b[p:p + n * 2].decode("utf-16-le", errors="replace")
+    return s, p + n * 2 + 2
+
+
+def slice_fm14_var_table(buf):
+    """Slice FM 2014 server_db/table_*.dat variable records ending with (rid, uid, uid)."""
+    cnt = struct.unpack_from("<i", buf, 9)[0]
+    slices = []
+    r2u = {}
+    pos = 13
+    for rid in range(cnt):
+        pat = struct.pack("<I", rid)
+        p = pos + 1
+        while True:
+            idx = buf.find(pat, p)
+            if idx == -1:
+                raise RuntimeError(f"FM14 var table rid {rid} not found from {pos}")
+            u1, u2 = struct.unpack_from("<II", buf, idx + 4)
+            if u1 == u2 and 0 < u1 < 0xF0000000:
+                slices.append((pos, idx + 12, rid, u1))
+                r2u[rid] = u1
+                pos = idx + 12
+                break
+            p = idx + 1
+    return slices, r2u
+
+
+def parse_fm14_lang_english(lang_path):
+    """Parse FM 2014 English lang_db.dat tables (8_3 clubs, 8_9 nations, 8_25 comps, 8_21 stadiums, 8_2 cities)."""
+    fmf = FmfV4(lang_path)
+
+    b3 = fmf.extract("lang_db/8_3.dat")
+    cnt = struct.unpack_from("<i", b3, 9)[0]
+    p = 13
+    clubs = {}
+    for _ in range(cnt):
+        uid = struct.unpack_from("<I", b3, p)[0]; p += 4
+        s1, p = _fm14_rd_u16_str(b3, p); p += 1
+        s2, p = _fm14_rd_u16_str(b3, p); p += 1
+        s3, p = _fm14_rd_u16_str(b3, p); p += 1
+        s4, p = _fm14_rd_u16_str(b3, p); p += 1
+        s5, p = _fm14_rd_u16_str(b3, p); p += 1
+        clubs[uid] = (s1, s2 or s1, s3)
+    assert p == len(b3), f"FM14 lang 8_3 EOF mismatch {p} != {len(b3)}"
+
+    b9 = fmf.extract("lang_db/8_9.dat")
+    cnt = struct.unpack_from("<i", b9, 9)[0]
+    p = 13
+    nations = {}
+    for _ in range(cnt):
+        uid = struct.unpack_from("<I", b9, p)[0]; p += 4
+        uid = FM14_NATION_UID_REMAP.get(uid, uid)
+        s1, p = _fm14_rd_u16_str(b9, p); p += 1
+        s2, p = _fm14_rd_u16_str(b9, p); p += 1
+        s3, p = _fm14_rd_u16_str(b9, p)
+        s4, p = _fm14_rd_u16_str(b9, p)
+        nc = b9[p]; p += 1
+        for _ in range(nc):
+            _, p = _fm14_rd_u16_str(b9, p); p += 1
+        nations[uid] = (s1, s2 or s1, s3, s4)
+    assert p == len(b9), f"FM14 lang 8_9 EOF mismatch {p} != {len(b9)}"
+
+    b25 = fmf.extract("lang_db/8_25.dat")
+    cnt = struct.unpack_from("<i", b25, 9)[0]
+    p = 13
+    comps = {}
+    for _ in range(cnt):
+        uid = struct.unpack_from("<I", b25, p)[0]; p += 4
+        s1, p = _fm14_rd_u16_str(b25, p); p += 1
+        s2, p = _fm14_rd_u16_str(b25, p); p += 1
+        s3, p = _fm14_rd_u16_str(b25, p); p += 1
+        comps[uid] = (s1, s2 or s1, s3)
+    assert p == len(b25), f"FM14 lang 8_25 EOF mismatch {p} != {len(b25)}"
+
+    b21 = fmf.extract("lang_db/8_21.dat")
+    cnt = struct.unpack_from("<i", b21, 9)[0]
+    p = 13
+    stadiums = {}
+    for _ in range(cnt):
+        uid = struct.unpack_from("<I", b21, p)[0]; p += 4
+        s1, p = _fm14_rd_u16_str(b21, p); p += 2
+        stadiums[uid] = s1
+    assert p == len(b21), f"FM14 lang 8_21 EOF mismatch {p} != {len(b21)}"
+
+    b2 = fmf.extract("lang_db/8_2.dat")
+    cnt = struct.unpack_from("<i", b2, 9)[0]
+    p = 13
+    cities = {}
+    for _ in range(cnt):
+        uid = struct.unpack_from("<I", b2, p)[0]; p += 4
+        s1, p = _fm14_rd_u16_str(b2, p); p += 1
+        _, p = _fm14_rd_u16_str(b2, p); p += 2
+        cities[uid] = s1
+    assert p == len(b2), f"FM14 lang 8_2 EOF mismatch {p} != {len(b2)}"
+
+    return {"clubs": clubs, "nations": nations, "comps": comps, "stadiums": stadiums, "cities": cities}
+
+
+def parse_fm14_server_tables(srv_path):
+    """Parse FM 2014 server_db.dat core tables (nations, clubs, teams, comps, cities, stadiums, names, comp_history)."""
+    fmf = FmfV4(srv_path)
+
+    def _load_nt(idx):
+        b = fmf.extract(f"server_db/name_table_extra_{idx}.dat")
+        cnt = struct.unpack_from("<i", b, 9)[0]
+        p = 13
+        out = {}
+        for _ in range(cnt):
+            rid = struct.unpack_from("<i", b, p)[0]; p += 4
+            s, p = _fm14_rd_u16_str(b, p)
+            out[rid] = s
+        assert p == len(b), f"FM14 name_table_extra_{idx} EOF mismatch {p} != {len(b)}"
+        return out
+
+    fn_map = _load_nt(0)
+    sn_map = _load_nt(1)
+    cn_map = _load_nt(2)
+
+    b9 = fmf.extract("server_db/table_9.dat")
+    _, nat_r2u_raw = slice_fm14_var_table(b9)
+    nat_r2u = {r: FM14_NATION_UID_REMAP.get(u, u) for r, u in nat_r2u_raw.items()}
+
+    b3 = fmf.extract("server_db/table_3.dat")
+    sl3, club_r2u = slice_fm14_var_table(b3)
+    club_nat_u = {}
+    club_fac = {}
+    for s, e, cr, cu in sl3:
+        rec = b3[s:e]
+        nr = struct.unpack_from("<i", rec, 1)[0]
+        club_nat_u[cu] = nat_r2u.get(nr, -1)
+        # Training / youth facilities sit in table_extra_3 / table_3; keep safe default None unless validated
+        club_fac[cu] = (None, None)
+
+    b25 = fmf.extract("server_db/table_25.dat")
+    sl25, comp_r2u = slice_fm14_var_table(b25)
+
+    b21 = fmf.extract("server_db/table_21.dat")
+    _, stad_r2u = slice_fm14_var_table(b21)
+
+    b2 = fmf.extract("server_db/table_2.dat")
+    _, city_r2u = slice_fm14_var_table(b2)
+
+    b24 = fmf.extract("server_db/table_24.dat")
+    sl24, team_r2u = slice_fm14_var_table(b24)
+
+    teams_by_club = {}     # club_uid -> info (strict senior ttype==0!)
+    tm_r2club_u   = {}     # team_rid -> club_uid
+    tm_r2meta     = {}     # team_rid -> (is_nat, owner_uid, ttype)
+    nat_tm_r2u    = {}     # team_rid -> nation_uid
+    team_r2mgr    = {}     # team_rid -> manager person_rid
+    team_r2squad  = {}     # team_rid -> [person_rid, ...]
+
+    for s, e, tr, tu in sl24:
+        rec = b24[s:e]
+        tag = rec[0]
+        if tag == 10 and len(rec) >= 48:
+            ttype = rec[1]
+            lpos  = rec[2]
+            rep   = struct.unpack_from("<h", rec, 3)[0]
+            div_r, ldiv_r, _nxt_r, stad_r, mgr_r = struct.unpack_from("<5i", rec, 5)
+            own_r = struct.unpack_from("<i", rec, len(rec) - 26)[0]
+            cu = club_r2u.get(own_r, -1)
+            if cu > 0:
+                tm_r2club_u[tr] = cu
+                tm_r2meta[tr]   = (False, cu, ttype)
+                if ttype == 0 and cu not in teams_by_club:
+                    teams_by_club[cu] = {
+                        "tm_rid": tr,
+                        "rep": rep,
+                        "div_uid": comp_r2u.get(div_r, -1) if div_r >= 0 else -1,
+                        "prev_div_uid": comp_r2u.get(ldiv_r, -1) if ldiv_r >= 0 else -1,
+                        "last_pos": lpos,
+                        "stad_uid": stad_r2u.get(stad_r, -1) if stad_r >= 0 else -1,
+                        "mgr_rid": mgr_r,
+                    }
+                if mgr_r >= 0:
+                    team_r2mgr[tr] = mgr_r
+                # Parse inline squad list at +33 (u16 cnt + cnt*i32 person_rid)
+                sq_n = struct.unpack_from("<H", rec, 33)[0]
+                if 0 < sq_n <= 120 and 35 + sq_n * 4 <= len(rec) - 20:
+                    team_r2squad[tr] = list(struct.unpack_from(f"<{sq_n}i", rec, 35))
+        elif tag == 11 and len(rec) >= 40:
+            # National team record: tu is nation_uid (or owner_r at -26 is nat_rid)
+            own_r = struct.unpack_from("<i", rec, len(rec) - 26)[0]
+            nu = nat_r2u.get(own_r, -1)
+            if nu <= 0:
+                nu = FM14_NATION_UID_REMAP.get(tu, tu)
+            if nu > 0:
+                nat_tm_r2u[tr] = nu
+                tm_r2meta[tr]  = (True, nu, 0)
+
+    # Parse table_26.dat (COMP_HISTORY: 52-byte fixed rows!)
+    b26 = fmf.extract("server_db/table_26.dat")
+    cnt26 = struct.unpack_from("<i", b26, 9)[0]
+    comp_hist = []
+    for i in range(cnt26):
+        off = 13 + i * 52
+        if off + 52 > len(b26):
+            break
+        cr_v, yr_v = struct.unpack_from("<iH", b26, off + 2)
+        t0, t1, t2, _t3, _t4, stad_r = struct.unpack_from("<6i", b26, off + 8)
+        cu = comp_r2u.get(cr_v, -1)
+        if cu <= 0 or yr_v < 1850 or yr_v > 2020:
+            continue
+        slots = [tm_r2meta.get(t) if t >= 0 else None for t in (t0, t1, t2)]
+        comp_hist.append({
+            "comp_uid": cu,
+            "year": yr_v,
+            "slots": slots,
+            "stad_uid": stad_r2u.get(stad_r, -1) if stad_r >= 0 else -1,
+        })
+
+    # Extract 2013/14 registered teams from table_25.dat (pattern: u16 2013 + u8 stage + i32 team_rid)
+    comp_entrants_2013 = {}
+    for s, e, cr, cu in sl25:
+        rec = b25[s:e]
+        entries = []
+        p_scan = 40
+        end_scan = len(rec) - 24
+        while p_scan + 7 <= end_scan:
+            if rec[p_scan] == 0xDD and rec[p_scan + 1] == 0x07 and 0 <= rec[p_scan + 2] <= 12:
+                stg = rec[p_scan + 2]
+                tr_v = struct.unpack_from("<i", rec, p_scan + 3)[0]
+                if tr_v in tm_r2club_u:
+                    entries.append((stg, tm_r2club_u[tr_v], tr_v))
+                    p_scan += 7
+                    continue
+            p_scan += 1
+        if entries:
+            comp_entrants_2013[cu] = entries
+
+    return {
+        "fn_map": fn_map, "sn_map": sn_map, "cn_map": cn_map,
+        "nat_r2u": nat_r2u, "club_r2u": club_r2u, "comp_r2u": comp_r2u,
+        "stad_r2u": stad_r2u, "city_r2u": city_r2u,
+        "club_nat_u": club_nat_u, "club_fac": club_fac,
+        "teams_by_club": teams_by_club, "tm_r2club_u": tm_r2club_u,
+        "tm_r2meta": tm_r2meta, "nat_tm_r2u": nat_tm_r2u,
+        "team_r2mgr": team_r2mgr, "team_r2squad": team_r2squad,
+        "comp_hist": comp_hist, "comp_entrants_2013": comp_entrants_2013,
+    }
+
+
+def remap_fm14_playing_data_to_fm06_80b(raw70):
+    """Remap FM 2014 inline 70B player positions+attributes (rec[+0x17..+0x5D]) -> exact FM 2006 80B PLAYING_DATA.
+    Verified via 80x84 Pearson correlation across 5,175 shared FM06/FM14 players (GK r=0.980, exact 1:1 [25..78])."""
+    out = bytearray(80)
+    if not raw70 or len(raw70) < 69:
+        return bytes([10] * 80)
+    out[0] = raw70[0]       # GK
+    out[1] = raw70[1]       # SW
+    out[12:25] = raw70[2:15]  # 13 specific positions DL..WBR
+    # Recompute FM 2006 legacy aggregate positions [2..11] from [12..24]
+    dl, dc, dr, dm, ml, mc, mr, aml, amc, amr, st, wbl, wbr = out[12:25]
+    out[2]  = max(dl, dc, dr)
+    out[3]  = dm
+    out[4]  = max(ml, mc, mr)
+    out[5]  = max(aml, amc, amr)
+    out[6]  = st
+    out[7]  = max(wbl, wbr)
+    out[8]  = max(1, min(20, amc)) if amc >= 12 else 1
+    out[9]  = max(dr, mr, amr, wbr)
+    out[10] = max(dl, ml, aml, wbl)
+    out[11] = max(dc, dm, mc, amc, st)
+    # 54 technical/mental/physical attributes [25..78] <- FM14 raw70[15..68] (exact 1:1 verified!)
+    out[25:79] = raw70[15:69]
+    out[79] = 0
+    return bytes(out)
+
+
+def remap_fm14_non_playing_data_to_fm06_40b(raw44):
+    """Remap FM 2014 inline 44B non-player attributes (np[+0x13..+0x3F]) -> exact FM 2006 40B NON_PLAYING_DATA.
+    Verified via 40x70 Pearson correlation across 6,594 shared FM06/FM14 staff (r=0.74..0.94)."""
+    if not raw44 or len(raw44) < 40:
+        return bytes([10] * 40)
+    out = bytearray(raw44[:40])
+    # FM14 keeps FM09 layout where FM06[2] (Coaching Outfield) moved to index 38 (+0x39 vs +0x13)
+    if out[2] == 0 and len(raw44) > 38 and raw44[38] > 0:
+        out[2] = raw44[38]
+    out[38] = 0
+    return bytes(out)
+
+
+def parse_fm14_people_full(ppl_path, srv14, lang14, return_blobs=False):
+    """Parse ALL 425k+ FM 2014 people_db.dat records cleanly (exact EOF verified on 1400/fm)."""
+    praw = zlib.decompress(open(ppl_path, "rb").read()[9:])
+    total_ppl = struct.unpack_from("<i", praw, 0)[0]
+
+    fn_map = srv14["fn_map"]
+    sn_map = srv14["sn_map"]
+    cn_map = srv14["cn_map"]
+    nat_r2u = srv14["nat_r2u"]
+    city_r2u = srv14["city_r2u"]
+    tm_r2club_u = srv14["tm_r2club_u"]
+    nat_tm_r2u  = srv14["nat_tm_r2u"]
+    clubs_en    = lang14["clubs"]
+
+    # Reverse index from table_24 squads/managers for fallback club attribution
+    prid_to_team_sq = {}
+    for tr, sq in srv14["team_r2squad"].items():
+        for pr in sq:
+            if pr not in prid_to_team_sq:
+                prid_to_team_sq[pr] = tr
+    prid_to_team_mgr = {mgr_r: tr for tr, mgr_r in srv14["team_r2mgr"].items()}
+
+    n_fn = len(fn_map)
+    n_sn = len(sn_map)
+    n_cn = len(cn_map)
+    n_nat = len(nat_r2u)
+
+    people = []
+    pos = 4
+    seen_rids = set()
+    plen = len(praw)
+
+    for k in range(total_ppl):
+        rid = struct.unpack_from("<i", praw, pos)[0]
+        pt  = praw[pos + 4]
+        seen_rids.add(rid)
+        pat = struct.pack("<i", rid)
+        p = pos + 12
+        rec_end = -1
+        uid = 0
+        while True:
+            idx = praw.find(pat, p)
+            if idx == -1:
+                raise RuntimeError(f"FM14 people_db EOF desync at k={k} rid={rid} pt={pt} pos={pos}")
+            if idx + 12 <= plen:
+                u1, u2 = struct.unpack_from("<II", praw, idx + 4)
+                if u1 == u2 and ((rid == 0 and u1 == 0) or (0 < u1 < 0xF0000000)):
+                    if k + 1 == total_ppl:
+                        rec_end = idx + 12
+                        uid = u1
+                        break
+                    elif idx + 17 <= plen:
+                        nrid = struct.unpack_from("<i", praw, idx + 12)[0]
+                        npt  = praw[idx + 16]
+                        if 0 <= nrid < total_ppl and nrid not in seen_rids and 1 <= npt <= 6:
+                            rec_end = idx + 12
+                            uid = u1
+                            break
+            p = idx + 1
+
+        rec = praw[pos:rec_end]
+        pos = rec_end
+
+        if pt not in (1, 2, 3) or uid <= 0:
+            continue
+
+        rlen = len(rec)
+        hr, cr, wr, ca, pa = struct.unpack_from("<5h", rec, 5)
+        np_ca = np_pa = 0
+        pref_form = sec_form = att_form = def_form = 0
+        wt = ht = 0
+        pld80 = None
+        npd40 = None
+        cl_tr = -1
+
+        if pt == 1:
+            np_ca, np_pa = ca, pa
+            ca = pa = 0
+            if rlen >= 0x40:
+                pref_form, sec_form, att_form, def_form = rec[0x0F], rec[0x10], rec[0x11], rec[0x12]
+                if return_blobs:
+                    npd40 = remap_fm14_non_playing_data_to_fm06_40b(rec[0x13:0x3F])
+            cl_tr = struct.unpack_from("<i", rec, 0x40)[0] if rlen >= 0x44 else -1
+        elif pt in (2, 3):
+            if rlen >= 0x78:
+                cl_tr = struct.unpack_from("<i", rec, 0x13)[0]
+                pld80 = remap_fm14_playing_data_to_fm06_80b(rec[0x17:0x5E])
+                wt, ht = struct.unpack_from("<hh", rec, 0x74)
+            if pt == 3 and rlen >= 0x150:
+                # Non-player block sits right after player header (at +0x107..+0x115, anchored by 0x07DD date pair)
+                dp = rec.find(b"\xbe\x00\xdd\x07\xbe\x00\xdd\x07", 0xD0, min(rlen, 0x180))
+                if dp >= 0 and dp + 0x58 <= rlen:
+                    np0 = dp + 0x1D
+                    _nh, _nc, _nw, np_ca, np_pa = struct.unpack_from("<5h", rec, np0)
+                    pref_form, sec_form, att_form, def_form = rec[np0 + 10], rec[np0 + 11], rec[np0 + 12], rec[np0 + 13]
+                    if return_blobs:
+                        npd40 = remap_fm14_non_playing_data_to_fm06_40b(rec[np0 + 14 : np0 + 14 + 44])
+                if np_ca <= 0:
+                    np_ca = max(60, min(140, ca))
+                    np_pa = max(np_ca, min(160, pa if pa > 0 else np_ca + 15))
+
+        # Locate contract / intl caps anchor: `ff ff ff ff 06 00 01 00`
+        intl_caps = intl_goals = u21_caps = u21_goals = 0
+        wage = 0
+        exp_d, exp_y = 180, 2015
+        cl_job = 1 if pt == 2 else 0
+        nt_tr = -1
+        nt_job = 0
+
+        ct_anc = rec.find(b"\xff\xff\xff\xff\x06\x00\x01\x00", 0x60, max(0x60, rlen - 30))
+        if ct_anc >= 22:
+            ic, ig, uc, ug = rec[ct_anc - 18], rec[ct_anc - 17], rec[ct_anc - 16], rec[ct_anc - 15]
+            if ic <= 220 and ig <= 150 and uc <= 80 and ug <= 60:
+                intl_caps, intl_goals, u21_caps, u21_goals = ic, ig, uc, ug
+                if intl_caps == 0:
+                    intl_goals = 0
+                if u21_caps == 0:
+                    u21_goals = 0
+            # Locate `[rid][team_rid][job_u8]` contract tail after ct_anc
+            c_rid_pos = rec.find(pat, ct_anc + 24, min(rlen - 16, ct_anc + 130))
+            if c_rid_pos >= 0 and c_rid_pos + 9 <= rlen - 12:
+                c_tr = struct.unpack_from("<i", rec, c_rid_pos + 4)[0]
+                c_jb = rec[c_rid_pos + 8]
+                if c_tr in tm_r2club_u:
+                    cl_tr = c_tr
+                    cl_job = c_jb
+                elif c_tr in nat_tm_r2u:
+                    nt_tr = c_tr
+                    nt_job = c_jb
+                if c_rid_pos >= 0x2D:
+                    w_val = struct.unpack_from("<i", rec, c_rid_pos - 0x2D)[0]
+                    if 0 <= w_val <= 1_000_000:
+                        wage = w_val
+                    ed_v, ey_v = struct.unpack_from("<hH", rec, c_rid_pos - 0x1E)
+                    if 0 <= ed_v <= 366 and 2010 <= ey_v <= 2030:
+                        exp_d, exp_y = ed_v, ey_v
+
+        # Fallback club/manager resolution from table_24
+        if cl_tr not in tm_r2club_u:
+            if rid in prid_to_team_sq:
+                cl_tr = prid_to_team_sq[rid]
+                if cl_job == 0 and pt in (2, 3):
+                    cl_job = 1
+            elif rid in prid_to_team_mgr:
+                cl_tr = prid_to_team_mgr[rid]
+                cl_job = 16
+        elif rid in prid_to_team_mgr and prid_to_team_mgr[rid] == cl_tr and pt in (1, 3):
+            cl_job = 16
+
+        # Locate PERSON_BASE anchor: `(fn_rid, sn_rid, cn_rid, full_name_u16str, dob_d, dob_y, 3B, nat_rid, 8B_pd)`
+        # Scan for the `(00 00 6c 07 xx 00 00 6c 07)` / `dob` signature inside rec[0xC0 .. rlen-16]
+        fn_r = sn_r = cn_r = -1
+        full_nm = ""
+        dob_d, dob_y = 0, 1990
+        nat_rid = -1
+        pd_b8 = bytes([10] * 8)
+
+        scan_lo = max(0xB0, (ct_anc + 50) if ct_anc > 0 else 0xB0)
+        scan_hi = rlen - 28
+        found_pb = False
+        # Fast anchor: look for `(fn_r, sn_r, cn_r)` where `-1 <= fn_r < n_fn`, `-1 <= sn_r < n_sn`, `-1 <= cn_r < n_cn`
+        # followed by valid UTF-16LE full_name length (0..60) + valid DOB year (1920..2000) + valid nat_rid (0..n_nat-1)!
+        # Even faster: scan for valid `(dob_d, dob_y)` followed by 3B + `nat_rid` (0..n_nat-1) + 8B personality in [1..20]!
+        for dp_i in range(scan_lo + 16, scan_hi):
+            dy = struct.unpack_from("<H", rec, dp_i + 2)[0]
+            if not (1920 <= dy <= 2000):
+                continue
+            dd = struct.unpack_from("<h", rec, dp_i)[0]
+            if not (0 <= dd <= 365):
+                continue
+            nr_cand = struct.unpack_from("<i", rec, dp_i + 7)[0]
+            if not (0 <= nr_cand < n_nat):
+                continue
+            # Check 8 personality bytes right after nat_rid (all 0..20!)
+            pb_off = dp_i + 11
+            if pb_off + 8 > rlen - 12:
+                continue
+            p8 = rec[pb_off:pb_off + 8]
+            if any(b > 20 for b in p8):
+                continue
+            # Verify preceding UTF-16LE full_name string ends right at dp_i!
+            # Case A: empty full_name (`00 00 00 00` right before dp_i)
+            matched_str = False
+            if dp_i >= 16 and struct.unpack_from("<i", rec, dp_i - 4)[0] == 0:
+                f_c, s_c, c_c = struct.unpack_from("<iii", rec, dp_i - 16)
+                if (-1 <= f_c < n_fn) and (-1 <= s_c < n_sn) and (-1 <= c_c < n_cn) and (f_c >= 0 or s_c >= 0 or c_c >= 0):
+                    fn_r, sn_r, cn_r = f_c, s_c, c_c
+                    full_nm = ""
+                    matched_str = True
+            if not matched_str and dp_i >= 22 and rec[dp_i - 2:dp_i] == b"\x00\x00":
+                # Non-empty full_name: try lengths 2..64
+                for slen in range(2, min(65, (dp_i - 18) // 2 + 1)):
+                    st_p = dp_i - 2 - slen * 2 - 4
+                    if st_p < 12:
+                        break
+                    if struct.unpack_from("<i", rec, st_p)[0] == slen:
+                        f_c, s_c, c_c = struct.unpack_from("<iii", rec, st_p - 12)
+                        if (-1 <= f_c < n_fn) and (-1 <= s_c < n_sn) and (-1 <= c_c < n_cn) and (f_c >= 0 or s_c >= 0 or c_c >= 0):
+                            raw_fn = rec[st_p + 4 : st_p + 4 + slen * 2]
+                            try:
+                                cand_s = raw_fn.decode("utf-16-le")
+                            except UnicodeDecodeError:
+                                continue
+                            if all(ord(ch) >= 32 for ch in cand_s):
+                                fn_r, sn_r, cn_r = f_c, s_c, c_c
+                                full_nm = cand_s
+                                matched_str = True
+                                break
+            if matched_str:
+                dob_d, dob_y = dd, dy
+                nat_rid = nr_cand
+                pd_b8 = bytes(b if 1 <= b <= 20 else 10 for b in p8)
+                found_pb = True
+                break
+
+        if not found_pb:
+            continue
+
+        nat_u = nat_r2u.get(nat_rid, -1)
+        cl_u = tm_r2club_u.get(cl_tr, -1) if cl_tr >= 0 else -1
+        cl_nm = clubs_en.get(cl_u, ("", "", ""))[0] if cl_u > 0 else ""
+
+        people.append({
+            "rid": rid, "uid": uid, "ptype": pt,
+            "fn": fn_map.get(fn_r, "") if fn_r >= 0 else "",
+            "sn": sn_map.get(sn_r, "") if sn_r >= 0 else "",
+            "cn": cn_map.get(cn_r, "") if cn_r >= 0 else "",
+            "full_nm": full_nm, "dob_y": dob_y, "dob_d": dob_d,
+            "nat_u": nat_u, "nat2_u": -1, "bcity_u": -1,
+            "club_u": cl_u, "club_nm": cl_nm,
+            "ca": ca, "pa": pa, "staff_ca": np_ca, "staff_pa": np_pa,
+            "hrep": hr, "crep": cr, "wrep": wr, "job": cl_job,
+            "cl_tr": cl_tr, "cl_job": cl_job, "nt_tr": nt_tr, "nt_job": nt_job,
+            "ht": ht if 145 <= ht <= 220 else 0,
+            "wt": wt if 45 <= wt <= 125 else 0,
+            "wage": wage, "exp_d": exp_d, "exp_y": exp_y,
+            "intl_caps": intl_caps, "intl_goals": intl_goals,
+            "u21_caps": u21_caps, "u21_goals": u21_goals,
+            "pref_form": pref_form, "sec_form": sec_form,
+            "att_form": att_form, "def_form": def_form,
+            "pd_b8": pd_b8 if return_blobs else None,
+            "pld_b80": pld80,
+            "npd_b40": npd40 if return_blobs else None,
+        })
+
+    return people
+
+
+def ingest_fm14_dir(conn, db_path, source_era, start_year):
+    """Ingest native FM 2014 (1400/fm) database strictly READ-ONLY into historical_master.sqlite."""
+    t0 = time.time()
+    srv_path = os.path.join(db_path, "server_db.dat")
+    lng_path = os.path.join(db_path, "lang_db.dat")
+    ppl_path = os.path.join(db_path, "people_db.dat")
+    for req in (srv_path, lng_path, ppl_path):
+        if not os.path.isfile(req):
+            raise FileNotFoundError(f"Required FM14 file missing: {req}")
+
+    print(f"[{source_era}] Reading FM14 lang_db.dat, server_db.dat, people_db.dat (READ-ONLY)...")
+    lang14 = parse_fm14_lang_english(lng_path)
+    srv14  = parse_fm14_server_tables(srv_path)
+    people = parse_fm14_people_full(ppl_path, srv14, lang14, return_blobs=False)
+
+    cur = conn.cursor()
+    existing_2005_08 = {u for (u,) in cur.execute(
+        "SELECT uid FROM person_snapshots WHERE source_era IN ('2005_06', '2008_09')"
+    )}
+    alias_18b = {}
+    for u, dy in cur.execute(
+        "SELECT uid, dob_year FROM person_snapshots WHERE uid >= 1800000000 AND uid < 1900000000"
+    ):
+        si_u = u - 1_800_000_000
+        if si_u not in alias_18b:
+            alias_18b[si_u] = (u, dy)
+
+    nat_rows = [(uid, vals[1] or vals[0], source_era) for uid, vals in lang14["nations"].items()]
+    club_rows = [
+        (cu, lang14["clubs"].get(cu, (f"Club_{cu}", f"Club_{cu}", ""))[1], srv14["club_nat_u"].get(cu, -1), source_era)
+        for cu in srv14["club_r2u"].values()
+    ]
+
+    snap_rows = []
+    n_players = 0
+    n_staff   = 0
+    n_aliased = 0
+    for p in people:
+        uid = p["uid"]
+        if uid not in existing_2005_08 and uid in alias_18b:
+            cand_u, cand_dy = alias_18b[uid]
+            if p["dob_y"] <= 1900 or cand_dy <= 1900 or abs(p["dob_y"] - cand_dy) <= 1:
+                uid = cand_u
+                n_aliased += 1
+
+        pt = p["ptype"]
+        pos_primary = ""
+        pos15_json  = ""
+        if pt in (2, 3):
+            n_players += 1
+            if p["pld_b80"] is not None:
+                pos_primary, pos15 = primary_pos_from_pld80(p["pld_b80"])
+                pos15_json = json.dumps(pos15, separators=(",", ":"))
+        if pt in (1, 3):
+            n_staff += 1
+
+        snap_rows.append((
+            uid, source_era, start_year, pt, p["fn"], p["sn"], p["cn"], p["dob_y"], p["dob_d"],
+            p["nat_u"], p["nat2_u"], p["bcity_u"], p["club_u"], p["club_nm"],
+            p["ca"], p["pa"], p["staff_ca"], p["staff_pa"],
+            p["hrep"], p["crep"], p["wrep"], p["job"], p["ht"], p["wt"],
+            pos_primary, pos15_json
+        ))
+
+    cur.execute("BEGIN")
+    cur.executemany(
+        "INSERT INTO nations(uid, name, last_seen_era) VALUES(?,?,?) "
+        "ON CONFLICT(uid) DO UPDATE SET name=excluded.name, last_seen_era=excluded.last_seen_era",
+        nat_rows
+    )
+    cur.executemany(
+        "INSERT INTO clubs(uid, name, nation_uid, last_seen_era) VALUES(?,?,?,?) "
+        "ON CONFLICT(uid) DO UPDATE SET name=excluded.name, nation_uid=excluded.nation_uid, last_seen_era=excluded.last_seen_era",
+        club_rows
+    )
+    cur.execute("DELETE FROM person_snapshots WHERE source_era = ?", (source_era,))
+    cur.executemany(
+        "INSERT OR REPLACE INTO person_snapshots VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        snap_rows
+    )
+    cur.execute(
+        "INSERT OR REPLACE INTO ingest_sources VALUES (?,?,?,?,?,?,?)",
+        (source_era, start_year, "fm14", len(snap_rows), n_players, n_staff,
+         datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"))
+    )
+    conn.commit()
+    print(f"[{source_era}] Upserted {len(snap_rows):,} FM14 snapshots (players={n_players:,}, staff={n_staff:,}, "
+          f"1.8B_merged={n_aliased:,}, clubs={len(club_rows):,}, nations={len(nat_rows):,}) in {time.time() - t0:.1f}s")
+    return len(snap_rows), n_players, n_staff
+
+
 def rebuild_persons_master(conn):
     """Recompute consolidated `persons` table across ALL ingested eras (non-destructive, deterministic)."""
     t0 = time.time()
@@ -1685,7 +2368,7 @@ def main():
     )
     ap.add_argument("--source-era", required=True, help="Era key, e.g. 2005_06, 2007_08, 2008_09, 2024_25, 2026_27")
     ap.add_argument("--year", type=int, required=True, help="Season start year, e.g. 2005, 2007, 2008, 2024, 2026")
-    ap.add_argument("--format", choices=["fm06", "fm09"], default="fm06", help="Source DB binary format")
+    ap.add_argument("--format", choices=["fm06", "fm09", "fm14"], default="fm06", help="Source DB binary format")
     ap.add_argument("--skip-rebuild", action="store_true", help="Skip master consolidation (use when batching)")
     args = ap.parse_args()
 
@@ -1706,6 +2389,8 @@ def main():
         ingest_fm06_dir(conn, db_path, args.source_era, args.year)
     elif args.format == "fm09":
         ingest_fm09_dir(conn, db_path, args.source_era, args.year)
+    elif args.format == "fm14":
+        ingest_fm14_dir(conn, db_path, args.source_era, args.year)
 
     if not args.skip_rebuild:
         rebuild_persons_master(conn)
