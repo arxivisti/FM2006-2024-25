@@ -11,7 +11,10 @@ pip install ziglang
 python -B build.py viewer tests
 build\pixel25d_tests.exe
 .\fm2006_pixel25d_viewer.exe --demo
+.\fm2006_pixel25d_viewer.exe --showcase
 ```
+
+`python -B tools/make_showcase.py` turns the four scenes of `--showcase` into a video. It needs `ffmpeg` and no game.
 
 `build.py` compares `contracts_readonly/fm2006_3d_shm.h` with its pinned checksum. The viewer opens the shared memory of the game for reading only.
 
@@ -41,23 +44,26 @@ python -B tools/build_player_traits.py --people 2005_06/people_db.dat 2008_09/pe
 python -B tools/build_leaders.py --database 2005 DIR --database 2008 DIR --database 2024 DIR --out assets/pixel25d_leaders.bin
 ```
 
-The last one is the list of those the others listen to: the armband goes to the first of them on the pitch. None of the three files is part of the sources, and the viewer runs without them.
+The last one is the list of those the others listen to: the armband goes to the first of them on the pitch, unless the game says who the captain is. For that it sets bit 5 (`0x20`) of `Fm3dPlayer::role_flags`, which the contract leaves free (`kRoleCaptain` in `src/telemetry.h`). None of the three files is part of the sources, and the viewer runs without them.
 
 ## Where things are
 
 | File | What it does |
 |---|---|
 | `src/telemetry.h`, `src/shm_client.h`, `src/extra.h` | reading the game, smoothing, cuts |
-| `src/anim.h`, `src/sprite_poses.h`, `src/sprite_forge.h` | 48 movements, 251 poses, drawing them for 16 figures |
+| `src/anim.h`, `src/sprite_poses.h`, `src/sprite_forge.h` | 51 movements, 259 poses, drawing them for 16 figures |
 | `src/appearance.h`, `src/heads.h`, `src/palette.h` | looks, haircuts and beards, tones and kits |
 | `src/era.h` | the year of a match, then or now, captains |
 | `src/drama.h` | restarts, cards, flags, a keeper's hands, the woodwork, near misses, falls, joy after a goal |
 | `src/scene.h`, `src/stadium.h`, `src/goal.h`, `src/crowd.h` | the picture as a whole, the order of drawing, room for everybody in a full box |
 | `src/fx.h` | one pool of 512 particles: grass, water, snow, dust |
-| `src/camera.h` | the camera, and the zoom with the wheel, `+`, `-` and `0` |
+| `src/camera.h` | the camera, the zoom with the wheel, `+`, `-` and `0`, and how it leans in by itself (`V`) |
+| `src/gpu.h` | Direct3D 11: shadows that are the men themselves laid on the grass, the leaning camera |
+| `src/boards.h`, `src/warmup.h`, `src/weather.h` | painted boards and bands of light, substitutes who warm up, rain, snow and fog |
+| `src/showcase.h`, `tools/make_showcase.py` | thirty seconds that show version 2.3, and how they become a video |
 | `src/clubs.h`, `src/cloth.h` | founding years and nicknames out of the player's own database, the lettering of the banners |
 | `src/selftest.h` | `--self-test`, seven checks on finished pictures |
-| `tests/test_main.cpp`, `tests/test_juice.h`, `tests/test_retro.h` | unit tests; `frames` proves that nothing is allocated or read from disk while a match runs |
+| `tests/test_main.cpp`, `tests/test_juice.h`, `tests/test_retro.h`, `tests/test_v23.h` | unit tests; `frames` proves that nothing is allocated or read from disk while a match runs |
 
 ## Clubs on the banners
 
