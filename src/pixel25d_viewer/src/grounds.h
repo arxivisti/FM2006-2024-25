@@ -72,10 +72,15 @@ inline Px25Ground ground_for(uint32_t capacity, uint32_t attendance) {
     g.seed = 27u; g.tier = static_cast<uint8_t>(c < 5000 ? 0 : (c < 15000 ? 1 : (c < 30000 ? 2 : 3)));
     static constexpr uint8_t shape[4] = { 1, 4, 6, 7 }, stands[4] = { 3, 15, 15, 15 }, apron[4] = { 0, 2, 2, 2 }, roof[4] = { 1, 1, 2, 3 }, banners[4] = { 1, 2, 3, 3 }, details[4] = { 0, 8, 0, 0 };
     g.shape = shape[g.tier]; g.stands = stands[g.tier]; g.apron = apron[g.tier]; g.roof = roof[g.tier]; g.banners = banners[g.tier]; g.details = details[g.tier];
-    g.barrier = g.tier ? 3 : 0; g.pylons = g.shape < 5; g.mow = 1; g.quality = 0;
+    static constexpr uint8_t mow[4] = { 3, 1, 2, 1 }; // bands, stripes, squares
+    g.barrier = g.tier ? 3 : 0; g.pylons = g.shape < 5; g.mow = mow[g.tier]; g.quality = 0;
     g.fill = static_cast<uint8_t>(clampv(iround(10.0f * static_cast<float>(g.attendance) / static_cast<float>(std::max(c, 1))), 0, 10));
     return g;
 }
+
+// How the grass is cut. HD 2D++ knows five ways. The sixth, rings round the centre spot, belongs to the
+// great grounds of the years before the leagues asked for straight lines.
+inline uint8_t mow_of(const Px25Ground& g, bool then) { return then && g.tier >= 2 && g.seed % 3u == 0u ? uint8_t{ 5 } : std::min<uint8_t>(g.mow, 5); }
 
 inline GroundPlan plan_of(const Px25Ground& g, int reach_w, int reach_h, const ClubCloth& home = {}, const ClubCloth& away = {}) { // asked for in every picture
     GroundPlan p;
@@ -87,7 +92,7 @@ inline GroundPlan plan_of(const Px25Ground& g, int reach_w, int reach_h, const C
     p.barrier = std::min<uint8_t>(g.barrier, 3);
     p.roof = std::min<uint8_t>(g.roof, 3);
     p.banners = std::min<uint8_t>(g.banners, 3);
-    p.details = g.details; p.mow = std::min<uint8_t>(g.mow, 4); p.pylons = g.pylons ? 1 : 0; p.iconic = g.iconic <= 30 ? g.iconic : uint8_t{ 0 };
+    p.details = g.details; p.mow = std::min<uint8_t>(g.mow, 5); p.pylons = g.pylons ? 1 : 0; p.iconic = g.iconic <= 30 ? g.iconic : uint8_t{ 0 };
     p.seed = g.seed;
     // Capacity decides how high the terraces rise, as in the demo's ground.
     const int c = g.known ? g.capacity : 0;
@@ -677,11 +682,15 @@ inline void dress_ground(std::array<Rgb, 256>& c, const Px25Ground& g, bool snow
         const Rgb   tint{ static_cast<float>(g.turf_r) * 0.0055f, static_cast<float>(g.turf_g) * 0.0055f, static_cast<float>(g.turf_b) * 0.0055f };
         const Rgb   tired = g.quality == 2 ? hex(0x97995E) : hex(0x66734E);
         const float k = g.quality == 1 ? 0.05f : (g.quality == 2 ? 0.22f : (g.quality >= 3 ? 0.30f : 0.0f));
+        const Rgb   lawn = c[BG_GRASS_A];
+        auto same = [](Rgb p, Rgb q) { return p.r == q.r && p.g == q.g && p.b == q.b; };
+        const bool  dry = same(c[BG_PUDDLE_A], lawn); // where no water stands the hollows are grass like everything round them
         for (int i = BG_GRASS_A; i <= BG_ROUGH_D; ++i) {
             Rgb& x = c[static_cast<size_t>(i)];
             x = mix(x, tired, k);
             x = { sat(x.r + tint.r), sat(x.g + tint.g), sat(x.b + tint.b) };
         }
+        if (dry) { c[BG_PUDDLE_A] = c[BG_PUDDLE_RIM_A] = c[BG_GRASS_A]; c[BG_PUDDLE_B] = c[BG_PUDDLE_RIM_B] = c[BG_GRASS_B]; }
         const float bare = g.quality == 2 ? 0.30f : (g.quality >= 3 ? 0.48f : (g.quality == 1 ? 0.10f : 0.0f));
         for (int i : { BG_WEAR1_A, BG_WEAR1_B, BG_WEAR2_A, BG_WEAR2_B }) c[static_cast<size_t>(i)] = mix(c[static_cast<size_t>(i)], hex(0x98885A), i >= BG_WEAR2_A ? bare : bare * 0.6f);
     }

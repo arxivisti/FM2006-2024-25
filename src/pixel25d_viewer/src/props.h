@@ -10,7 +10,7 @@ namespace px {
 
 enum PropIx : uint8_t { // slots of the shared props palette
     PX_NONE, PX_OUTLINE,
-    PX_POST, PX_POST_D, PX_NET, PX_NET_D,
+    PX_POST, PX_POST_D, PX_NET_L, PX_NET, PX_NET_D, // the first of the net: stretched by the ball
     PX_SHADE, PX_SHADE_SOFT,
     PX_BALL_L, PX_BALL, PX_BALL_D, PX_BALL_K, PX_BALL_G, // the last one: gold, on the ball of those years
     PX_FLAG_L, PX_FLAG, PX_FLAG_D, PX_POLE, PX_POLE_D,
@@ -25,18 +25,23 @@ enum PropIx : uint8_t { // slots of the shared props palette
     PX_BEAM1, PX_BEAM2, PX_BEAM3,           // light in the air
     PX_DUST_L, PX_DUST, PX_DUST_D,          // what a body stirs up on dry ground
     PX_FLASH, PX_FLASH_D, PX_GHOST,         // sparks, cameras, the trail of a hard shot
+    PX_MESH,                                // between the lamps of a band of light
+    PX_HAZE1, PX_HAZE2, PX_HAZE3,           // fog that drifts, thick to thin
     PX_COUNT
 };
 
-inline Palette make_props_palette(const Grade& g, bool snow, bool night) {
+// cold: green grass, but the months in which the leagues play with the yellow ball.
+inline Palette make_props_palette(const Grade& g, bool snow, bool night, bool cold = false) {
     Palette p{};
     auto put = [&](PropIx ix, Rgb c, float a = 1.0f) { p[ix] = rgba8(graded(c, g), a); };
     put(PX_OUTLINE, hex(kOutlineHex));
     put(PX_POST, hex(0xF7F2E6)); put(PX_POST_D, hex(0xBDB6B4));
+    if (snow) put(PX_NET_L, hex(0x55677C), 0.88f); else put(PX_NET_L, hex(0xFFFFFF), 0.90f);
     if (snow) { put(PX_NET, hex(0x7C8C9C), 0.62f); put(PX_NET_D, hex(0x8595A4), 0.44f); } // white on white would vanish
     else      { put(PX_NET, hex(0xF2EEE4), 0.62f); put(PX_NET_D, hex(0xCFCBC8), 0.40f); }
     put(PX_SHADE, hex(0x1B2A1E), 1.0f); put(PX_SHADE_SOFT, hex(0x1B2A1E), 0.52f);
     if (snow) { put(PX_BALL_L, hex(0xF9A24E)); put(PX_BALL, hex(0xE77E2E)); put(PX_BALL_D, hex(0xB4552A)); put(PX_BALL_K, hex(0x5A2B25)); put(PX_BALL_G, hex(0xFFD49A)); }
+    else if (cold) { put(PX_BALL_L, hex(0xFFF36B)); put(PX_BALL, hex(0xF2D92E)); put(PX_BALL_D, hex(0xB89A22)); put(PX_BALL_K, hex(0x4A2A6A)); put(PX_BALL_G, hex(0xE0702A)); }
     else      { put(PX_BALL_L, hex(0xFFFDF5)); put(PX_BALL, hex(0xEDE8DE)); put(PX_BALL_D, hex(0xB9B3B4)); put(PX_BALL_K, hex(0x3A3440)); put(PX_BALL_G, hex(0xCF9B36)); }
     put(PX_FLAG_L, hex(0xF2C255)); put(PX_FLAG, hex(0xDE9F3A)); put(PX_FLAG_D, hex(0xAE7030));
     put(PX_POLE, hex(0xEDE6D8)); put(PX_POLE_D, hex(0xA9A2A2));
@@ -60,7 +65,9 @@ inline Palette make_props_palette(const Grade& g, bool snow, bool night) {
     put(PX_RED_L, hex(0xF2766A)); put(PX_RED, hex(0xD63A30)); put(PX_RED_D, hex(0x92262A));
     put(PX_DUST_L, hex(0xEDE3C4), 0.62f); put(PX_DUST, hex(0xD3C59B), 0.50f); put(PX_DUST_D, hex(0xA89B70), 0.34f);
     p[PX_FLASH] = rgba8(hex(0xFFFFFF)); p[PX_FLASH_D] = rgba8(hex(0xFFF6D8), 0.86f); // light of their own, whatever the hour
-    put(PX_GHOST, snow ? hex(0xF2A45C) : hex(0xFFFDF5));
+    put(PX_GHOST, snow ? hex(0xF2A45C) : (cold ? hex(0xFFF08A) : hex(0xFFFDF5)));
+    p[PX_MESH] = rgba8(hex(0x05060A), 0.17f);
+    put(PX_HAZE1, hex(0xE6E9EA), 0.42f); put(PX_HAZE2, hex(0xE2E6E8), 0.27f); put(PX_HAZE3, hex(0xDEE3E6), 0.14f);
     p[PX_BEAM1] = rgba8(hex(0xFFF4D0), 0.26f); p[PX_BEAM2] = rgba8(hex(0xFFF2CC), 0.17f); p[PX_BEAM3] = rgba8(hex(0xFFF0C8), 0.10f);
     return p;
 }
@@ -69,11 +76,12 @@ inline Palette make_props_palette(const Grade& g, bool snow, bool night) {
 // The ball: a real sphere with the twelve dark panels of a football, turned
 // about the axis it rolls on and sampled at 5x5 pixels inside a contour. The one of
 // 2005 to 2012 has six long dark blades with a golden edge instead: our own design in
-// the taste of that time, nobody's match ball.
+// the taste of that time, nobody's match ball. High in the air it is nearer to the camera:
+// one and then two pixels larger (`big`), so that nobody takes a cross for a pass.
 // -----------------------------------------------------------------------------
 inline constexpr int kBallCell = 7, kBallPhases = 12;
 
-inline Image8 make_ball(int dir, int phase, bool then = false) {
+inline Image8 make_ball(int dir, int phase, bool then = false, int big = 0) {
     const float a    = static_cast<float>(dir) * kPi / 4.0f;
     const Vec3  axis = { -std::sin(a), std::cos(a), 0.0f };           // level, square to the direction of travel
     const float t    = -static_cast<float>(phase) * kTau / static_cast<float>(kBallPhases);
@@ -86,13 +94,15 @@ inline Image8 make_ball(int dir, int phase, bool then = false) {
             panel[n++] = norm({ s, u * g, 0.0f });
             panel[n++] = norm({ u * g, 0.0f, s });
         }
-    Image8 img(kBallCell, kBallCell);
-    for (int y = 0; y < kBallCell; ++y)
-        for (int x = 0; x < kBallCell; ++x) {
-            const float dx = static_cast<float>(x) - 3.0f, dy = static_cast<float>(y) - 3.0f, d2 = dx * dx + dy * dy;
-            if (d2 > 10.6f) continue;
-            if (d2 > 6.0f) { img.set(x, y, PX_OUTLINE); continue; }
-            const float nx = dx / 2.75f, ny = dy / 2.75f, nz = std::sqrt(std::max(0.0f, 1.0f - nx * nx - ny * ny));
+    const int   cell = kBallCell + big;
+    const float mid = static_cast<float>(cell - 1) * 0.5f, more = static_cast<float>(big) * 0.5f, inner = big ? 2.45f + more : 0.0f, outer = big ? 3.26f + more : 0.0f;
+    Image8 img(cell, cell);
+    for (int y = 0; y < cell; ++y)
+        for (int x = 0; x < cell; ++x) {
+            const float dx = static_cast<float>(x) - mid, dy = static_cast<float>(y) - mid, d2 = dx * dx + dy * dy;
+            if (d2 > (big ? outer * outer : 10.6f)) continue;
+            if (d2 > (big ? inner * inner : 6.0f)) { img.set(x, y, PX_OUTLINE); continue; }
+            const float nx = dx / (2.75f + more), ny = dy / (2.75f + more), nz = std::sqrt(std::max(0.0f, 1.0f - nx * nx - ny * ny));
             // Screen space back to the ground: the camera looks down at the ball.
             const Vec3 w = { nx, ny * 0.55f + nz * 0.835f, -ny * 0.835f + nz * 0.55f };
             // Undo the roll (Rodrigues).
@@ -263,8 +273,33 @@ inline Image8 make_penny(int pose, int frame) {
     return o;
 }
 
+// Every second row of a band of light is a little darker, and every cabinet ends in a seam.
+inline constexpr int kMeshW = 64, kMeshH = 11;
+inline Image8 make_mesh() {
+    Image8 img(kMeshW, kMeshH);
+    for (int y = 0; y < kMeshH; ++y) for (int x = 0; x < kMeshW; ++x) if ((y & 1) || x == kMeshW - 1) img.set(x, y, PX_MESH);
+    return img;
+}
+// A bank of fog: a few round clouds that run into each other, in three tones that are dithered into one another.
+inline constexpr int kHazeW = 190, kHazeH = 46;
+inline Image8 make_haze(int k) {
+    Image8 img(kHazeW, kHazeH);
+    struct Puff { float x, y, rx, ry; } puff[9];
+    Rng r(610u + static_cast<uint32_t>(k) * 37u);
+    for (int i = 0; i < 9; ++i) puff[i] = { 24.0f + 142.0f * static_cast<float>(i) / 8.0f + r.range(-6.0f, 6.0f), 23.0f + r.range(-7.0f, 7.0f), r.range(19.0f, 36.0f), r.range(7.0f, 14.0f) };
+    for (int y = 0; y < kHazeH; ++y) for (int x = 0; x < kHazeW; ++x) {
+        float v = 0.0f;
+        for (const Puff& q : puff) { const float dx = (static_cast<float>(x) - q.x) / q.rx, dy = (static_cast<float>(y) - q.y) / q.ry, d = dx * dx + dy * dy; if (d < 1.0f) v += (1.0f - d) * (1.0f - d); }
+        v = std::min(v * 2.1f, 2.7f) + (bayer4(x, y) - 0.5f) * 0.9f;
+        if (v > 0.55f) img.set(x, y, v > 2.2f ? PX_HAZE1 : (v > 1.3f ? PX_HAZE2 : PX_HAZE3));
+    }
+    return img;
+}
+
 struct PropBank {
+    AtlasRect mesh, haze[3], post; // the last one is never seen, only its shadow
     AtlasRect ball[2][kDirs][kBallPhases]; // today's, and that of 2005 to 2012
+    AtlasRect ball_up[2][2][kDirs][kBallPhases]; // the same, higher and higher in the air
     AtlasRect card[2], penny[3][4], beam, shadow_cast[2]; // the shadow falls down the picture or up it
     AtlasRect dust[3], spark[3], ghost[4];
     AtlasRect bit[3][3], ripple[3], mark[2][2]; // [grass, water, snow][size]; [knee, body][dry, wet]
@@ -276,10 +311,10 @@ struct PropBank {
     AtlasRect goal[2][2]; // [left, right][behind, in front]: redrawn while the net moves
 
     void build(Atlas& a) {
-        for (int d = 0; d < kDirs; ++d) for (int p = 0; p < kBallPhases; ++p) for (int then = 0; then < 2; ++then) ball[then][d][p] = a.add(make_ball(d, p, then != 0));
+        for (int d = 0; d < kDirs; ++d) for (int p = 0; p < kBallPhases; ++p) for (int then = 0; then < 2; ++then) { ball[then][d][p] = a.add(make_ball(d, p, then != 0)); for (int k = 0; k < 2; ++k) ball_up[then][k][d][p] = a.add(make_ball(d, p, then != 0, k + 1)); }
         shadow_man  = a.add(make_shadow(8.0f, 3.2f));
         shadow_long = a.add(make_shadow(13.0f, 3.6f));
-        for (int i = 0; i < 4; ++i) shadow_ball[i] = a.add(make_shadow(4.0f - static_cast<float>(i) * 0.72f, 2.2f - static_cast<float>(i) * 0.38f));
+        for (int i = 0; i < 4; ++i) shadow_ball[i] = a.add(make_shadow(4.0f - static_cast<float>(i) * 0.44f, 2.2f - static_cast<float>(i) * 0.20f)); // smaller with the height, but never too small to be found
         for (int f = 0; f < kFlagFrames; ++f) { flag[0][f] = a.add(make_corner_flag(f, false)); flag[1][f] = a.add(make_corner_flag(f, true)); }
         mast = a.add(make_floodlight());
         glow = a.add(make_glow(46));
@@ -309,6 +344,9 @@ struct PropBank {
         card[0] = a.add(make_card(false)); card[1] = a.add(make_card(true));
         for (int q = 0; q < 3; ++q) for (int f = 0; f < 4; ++f) penny[q][f] = a.add(make_penny(q, f));
         beam = a.add(make_beam());
+        mesh = a.add(make_mesh());
+        post = a.add(Image8(2, 34, PX_POST));
+        for (int i = 0; i < 3; ++i) haze[i] = a.add(make_haze(i));
         for (int i = 0; i < 3; ++i) { dust[i] = a.add(make_dust(i)); spark[i] = a.add(make_spark(i)); }
         for (int i = 0; i < 4; ++i) ghost[i] = a.add(make_ghost(i));
         shadow_cast[0] = a.add(make_cast_shadow(false)); shadow_cast[1] = a.add(make_cast_shadow(true));

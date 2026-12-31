@@ -125,9 +125,10 @@ private:
     bool stripe_a(int x) const { // twenty mown bands across the pitch
         return (ifloor((static_cast<float>(x) + 0.5f + static_cast<float>(hl)) * 20.0f / static_cast<float>(2 * hl)) & 1) == 0;
     }
-    bool mown_a(int x, int y) const { // the five ways a groundsman cuts his grass
+    bool mown_a(int x, int y) const { // the six ways a groundsman cuts his grass
         if (plan.mow == 1) return stripe_a(x);
         if (plan.mow == 0) return true;
+        if (plan.mow == 5) return (ifloor(std::hypot((static_cast<float>(x) + 0.5f) / kPxX, (static_cast<float>(y) + 0.5f) / kPxY) / 4.575f) & 1) == 0; // rings round the centre spot: the second one is the centre circle
         const bool band = (ifloor((static_cast<float>(y) + 0.5f + static_cast<float>(hw)) * 10.0f / static_cast<float>(2 * hw)) & 1) == 0;
         if (plan.mow == 2) return stripe_a(x) == band;
         if (plan.mow == 3) return band;
@@ -263,13 +264,19 @@ struct Ambience {
     Grade   grade;                          // colour of the light itself
     Rgb     shade{ 0.50f, 0.52f, 0.66f };   // what is left where no light falls
     bool    night = false, wet = false, snow = false, fog = false;
+    bool    overcast = false, haze = false; // a grey winter sky; a thin veil on an autumn morning or evening
+    bool    cold = false;                   // green grass, but the months of the yellow ball
     int     rain = 0, flakes = 0, hail = 0; // 0..3
     float   shadow = 0.34f;                 // strength of contact shadows
+    float   sun = 0.0f;                     // and of those the sun throws: 0 when it does not shine
     char    name[24] = "DAY";
 };
 
+// What else the sky depends on: the time of the year and how cold it is.
+struct Air { int month = 9, temp = 15, hour = 15; };
+
 // Any time of day goes with any weather of the telemetry contract.
-inline Ambience make_ambience(Daytime time, uint8_t weather) {
+inline Ambience make_ambience(Daytime time, uint8_t weather, const Air& air = {}) {
     Ambience    a;
     const char* sky = "";
     a.time  = time;
@@ -299,15 +306,34 @@ inline Ambience make_ambience(Daytime time, uint8_t weather) {
         case 8: a.fog = true; sky = "FOG"; dim({ 0.93f, 0.94f, 0.95f }, 0.72f, 0.50f); a.grade.lift = { 0.055f, 0.058f, 0.062f }; break;
         default: break;
     }
+    const bool dry = !a.rain && !a.flakes && !a.hail && !a.fog, winter = air.month >= 11 || air.month <= 2;
+    a.cold = !a.snow && (winter || air.temp <= 5);
+    if (dry && !a.night) {
+        a.overcast = winter || air.temp <= 5; // low clouds from November to February: no sun, no shadow with an edge
+        if (a.overcast) { dim({ 0.90f, 0.95f, 1.02f }, 0.80f, 0.74f); a.grade.lift = { 0.010f, 0.013f, 0.020f }; if (!*sky) sky = "OVERCAST"; }
+        else a.sun = time == Daytime::Dusk ? 0.17f : 0.30f;
+    }
+    a.haze = dry && weather == 0 && !a.overcast && air.month >= 9 && air.month <= 11 && air.temp <= 11 && (a.night || time == Daytime::Dusk || air.hour <= 13);
+    if (a.haze) { a.grade.saturation *= 0.94f; a.sun *= 0.7f; if (!*sky) sky = "HAZE"; }
     const char* when = a.night ? "NIGHT" : (time == Daytime::Dusk ? "DUSK" : (*sky ? "" : "DAY"));
     std::snprintf(a.name, sizeof(a.name), "%s%s%s", when, (*when && *sky) ? " " : "", sky);
     return a;
 }
 
+// Where the shadow of a point a pixel above the grass falls, in pixels: `far_` metres for every metre of
+// height, towards `angle` on the ground, 0 to the right and positive towards us.
+inline Vec2 fall_of(float far_, float angle) { return { far_ * std::cos(angle) * kPxX / kPxZ, far_ * std::sin(angle) * kPxY / kPxZ }; }
+// The sun stands behind the far stand, on the left: high at noon, and in the evening every shadow is long.
+inline Vec2 sun_fall(float hour) {
+    const float u = clampv(std::fabs(hour - 12.5f) / 7.0f, 0.0f, 1.0f);
+    return fall_of(0.86f + 1.15f * u * u, deg(56.0f - 34.0f * u));
+}
+
 // Kick-off hour, month and match clock tell where the sun stands.
+inline float hour_of(uint8_t hour, uint32_t clock_sec) { return static_cast<float>(hour) + static_cast<float>(clock_sec) / 3600.0f + (clock_sec > 2700u ? 0.25f : 0.0f); }
 inline Daytime daytime_of(uint8_t hour, uint8_t month, uint32_t clock_sec) {
     static constexpr float kSunset[12] = { 16.2f, 17.1f, 18.0f, 19.6f, 20.6f, 21.2f, 21.0f, 20.2f, 19.1f, 17.9f, 16.4f, 15.9f };
-    const float h = static_cast<float>(hour) + static_cast<float>(clock_sec) / 3600.0f + (clock_sec > 2700u ? 0.25f : 0.0f);
+    const float h = hour_of(hour, clock_sec);
     const float s = kSunset[clampv<int>(month, 1, 12) - 1];
     if (h > s + 0.4f || h < 5.5f) return Daytime::Night;
     return h > s - 0.9f ? Daytime::Dusk : Daytime::Day;
@@ -315,7 +341,10 @@ inline Daytime daytime_of(uint8_t hour, uint8_t month, uint32_t clock_sec) {
 
 enum class Turf : uint8_t { Good, Worn, Muddy, Waterlogged, Frozen, Snowy };
 
-inline std::array<Rgb, 256> ground_colors(Turf turf, Rgb seat, bool snow) {
+// How much the season has taken out of the grass: 0 in July, 1 in March.
+inline float worn_by(int month) { static constexpr float k[12] = { 0.80f, 0.92f, 1.00f, 0.90f, 0.70f, 0.35f, 0.08f, 0.12f, 0.24f, 0.38f, 0.52f, 0.66f }; return k[clampv(month, 1, 12) - 1]; }
+
+inline std::array<Rgb, 256> ground_colors(Turf turf, Rgb seat, bool snow, float worn = 0.0f) {
     std::array<Rgb, 256> c{};
     auto set3 = [&](int ix, uint32_t base, uint32_t light, uint32_t dark) {
         c[static_cast<size_t>(ix)] = hex(base); c[static_cast<size_t>(ix + 1)] = hex(light); c[static_cast<size_t>(ix + 2)] = hex(dark);
@@ -326,7 +355,7 @@ inline std::array<Rgb, 256> ground_colors(Turf turf, Rgb seat, bool snow) {
     set3(BG_ROUGH, 0x64854A, 0x719255, 0x587840);
     const Rgb a = c[BG_GRASS_A], b = c[BG_GRASS_B];
     const Rgb dry = hex(0xA79A62), mud1 = hex(0x7D6E4A), mud2 = hex(0x6B573D);
-    float w1 = 0.10f, w2 = 0.22f;
+    float w1 = 0.10f + 0.16f * worn, w2 = 0.22f + 0.34f * worn;
     Rgb   t1 = dry, t2 = dry;
     if (turf == Turf::Worn) { w1 = 0.42f; w2 = 0.78f; }
     if (turf == Turf::Muddy || turf == Turf::Waterlogged) { w1 = 0.55f; w2 = 0.88f; t1 = mud1; t2 = mud2; }
@@ -357,6 +386,8 @@ inline std::array<Rgb, 256> ground_colors(Turf turf, Rgb seat, bool snow) {
         for (int i = BG_GRASS_A; i <= BG_PUDDLE_RIM_B; ++i) c[static_cast<size_t>(i)] = mix(c[static_cast<size_t>(i)], hex(0xC9D8DC), 0.34f);
     if (turf == Turf::Snowy || snow) {
         for (int i = BG_GRASS_A; i <= BG_PUDDLE_RIM_B; ++i) c[static_cast<size_t>(i)] = mix(c[static_cast<size_t>(i)], hex(0xE9EEF0), 0.80f);
+        c[BG_WEAR1_A] = c[BG_WEAR1_B] = mix(mix(a, mud1, 0.40f), hex(0xE9EEF0), 0.58f); // trodden down in front of the goals
+        c[BG_WEAR2_A] = c[BG_WEAR2_B] = mix(mix(a, mud2, 0.58f), hex(0xE9EEF0), 0.34f);
         c[BG_GRASS_A_D] = mix(hex(0x7FA35A), hex(0xE9EEF0), 0.45f); // blades that poke through
         c[BG_GRASS_B_D] = mix(hex(0x72964F), hex(0xE9EEF0), 0.45f);
         c[BG_ROUGH_D]   = mix(hex(0x64854A), hex(0xE9EEF0), 0.45f);

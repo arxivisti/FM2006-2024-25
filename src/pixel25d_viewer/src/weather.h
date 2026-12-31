@@ -49,7 +49,7 @@ inline void draw_weather(Painter& p, const PropBank& props, const Ambience& a, c
         }
     }
     if (a.flakes > 0) {
-        const int n = static_cast<int>((a.flakes == 1 ? 80.0f : 280.0f) * area);
+        const int n = static_cast<int>((a.flakes == 1 ? 80.0f : 400.0f) * area);
         for (int i = 0; i < n; ++i) {
             const uint32_t id   = mix32(static_cast<uint32_t>(i) + 5000u);
             const int      size = id % 9u == 0u ? 2 : (id % 2u == 0u ? 1 : 0);
@@ -66,12 +66,19 @@ inline void draw_weather(Painter& p, const PropBank& props, const Ambience& a, c
             put(props.hail, wrapf(hash01(id ^ 2u) * vw - fall * 0.10f - cx, vw), wrapf(fall - cy, vh + 8.0f) - 4.0f, 0xFFFFFFFFu);
         }
     }
-    if (a.fog) { // three slow banks, each a flat veil
-        for (int i = 0; i < 3; ++i) {
-            const float h = vh * 0.42f, y = wrapf(static_cast<float>(i) * vh * 0.40f + t * 2.5f - cy, vh + h) - h;
-            p.fill(0, iround(y) * z, p.view_w, iround(h) * z, rgba8(hex(0xDDE1E1), 0.13f));
+    if (a.fog || a.haze) { // banks that drift by, the nearer ones faster, and a thin veil over all of it
+        const int n = std::max(a.fog ? 5 : 3, static_cast<int>((a.fog ? 13.0f : 6.0f) * area));
+        for (int i = 0; i < n; ++i) {
+            const uint32_t id = mix32(static_cast<uint32_t>(i) + 8800u);
+            const AtlasRect& r = props.haze[id % 3u];
+            const float deep = 0.90f + 0.16f * hash01(id ^ 4u), w = static_cast<float>(r.w), h = static_cast<float>(r.h);
+            const float x = wrapf(hash01(id ^ 1u) * (vw + w) + t * (3.0f + 5.0f * hash01(id ^ 2u) + 3.0f * wind) - cx * deep, vw + w) - w;
+            const float y = wrapf(hash01(id ^ 3u) * (vh + h) - cy * deep, vh + h) - h;
+            const float far_ = 1.0f - 0.55f * sat((y + h * 0.5f) / vh); // thinner towards us
+            const uint32_t fade = to8((a.fog ? 0.95f : 0.46f) * (0.74f + 0.26f * std::sin(t * 0.21f + static_cast<float>(i) * 1.9f)) * (a.fog ? 1.0f : far_));
+            p.at(r, iround(x) * z, iround(y) * z, z, ROW_PROPS, fade << 24 | 0x00FFFFFFu, (id >> 9 & 1u) != 0u);
         }
-        p.fill(0, 0, p.view_w, p.view_h, rgba8(hex(0xDDE1E1), 0.10f));
+        p.fill(0, 0, p.view_w, p.view_h, rgba8(hex(0xDDE1E1), a.fog ? 0.17f : 0.045f));
     }
 }
 

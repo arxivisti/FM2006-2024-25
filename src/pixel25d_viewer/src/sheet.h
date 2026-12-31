@@ -262,6 +262,21 @@ inline void draw_sprite_sheet(Gpu& gpu, Scene& s, int view_w, int view_h, int z,
         y += 22;
         label("THE BALL OF THOSE YEARS", 8, y - 4); label("AND OF TODAY", 388, y - 4);
         for (int e = 0; e < 2; ++e) for (int i = 0; i < kBallPhases; ++i) p.at(s.props.ball[e == 0][0][i], (8 + e * 380 + i * (e ? 20 : 30)) * z, (y + 6) * z, z * 2, ROW_PROPS, 0xFFFFFFFFu);
+        y += 66;
+        // Since version 2.3: three men of a wall, somebody who has done nothing at all, a substitute in his bib, and the ball on its way up.
+        label("THE WALL", 8, y - 41);
+        for (int f = 0; f < 3; ++f) for (int i = 0; i < 3; ++i) body(st[i * 4].look, static_cast<uint16_t>(ROW_SHEET), A_WALL, f, 1, 18 + f * 60 + i * 13, y - 4 + i * 3, 0, f == 2 ? 8 : 0);
+        strip("WHO, ME?", A_PLEAD, 2, 214, y, 34, ROW_SHEET + 9, st[9].look);
+        Kit bib = st[1].kit; bib.pattern = KitPattern::Plain; bib.trim = bib.shirt; bib.shirt = WarmUp::bib(st[0].kit.shirt, st[1].kit.shirt); bib.contrast_sleeves = true;
+        const uint16_t spare = paint(bib, st[8].look);
+        strip("WARMING UP", A_STRETCH, 1, 302, y, 34, spare, st[8].look);
+        label("HIGHER AND HIGHER", 420, y - 41);
+        for (int i = 0; i < 4; ++i) {
+            const AtlasRect &b = i > 1 ? s.props.ball_up[0][i - 2][0][3] : s.props.ball[0][0][3], &q = s.props.shadow_ball[i];
+            const int x = 432 + i * 34, up = i * 9 - (i ? 2 : 0);
+            p.at(q, (x - q.w / 2) * z, (y + 2 - q.h / 2) * z, z, ROW_PROPS, 0x90FFFFFFu);
+            p.at(b, (x - b.w / 2) * z, (y + 2 - 5 - up) * z, z, ROW_PROPS, 0xFFFFFFFFu);
+        }
         gpu.draw({ 0, 0, z, 0, 0 }, list);
         return;
     }

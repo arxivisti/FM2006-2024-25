@@ -6,6 +6,7 @@
 
 #include "anim.h"
 #include "appearance.h"
+#include "boards.h"
 #include "camera.h"
 #include "clubs.h"
 #include "crowd.h"
@@ -16,6 +17,7 @@
 #include "goal.h"
 #include "grounds.h"
 #include "match_info.h"
+#include "warmup.h"
 #include "weather.h"
 
 namespace px {
@@ -24,6 +26,8 @@ struct SceneOptions {
     std::string home = "HOME", away = "AWAY"; // the telemetry carries no club names
     KitPattern  home_pattern = KitPattern::Plain, away_pattern = KitPattern::Plain;
     bool        cast = false;                 // demo: a hand-picked cast that celebrates by its own script
+    const Look* cast_looks = nullptr;         // twenty-four other men for it
+    int         hud_zoom = 0;                 // screen pixels for a pixel of the lettering; 0: as many as the camera has
     bool        show_hud = true;
     bool        snap = false;                 // everything on one pixel grid (captures)
     bool        in_game = false;              // over the pitch of FM 2006, which shows score, clock and club names itself
@@ -54,7 +58,7 @@ public:
     const Px25Extra* extra = nullptr; // what HD 2D++ knows, when the game shares it
     TraitTable      traits;           // everybody the facepack and the database know, read once at the start
     TraitTable      traits_then;      // the same as things were in 2005 to 2012
-    Leaders         leaders;          // whom the others listen to: there is nobody else to say who is captain
+    Leaders         leaders;          // whom the others listen to: who is captain when the game does not say it
     Season          season;           // the year of this match, as far as somebody knows it
     AppearanceCache looks;            // the older cache of the mod, for a viewer without that file
     ClubBook*       clubs = nullptr;  // years and nicknames out of the player's own database, if there is one
@@ -69,6 +73,7 @@ public:
     Stadium    stadium;
     Ambience   ambience;
     Drama      drama; // restarts, cards, flags, celebrations
+    Hud::Billing billing; // of the showcase
     TurfFx     fx;    // grass, water and snow
 
     // What the view decided about the ball; the tests look here too.
@@ -104,6 +109,7 @@ public:
         crowd_key_ = ground_key_ = light_key_ = 0;
         net_drawn_[0] = net_drawn_[1] = false;
         for (auto& s : sub_key_) s = 0;
+        for (auto& s : warm_key_) s = 0;
         chalk.forget();
         chalk_key_ = 0;
         stadium_dirty_ = true;
@@ -127,6 +133,7 @@ public:
         for (Trace& t : trace_) t = {};
         for (int i = 0; i < 2; ++i) { coach_[i] = {}; waving_[i] = 0.0f; }
         ball_fall_ = ball_run_ = 0.0f; caption_ = {}; var_offside_ = false;
+        thrill_ = 0.0f; mouth_ = {};
         clock_ = 0.0f; // the same start always gives the same picture, crowd included
     }
 
@@ -178,8 +185,9 @@ public:
 
         const Man* star = goal_age_ > 0.9f && goal_age_ < 9.0f && scorer_ ? w.find(scorer_) : nullptr;
         Camera::Focus at;
-        if (star) at = { { star->x, star->y }, { star->vx, star->vy }, options.show_hud && goal_age_ < 4.1f ? static_cast<float>(Hud::banner_foot(view_h, camera.base_zoom)) / static_cast<float>(camera.zoom(stadium, view_w, view_h)) : 0.0f };
-        camera.update(dt, w, stadium, view_w, view_h, star ? &at : nullptr);
+        if (star) at = { { star->x, star->y }, { star->vx, star->vy }, options.show_hud && goal_age_ < 4.1f ? static_cast<float>(Hud::banner_foot(view_h, options.hud_zoom ? options.hud_zoom : camera.base_zoom)) / (static_cast<float>(camera.zoom(stadium, view_w, view_h)) * camera.closer()) : 0.0f };
+        excite(dt, w);
+        camera.update(dt, w, stadium, view_w, view_h, star ? &at : nullptr, thrill_, mouth_.x != 0.0f ? &mouth_ : nullptr);
         world_ = w;
         if (note_left_ > 0.0f) note_left_ -= dt;
         folded_for_ += dt;
@@ -234,33 +242,42 @@ public:
     void draw(Gpu& gpu, int view_w, int view_h) {
         people.settle(atlas, [&gpu](int x, int y, const Image8& page) { gpu.update_atlas(x, y, page); }, 1);
         sync(gpu);
-        const int  z = camera.zoom(stadium, view_w, view_h), hz = camera.base_zoom;
+        const int  z = camera.zoom(stadium, view_w, view_h), hz = options.hud_zoom ? options.hud_zoom : camera.base_zoom;
         const Vec2 c = camera.pos();
         list_.clear();
         Painter p{ list_, view_w, view_h, z, options.snap ? iround(c.x) * z : iround(c.x * static_cast<float>(z)), options.snap ? iround(c.y) * z : iround(c.y * static_cast<float>(z)), options.snap };
         p.lens(camera.scale());
+        p.closer = camera.closer();
         p.in_world = true;
+        FrameParams frame{ p.cam_x, p.cam_y, z, stadium.x0, stadium.y0, p.scale, p.closer, 0, {}, 0 };
         draw_masts(p, false);
+        if (lit_boards()) boards.draw(p, hud, props, stadium, ambience, clock_, { goal_age_ > 0.25f && goal_age_ < 7.5f, russian(), goal_age_, club_[goal_side_].shirt, club_[goal_side_].trim });
         draw_crowd(p, false);
         draw_flashes(p);
         draw_chalk(gpu, p);
         fx.draw_marks(p, props, clock_, soil() == Soil::Water);
-        draw_shadows(p);
+        draw_shadows(p, frame);
         draw_world(gpu, p);
         draw_crowd(p, true);
         draw_beams(p);
         draw_masts(p, true);
         p.in_world = false; // from here on everything belongs to the glass, not to the ground
+        frame.glass = list_.size();
         draw_weather(p, props, ambience, stadium, clock_, static_cast<float>(world_.wind));
         if (options.in_game) draw_tag(p, hz);
         if (options.show_hud) draw_hud(p, hz);
-        gpu.draw({ p.cam_x, p.cam_y, z, stadium.x0, stadium.y0, p.scale }, list_);
+        if (billing.on) hud.billing(p, billing, hz);
+        gpu.draw(frame, list_);
     }
     size_t sprites() const { return list_.size(); }
     const std::vector<Inst>& instances() const { return list_; }
     int    looks_made() const { return looks_made_; }
     bool   then() const { return season.retro(); }              // a match of 2005 to 2012
     uint32_t captain(int side) const { return captain_[side & 1]; }
+    bool   told_captain(int side) const { return told_captain_[side & 1]; } // the game itself says who it is
+    bool   lit_boards() const { return !then() && LedBand::belongs(stadium); } // from 2013 on the advertising is a band of light
+    float  thrill() const { return thrill_; }
+    int    warming(int side) const { return warm_n_[side & 1]; }              // substitutes who are getting ready
     const Look& look(int i) const { return man_look_[i]; }
     const GoalNet& net(int side) const { return net_[side]; }
     float mood() const { return std::max(mood_[0], mood_[1]); } // of the louder side
@@ -273,7 +290,7 @@ public:
     Vec2  spot(int i) const { return to_art(world_.men[i].x, world_.men[i].y) + aside_[i].off; }
     Vec2  aside(int i) const { return aside_[i].off; }
     static constexpr float kAsideX = 4.0f, kAsideY = 2.2f; // at the most
-    struct Item { float y = 0.0f; int16_t kind = 0, index = 0; int seq = 0; }; // 0 man, 1 ball, 2 flag, 3 goal, 4 manager, 5 turf in the air, 6 spark
+    struct Item { float y = 0.0f; int16_t kind = 0, index = 0; int seq = 0; }; // 0 man, 1 ball, 2 flag, 3 goal, 4 manager, 5 turf in the air, 6 spark, 7 a substitute who gets ready
     const Item* drawn(int& n) const { n = drawn_n_; return drawn_; } // men and ball, from far to near, as they were drawn last
     // What the ground is like: HD 2D++ knows it in the game, elsewhere the number of seats decides.
     const Px25Ground& ground() const { return from_game() ? extra->ground : own_ground_; }
@@ -343,7 +360,8 @@ private:
         const int hl = iround(w.length * 0.5f * kPxX), hw = iround(w.width * 0.5f * kPxY);
         while (z > 1 && !(view_w / z >= 2 * hl + 40 && view_h / z >= 2 * hw + 70)) --z;
         sew_banners(w);
-        const GroundPlan want = plan_of(ground(), view_w / z + 2, view_h / z + 2, cloth_[0], cloth_[1]);
+        GroundPlan want = plan_of(ground(), view_w / z + 2, view_h / z + 2, cloth_[0], cloth_[1]);
+        want.mow = mow_of(ground(), then());
         const bool same = stadium.map.w && std::fabs(stadium.length - w.length) < 0.3f && std::fabs(stadium.width - w.width) < 0.3f && stadium.plan == want;
         const bool sure = from_game() || (crowd_known_ && !options.in_game); // in the game HD 2D++ knows the ground and says so a moment later
         if (sure && guessed_) { guessed_ = false; stadium_doubt_ = 99.0f; }   // so far it was only a guess: build the right one at once
@@ -397,9 +415,10 @@ private:
 
     void choose_ambience(const World& w) {
         const Daytime t = daytime_of(w.hour, w.month, w.clock);
-        if (t == ambience.time && w.weather == weather_ && ambience_known_) { turf_ = turf_of(w); return; }
-        ambience       = make_ambience(t, w.weather);
-        weather_       = w.weather;
+        hour_ = hour_of(w.hour, w.clock);
+        if (t == ambience.time && w.weather == weather_ && w.month == month_ && w.temp == temp_ && ambience_known_) { turf_ = turf_of(w); return; }
+        ambience       = make_ambience(t, w.weather, { w.month, w.temp, w.hour });
+        weather_       = w.weather; month_ = w.month; temp_ = w.temp;
         turf_          = turf_of(w);
         ambience_known_ = true;
     }
@@ -487,6 +506,9 @@ private:
     void place_ball(float dt, const World& w) {
         ball.visible = w.ball.valid;
         if (!w.ball.valid) return;
+        // The step in which it meets the net is half flight and half rest: what counts is how fast it came.
+        const float pace = std::hypot(w.ball.vx, w.ball.vy, w.ball.vz);
+        swift_ = w.cut ? pace : std::max(pace, swift_ - 45.0f * dt);
         Vec3  want{ w.ball.x, w.ball.y, w.ball.z };
         float pull = 0.0f, rate = 14.0f;
         bool  striking = false, firm = false; // firm: a hand is on it, whatever the game does with it in the meantime
@@ -577,7 +599,8 @@ private:
             GoalNet&    n = net_[ball.x > 0.0f];
             const float depth = GoalNet::depth_at(ball.z) - 0.14f;
             const float limit = depth + std::max(0.0f, n.bulge(ball.y, ball.z)) * 0.8f;
-            if (over > depth - 0.18f && !was_in_net_) { n.strike(ball.y, ball.z, std::hypot(w.ball.vx, w.ball.vy, w.ball.vz)); was_in_net_ = true; }
+            if (over > depth - 0.18f && !was_in_net_) { n.strike(ball.y, ball.z, swift_); was_in_net_ = true; }
+            if (was_in_net_ && n.hit_age < 0.42f && std::fabs(ball.y - n.hit_y) < 1.2f) ball.x = std::copysign(line + std::max(over, limit - 0.12f), ball.x); // it lies in the bag, and comes back with it
             if (over > limit) ball.x = std::copysign(line + limit, ball.x);
             ball.y = clampv(ball.y, -GoalNet::kHalf + 0.12f, GoalNet::kHalf - 0.12f);
             ball.z = std::min(ball.z, GoalNet::kBar - 0.12f);
@@ -736,41 +759,45 @@ private:
         }
     }
 
-    // The armband goes to the man on the pitch the others listen to most. Looked up when somebody comes
-    // on or goes off: then it goes to the next one.
+    // The armband belongs to the man the game calls the captain of this match (kRoleCaptain): the one from the
+    // team sheet, and after he has gone off the one who leads his side then, whoever that is. As long as the
+    // game says nothing about a side, the man on the pitch the others listen to most wears it. Looked up
+    // when somebody comes on or goes off, and when the game names another one.
     void choose_captains() {
         uint64_t key = 0xCA97ull ^ static_cast<uint64_t>(season.year);
-        for (int i = 0; i < world_.count; ++i) if (world_.men[i].footballer()) key = (key ^ world_.men[i].uid ^ static_cast<uint64_t>(world_.men[i].side) << 40) * 1099511628211ull;
+        for (int i = 0; i < world_.count; ++i) if (world_.men[i].footballer()) key = (key ^ world_.men[i].uid ^ static_cast<uint64_t>(world_.men[i].side) << 40 ^ (world_.men[i].captain() ? 1ull << 48 : 0ull)) * 1099511628211ull;
         if (key == captain_key_) return;
         captain_key_ = key;
+        static constexpr int kTold = 1 << 24; // more than any table can say
         int best[2] = { 0, 0 };
         captain_[0] = captain_[1] = 0;
         for (int i = 0; i < world_.count; ++i) {
             const Man& m = world_.men[i];
             if (!m.footballer()) continue;
             // Somebody nobody knows leads only where nobody is known: an outfield player, always the same one.
-            const int lead = options.cast ? (i == 3 || i == 14 ? 2 : 0) : (leaders.size() ? leaders.of(m.uid, season) * 1000 + (m.keeper() ? 0 : 1 + static_cast<int>(mix32(m.uid) % 997u)) : 0);
+            const int lead = (m.captain() ? kTold : 0) + (options.cast ? (i == 3 || i == 14 ? 2 : 0) : (leaders.size() ? leaders.of(m.uid, season) * 1000 + (m.keeper() ? 0 : 1 + static_cast<int>(mix32(m.uid) % 997u)) : 0));
             if (lead > best[m.side]) { best[m.side] = lead; captain_[m.side] = m.uid; }
         }
+        for (int s = 0; s < 2; ++s) told_captain_[s] = best[s] >= kTold;
     }
 
     // ---- uploads ---------------------------------------------------------------------
     void sync(Gpu& gpu) {
         choose_captains();
         const uint64_t look = static_cast<uint64_t>(ambience.time) | (static_cast<uint64_t>(ambience.rain) << 4) | (static_cast<uint64_t>(ambience.flakes) << 8) |
-                              (static_cast<uint64_t>(ambience.hail) << 12) | (ambience.fog ? 1ull << 16 : 0ull) | (static_cast<uint64_t>(turf_) << 20);
-        uint64_t ground_id = (look << 32) ^ 0x1ull; // everything after the attendance decides about colours
+                              (static_cast<uint64_t>(ambience.hail) << 12) | (ambience.fog ? 1ull << 16 : 0ull) | (ambience.overcast ? 1ull << 17 : 0ull) | (ambience.haze ? 1ull << 18 : 0ull) | (ambience.cold ? 1ull << 19 : 0ull) | (static_cast<uint64_t>(turf_) << 20);
+        uint64_t ground_id = (look << 32) ^ (static_cast<uint64_t>(month_) << 60) ^ 0x1ull; // everything after the attendance decides about colours
         const uint8_t* b = reinterpret_cast<const uint8_t*>(&ground());
         for (size_t i = offsetof(Px25Ground, tier); i < sizeof(Px25Ground); ++i) ground_id = (ground_id ^ b[i]) * 1099511628211ull;
         ground_id |= 1u;
         const uint64_t light  = static_cast<uint64_t>(ambience.night) * 2u + static_cast<uint64_t>(ambience.snow) + 5u;
         if (stadium_dirty_ || light != light_key_) { gpu.upload_ground(stadium.map, bake_light(stadium, ambience)); light_key_ = light; stadium_dirty_ = false; }
         if (ground_id != ground_key_) {
-            auto colors = ground_colors(turf_, hex(ground().home_primary), ambience.snow);
+            auto colors = ground_colors(turf_, hex(ground().home_primary), ambience.snow, worn_by(month_));
             dress_ground(colors, ground(), ambience.snow || turf_ == Turf::Snowy);
             if (ambience.night) { colors[BG_LAMP] = hex(0xFFF6D6); colors[BG_LAMP_D] = hex(0xC9B98E); colors[BG_EXIT] = hex(0x6FCB92); colors[BG_WINDOW] = hex(0xD9BE7C); }
             gpu.upload_ground_palette(bake_ground_palette(colors, ambience));
-            gpu.update_palette(ROW_PROPS, make_props_palette(ambience.grade, ambience.snow || turf_ == Turf::Snowy, ambience.night));
+            gpu.update_palette(ROW_PROPS, make_props_palette(ambience.grade, ambience.snow || turf_ == Turf::Snowy, ambience.night, ambience.cold));
             ground_key_ = ground_id;
         }
         const uint64_t crowd = (look << 24) ^ (static_cast<uint64_t>(club_[0].shirt_raw) << 13) ^ club_[0].trim_raw ^ (static_cast<uint64_t>(club_[1].shirt_raw) << 27) ^ club_[1].trim_raw ^ 0x9E37ull;
@@ -793,9 +820,10 @@ private:
             if (key == man_key_[i]) continue;
             man_key_[i]  = key;
             ++looks_made_; // once per man, and again when another one comes on
-            man_look_[i] = options.cast ? demo_look(i) : look_of({ m.uid, m.nation, m.nation2, m.footballer() ? m.cm : 0, m.footballer() ? m.kg : 0, m.keeper() }, traits.size() ? &traits : nullptr, &looks, then_table(), kept_table());
+            man_look_[i] = options.cast ? (options.cast_looks && i < 24 ? options.cast_looks[i] : demo_look(i)) : look_of({ m.uid, m.nation, m.nation2, m.footballer() ? m.cm : 0, m.footballer() ? m.kg : 0, m.keeper() }, traits.size() ? &traits : nullptr, &looks, then_table(), kept_table());
             gpu.update_palette(ROW_MEN + i, make_player_palette(kit_of(m), man_look_[i], ambience.grade));
         }
+        dress_warm_ups(gpu, look);
         if (!options.in_game || !extra) return;
         const uint64_t colours = (static_cast<uint64_t>(extra->ground.home_primary) << 32) ^ extra->ground.away_primary ^ 0x5ull;
         if (colours != chalk_key_) { gpu.update_palette(ROW_CHALK, chalk_palette(extra->ground.home_primary, extra->ground.away_primary)); chalk_key_ = colours; }
@@ -934,11 +962,14 @@ private:
         struct Sub { uint32_t id; int side; uint16_t row; bool long_hair; } subs[kSubs];
         int count[2] = { 0, 0 }, n = 0;
         if (from_game()) {
-            for (uint32_t i = 0; i < extra->people_count && n < kSubs; ++i) {
+            int seat = 0;
+            for (uint32_t i = 0; i < extra->people_count && seat < kSubs; ++i) {
                 const Px25Person& q = extra->people[i];
                 if (q.kind != PX25_SUBSTITUTE) continue;
-                const Look& l = sub_look_[n];
-                subs[n] = { mix32(q.uid), q.side & 1, static_cast<uint16_t>(ROW_BENCH + n), l.hair_style == HS_LONG || l.hair_style == HS_MEDIUM || l.hair_style == HS_DREADS || l.hair_style == HS_AFRO || l.hair_style == HS_LONGCURL || l.hair_style == HS_CURTAIN };
+                const int   ix = seat++;
+                const Look& l = sub_look_[ix];
+                if (is_warming(q.uid)) continue; // he is out there, his seat is empty
+                subs[n] = { mix32(q.uid), q.side & 1, static_cast<uint16_t>(ROW_BENCH + ix), l.hair_style == HS_LONG || l.hair_style == HS_MEDIUM || l.hair_style == HS_DREADS || l.hair_style == HS_AFRO || l.hair_style == HS_LONGCURL || l.hair_style == HS_CURTAIN };
                 ++count[q.side & 1]; ++n;
             }
         } else for (int i = 0; i < 14; ++i) { // nobody has told their names: training tops
@@ -997,31 +1028,145 @@ private:
         hud.text(p, t.c_str(), x - w / 2, y, z, a | 0xE0F0F6u, false);
     }
 
-    void draw_shadows(Painter& p) {
+    // Under everybody the soft spot where his feet are. Then, light by light, what the sun or the masts make
+    // of him: his own picture laid down on the grass, legs, arms, hair and all. No light darkens a place twice,
+    // see Gpu::draw. The ball keeps one shadow, straight below it: that is where it will come down.
+    void draw_shadows(Painter& p, FrameParams& f) {
         if (!options.shadows) return;
+        auto light = [&] { f.cut[f.lights] = list_.size(); if (f.lights < FrameParams::kLights) ++f.lights; }; // from here on it is the next one's turn
+        light();
         for (int i = 0; i < world_.count; ++i) {
             const AnimOut& o = actors_[i].out();
             const Vec2     g = spot(i);
             const bool     lying = is_lying(o.anim, o.frame);
             const float    a = ambience.shadow * (0.55f + 0.45f * light_at(stadium, ambience, g.x, g.y));
-            if (ambience.night && !lying) // four masts, four soft shadows: the nearer the lamps, the deeper
-                for (int k = 0; k < 4; ++k) {
-                    const bool  from_right = (k & 1) != 0, from_below = (k & 2) != 0;
-                    const float dx = (g.x - (from_right ? 1.0f : -1.0f) * static_cast<float>(stadium.hl) * 1.15f) / static_cast<float>(stadium.hl), dy = (g.y - (from_below ? 1.0f : -1.0f) * static_cast<float>(stadium.hw) * 1.4f) / static_cast<float>(stadium.hw);
-                    const float near_ = std::exp(-0.30f * (dx * dx + dy * dy));
-                    const AtlasRect& c = props.shadow_cast[from_below];
-                    p.world(c, g.x, g.y, from_right ? -c.w : 0, from_below ? -c.h + 1 : 0, ROW_PROPS, shade(a * (0.24f + 0.62f * near_)), from_right);
-                }
             const AtlasRect& r = lying ? props.shadow_long : props.shadow_man;
             const Vec2       off = lying ? body_shift(o, man_look_[i].build) : Vec2{};
             p.world(r, g.x + off.x, g.y + off.y, -r.w / 2, -r.h / 2, ROW_PROPS, shade(a * (o.lift > 2.0f ? 0.8f : 1.0f)));
         }
+        if (ambience.night) // the lamps hang high above the corners: near them a shadow is short, across the pitch it is long and faint
+            for (int k = 0; k < std::min(stadium.masts, 4); ++k) { light(); cast_all(p, [&](Vec2 g) { return lamp_at(k, g); }); }
+        else if (ambience.sun > 0.0f) {
+            const Vec2 fall = sun_fall(hour_);
+            light();
+            cast_all(p, [&](Vec2 g) { return Light{ fall, ambience.sun * light_at(stadium, ambience, g.x, g.y) }; });
+            cast_goals(p, fall, ambience.sun * 0.8f);
+        }
+        light();
         if (ball.visible) { // straight below the ball, a little smaller the higher it flies
             const Vec2       g = to_art(ball.x, ball.y);
             const AtlasRect& r = props.shadow_ball[clampv(static_cast<int>(ball.z / 1.7f), 0, 3)];
             // In the air it is the shadow that tells where the ball is: it gets firmer, not fainter.
-            p.world(r, g.x, g.y, -r.w / 2, -r.h / 2, ROW_PROPS, shade(ball.z > 0.9f ? std::max(0.52f, ambience.shadow * 1.5f) : ambience.shadow * 1.15f));
+            p.world(r, g.x, g.y, -r.w / 2, -r.h / 2, ROW_PROPS, shade(ball.z > 0.9f ? std::max(0.58f + 0.16f * sat((ball.z - 1.5f) / 4.0f), ambience.shadow * 1.6f) : ambience.shadow * 1.15f));
         }
+        f.cut[f.lights] = list_.size();
+    }
+    struct Light { Vec2 fall; float dark; }; // which way a shadow falls, pixels for a pixel of height, and how dark it is
+    Light lamp_at(int k, Vec2 g) const {
+        const float dx = (g.x - stadium.mast_x[k]) / kPxX, dy = (g.y - stadium.mast_y[k]) / kPxY, d = std::hypot(dx, dy);
+        const float far_ = clampv(d / 66.0f, 0.62f, 1.45f), near_ = std::exp(-d * d / (92.0f * 92.0f));
+        return { fall_of(far_, std::atan2(dy, dx)), ambience.shadow * (0.34f + 0.60f * near_) * (ambience.rain || ambience.fog ? 0.90f : 1.0f) };
+    }
+    uint32_t cast_ink(float dark) const { return rgba8(ambience.snow || turf_ == Turf::Snowy ? hex(0x2C3A57) : hex(0x16231A), dark); }
+    void cast_man(Painter& p, const SpriteFrame& s, const AtlasRect& head, Vec2 g, int up, int droop, const Light& l) {
+        const uint32_t ink = cast_ink(l.dark);
+        p.shadow({ s.atlas_x, s.atlas_y, s.img.w, s.img.h }, g.x, g.y, s.ox, s.oy - up, l.fall.x, l.fall.y, ink);
+        p.shadow(head, g.x, g.y, s.head_x, s.head_y - up + droop, l.fall.x, l.fall.y, ink);
+    }
+    template <class At> void cast_all(Painter& p, At at) {
+        for (int i = 0; i < world_.count; ++i) {
+            const AnimOut& o = actors_[i].out();
+            if (is_lying(o.anim, o.frame) && o.lift < 3.0f) continue; // flat on the ground there is nothing left to throw
+            const Vec2 g = spot(i);
+            cast_man(p, people.get(o.anim, o.frame, o.dir, man_look_[i].build), people.head(man_look_[i], o.dir, hair_flies(o.anim, o.frame)), g, iround(o.lift), o.droop, at(g));
+        }
+        for (int s = 0; s < 2; ++s) for (int k = 0; k < warm_n_[s]; ++k) {
+            const WarmUp::Pose q = WarmUp::at(stadium, s, k, clock_);
+            const Look&        l = warm_look_[s * WarmUp::kMen + k];
+            const Vec2         g{ q.x, q.y };
+            cast_man(p, people.get(q.anim, q.frame, q.dir, l.build), people.head(l, q.dir, hair_flies(q.anim, q.frame)), g, iround(q.lift), 0, at(g));
+        }
+        for (int c = 0; c < 4; ++c) { // the corner flags
+            const Vec2       g{ (c & 1 ? 1.0f : -1.0f) * static_cast<float>(stadium.hl), (c & 2 ? 1.0f : -1.0f) * static_cast<float>(stadium.hw) };
+            const Light      l = at(g);
+            p.shadow(props.flag[std::cos(world_.wind_dir) >= 0.0f][flag_frame(c)], g.x, g.y, -6, -23, l.fall.x, l.fall.y, cast_ink(l.dark));
+        }
+    }
+    void cast_goals(Painter& p, Vec2 fall, float dark) { // two posts, and the bar between the ends of their shadows
+        const float half = GoalNet::kHalf * kPxY, high = GoalNet::kBar * kPxZ;
+        const uint32_t ink = cast_ink(dark);
+        for (float s : { -1.0f, 1.0f }) {
+            const float x = s * static_cast<float>(stadium.hl);
+            for (float y : { -half, half }) p.shadow(props.post, x, y, -1, -props.post.h, fall.x, fall.y, ink);
+            const int x0 = p.dev_x(x + high * fall.x), y0 = p.dev_y(-half + high * fall.y);
+            p.fill(x0 - p.zoom, y0, 2 * p.zoom, p.dev_y(half + high * fall.y) - y0, ink);
+        }
+    }
+    int flag_frame(int c) const { return static_cast<int>(clock_ * (5.0f + 3.0f * static_cast<float>(world_.wind)) + static_cast<float>(c) * 2.3f) % kFlagFrames; }
+
+    // ---- those who get ready ---------------------------------------------------------------------
+    bool is_warming(uint32_t uid) const { for (const uint32_t u : warm_uid_) if (u && u == uid) return true; return false; }
+    // Every second man of the bench goes, in the game those who really sit there; nobody goes when there are only a few.
+    void dress_warm_ups(Gpu& gpu, uint64_t look) {
+        const int most = WarmUp::men(world_.clock);
+        uint32_t uid[2 * WarmUp::kMen] = {}, nation[2 * WarmUp::kMen] = {};
+        for (int s = 0; s < 2; ++s) {
+            warm_n_[s] = 0;
+            if (!from_game()) { for (int k = 0; k < most; ++k) { uid[s * WarmUp::kMen + k] = 0x9A000000u + static_cast<uint32_t>(s * 16 + k); nation[s * WarmUp::kMen + k] = 765u; } warm_n_[s] = most; continue; }
+            int seen = 0, all = 0;
+            for (uint32_t i = 0; i < extra->people_count; ++i) all += extra->people[i].kind == PX25_SUBSTITUTE && (extra->people[i].side & 1) == s;
+            for (uint32_t i = 0; i < extra->people_count && warm_n_[s] < std::min(most, all / 2); ++i) {
+                const Px25Person& q = extra->people[i];
+                if (q.kind != PX25_SUBSTITUTE || (q.side & 1) != s || (seen++ & 1) == 0) continue;
+                uid[s * WarmUp::kMen + warm_n_[s]] = q.uid; nation[s * WarmUp::kMen + warm_n_[s]] = q.nation; ++warm_n_[s];
+            }
+        }
+        for (int i = 0; i < 2 * WarmUp::kMen; ++i) {
+            warm_uid_[i] = uid[i];
+            if (!uid[i]) continue;
+            const Club& c = club_[i / WarmUp::kMen];
+            uint64_t key = look * 0x9E3779B97F4A7C15ull;
+            for (uint32_t v : { uid[i], nation[i], club_[0].shirt_raw, club_[1].shirt_raw, c.trim_raw, then() ? 2u : (season.grown() ? 4u : 0u) }) key = (key ^ v) * 0x100000001B3ull;
+            key |= 1u;
+            if (key == warm_key_[i]) continue;
+            warm_key_[i]  = key;
+            warm_look_[i] = look_of({ uid[i], nation[i], 0, 0, 0, false }, traits.size() ? &traits : nullptr, &looks, then_table(), kept_table());
+            Kit k;
+            k.shirt = WarmUp::bib(club_[0].shirt, club_[1].shirt); k.trim = c.shirt; k.contrast_sleeves = true; // the bib, and the sleeves of the training top under it
+            k.shorts = mix(c.shirt, hex(0x2B2E37), 0.55f); k.socks = hex(0xE9E6DC); k.boots = hex(0x2C2830); k.gloves = skin_ramp(warm_look_[i].skin).base;
+            gpu.update_palette(ROW_WARM + i, make_player_palette(k, warm_look_[i], ambience.grade));
+        }
+    }
+    void draw_warm_up(Painter& p, int i) {
+        const WarmUp::Pose q = WarmUp::at(stadium, i / WarmUp::kMen, i % WarmUp::kMen, clock_);
+        const Look&        l = warm_look_[i];
+        const SpriteFrame& f = people.get(q.anim, q.frame, q.dir, l.build);
+        const uint16_t     row = static_cast<uint16_t>(ROW_WARM + i);
+        const uint32_t     tint = lit(q.x, q.y);
+        const int          up = iround(q.lift);
+        p.world(props.shadow_man, q.x, q.y, -props.shadow_man.w / 2, -props.shadow_man.h / 2, ROW_PROPS, shade(ambience.shadow * 0.75f));
+        p.world({ f.atlas_x, f.atlas_y, f.img.w, f.img.h }, q.x, q.y, f.ox, f.oy - up, row, tint);
+        p.world(people.head(l, q.dir, hair_flies(q.anim, q.frame)), q.x, q.y, f.head_x, f.head_y - up, row, tint);
+    }
+
+    // How much there is to see just now. It rises at once and sinks slowly: a camera that has leaned in for a moment stays for it.
+    void excite(float dt, const World& w) {
+        const float end = w.length * 0.5f, near_ = w.ball.valid ? end - std::fabs(w.ball.x) : 99.0f;
+        const Man*  has = w.ball.owner >= 0 && w.ball.owner < w.count ? &w.men[w.ball.owner] : nullptr;
+        const bool  shot = near_ > 0.0f && near_ < 34.0f && w.ball.vx * w.ball.x > 0.0f && std::hypot(w.ball.vx, w.ball.vy) > 17.0f && std::fabs(w.ball.y + w.ball.vy * near_ / std::max(std::fabs(w.ball.vx), 1.0f)) < 7.5f;
+        const Restart& r = drama.restart;
+        const Man*  taker = r.taker ? w.find(r.taker) : nullptr;
+        float want = 0.0f, goal = 0.0f;
+        if (goal_age_ < 8.5f && scorer_) want = goal_age_ > 0.75f ? 1.0f : 0.62f;
+        else if (r.kind == Restart::Penalty) { want = 0.80f; goal = r.at.x > 0.0f ? end : -end; }
+        else if (r.kind == Restart::FreeKick && taker && std::hypot(drama.attack(taker->side) * end - r.at.x, r.at.y) < 36.0f) { want = 0.58f; goal = drama.attack(taker->side) * end; }
+        else if (r.kind == Restart::Corner) want = 0.26f;
+        else if (shot) { want = 0.52f; goal = w.ball.x > 0.0f ? end : -end; }
+        else if (near_ < 17.0f && std::fabs(w.ball.y) < 20.5f && has && has->footballer() && !has->keeper() && drama.attack(has->side) * w.ball.x > 0.0f) want = 0.34f;
+        if (w.phase == FM3D_PHASE_REPLAY) want = std::max(want, 0.30f);
+        thrill_ = w.cut ? want : std::max(want, thrill_ - 0.40f * dt);
+        mouth_age_ = goal != 0.0f && goal_age_ > 0.75f ? 0.0f : mouth_age_ + dt;
+        if (goal != 0.0f) mouth_ = { goal, 0.0f }; else if (mouth_age_ > 1.1f || goal_age_ < 9.0f || w.cut) mouth_ = {};
     }
     // A lying man is longer than he is wide: centre the shadow under the body.
     Vec2 body_shift(const AnimOut& o, int build) const {
@@ -1038,7 +1183,7 @@ private:
         const uint16_t     row = static_cast<uint16_t>(ROW_MEN + i);
         const uint32_t     tint = lit(g.x, g.y);
         p.world({ f.atlas_x, f.atlas_y, f.img.w, f.img.h }, g.x, g.y, f.ox, f.oy - up, row, tint);
-        if (f.back_visible && m.number > 0 && m.number < 100 && (o.anim <= A_VOLLEY || (o.anim >= A_BRAKE && o.anim <= A_HEADHOLD))) { // the number on his back
+        if (f.back_visible && m.number > 0 && m.number < 100 && (o.anim <= A_VOLLEY || (o.anim >= A_BRAKE && o.anim <= A_HEADHOLD) || o.anim == A_WIDE || o.anim == A_PUMP || o.anim == A_WALL || o.anim == A_PLEAD || o.anim == A_SIGNAL)) { // the number on his back
             const int bx = iround(f.back.x), by = iround(f.back.y) - up - 2;
             if (m.number < 10) p.world(props.digits[m.number], g.x, g.y, bx - 1, by, row, tint);
             else {
@@ -1066,7 +1211,7 @@ private:
     }
 
     void draw_world(Gpu& gpu, Painter& p) {
-        Item items[kMaxMen + 16 + TurfFx::kSlots];
+        Item items[kMaxMen + 16 + 2 * WarmUp::kMen + TurfFx::kSlots];
         coaches_y_ = static_cast<float>(-stadium.hw - 12);
         int  n = 0;
         auto put = [&](float y, int kind, int index) { items[n++] = { y, static_cast<int16_t>(kind), static_cast<int16_t>(index), 0 }; };
@@ -1077,6 +1222,7 @@ private:
         const float hw = static_cast<float>(stadium.hw);
         for (int c = 0; c < 4; ++c) put((c & 2) ? hw : -hw, 2, c);
         for (int c = 0; c < 2; ++c) put(coaches_y_, 4, c);
+        for (int s = 0; s < 2; ++s) for (int k = 0; k < warm_n_[s]; ++k) put(WarmUp::at(stadium, s, k, clock_).y, 7, s * WarmUp::kMen + k);
         for (int k = 0; k < TurfFx::kSlots; ++k) if (fx.flying(k, clock_)) put(fx.place(k, clock_), 5, k);
         for (int g = 0; options.goals && g < 2; ++g) {
             draw_net(gpu, g);
@@ -1093,6 +1239,7 @@ private:
             const Item& it = items[k];
             if (it.kind == 0) draw_man(p, it.index);
             else if (it.kind == 4) draw_coach(p, it.index);
+            else if (it.kind == 7) draw_warm_up(p, it.index);
             else if (it.kind == 5) fx.draw(it.index, p, props, clock_, [this](float x, float y) { return lit(x, y); });
             else if (it.kind == 6) { // the ball against post or bar: a tiny flash where they met
                 const auto&      c  = drama.knock;
@@ -1103,10 +1250,11 @@ private:
                 draw_trail(p);
                 const Vec2 g = to_art(ball.x, ball.y);
                 const Vec2 a = to_art(ball.x, ball.y, ball.z);
-                p.world(props.ball[then()][ball.dir][static_cast<int>(ball.roll * static_cast<float>(kBallPhases)) % kBallPhases], a.x, a.y, -kBallCell / 2, -kBallCell + 2, ROW_PROPS, lit(g.x, g.y));
+                const int  turn = static_cast<int>(ball.roll * static_cast<float>(kBallPhases)) % kBallPhases, big = ball.z > 5.2f ? 2 : (ball.z > 2.8f ? 1 : 0);
+                p.world(big ? props.ball_up[then()][big - 1][ball.dir][turn] : props.ball[then()][ball.dir][turn], a.x, a.y, -(kBallCell + big) / 2, -kBallCell + 2 - (big ? 1 : 0), ROW_PROPS, lit(g.x, g.y));
             } else if (it.kind == 2) {
                 const float x = (it.index & 1 ? 1.0f : -1.0f) * static_cast<float>(stadium.hl);
-                const int   f = static_cast<int>(clock_ * (5.0f + 3.0f * static_cast<float>(world_.wind)) + static_cast<float>(it.index) * 2.3f) % kFlagFrames;
+                const int   f = flag_frame(it.index);
                 p.world(props.shadow_ball[2], x + 3.0f, it.y + 0.0f, -2, -1, ROW_PROPS, shade(ambience.shadow));
                 p.world(props.flag[std::cos(world_.wind_dir) >= 0.0f][f], x, it.y, -6, -23, ROW_PROPS, lit(x, it.y));
             } else {
@@ -1294,7 +1442,12 @@ private:
 
     void draw_hud(Painter& p, int z) {
         const Hud::Side h{ options.home, club_[0].shirt, club_[0].trim }, a{ options.away, club_[1].shirt, club_[1].trim };
+        hud.then = then(); // the taste of its time
         if (!options.in_game) hud.scoreboard(p, h, a, world_.score_home, world_.score_away, world_.clock, z);
+        else if (extra && !(has_stats() && options.stats) && extra->home_name[0] && world_.score_valid && p.view_w >= 460 && p.view_h >= 240) { // the numbers are folded away, or switched off in HD 2D++: now it is a television picture
+            const int k = panel_zoom(p.view_w);
+            hud.scoreboard(p, { fitting(pixel_text(extra->home_name), 86), h.shirt, h.trim }, { fitting(pixel_text(extra->away_name), 86), a.shirt, a.trim }, world_.score_home, world_.score_away, world_.clock, k, stats_top() + 15 * k);
+        }
         if (goal_age_ < 4.2f) {
             char line[64];
             Line who = goal_side_ ? options.away : options.home;
@@ -1388,6 +1541,15 @@ private:
     int                  looks_made_ = 0;
     uint64_t             captain_key_ = 0;              // whoever stood on the pitch when the captains were chosen
     uint32_t             captain_[2] = {};
+    bool                 told_captain_[2] = {};
+    LedBand              boards;
+    int                  warm_n_[2] = {};
+    uint32_t             warm_uid_[2 * WarmUp::kMen] = {};
+    uint64_t             warm_key_[2 * WarmUp::kMen] = {};
+    Look                 warm_look_[2 * WarmUp::kMen];
+    float                thrill_ = 0.0f, mouth_age_ = 9.0f, hour_ = 15.0f, swift_ = 0.0f;
+    Vec2                 mouth_;                        // of the goal in question; x 0 when there is none
+    int                  month_ = 9, temp_ = 15;
     Image8               net_back_{ GoalNet::kW, GoalNet::kH }, net_front_{ GoalNet::kW, GoalNet::kH };
     Look                 coach_look_[2];
     Caption              caption_;

@@ -87,7 +87,7 @@ public:
         carrying_ = m.footballer() && !m.keeper() && ball_far < 1.9f && w.ball.z < 0.45f && speed_ > 0.7f && apart < (carrying_ ? 7.5f : 5.0f) && carries(m, w);
 
         notice_turns(dt, m);
-        if (m.act == ACT_KNEES || m.act == ACT_HUG || m.act == ACT_PLANE || m.act == ACT_FISTS || m.act == ACT_FALL || m.act == ACT_HEAD || m.act == ACT_WIDE || m.act == ACT_PUMP || m.act == ACT_HUDDLE) clip_ = nullptr;
+        if (m.act == ACT_KNEES || m.act == ACT_HUG || m.act == ACT_PLANE || m.act == ACT_FISTS || m.act == ACT_FALL || m.act == ACT_HEAD || m.act == ACT_WIDE || m.act == ACT_PUMP || m.act == ACT_HUDDLE || m.act == ACT_WALL) clip_ = nullptr;
         else start_actions(m, w, ball_far, by);
         // He had it, and it is gone again: parried after all. He does not go on hugging nothing.
         if (clip_ && (clip_->anim == A_GK_CATCH || clip_->anim == A_GK_SCOOP) && clip_t_ > 0.24f && ball_far > 2.2f && w.ball.owner < 0) { clip_ = nullptr; held_ = false; }
@@ -382,6 +382,12 @@ private:
             case ACT_FISTS: out_.anim = A_FISTS; out_.frame = beat(t * 1.9f, 0.26f, 0.42f, 0.78f); return out_;
             case ACT_WIDE:  out_.anim = A_WIDE; out_.frame = t < 0.11f ? 0 : 1 + std::max(0, beat((t - 0.11f) * 0.52f, 0.0f, 0.30f, 0.72f) - 1); return out_;
             case ACT_PUMP:  out_.anim = A_PUMP; out_.frame = beat(t * 1.35f, 0.24f, 0.40f, 0.76f); return out_;
+            case ACT_WALL: // t below 0: the kick is still to come
+                out_.anim  = A_WALL;
+                out_.frame = t < 0.0f || t > kWallUp + kWallAir + 0.10f ? 0 : (t < kWallUp || t > kWallUp + kWallAir ? 1 : 2);
+                if (out_.frame == 2) { const float u = (t - kWallUp) / kWallAir; out_.lift = kWallJump * 4.0f * u * (1.0f - u); }
+                return out_;
+            case ACT_PLEAD: out_.anim = A_PLEAD; out_.frame = static_cast<int>(t * 3.0f) & 1; return out_;
             case ACT_HUDDLE: { static constexpr int kSway[4] = { 0, 1, 0, 2 }; out_.anim = A_HUDDLE; out_.frame = kSway[static_cast<int>(t * 4.4f) & 3]; return out_; }
             default: break;
         }
@@ -424,6 +430,7 @@ private:
     static int beat(float t, float a, float b, float c) { const float u = t - std::floor(t); return u < a ? 0 : (u < b ? 1 : (u < c ? 2 : 3)); }
 
     static constexpr float kLiftPerMetre = 14.0f;
+    static constexpr float kWallUp = 0.08f, kWallAir = 0.44f, kWallJump = 8.5f; // knees bent, in the air, pixels at the top of it
 
     float   speed_ = 0.0f, phase_ = 0.0f, clock_ = 0.0f, angle_ = 0.0f, jump_ = 0.0f, fly_ = 0.0f;
     int     dir_ = 2;

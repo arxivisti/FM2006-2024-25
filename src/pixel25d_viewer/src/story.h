@@ -42,8 +42,6 @@ protected:
     int passage(float t) const override { int p = 0; while (p + 1 < kPassages && t >= kStart[p + 1]) ++p; return p; }
 
     // ---- the ball ---------------------------------------------------------------
-    enum Way : uint8_t { Still, Fly, Roll, Skid, Carry, Hold }; // Skid: along the ground and hardly slower for it
-    struct Leg { int in; float t0, t1; Way way; Vec3 a, b; int man; };
     static constexpr Leg kBall[] = {
         { Corner, 0.0f, kKickAt, Still, { 52.2f, -33.7f, 0 }, {}, -1 },
         { Corner, kKickAt, kHeadAt, Fly, { 52.2f, -33.7f, 0.1f }, { 43.3f, 0.7f, 2.30f }, -1 },
@@ -111,25 +109,7 @@ protected:
         const Leg*  l = nullptr;
         for (const Leg& q : kBall) if (q.in == e && u >= q.t0) l = &q;
         if (!l) for (const Leg& q : kBall) if (q.in == e) { l = &q; break; }
-        const float s = clampv(u - l->t0, 0.0f, l->t1 - l->t0), dur = l->t1 - l->t0, k = s / dur;
-        switch (l->way) {
-            case Still: return l->a;
-            case Fly: {
-                constexpr float g = 9.81f;
-                const float vz = (l->b.z - l->a.z + 0.5f * g * dur * dur) / dur;
-                return { lerpf(l->a.x, l->b.x, k), lerpf(l->a.y, l->b.y, k), std::max(0.0f, l->a.z + vz * s - 0.5f * g * s * s) };
-            }
-            case Roll: { const float r = 1.0f - std::pow(1.0f - k, 1.6f); return { lerpf(l->a.x, l->b.x, r), lerpf(l->a.y, l->b.y, r), 0.0f }; }
-            case Skid: return { lerpf(l->a.x, l->b.x, k), lerpf(l->a.y, l->b.y, k), 0.0f };
-            case Hold: { Vec2 p; leads(l->man, t, p); return { p.x - 0.7f, p.y, 0.0f }; }
-            default: { // at his feet
-                Vec2 p, q;
-                leads(l->man, t, p); leads(l->man, t + 0.05f, q);
-                const Vec2  d = q - p;
-                const float n = std::max(d.len(), 1.0e-3f);
-                return { p.x + d.x / n * 0.9f, p.y + d.y / n * 0.9f, 0.0f };
-            }
-        }
+        return on_leg(*l, u, t);
     }
 
     // ---- those who matter -------------------------------------------------------------

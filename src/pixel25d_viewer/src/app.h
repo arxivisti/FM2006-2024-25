@@ -14,6 +14,7 @@
 #include "scene.h"
 #include "sheet.h"
 #include "shm_client.h"
+#include "showcase.h"
 #include "story.h"
 
 #include <mmsystem.h>
@@ -21,11 +22,14 @@
 
 namespace px {
 
+inline constexpr char kVersion[] = "2.3";
+
 struct AppOptions {
+    bool         showcase = false, classic = false; // thirty seconds of what is new; a camera that never leans in
     bool         demo = false, attach = false, bench = false, warp = false, claim = true, hidden = false, behind = false, bad = false;
     int          russian = -1; // -1: whatever the game says
     std::wstring self_test, anchors;
-    std::wstring capture, shm = FM3D_SHM_NAME, extra = PX25_NAME, appearance, traits, traits_then, leaders, db, report, sequence, waiting, shots;
+    std::wstring capture, shm = FM3D_SHM_NAME, extra = PX25_NAME, appearance, traits, traits_then, leaders, db, report, sequence, waiting, shots, film;
     std::string  home = "HOME", away = "AWAY";
     std::wstring home_as, away_as; // the same as they were typed
     int          frames = 0, weather = -1, zoom = 0, mode = 0, year = 0;
@@ -47,6 +51,10 @@ inline AppOptions parse_options(const wchar_t* line) {
         const std::wstring a = argv[i];
         auto next = [&]() -> const wchar_t* { if (i + 1 < n) return argv[++i]; o.bad = true; return L""; };
         if (a == L"--demo") o.demo = true;
+        else if (a == L"--showcase") o.demo = o.showcase = true;
+        else if (a == L"--film") o.film = next();       // the showcase picture by picture, as raw RGBA: "-" is the standard output, see tools/make_showcase.py
+        else if (a == L"--shots") o.shots = next();     // and one picture of every scene
+        else if (a == L"--classic-camera") o.classic = true;
         else if (a == L"--attach") o.attach = true; // the game starts us like this on F10
         else if (a == L"--capture") o.capture = next();
         else if (a == L"--bench") o.bench = true;
@@ -150,6 +158,42 @@ template <class Match> struct Runner {
 };
 using DemoRunner  = Runner<DemoMatch>;
 using StoryRunner = Runner<StoryMatch>;
+
+// The film: sixty pictures a second, one after the other, however long each of them takes. Whoever
+// reads them makes a video of it. Beside it lies one picture of every scene.
+inline int run_film(const AppOptions& o) {
+    const int W = o.width ? o.width : 1920, H = o.height ? o.height : 1080;
+    Gpu       gpu;
+    auto      scene = std::make_unique<Scene>();
+    if (!gpu.init(o.warp, false) || !gpu.offscreen(W, H)) return 2;
+    scene->build_art();
+    scene->finish_art();
+    if (scene->atlas.overflow || scene->people.overflow() || !scene->upload(gpu)) return 3;
+    const HANDLE out = o.film == L"-" ? GetStdHandle(STD_OUTPUT_HANDLE) : CreateFileW(o.film.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (!out || out == INVALID_HANDLE_VALUE) return 5;
+    if (!o.shots.empty()) CreateDirectoryW(o.shots.c_str(), nullptr);
+    static constexpr struct { const wchar_t* name; double at; } kShot[ShowcaseMatch::kScenes] = { { L"scene1_retro_day.png", 5.2 }, { L"scene2_floodlights_rain.png", 5.2 }, { L"scene3_goal.png", 2.85 }, { L"scene4_winter.png", 2.40 } };
+    Showcase show;
+    show.russian = o.russian == 1;
+    int  code = 0;
+    ImageRgba img;
+    for (int k = 0; k < ShowcaseMatch::kScenes && !code; ++k) {
+        show.begin(*scene, k, W, H);
+        for (bool shot = false; !show.over() && !code; show.step(*scene, 1.0 / 60.0, W, H)) {
+            scene->draw(gpu, W, H);
+            if (!gpu.read_back(img)) { code = 4; break; }
+            const uint8_t* p = reinterpret_cast<const uint8_t*>(img.px.data());
+            for (size_t left = img.px.size() * 4u; left && !code;) {
+                DWORD done = 0;
+                if (!WriteFile(out, p, static_cast<DWORD>(std::min<size_t>(left, 1u << 22)), &done, nullptr) || !done) code = 5;
+                p += done; left -= done;
+            }
+            if (!shot && show.shown() >= kShot[k].at - 1.0e-6) { shot = true; if (!o.shots.empty() && !write_png(o.shots + L"\\" + kShot[k].name, img)) code = 6; }
+        }
+    }
+    if (o.film != L"-") CloseHandle(out);
+    return code;
+}
 
 // What the window shows with --demo: the attack, then the six other passages, and round again.
 struct Show {
@@ -309,6 +353,29 @@ inline int run_bench(const AppOptions& o) {
         json += line;
         first = false;
     }
+    // The four scenes of the showcase, the lively camera and all: how many pictures a second there would be if nobody waited for the display.
+    Showcase show;
+    for (int k = 0; k < ShowcaseMatch::kScenes; ++k) {
+        show.begin(*scene, k, W, H);
+        Stats  cpu, card;
+        size_t most = 0;
+        double spent = 0.0;
+        for (int i = 0; !show.over(); ++i) {
+            const double t0 = now_seconds();
+            show.step(*scene, 1.0 / 60.0, W, H);
+            scene->draw(gpu, W, H);
+            gpu.flush();
+            const double t1 = now_seconds();
+            most = std::max(most, scene->sprites());
+            Gpu::Timing g = gpu.gpu_time();
+            for (int spin = 0; !g.valid && spin < 20000; ++spin) { YieldProcessor(); g = gpu.gpu_time(); }
+            if (i > 5) { spent += now_seconds() - t0; cpu.add((t1 - t0) * 1000.0); if (g.valid) card.add(g.gpu_ms); }
+        }
+        char line[400];
+        std::snprintf(line, sizeof(line), "    ,{\"scene\": \"showcase %d\", \"fps\": %.0f, \"cpu_ms\": %.3f, \"cpu_p95\": %.3f, \"cpu_p99\": %.3f, \"cpu_max\": %.3f, \"gpu_ms\": %.3f, \"gpu_p95\": %.3f, \"gpu_p99\": %.3f, \"sprites\": %zu}\n",
+                      k + 1, static_cast<double>(cpu.v.size()) / std::max(spent, 1.0e-9), cpu.mean(), cpu.pct(0.95), cpu.pct(0.99), cpu.pct(1.0), card.mean(), card.pct(0.95), card.pct(0.99), most);
+        json += line;
+    }
     json += "  ]\n}\n";
     std::fputs(json.c_str(), stdout);
     if (!o.report.empty()) write_file(o.report, json.data(), json.size());
@@ -336,6 +403,7 @@ public:
         } else { scene_->options.home = o.home; scene_->options.away = o.away; load_looks(*scene_, o); }
         if (!o.home_as.empty() && !o.away_as.empty()) { scene_->options.home = o.home; scene_->options.away = o.away; scene_->call_clubs(reinterpret_cast<const uint16_t*>(o.home_as.c_str()), reinterpret_cast<const uint16_t*>(o.away_as.c_str())); }
         scene_->camera.mode = static_cast<Camera::Mode>(o.mode);
+        scene_->camera.lively = likes_lively();
         if (!open_window(inst)) return 1;
         int code = start_graphics() ? 0 : 2;
         if (code) {
@@ -357,6 +425,7 @@ public:
         { const ClubLoader reading(clubs_, o, calendar_); scene_->build_art(); }
         scene_->clubs = &clubs_;
         scene_->options.in_game = true;
+        scene_->camera.lively = likes_lively();
         load_looks(*scene_, o);
         OverlayWindow win;
         if (!win.create(inst, &App::overlay_proc, this)) return 1;
@@ -407,7 +476,10 @@ private:
         bool           playing = false;
         int            shown = 0, revived = 0, live_frames = 0, waiting_frames = 0, cuts = 0;
         double         live_time = 0.0;
-        if (opt_.demo) demo_.restart(*scene_, std::max(opt_.weather, 0));
+        if (opt_.demo && !opt_.showcase) demo_.restart(*scene_, std::max(opt_.weather, 0));
+        film_.russian = opt_.russian == 1;
+        double scene_time[ShowcaseMatch::kScenes] = {}; // how long each scene of the showcase was on the screen, and in how many pictures
+        int    scene_shown[ShowcaseMatch::kScenes] = {}, rounds = 0;
         while (!quit_) {
             MSG m;
             while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
@@ -419,10 +491,20 @@ private:
             if (IsIconic(hwnd_)) { MsgWaitForMultipleObjects(0, nullptr, FALSE, 100, QS_ALLINPUT); last = now_seconds(); if (!opt_.demo) shm.poll(last, frame); continue; }
             if (new_w_ > 0 && new_h_ > 0) { gpu_.resize(new_w_, new_h_); new_w_ = new_h_ = 0; fit(); }
             const int    w = gpu_.width(), h = gpu_.height();
-            const double now = now_seconds(), dt = clampv(now - last, 0.0, 0.1);
+            const double now = now_seconds(), gone = now - last, dt = clampv(gone, 0.0, 0.1);
             last = now;
 
-            if (opt_.demo) {
+            if (opt_.showcase) {
+                if (film_.scene < 0) film_.begin(*scene_, 0, w, h);
+                else if (!paused_) {
+                    film_.step(*scene_, dt, w, h);
+                    if (film_.over()) { rounds += film_.scene + 1 == ShowcaseMatch::kScenes; film_.begin(*scene_, (film_.scene + 1) % ShowcaseMatch::kScenes, w, h); last = now_seconds(); }
+                    else if (!rounds) { scene_time[film_.scene] += dt; ++scene_shown[film_.scene]; }
+                }
+                if (!liked_) scene_->camera.lively = false; // the film would have it otherwise
+                scene_->draw(gpu_, w, h);
+                if (rounds && opt_.frames < 0) break; // tests: once through
+            } else if (opt_.demo) {
                 if (!paused_) demo_.step(*scene_, dt, w, h, opt_.weather < 0 && !chose_weather_);
                 scene_->draw(gpu_, w, h);
             } else {
@@ -440,7 +522,7 @@ private:
                     cuts += world.cut;
                     scene_->update(static_cast<float>(dt), world, w, h);
                     scene_->draw(gpu_, w, h);
-                    ++live_frames; live_time += dt;
+                    ++live_frames; live_time += gone;
                 } else {
                     if (playing) { buffer.reset(); playing = false; }
                     const bool       odd = shm.status() == ShmClient::Status::WrongVersion;
@@ -460,14 +542,19 @@ private:
             } else if (opt_.hidden) Sleep(4);
             else if (hr == DXGI_STATUS_OCCLUDED) Sleep(30); // nobody can see the window
             ++shown;
-            if (opt_.frames && shown >= opt_.frames) break;
+            if (opt_.frames > 0 && shown >= opt_.frames) break;
         }
         timeEndPeriod(1);
         if (!opt_.report.empty()) {
             char text[400];
-            std::snprintf(text, sizeof(text), "{\"frames\": %d, \"live\": %d, \"waiting\": %d, \"cuts\": %d, \"stadiums\": %d, \"camera\": %d, \"zoom\": %d, \"shown_zoom\": %d, \"hud\": %d, \"stats\": %d, \"weather\": %d, \"protect\": %lu, \"revived\": %d, \"live_seconds\": %.2f, \"seconds\": %.2f}\n",
-                          shown, live_frames, waiting_frames, cuts, scene_->stadium_builds(), static_cast<int>(scene_->camera.mode), scene_->camera.base_zoom, scene_->camera.zoom(scene_->stadium, gpu_.width(), gpu_.height()), scene_->options.show_hud ? 1 : 0, scene_->options.stats ? 1 : 0, demo_.weather,
+            std::snprintf(text, sizeof(text), "{\"frames\": %d, \"live\": %d, \"waiting\": %d, \"cuts\": %d, \"stadiums\": %d, \"camera\": %d, \"zoom\": %d, \"shown_zoom\": %d, \"hud\": %d, \"stats\": %d, \"lively\": %d, \"weather\": %d, \"protect\": %lu, \"revived\": %d, \"live_seconds\": %.2f, \"seconds\": %.2f}\n",
+                          shown, live_frames, waiting_frames, cuts, scene_->stadium_builds(), static_cast<int>(scene_->camera.mode), scene_->camera.base_zoom, scene_->camera.zoom(scene_->stadium, gpu_.width(), gpu_.height()), scene_->options.show_hud ? 1 : 0, scene_->options.stats ? 1 : 0, scene_->camera.lively ? 1 : 0, demo_.weather,
                           static_cast<unsigned long>(shm.protection()), revived, live_time, now_seconds() - first);
+            if (opt_.showcase) { // pictures a second, scene by scene, as the display took them
+                int n = std::snprintf(text, sizeof(text), "{\"frames\": %d, \"fps\": [", shown);
+                for (int k = 0; k < ShowcaseMatch::kScenes; ++k) n += std::snprintf(text + n, sizeof(text) - static_cast<size_t>(n), "%s%.2f", k ? ", " : "", scene_time[k] > 0.0 ? scene_shown[k] / scene_time[k] : 0.0);
+                std::snprintf(text + n, sizeof(text) - static_cast<size_t>(n), "]}\n");
+            }
             write_file(opt_.report, text, std::strlen(text));
         }
     }
@@ -560,9 +647,9 @@ private:
         count_drama();
         numbers = { shown, shows, folds_, scene_->stadium_builds() };
         if (!opt_.report.empty()) {
-            char text[900];
-            std::snprintf(text, sizeof(text), "{\"frames\": %d, \"shows\": %d, \"folds\": %d, \"camera\": %d, \"zoom\": %d, \"shown_zoom\": %d, \"revived\": %d, \"received\": %d, \"extras\": %d, \"stadiums\": %d, \"told\": %d, \"told_restarts\": %d, \"penalties\": %d, \"throws\": %d, \"corners\": %d, \"offsides\": %d, \"clubs\": %zu, \"founded_home\": %d, \"founded_away\": %d, \"width\": %d, \"height\": %d, \"year\": %d, \"year_from\": \"%s\", \"retro\": %d, \"looks_then\": %zu, \"leaders\": %zu, \"seconds\": %.2f}\n",
-                          shown, shows, folds_, static_cast<int>(scene_->camera.mode), scene_->camera.base_zoom, scene_->camera.zoom(scene_->stadium, gpu_.width(), gpu_.height()), revived, received, extras, scene_->stadium_builds(), told_, told_restarts_, penalties_, throws_, corners_, offsides_, clubs_.size(), scene_->cloth(0).year, scene_->cloth(1).year, gpu_.width(), gpu_.height(), scene_->season.year, scene_->season.source(), scene_->then() ? 1 : 0, scene_->traits_then.size(), scene_->leaders.size(), now_seconds() - first);
+            char text[1100];
+            std::snprintf(text, sizeof(text), "{\"frames\": %d, \"shows\": %d, \"folds\": %d, \"camera\": %d, \"zoom\": %d, \"shown_zoom\": %d, \"revived\": %d, \"received\": %d, \"extras\": %d, \"stadiums\": %d, \"told\": %d, \"told_restarts\": %d, \"penalties\": %d, \"throws\": %d, \"corners\": %d, \"offsides\": %d, \"clubs\": %zu, \"founded_home\": %d, \"founded_away\": %d, \"width\": %d, \"height\": %d, \"year\": %d, \"year_from\": \"%s\", \"retro\": %d, \"looks_then\": %zu, \"leaders\": %zu, \"captain_home\": %u, \"captain_away\": %u, \"captains_told\": %d, \"seconds\": %.2f}\n",
+                          shown, shows, folds_, static_cast<int>(scene_->camera.mode), scene_->camera.base_zoom, scene_->camera.zoom(scene_->stadium, gpu_.width(), gpu_.height()), revived, received, extras, scene_->stadium_builds(), told_, told_restarts_, penalties_, throws_, corners_, offsides_, clubs_.size(), scene_->cloth(0).year, scene_->cloth(1).year, gpu_.width(), gpu_.height(), scene_->season.year, scene_->season.source(), scene_->then() ? 1 : 0, scene_->traits_then.size(), scene_->leaders.size(), scene_->captain(0), scene_->captain(1), (scene_->told_captain(0) ? 1 : 0) + (scene_->told_captain(1) ? 1 : 0), now_seconds() - first);
             write_file(opt_.report, text, std::strlen(text));
         }
     }
@@ -641,6 +728,14 @@ private:
         const RAWINPUTDEVICE d{ 1, 2, on ? static_cast<DWORD>(RIDEV_INPUTSINK) : static_cast<DWORD>(RIDEV_REMOVE), on ? hwnd_ : nullptr }; // the mouse
         RegisterRawInputDevices(&d, 1, sizeof(d));
     }
+    // A camera that leans in, or the classic one. What somebody has chosen is remembered beside the viewer.
+    static std::wstring settings() { return exe_dir() + L"pixel25d_viewer.ini"; }
+    bool likes_lively() { liked_ = !opt_.classic && GetPrivateProfileIntW(L"Camera", L"Lively", 1, settings().c_str()) != 0; return liked_; }
+    void turn_lively() {
+        liked_ = scene_->camera.lively = !liked_;
+        if (!opt_.frames && !opt_.hidden) WritePrivateProfileStringW(L"Camera", L"Lively", liked_ ? L"1" : L"0", settings().c_str());
+        scene_->say(liked_ ? "CAMERA: LEANS IN" : "CAMERA: CLASSIC", liked_ ? "КАМЕРА: ЖИВАЯ" : "КАМЕРА: КЛАССИЧЕСКАЯ");
+    }
     void zoom_keys(const OverlayWindow& win, const PitchPlace& place) {
         const bool ours = win.shown() && place.game() && GetForegroundWindow() == place.game();
         const bool plain = ours && !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_MENU) & 0x8000) && !(GetAsyncKeyState(VK_LWIN) & 0x8000) && !(GetAsyncKeyState(VK_RWIN) & 0x8000); // Ctrl+Alt and + is the mod's own: the size of the game's windows
@@ -650,6 +745,9 @@ private:
             if (down && !zoom_down_[i]) turn_zoom(kBy[i]);
             zoom_down_[i] = down;
         }
+        const bool v = plain && (GetAsyncKeyState('V') & 0x8000);
+        if (v && !lively_down_) turn_lively();
+        lively_down_ = v;
         RECT  r{};
         POINT c{};
         if (!ours || !place.now(r) || !GetCursorPos(&c) || !PtInRect(&r, c)) wheel_ = 0; // beside the pitch it scrolls the game's lists
@@ -676,10 +774,11 @@ private:
             case VK_OEM_PLUS: case VK_ADD: turn_zoom(1); break;
             case VK_OEM_MINUS: case VK_SUBTRACT: turn_zoom(-1); break;
             case '0': case VK_NUMPAD0: turn_zoom(0); break;
+            case 'V': turn_lively(); break;
             case 'H': scene_->options.show_hud = !scene_->options.show_hud; break;
             case VK_TAB: if (scene_->has_stats()) { scene_->fold_stats(); ++folds_; } break;
             case VK_F12:
-                if (!opt_.demo) break;
+                if (!opt_.demo || opt_.showcase) break;
                 chose_weather_      = true;
                 demo_.weather = (demo_.weather + 1) % kDemoWeatherCount;
                 { const DemoWeather& w = kDemoWeather[demo_.weather]; scene_->say(std::string("WEATHER: ") + make_ambience(daytime_of(w.hour, w.month, 4000u), w.type).name); }
@@ -735,6 +834,7 @@ private:
     std::unique_ptr<Scene> scene_ = std::make_unique<Scene>();
     std::unique_ptr<Px25Extra> numbers_ = std::make_unique<Px25Extra>(); // made up, for the demo
     Show                   demo_;
+    Showcase               film_;
     HWND                   hwnd_ = nullptr;
     RECT                   before_{};
     int                    new_w_ = 0, new_h_ = 0;
@@ -742,7 +842,7 @@ private:
     uint8_t                tab_count_ = 0;
     bool                   tab_down_ = false, button_down_ = false;
     int                    wheel_ = 0, turned_ = 0;
-    bool                   hears_ = false, zoom_down_[3] = {};
+    bool                   hears_ = false, zoom_down_[3] = {}, lively_down_ = false, liked_ = true;
     bool                   lost_ = false, quit_ = false, paused_ = false, full_ = false, chose_zoom_ = false, chose_weather_ = false;
 };
 
@@ -750,7 +850,7 @@ inline int run_self_test(HINSTANCE inst, const AppOptions& o); // selftest.h
 
 inline int run_app(HINSTANCE inst, const AppOptions& o) {
     if (o.bad) {
-        const wchar_t* help = L"--demo            the built-in match\n--self-test [DIR]     the viewer examines itself, unseen\n--capture DIR     four showcase PNGs\n--bench           frame times\n\n"
+        const wchar_t* help = L"--demo            the built-in match\n--showcase      what is new in version 2.3, in thirty seconds\n--classic-camera   a camera that never leans in (V)\n--self-test [DIR]     the viewer examines itself, unseen\n--capture DIR     four showcase PNGs\n--bench           frame times\n\n"
                               L"--lang ru, --lang en   language of the lettering\n--home NAME, --away NAME   club names for the live scoreboard\n--appearance FILE   another player_appearance.bin\n--no-claim   let the game start its own 3D viewer on F10\n"
                               L"--zoom 2..4, --camera 0..2, --weather 0..4";
         if (o.hidden) { std::printf("%ls\n", help); return 64; }
@@ -760,6 +860,7 @@ inline int run_app(HINSTANCE inst, const AppOptions& o) {
     if (!o.self_test.empty()) return run_self_test(inst, o);
     if (!o.capture.empty()) return run_capture(o);
     if (!o.sequence.empty()) return run_sequence(o);
+    if (!o.film.empty()) return run_film(o);
     if (!o.waiting.empty()) return run_waiting(o);
     if (o.bench) return run_bench(o);
     App app;

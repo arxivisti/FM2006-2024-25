@@ -44,7 +44,9 @@ struct GoalNet {
         power   = clampv(speed / 22.0f, 0.35f, 1.15f);
     }
     void advance(float dt) { hit_age = std::min(hit_age + dt, 99.0f); knock_age = std::min(knock_age + dt, 99.0f); }
-    bool moving() const { return hit_age < 2.4f || knock_age < 4.0f * kJolt; }
+    bool moving() const { return hit_age < kSwing || knock_age < 4.0f * kJolt; }
+
+    static constexpr float kSwing = 2.8f; // seconds until the cloth hangs still again
 
     static float depth_at(float z) { return lerpf(kDepthLow, kDepthTop, sat(z / kBar)); } // how far behind the line the net hangs
 
@@ -79,7 +81,7 @@ struct GoalNet {
 
         constexpr int nu = 10, nv = 7, nd = 4; // meshes along the goal, up, and from front to back
         auto part = [](int i, int n) { return static_cast<float>(i) / static_cast<float>(n); };
-        auto rim  = [&](float u, float v) { return 0.30f + 0.70f * sat(3.0f * std::min(std::min(u, 1.0f - u), std::min(v, 1.0f - v))); };
+        auto rim  = [&](float u, float v) { return 0.30f + 0.70f * sat(4.0f * std::min(std::min(u, 1.0f - u), std::min(v, 1.0f - v))); };
         auto breeze = [&](float a, float b) { return sway * 0.11f * std::sin(a * 1.7f + b * 2.3f + sway * 6.0f); };
         auto back = [&](int u, int v) {
             const float y = lerpf(-kHalf, kHalf, part(u, nu)), z = kBar * part(v, nv);
@@ -103,9 +105,11 @@ struct GoalNet {
         };
 
         side(behind, -kHalf, PX_NET_D);
-        // The back is seen at a steep angle: every mesh would make it a solid sheet.
-        for (int u = 1; u < nu; u += 3) for (int v = 0; v < nv; ++v) line(front, back(u, v), back(u, v + 1), PX_NET_D);
-        for (int v = 2; v < nv; v += 2) for (int u = 0; u < nu; ++u) line(front, back(u, v), back(u + 1, v), PX_NET_D);
+        // The back is seen at a steep angle: every mesh would make it a solid sheet. Only where the ball has
+        // pushed the cloth out it is drawn thread by thread, and catches the light: a bag that swells and sinks.
+        auto pushed = [&](int u, int v) { const float y = lerpf(-kHalf, kHalf, part(u, nu)), z = kBar * part(v, nv); return wave(std::hypot(y - hit_y, (z - hit_z) * 1.2f), rim(part(u, nu), part(v, nv))) > 0.24f; };
+        for (int u = 1; u < nu; ++u) for (int v = 0; v < nv; ++v) { const bool out = pushed(u, v) || pushed(u, v + 1); if (out || (u - 1) % 3 == 0) line(front, back(u, v), back(u, v + 1), out ? PX_NET_L : PX_NET_D); }
+        for (int v = 1; v < nv; ++v) for (int u = 0; u < nu; ++u) { const bool out = pushed(u, v) || pushed(u + 1, v); if (out || v % 2 == 0) line(front, back(u, v), back(u + 1, v), out ? PX_NET_L : PX_NET_D); }
         for (int u = 1; u < nu; ++u) for (int d = 0; d < nd; ++d) line(front, roof(u, d), roof(u, d + 1), PX_NET);
         for (int d = 2; d < nd; d += 2) for (int u = 0; u < nu; ++u) line(front, roof(u, d), roof(u + 1, d), PX_NET);
         side(front, kHalf, PX_NET);
@@ -150,9 +154,9 @@ struct GoalNet {
 
 private:
     float wave(float dist, float held) const {
-        if (hit_age >= 2.4f) return 0.0f;
-        const float amp = 0.95f * power * std::exp(-2.0f * hit_age) * std::exp(-dist * dist / (2.0f * 1.45f * 1.45f));
-        return amp * held * sat(hit_age / 0.06f) * (0.48f + 0.72f * std::cos(13.0f * hit_age - 2.0f * dist));
+        if (hit_age >= kSwing) return 0.0f;
+        const float amp = 1.95f * power * std::exp(-1.6f * hit_age) * std::exp(-dist * dist / (2.0f * 1.30f * 1.30f)); // a good deal more than in life, or nobody would see it from up here
+        return std::min(amp * held * sat(hit_age / 0.07f) * (0.46f + 0.62f * std::cos(8.8f * hit_age - 1.5f * dist)), 1.75f);
     }
 };
 

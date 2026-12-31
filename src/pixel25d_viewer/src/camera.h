@@ -5,7 +5,12 @@
 // + and - go from one whole zoom to the next. On the way the picture grows or shrinks
 // smoothly for a fifth of a second; as soon as it stands, every pixel of the art is a
 // square of whole screen pixels again. The way out ends where the whole pitch is in
-// the picture, the way in while a penalty area still fits. CC0-1.0.
+// the picture, the way in while a penalty area still fits.
+//
+// A lively camera also leans in by itself, up to a third nearer and never in a hurry:
+// at a free kick or a penalty, when it gets dangerous, and with the men who celebrate.
+// Then a pixel of the art is a pixel and a bit, see Gpu::lean. The classic one (key V)
+// keeps its distance. CC0-1.0.
 // =============================================================================
 #pragma once
 
@@ -23,6 +28,10 @@ public:
 
     static const char* name(Mode m) { return m == Wide ? "WIDE TACTICAL" : (m == Close ? "CLOSE FOLLOW" : "BROADCAST"); }
     static int natural_zoom(int view_h) { return clampv(iround(static_cast<float>(view_h) / 360.0f), 2, 4); }
+
+    bool  lively = false;                    // leans in by itself
+    float closer() const { return closer_; } // how far just now: 1 as long as nothing happens
+    static constexpr float kNearest = 1.0f / 3.0f, kLeanIn = 1.25f, kLeanOut = 1.7f; // at the most; seconds it takes there and back
 
     int steps = 0; // how many whole zooms nearer (or, below 0, farther) than the camera would choose itself: the wheel, + and -
 
@@ -53,8 +62,8 @@ public:
     // picture a banner covers just now, in art pixels. He is kept below it.
     struct Focus { Vec2 at, run; float covered = 0.0f; };
 
-    // focus: null to follow the ball.
-    void update(float dt, const World& w, const Stadium& st, int view_w, int view_h, const Focus* focus) {
+    // focus: null to follow the ball. thrill: how much there is to see, 0 to 1. mouth: a goal that has to be in the picture as well.
+    void update(float dt, const World& w, const Stadium& st, int view_w, int view_h, const Focus* focus, float thrill = 0.0f, const Vec2* mouth = nullptr) {
         const int   z  = zoom(st, view_w, view_h);
         const float target = static_cast<float>(z);
         if (fresh_ || shown_ <= 0.0f || view_w != last_w_ || view_h != last_h_) shown_ = target;
@@ -62,7 +71,15 @@ public:
         if (std::fabs(target - shown_) < 0.012f * target) shown_ = target;
         scale_ = shown_ == target ? 1.0f : shown_ / target;
         last_w_ = view_w; last_h_ = view_h;
-        const float vw = static_cast<float>(view_w) / shown_, vh = static_cast<float>(view_h) / shown_;
+        // The tactical view stays what it is; whoever has chosen a zoom of his own gets half as much.
+        const float lean = !lively || mode == Wide ? 0.0f : clampv(thrill, 0.0f, 1.0f) * kNearest * (mode == Close || steps ? 0.5f : 1.0f);
+        if (fresh_ || w.cut || !lively) { closer_ = 1.0f; lean_v_ = 0.0f; }
+        else {
+            closer_ = glide(closer_, 1.0f + lean, lean_v_, 1.0f + lean > closer_ ? kLeanIn : kLeanOut, dt);
+            if (lean == 0.0f && closer_ < 1.004f && std::fabs(lean_v_) < 0.02f) { closer_ = 1.0f; lean_v_ = 0.0f; } // at rest again: whole pixels
+            closer_ = clampv(closer_, 1.0f, 1.0f + kNearest);
+        }
+        const float vw = static_cast<float>(view_w) / (shown_ * closer_), vh = static_cast<float>(view_h) / (shown_ * closer_);
         Vec2        want{ 0.0f, 0.0f };
         float       tx = 0.42f, ty = 0.55f;
         if (mode == Wide) {
@@ -78,6 +95,10 @@ public:
             const float kx = focus ? tx : k, ky = focus ? ty : k; // for a runner just what it lags behind
             Vec2 at = focus ? focus->at : Vec2{ w.ball.x, w.ball.y };
             if (!focus && !w.ball.valid) at = {};
+            if (!focus && mouth && closer_ > 1.0f) { // the goal comes into the picture with him, as far as both have room
+                const float share = 0.42f * sat((closer_ - 1.0f) / 0.12f), room_x = vw * 0.33f / kPxX, room_y = vh * 0.26f / kPxY;
+                at.x += clampv((mouth->x - at.x) * share, -room_x, room_x); at.y += clampv((mouth->y - at.y) * share, -room_y, room_y);
+            }
             const Vec2 v = focus ? focus->run : Vec2{ w.ball.vx, w.ball.vy };
             lead_.x += (clampv(v.x * kPxX * kx, -lead_max.x, lead_max.x) - lead_.x) * (1.0f - std::exp(-dt * 4.0f));
             lead_.y += (clampv(v.y * kPxY * ky, -lead_max.y, lead_max.y) - lead_.y) * (1.0f - std::exp(-dt * 4.0f));
@@ -110,7 +131,7 @@ public:
         last_mode_ = mode;
     }
     Vec2 pos() const { return pos_; }
-    void place(Vec2 p) { pos_ = p; vel_ = {}; fresh_ = false; shown_ = 0.0f; scale_ = 1.0f; }
+    void place(Vec2 p) { pos_ = p; vel_ = {}; fresh_ = false; shown_ = 0.0f; scale_ = closer_ = 1.0f; lean_v_ = 0.0f; }
 
 private:
     static float glide(float x, float target, float& v, float time, float dt) { // critically damped spring
@@ -124,6 +145,7 @@ private:
     Mode last_mode_ = Broadcast;
     int  last_w_ = 0, last_h_ = 0;
     float shown_ = 0.0f, scale_ = 1.0f; // the zoom the eye sees, and its ratio to the whole one
+    float closer_ = 1.0f, lean_v_ = 0.0f;
 };
 
 } // namespace px

@@ -1,9 +1,14 @@
 // =============================================================================
 // gpu.h - Direct3D 11 back end.
 //
-// Three draws per frame: the ground, every sprite in one instanced call, done.
-// The shaders address texels with whole numbers only. There is no sampler in the
-// program at all, so nothing can ever be filtered or blurred.
+// The ground, then every sprite in one instanced call, cut only where the shadows lie:
+// each light has a call of its own there, and the stencil sees to it that no light darkens
+// a place twice. The shaders address texels with whole numbers only. There is no sampler in
+// the program at all, so nothing can ever be filtered or blurred.
+//
+// While the camera leans in a little (Camera::closer) the world is drawn as always, to a
+// picture of its own, and that is laid onto the screen a fraction larger: every pixel of
+// the screen takes exactly the part of the picture that lies under it.
 // CC0-1.0.
 // =============================================================================
 #pragma once
@@ -37,7 +42,7 @@ private:
     T* p_ = nullptr;
 };
 
-enum InstFlags : uint8_t { IF_FLIP_X = 1, IF_SOLID = 2, IF_WORLD = 4 }; // world: moves with the lens while the zoom glides
+enum InstFlags : uint8_t { IF_FLIP_X = 1, IF_SOLID = 2, IF_WORLD = 4, IF_SHADOW = 8 }; // world: moves with the lens while the zoom glides; shadow: a sprite laid down on the grass, see Lay
 
 struct Inst {                     // one sprite, 24 bytes
     int16_t  x = 0, y = 0;        // screen pixels
@@ -46,9 +51,29 @@ struct Inst {                     // one sprite, 24 bytes
     uint8_t  zoom = 1, flags = 0; // screen pixels per art pixel
     uint16_t pal = 0;             // palette row
     uint32_t tint = 0xFFFFFFFFu;  // RGBA8 multiplier
-    uint32_t extra = 0u;
+    int8_t   lay[4] = {};         // of a shadow: see make_lay
 };
 static_assert(sizeof(Inst) == 24, "Inst layout");
+
+// How a sprite falls on the ground as a shadow. A point of it h pixels above the grass lands (h * x, h * y)
+// pixels from the feet; backwards, row and column of the shadow give the pixel that throws it. Four small
+// numbers are enough for that: where the first row starts, and how much further every next one goes.
+struct Lay { int8_t lay[4]; int x, y, w, h; }; // and the rectangle of it, art pixels from the feet
+inline constexpr float kLayX = 24.0f, kLayY = 14.0f;
+inline Lay make_lay(int ox, int oy, int w, int h, float x, float y) { // the sprite's corner against the feet, its size, the fall of the light
+    y = std::copysign(std::max(std::fabs(y), 0.125f), y);
+    const float top = static_cast<float>(-oy), low = static_cast<float>(-(oy + h)); // heights of its upper and lower edge
+    const float y0 = std::min(top * y, low * y), y1 = std::max(top * y, low * y), x0 = std::min(top * x, low * x), x1 = std::max(top * x, low * x);
+    Lay l;
+    l.x = ox + ifloor(x0); l.y = ifloor(y0);
+    l.w = w + ifloor(x1) - ifloor(x0) + 1; l.h = std::max(1, ifloor(y1) - l.y + 1);
+    const float mid = static_cast<float>(l.y) + 0.5f; // the middle of the first row, and the height that throws it
+    l.lay[0] = static_cast<int8_t>(clampv(iround(static_cast<float>(l.x - ox) - mid * x / y), -127, 127));
+    l.lay[1] = static_cast<int8_t>(clampv(iround(-x / y * kLayX), -127, 127));
+    l.lay[2] = static_cast<int8_t>(clampv(ifloor(static_cast<float>(-oy) - mid / y), -127, 127));
+    l.lay[3] = static_cast<int8_t>(clampv(iround(-1.0f / y * kLayY), -127, 127));
+    return l;
+}
 
 inline constexpr int kPaletteRows = 228;
 
@@ -57,6 +82,11 @@ struct FrameParams {
     int zoom  = 3;
     int map_x0 = 0, map_y0 = 0;
     float scale = 1.0f; // of the world about the middle of the view: 1, but for the moment in which one whole zoom becomes another
+    float closer = 1.0f; // how far the camera leans in on top of that: 1 as long as it stands
+    static constexpr int kLights = 6; // where everybody stands, four masts, and the ball
+    int    lights = 0;                // how many groups of shadows there are
+    size_t cut[kLights + 1] = {};     // where each begins in the list of sprites; the last one where they end
+    size_t glass = ~size_t{ 0 };      // from here on the sprites belong to the glass and not to the world
 };
 
 class Gpu {
@@ -104,12 +134,12 @@ public:
         if (FAILED(hr_ = dev_->CreateTexture2D(&d, nullptr, target_.put()))) return false;
         if (FAILED(hr_ = dev_->CreateRenderTargetView(target_.get(), nullptr, rtv_.put()))) return false;
         w_ = w; h_ = h;
-        return true;
+        return make_rooms();
     }
     bool resize(int w, int h) {
         if (!swap_ || w < 1 || h < 1 || (w == w_ && h == h_)) return true;
         ctx_->OMSetRenderTargets(0, nullptr, nullptr);
-        rtv_.reset(); target_.reset();
+        rtv_.reset(); target_.reset(); drop_rooms();
         hr_ = swap_->ResizeBuffers(0, static_cast<UINT>(w), static_cast<UINT>(h), DXGI_FORMAT_UNKNOWN, 0);
         return SUCCEEDED(hr_) && bind_back_buffer();
     }
@@ -143,12 +173,15 @@ public:
         c.view[0] = w_; c.view[1] = h_; c.view[2] = f.zoom;
         c.cam[0] = f.cam_x - w_ / 2; c.cam[1] = f.cam_y - h_ / 2;
         c.map[0] = f.map_x0; c.map[1] = f.map_y0;
-        c.lens[0] = f.scale; c.lens[1] = static_cast<float>(w_ / 2); c.lens[2] = static_cast<float>(h_ / 2);
+        c.lens[0] = f.scale; c.lens[1] = static_cast<float>(w_ / 2); c.lens[2] = static_cast<float>(h_ / 2); c.lens[3] = std::max(f.closer, 1.0f);
         D3D11_MAPPED_SUBRESOURCE m{};
         if (SUCCEEDED(ctx_->Map(cb_.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { std::memcpy(m.pData, &c, sizeof(c)); ctx_->Unmap(cb_.get(), 0); }
 
-        ID3D11RenderTargetView* rtv = rtv_.get();
-        ctx_->OMSetRenderTargets(1, &rtv, nullptr);
+        const bool leans = f.closer > 1.0f && lens_rtv_;
+        ID3D11RenderTargetView* rtv = leans ? lens_rtv_.get() : rtv_.get();
+        ctx_->OMSetRenderTargets(1, &rtv, stencil_.get());
+        if (stencil_) ctx_->ClearDepthStencilView(stencil_.get(), D3D11_CLEAR_STENCIL, 1.0f, 0);
+        ctx_->OMSetDepthStencilState(plain_.get(), 0);
         const D3D11_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(w_), static_cast<float>(h_), 0.0f, 1.0f };
         ctx_->RSSetViewports(1, &vp);
         ctx_->RSSetState(raster_.get());
@@ -166,25 +199,26 @@ public:
             ctx_->Draw(4, 0);
         } else {
             const float black[4] = { 0.1f, 0.09f, 0.12f, 1.0f };
-            ctx_->ClearRenderTargetView(rtv_.get(), black);
+            ctx_->ClearRenderTargetView(rtv, black);
         }
-        const size_t n = std::min(sprites.size(), kMaxSprites);
+        const size_t n = std::min(sprites.size(), kMaxSprites), glass = std::min(f.glass, n);
         if (n && atlas_srv_ && pal_srv_) {
             if (SUCCEEDED(ctx_->Map(vb_.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
                 std::memcpy(m.pData, sprites.data(), n * sizeof(Inst));
                 ctx_->Unmap(vb_.get(), 0);
             }
-            ID3D11ShaderResourceView* srv[2] = { atlas_srv_.get(), pal_srv_.get() };
-            ID3D11Buffer*             vb     = vb_.get();
-            const UINT                stride = sizeof(Inst), offset = 0;
-            ctx_->IASetInputLayout(layout_.get());
-            ctx_->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
-            ctx_->VSSetShader(sprite_vs_.get(), nullptr, 0);
-            ctx_->PSSetShader(sprite_ps_.get(), nullptr, 0);
-            ctx_->PSSetShaderResources(0, 2, srv);
-            ctx_->OMSetBlendState(blend_.get(), nullptr, 0xFFFFFFFFu);
-            ctx_->DrawInstanced(4, static_cast<UINT>(n), 0, 0);
-        }
+            set_sprites();
+            size_t at = 0;
+            auto run = [&](size_t to) { to = std::min(to, n); if (to > at) ctx_->DrawInstanced(4, static_cast<UINT>(to - at), 0, static_cast<UINT>(at)); at = std::max(at, to); };
+            for (int k = 0; k < f.lights; ++k) {
+                run(f.cut[k]);
+                ctx_->OMSetDepthStencilState(stencil_ ? once_.get() : plain_.get(), static_cast<UINT>(k + 1));
+                run(f.cut[k + 1]);
+                ctx_->OMSetDepthStencilState(plain_.get(), 0);
+            }
+            run(leans ? glass : n);
+            if (leans) { lean(); set_sprites(); run(n); }
+        } else if (leans) lean();
         end_timing();
     }
 
@@ -234,8 +268,9 @@ public:
         for (int i = 0; i < kQueries; ++i) { disjoint_[i].reset(); t0_[i].reset(); t1_[i].reset(); pending_[i] = false; }
         map_srv_.reset(); light_srv_.reset(); ground_pal_srv_.reset(); atlas_srv_.reset(); pal_srv_.reset();
         map_tex_.reset(); light_tex_.reset(); ground_pal_tex_.reset(); atlas_tex_.reset(); pal_tex_.reset();
-        ground_vs_.reset(); ground_ps_.reset(); sprite_vs_.reset(); sprite_ps_.reset(); layout_.reset();
-        cb_.reset(); vb_.reset(); blend_.reset(); raster_.reset();
+        ground_vs_.reset(); ground_ps_.reset(); sprite_vs_.reset(); sprite_ps_.reset(); lens_ps_.reset(); layout_.reset();
+        cb_.reset(); vb_.reset(); blend_.reset(); raster_.reset(); plain_.reset(); once_.reset();
+        drop_rooms();
         rtv_.reset(); target_.reset(); swap_.reset();
         ctx_->Flush();
         ctx_.reset();
@@ -268,7 +303,45 @@ private:
         D3D11_TEXTURE2D_DESC d{};
         target_->GetDesc(&d);
         w_ = static_cast<int>(d.Width); h_ = static_cast<int>(d.Height);
+        return make_rooms();
+    }
+    // As large as the picture: a place for the shadows to be counted in, and the picture the camera leans over.
+    // Both are a luxury. Without them shadows overlap, and the camera stands.
+    bool make_rooms() {
+        drop_rooms();
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width = static_cast<UINT>(w_); d.Height = static_cast<UINT>(h_);
+        d.MipLevels = d.ArraySize = 1; d.SampleDesc.Count = 1;
+        d.Format = DXGI_FORMAT_D24_UNORM_S8_UINT; d.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        if (FAILED(dev_->CreateTexture2D(&d, nullptr, stencil_tex_.put())) || FAILED(dev_->CreateDepthStencilView(stencil_tex_.get(), nullptr, stencil_.put()))) stencil_.reset();
+        d.Format = DXGI_FORMAT_R8G8B8A8_UNORM; d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(dev_->CreateTexture2D(&d, nullptr, lens_tex_.put())) || FAILED(dev_->CreateShaderResourceView(lens_tex_.get(), nullptr, lens_srv_.put())) || FAILED(dev_->CreateRenderTargetView(lens_tex_.get(), nullptr, lens_rtv_.put()))) lens_rtv_.reset();
         return true;
+    }
+    void drop_rooms() { lens_srv_.reset(); lens_rtv_.reset(); lens_tex_.reset(); stencil_.reset(); stencil_tex_.reset(); }
+    void set_sprites() {
+        ID3D11ShaderResourceView* srv[2] = { atlas_srv_.get(), pal_srv_.get() };
+        ID3D11Buffer*             vb     = vb_.get();
+        const UINT                stride = sizeof(Inst), offset = 0;
+        ctx_->IASetInputLayout(layout_.get());
+        ctx_->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
+        ctx_->VSSetShader(sprite_vs_.get(), nullptr, 0);
+        ctx_->PSSetShader(sprite_ps_.get(), nullptr, 0);
+        ctx_->PSSetShaderResources(0, 2, srv);
+        ctx_->OMSetBlendState(blend_.get(), nullptr, 0xFFFFFFFFu);
+    }
+    void lean() { // the world is finished: onto the screen with it, a little larger
+        ID3D11RenderTargetView*   rtv = rtv_.get();
+        ID3D11ShaderResourceView* srv = lens_srv_.get();
+        ctx_->OMSetRenderTargets(1, &rtv, stencil_.get());
+        ctx_->IASetInputLayout(nullptr);
+        ctx_->VSSetShader(ground_vs_.get(), nullptr, 0);
+        ctx_->PSSetShader(lens_ps_.get(), nullptr, 0);
+        ctx_->PSSetShaderResources(1, 1, &srv);
+        ctx_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+        ctx_->Draw(4, 0);
+        srv = nullptr;
+        ctx_->PSSetShaderResources(1, 1, &srv); // the next picture is drawn into it again
     }
     bool make_texture(int w, int h, DXGI_FORMAT fmt, const void* data, UINT pitch, Com<ID3D11Texture2D>& tex, Com<ID3D11ShaderResourceView>& srv) {
         D3D11_TEXTURE2D_DESC now{};
@@ -297,7 +370,7 @@ cbuffer Frame : register(b0) {
     int4 view; // width, height, zoom of the world
     int4 cam;  // world position of the top-left screen pixel, in screen pixels
     int4 map;  // art position of the ground picture
-    float4 lens; // scale of the world, and the middle of the view it is scaled about
+    float4 lens; // scale of the world, the middle of the view it is scaled about, and how far the camera leans in
 };
 Texture2D<uint>   t0 : register(t0); // ground slots, or the sprite sheet
 Texture2D<uint>   t1u : register(t1); // light levels
@@ -305,6 +378,8 @@ Texture2D<float4> t1f : register(t1); // sprite palettes
 Texture2D<float4> t2 : register(t2); // ground palette, one row per light level
 
 int2 floor_div(int2 a, int b) { return int2(a.x >= 0 ? a.x / b : -((b - 1 - a.x) / b), a.y >= 0 ? a.y / b : -((b - 1 - a.y) / b)); }
+
+int floor_by(int a, int b) { return a >= 0 ? a / b : -((b - 1 - a) / b); }
 
 // The pixel this one would be if the zoom stood still. It nearly always does: then nothing is calculated.
 int2 at_rest(float2 pos, bool world) { return world && lens.x != 1.0 ? int2(floor((pos - lens.yz) / lens.x + lens.yz)) : int2(pos); }
@@ -326,6 +401,7 @@ struct SpriteIn {
     uint2  uv   : TEXEL;
     uint4  misc : MISC;  // zoom, flags, palette row low and high byte
     float4 tint : TINT;
+    int4   lay  : LAY;   // of a shadow
     uint   id   : SV_VertexID;
 };
 struct SpriteOut {
@@ -333,6 +409,7 @@ struct SpriteOut {
     nointerpolation int4 rect : RECT; // screen origin, atlas origin
     nointerpolation int4 misc : MISC; // zoom, flags, row, width
     nointerpolation float4 tint : TINT;
+    nointerpolation int4 lay : LAY;
 };
 SpriteOut sprite_vs(SpriteIn i) {
     SpriteOut o;
@@ -343,15 +420,32 @@ SpriteOut sprite_vs(SpriteIn i) {
     o.rect = int4(i.at, int2(i.uv));
     o.misc = int4(i.misc.x, i.misc.y, i.misc.z | (i.misc.w << 8), i.size.x);
     o.tint = i.tint;
+    o.lay = i.lay;
     return o;
 }
 float4 sprite_ps(SpriteOut i) : SV_Target {
     if (i.misc.y & 2) return i.tint;
     int2 art = (at_rest(i.pos.xy, (i.misc.y & 4) != 0) - i.rect.xy) / i.misc.x;
+    if (i.misc.y & 8) { // the pixel of the man that throws this pixel of his shadow; where a palette row would be stands the size of his picture
+        int2 from = int2(art.x + i.lay.x + floor_by(art.y * i.lay.y + 12, 24), i.lay.z + floor_by(art.y * i.lay.w + 7, 14)); // whole numbers: the same on every card
+        int2 size = int2(i.misc.z & 255, i.misc.z >> 8);
+        if (any(from < 0) || any(from >= size)) discard;
+        if (t0.Load(int3(i.rect.zw + from, 0)) == 0) discard;
+        return i.tint;
+    }
     if (i.misc.y & 1) art.x = i.misc.w - 1 - art.x;
     uint ix = t0.Load(int3(i.rect.zw + art, 0));
     if (ix == 0) discard;
     return t1f.Load(int3(ix, i.misc.z, 0)) * i.tint;
+}
+// The finished world, a little larger. Under a pixel of the screen lies less than one pixel of it, so it
+// touches two by two of them at the most: each counts for the part it covers. Nothing is guessed or smoothed.
+float4 lens_ps(float4 pos : SV_Position) : SV_Target {
+    float2 from = (pos.xy - 0.5 - lens.yz) / lens.w + lens.yz, first = floor(from + 1.0e-4);
+    float2 next = saturate((from + 1.0 / lens.w - (first + 1.0)) * lens.w);
+    int3   at   = int3(int2(first), 0);
+    float3 a = lerp(t1f.Load(at).rgb, t1f.Load(at + int3(1, 0, 0)).rgb, next.x), b = lerp(t1f.Load(at + int3(0, 1, 0)).rgb, t1f.Load(at + int3(1, 1, 0)).rgb, next.x);
+    return float4(lerp(a, b, next.y), 1.0);
 }
 )hlsl";
         Com<ID3DBlob> err;
@@ -361,20 +455,22 @@ float4 sprite_ps(SpriteOut i) : SV_Target {
     }
 
     bool create_pipeline() {
-        Com<ID3DBlob> gvs, gps, svs, sps;
-        if (!compile("ground_vs", "vs_4_0", gvs) || !compile("ground_ps", "ps_4_0", gps) || !compile("sprite_vs", "vs_4_0", svs) || !compile("sprite_ps", "ps_4_0", sps)) return false;
+        Com<ID3DBlob> gvs, gps, svs, sps, lps;
+        if (!compile("ground_vs", "vs_4_0", gvs) || !compile("ground_ps", "ps_4_0", gps) || !compile("sprite_vs", "vs_4_0", svs) || !compile("sprite_ps", "ps_4_0", sps) || !compile("lens_ps", "ps_4_0", lps)) return false;
         const D3D11_INPUT_ELEMENT_DESC el[] = {
             { "AT", 0, DXGI_FORMAT_R16G16_SINT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
             { "SIZE", 0, DXGI_FORMAT_R16G16_UINT, 0, 4, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
             { "TEXEL", 0, DXGI_FORMAT_R16G16_UINT, 0, 8, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
             { "MISC", 0, DXGI_FORMAT_R8G8B8A8_UINT, 0, 12, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
             { "TINT", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
+            { "LAY", 0, DXGI_FORMAT_R8G8B8A8_SINT, 0, 20, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
         };
         if (FAILED(hr_ = dev_->CreateVertexShader(gvs->GetBufferPointer(), gvs->GetBufferSize(), nullptr, ground_vs_.put())) ||
             FAILED(hr_ = dev_->CreatePixelShader(gps->GetBufferPointer(), gps->GetBufferSize(), nullptr, ground_ps_.put())) ||
             FAILED(hr_ = dev_->CreateVertexShader(svs->GetBufferPointer(), svs->GetBufferSize(), nullptr, sprite_vs_.put())) ||
             FAILED(hr_ = dev_->CreatePixelShader(sps->GetBufferPointer(), sps->GetBufferSize(), nullptr, sprite_ps_.put())) ||
-            FAILED(hr_ = dev_->CreateInputLayout(el, 5, svs->GetBufferPointer(), svs->GetBufferSize(), layout_.put()))) return false;
+            FAILED(hr_ = dev_->CreatePixelShader(lps->GetBufferPointer(), lps->GetBufferSize(), nullptr, lens_ps_.put())) ||
+            FAILED(hr_ = dev_->CreateInputLayout(el, 6, svs->GetBufferPointer(), svs->GetBufferSize(), layout_.put()))) return false;
 
         D3D11_BUFFER_DESC b{};
         b.ByteWidth = 64; b.Usage = D3D11_USAGE_DYNAMIC; b.BindFlags = D3D11_BIND_CONSTANT_BUFFER; b.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -391,6 +487,13 @@ float4 sprite_ps(SpriteOut i) : SV_Target {
         D3D11_RASTERIZER_DESC rd{};
         rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
         if (FAILED(hr_ = dev_->CreateRasterizerState(&rd, raster_.put()))) return false;
+        D3D11_DEPTH_STENCIL_DESC sd{}; // nothing is ever hidden by depth here
+        sd.StencilReadMask = sd.StencilWriteMask = 0xFFu;
+        sd.FrontFace = sd.BackFace = { D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_ALWAYS };
+        if (FAILED(hr_ = dev_->CreateDepthStencilState(&sd, plain_.put()))) return false;
+        sd.StencilEnable = TRUE; // light number k darkens a pixel once: where a lower number stands so far
+        sd.FrontFace = sd.BackFace = { D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_REPLACE, D3D11_COMPARISON_GREATER };
+        if (FAILED(hr_ = dev_->CreateDepthStencilState(&sd, once_.put()))) return false;
 
         for (int i = 0; i < kQueries; ++i) {
             const D3D11_QUERY_DESC dj{ D3D11_QUERY_TIMESTAMP_DISJOINT, 0 }, ts{ D3D11_QUERY_TIMESTAMP, 0 };
@@ -420,15 +523,17 @@ float4 sprite_ps(SpriteOut i) : SV_Target {
     Com<ID3D11Device>        dev_;
     Com<ID3D11DeviceContext> ctx_;
     Com<IDXGISwapChain1>     swap_;
-    Com<ID3D11Texture2D>          target_, map_tex_, light_tex_, ground_pal_tex_, atlas_tex_, pal_tex_;
-    Com<ID3D11RenderTargetView>   rtv_;
-    Com<ID3D11ShaderResourceView> map_srv_, light_srv_, ground_pal_srv_, atlas_srv_, pal_srv_;
+    Com<ID3D11Texture2D>          target_, map_tex_, light_tex_, ground_pal_tex_, atlas_tex_, pal_tex_, stencil_tex_, lens_tex_;
+    Com<ID3D11RenderTargetView>   rtv_, lens_rtv_;
+    Com<ID3D11DepthStencilView>   stencil_;
+    Com<ID3D11ShaderResourceView> map_srv_, light_srv_, ground_pal_srv_, atlas_srv_, pal_srv_, lens_srv_;
     Com<ID3D11VertexShader>  ground_vs_, sprite_vs_;
-    Com<ID3D11PixelShader>   ground_ps_, sprite_ps_;
+    Com<ID3D11PixelShader>   ground_ps_, sprite_ps_, lens_ps_;
     Com<ID3D11InputLayout>   layout_;
     Com<ID3D11Buffer>        cb_, vb_;
     Com<ID3D11BlendState>    blend_;
     Com<ID3D11RasterizerState> raster_;
+    Com<ID3D11DepthStencilState> plain_, once_;
     Com<ID3D11Query>         disjoint_[kQueries], t0_[kQueries], t1_[kQueries];
     bool                     pending_[kQueries] = {};
     bool                     timing_ = false;
