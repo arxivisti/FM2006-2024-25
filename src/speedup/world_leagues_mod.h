@@ -281,12 +281,18 @@ struct NonStock3LetCacheItem {
 static NonStock3LetCacheItem g_nonstock_3let[WORLD_LEAGUE_COUNT];
 static uint32_t g_nonstock_3let_cnt        = 0;
 static bool     g_nonstock_3let_init       = false;
-static uint8_t  g_wl_classic_flags[WORLD_LEAGUE_COUNT] = {};
+static uint8_t  g_wl_classic_flags[WORLD_LEAGUE_COUNT]  = {};
+static uint8_t  g_wl_classic_d1_cnt[WORLD_LEAGUE_COUNT] = {};
+static uint8_t  g_wl_classic_d2_cnt[WORLD_LEAGUE_COUNT] = {};
+static uint8_t  g_wl_classic_d3_cnt[WORLD_LEAGUE_COUNT] = {};
 static bool     g_wl_classic_flags_init    = false;
 
 static void wl_reset_nonstock_3let_cache() {
     g_nonstock_3let_init    = false;
     g_wl_classic_flags_init = false;
+    memset(g_wl_classic_d1_cnt, 0, sizeof(g_wl_classic_d1_cnt));
+    memset(g_wl_classic_d2_cnt, 0, sizeof(g_wl_classic_d2_cnt));
+    memset(g_wl_classic_d3_cnt, 0, sizeof(g_wl_classic_d3_cnt));
 }
 
 static void wl_ensure_classic_db_flags() {
@@ -322,18 +328,23 @@ static void wl_ensure_classic_db_flags() {
     for (uint32_t k = 0; k < WORLD_LEAGUE_COUNT; ++k) {
         const WorldLeagueEntry& e = g_world_leagues[k];
         if (e.is_stock != 0 || e.d1_uid == 0u) continue;
-        // Skip dormant post-2006 nations in 2005/06 DB (MNE 68002127, KOS 68002128, GIB 68002129)
-        if (e.nat_uid == 68002127u || e.nat_uid == 68002128u || e.nat_uid == 68002129u) continue;
+        // Skip only nations that are historically dormant at start_year (MNE <2006, GIB <2013, KOS <2016)
+        if ((e.nat_uid == 68002127u && g_era.start_year <= 2005u) ||
+            (e.nat_uid == 68002129u && g_era.start_year <= 2012u) ||
+            (e.nat_uid == 68002128u && g_era.start_year <= 2015u)) continue;
         uint8_t fl = 0u;
         if (d1_cnt[k] >= 6u && is_plausible_ptr(hook_find_by_uid(comp_db, nullptr, static_cast<int32_t>(e.d1_uid)))) {
             fl |= 0x01u;
+            g_wl_classic_d1_cnt[k] = static_cast<uint8_t>(d1_cnt[k] > 32u ? 32u : d1_cnt[k]);
             ++ready_n;
             if (e.d2_uid != 0u && d2_cnt[k] >= 6u &&
                 is_plausible_ptr(hook_find_by_uid(comp_db, nullptr, static_cast<int32_t>(e.d2_uid)))) {
                 fl |= 0x02u;
+                g_wl_classic_d2_cnt[k] = static_cast<uint8_t>(d2_cnt[k] > 32u ? 32u : d2_cnt[k]);
                 if (e.d3_uid != 0u && d3_cnt[k] >= 6u &&
                     is_plausible_ptr(hook_find_by_uid(comp_db, nullptr, static_cast<int32_t>(e.d3_uid)))) {
                     fl |= 0x04u;
+                    g_wl_classic_d3_cnt[k] = static_cast<uint8_t>(d3_cnt[k] > 32u ? 32u : d3_cnt[k]);
                 }
             }
             if (e.cup_uid != 0u &&
@@ -481,7 +492,16 @@ static void __cdecl build_league_stage_settings_inner(void* raw_arg) {
     const WorldLeagueEntry* e = find_wl_by_comp(static_cast<uint32_t>(comp_uid), &is_d2, &is_d3);
     if (!e) return;
 
-    uint16_t default_cnt = is_d3 ? e->d3_cnt : (is_d2 ? e->d2_cnt : e->d1_cnt);
+    uint8_t cfl = wl_get_classic_flags_for(e);
+    uint32_t e_idx = static_cast<uint32_t>(e - g_world_leagues);
+    uint8_t eff_d1_cnt = (!era_is_modern_formats() && e_idx < WORLD_LEAGUE_COUNT && g_wl_classic_d1_cnt[e_idx] >= 6u)
+        ? g_wl_classic_d1_cnt[e_idx] : e->d1_cnt;
+    uint8_t eff_d2_cnt = (!era_is_modern_formats() && e_idx < WORLD_LEAGUE_COUNT && g_wl_classic_d2_cnt[e_idx] >= 6u)
+        ? g_wl_classic_d2_cnt[e_idx] : e->d2_cnt;
+    uint8_t eff_d3_cnt = (!era_is_modern_formats() && e_idx < WORLD_LEAGUE_COUNT && g_wl_classic_d3_cnt[e_idx] >= 6u)
+        ? g_wl_classic_d3_cnt[e_idx] : e->d3_cnt;
+
+    uint16_t default_cnt = is_d3 ? eff_d3_cnt : (is_d2 ? eff_d2_cnt : eff_d1_cnt);
     if (default_cnt < 4) default_cnt = 10;
     if (*a->p_team_cnt == 0xFFFFu) *a->p_team_cnt = default_cnt;
 
@@ -510,20 +530,23 @@ static void __cdecl build_league_stage_settings_inner(void* raw_arg) {
     reinterpret_cast<TieVecFn>((*reinterpret_cast<void***>(tie_vec))[0])(tie_vec, 1);
 
     uint8_t meetings = is_d3 ? e->d3_meets : (is_d2 ? e->d2_meets : e->d1_meets);
+    if (!era_is_modern_formats()) {
+        meetings = (*a->p_team_cnt <= 9u) ? 4u : 2u;
+    }
     if (meetings != 2 && meetings != 4) meetings = 2;
 
-    bool has_active_d2 = (e->d2_uid != 0 && e->d2_cnt >= 6);
-    bool has_active_d3 = (has_active_d2 && e->d3_uid != 0 && e->d3_cnt >= 6);
+    bool has_active_d2 = (e->d2_uid != 0 && eff_d2_cnt >= 6 && (cfl & 0x02u) != 0u);
+    bool has_active_d3 = (has_active_d2 && e->d3_uid != 0 && eff_d3_cnt >= 6 && (cfl & 0x04u) != 0u);
     uint8_t d1_d2_releg = 0;
     if (has_active_d2) {
         d1_d2_releg = (!g_no_balanced_releg && e->is_stock == 0)
-            ? calc_d1_d2_parity_releg(e->d1_cnt, e->d2_cnt)
+            ? calc_d1_d2_parity_releg(eff_d1_cnt, eff_d2_cnt)
             : e->releg_cnt;
     }
     uint8_t d2_d3_releg = 0;
     if (has_active_d3) {
         d2_d3_releg = (!g_no_balanced_releg && e->is_stock == 0)
-            ? calc_d1_d2_parity_releg(e->d2_cnt, e->d3_cnt)
+            ? calc_d1_d2_parity_releg(eff_d2_cnt, eff_d3_cnt)
             : e->releg23_cnt;
     }
 
@@ -539,7 +562,7 @@ static void __cdecl build_league_stage_settings_inner(void* raw_arg) {
     lss[0x12] = promo_spots;
     lss[0x13] = 0;
     lss[0x14] = releg_spots;
-    lss[0x15] = 5; // Aligned with 5-in-3 (+1 ET) substitution rules (match_rules_v04_mod.h)
+    lss[0x15] = era_is_modern_subs() ? 5u : 3u; // Respects classic 3 subs (<2020-05-01) vs modern 5-in-3!
     lss[0x18] = 1;
     lss[0x2C] = 2;
     lss[0x2D] = (is_d2 || is_d3) ? 0 : 2;

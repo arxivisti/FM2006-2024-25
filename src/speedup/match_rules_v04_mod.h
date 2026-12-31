@@ -1620,7 +1620,7 @@ extern "C" int32_t __cdecl mr_et_bonus_sub_helper(const void* mi) {
     int8_t sr = static_cast<int8_t>(mib[0x44u]);
     const void* fx = *reinterpret_cast<const void* const*>(mib + 0xA8u);
     bool is_fr = mr_is_friendly_match_live(fx, nullptr);
-    int32_t idx = mr_eval_et_sub_rule_switch_pure(sr, era_is_modern_subs() && g_mr_cfg.enabled && g_mr_cfg.five_subs_three_windows,
+    int32_t idx = mr_eval_et_sub_rule_switch_pure(sr, era_is_et_bonus_sub_enabled() && g_mr_cfg.enabled,
                                                   g_mr_cfg.extra_time_bonus_sub, is_fr);
     if (idx == 0 && (sr < 11 || sr > 14) && g_mr_cfg.log_events) {
         log_newgame_diag("MATCH_RULES_ET_BONUS_SUB_NATIVE: sub_rule=%d friendly=%d -> +1 sub granted to Home & Away (tts+0xF78)",

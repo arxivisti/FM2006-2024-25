@@ -3649,6 +3649,210 @@ int main(int argc, char** argv) {
         printf("         CMT+NegIdx Fix: spill_ok=%.0fB | pair_rpb=%.0f/2 | neg_blk=%.0f/6 | sigs=%.0f/2\n",
                m[0], m[1], m[2], m[3]);
     }
+
+    // 255. Historical Regens (Balotelli/Kroos/De Gea/Henderson): Debut Club, Contract, Face Remap & Retro Prefix
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v089_hist_regens_club_contract_faces"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v089_hist_regens_club_contract_faces", rc);
+        printf("         HistRegens+Faces: stars_clubs=%.0f/4 | bal_exp=%.0f | v3_remaps=%.0f/4 | prefix_fix=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 256. Montenegro Full Lifecycle (2006->2007/08 UEFA->2008/09 WC 2010 Qual 53 Teams) & FSCG Crest Path
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v089_mne_full_lifecycle_and_fscg_crest"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v089_mne_full_lifecycle_and_fscg_crest", rc);
+        printf("         MNE Lifecycle+FSCG: WC2010_UEFA=%.0f (%.0fx6+%.0fx5) | FSCG_crest=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 257. Replay UI Ghost-Box Guard, Skip-to-FT Margin, Both-Team Subs ABI, Replay Auto-Hide & xG v2 Calibration
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v089_replay_ui_subs_and_xg_calibration"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v089_replay_ui_subs_and_xg_calibration", rc);
+        printf("         Replay+Subs+xG: pen=%.2f | blocked=%.3f | avg_team_xG=%.2f | skip_right=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 258. 2013/14 Era Integration, 5-Era Main Menu, WC 2014, GIB 2014/15, FormatEvolution & 5-Era Open World Gating
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v090_era_2013_14_and_open_world"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v090_era_2013_14_and_open_world", rc);
+        printf("         Era 2013/14+OpenWorld: eras=%.0f | GIB_UCL=%.0f | Econ_2013->2024=%.2fx | WC=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 259. Dynamic Historical Scenarios ([HistoricalEvents]): 7 Upward-Only Takeovers, 11 Safe Renames & Schema v4 Save/Load
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v090_historical_events"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v090_historical_events", rc);
+        printf("         HistoricalEvents: takeovers=%.0f | renames=%.0f | City08=%.0fM | NUFC21=%.0fM (0 fire on 24/26, v4 OK)\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 260. v0.9.1 Polish: Super Cup Rotation (>=2013), Transfers History Floor (63 sites), WC/Euro <=4/day & 1999 Hooks
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v091_polish_supercup_transfers_wc_spread"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v091_polish_supercup_transfers_wc_spread", rc);
+        printf("         v0.9.1 Polish: SuperCup_arenas=%.0f | WC_max/d=%.0f | Euro_max/d=%.0f | YearSites=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 261. v0.9.2 1999/00 Fixes: Slash Label, Strict Face Isolation, O(1) Retro Logo/Kit Overlay & 7-Family Comp Renames
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v092_1999_fixes_gfx_overlay_and_comp_renames"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v092_1999_fixes_gfx_overlay_and_comp_renames", rc);
+        printf("         v0.9.2 1999/00 Fixes: GfxOverlay=%.0f/10 | CompRenames=%.0f specs (%.0f families) | FaceIsol=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 262. v0.9.3 HD 2D++ Pitch Resize (sx!=sy), Right Penalty Box Containment & Match/Highlight Reset
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v093_hd2d_pitch_resize_and_match_reset"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v093_hd2d_pitch_resize_and_match_reset", rc);
+        printf("         v0.9.3 HD 2D++ GeomFix: right_drift=%.4fpx | rbox_w=%.1fpx | reset_gen=+%.0f | clamp=OK\n",
+               m[0], m[1], m[2]);
+    }
+
+    // 263. v0.9.3 UEFA Nations League Final Four Single-Host Venue Routing (All 4 Stage 5 Matches)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v093_nl_final_four_single_host"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v093_nl_final_four_single_host", rc);
+        printf("         v0.9.3 NL FinalFour Host: cyc1=%.0f -> cyc2=%.0f (no repeat) | %.0f/4 matches single-host | fin_cap>=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 264. v0.9.3 1999/00 International Tournament Cycles (delta=-6, 10 fm.exe VAs) & Copa America 2001/2004
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v093_1999_intl_cycles_and_copa"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v093_1999_intl_cycles_and_copa", rc);
+        printf("         v0.9.3 1999 Intl Cycles: %.0f fm.exe VAs (delta=-6) | Euro=%.0f WC=%.0f Copa=%.0f | 2005-2026 intact\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 265. v0.9.3 Historical EU Membership Timeline (1999 EU-15 -> 2004 +10 -> 2007 BUL/ROU -> 2013 CRO -> 2021 Brexit)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v093_eu_membership_timeline_1999_2026"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v093_eu_membership_timeline_1999_2026", rc);
+        printf("         v0.9.3 EU Timeline: %.0f epochs | %.0f nations | POL_1999=%.0f ENG_2021_Brexit=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 266. v0.9.3 Historical Match Rules Gating by current_game_year (3->5 Subs, ET+1 2018, Bench 5->7->9, Away Goals 2021)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v093_match_rules_year_gating"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v093_match_rules_year_gating", rc);
+        printf("         v0.9.3 Match Rules Gating: subs=%.0f->%.0f | EPL_bench=5->7->%.0f | club_renames=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 267. v0.9.4 Italy Pyramid Slot 152 Balanced Regionalizer, Slot 153 Fix & Damaged-Save Self-Heal (8-Season Conservation)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v094_italy_slot152_balanced_and_save_heal"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v094_italy_slot152_balanced_and_save_heal", rc);
+        printf("         v0.9.4 Italy Slot152/153: 8yr active min C=%.0f D=%.0f Ecc=%.0f | inactive_D_min=%.0f (0 shrink)\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 268. v0.9.4 Modern France Barrages Play-Offs (16th L1 vs 3rd L2 + 16th L2 vs 3rd National, Era-Gated)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v094_france_barrages_playoffs"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v094_france_barrages_playoffs", rc);
+        printf("         v0.9.4 France Barrages: L1=%.0f+%.0fPO | L2=%.0f+%.0fPO (retro 20-team 3/3 intact, 18/18/20 conserved)\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 269. v0.9.4 TEAM_CLUB comp_rid Bounds Guard (1999/00 0x009E82D9 idx=-255..-250 Regression Test)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v094_team_club_comp_rid_oob_guard"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v094_team_club_comp_rid_oob_guard", rc);
+        printf("         v0.9.4 TEAM_CLUB OOB Guard: LAST_POS=%.0f NEXT_DIV=%.0f CONT_COMP=%.0f | caught=%.0f/6 (-255..-250)\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 270. v0.9.5 WC_ASIA/WC_AFRICA 1999 Year-Gate Symmetry (18 VAs) & CUP_STAGE::collect_teams (0x00B3E6E0) NULL Guard
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v095_wc_intl_year_symmetry_and_stage_guard"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v095_wc_intl_year_symmetry_and_stage_guard", rc);
+        printf("         v0.9.5 WC Intl Symmetry+Guard: %.0f VAs (ASIA=%.0f/6 AFR=%.0f/4) | 0xB3E6E0 NULL_guards=%.0f/2\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 271. v0.9.6 Dynamic Tournament Format Evolution Timeline (1999 -> 2016 Euro24 -> 2018 NL -> 2021 UECL32 -> 2024 Swiss36 -> 2026 WC48)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v096_dynamic_format_evolution_timeline"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v096_dynamic_format_evolution_timeline", rc);
+        printf("         v0.9.6 Dynamic Evolution: %.0f live transitions | WC26=%.0f WC30=%.0f | killswitch+sidecar=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

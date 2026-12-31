@@ -237,6 +237,136 @@ static inline bool mf_wc48_active()       { return era_is_modern_formats() && g_
 static inline bool mf_ucl_uel_36_active() { return era_is_modern_formats() && g_mf_cfg.enabled && g_mf_cfg.ucl_uel_36; }
 static inline bool mf_uecl_36_active()    { return era_is_modern_formats() && g_mf_cfg.enabled && g_mf_cfg.uecl_36; }
 
+// Pure cycle/season-boundary-exact format evolution predicates (used for long retro saves
+// 1999/00, 2005/06, 2008/09, 2013/14 — 100% invariant for 2024/25 & 2026/27!).
+//   * Euro-24 (16 -> 24)           : Euro-2016 cycle onward (qualifiers + finals >= 2016)
+//   * UECL pre-Swiss (32-team 8x4) : European club seasons 2021/22 .. 2023/24
+//   * UCL/UEL/UECL Swiss-36        : European club seasons >= 2024/25
+//   * World Cup 48 (32 -> 48)      : WC-2026 cycle onward (all 6 confed qualifiers + finals >= 2026)
+static inline uint16_t mf_calc_euro_season_year_pure(uint16_t cur_year, uint8_t cur_month) {
+    if (cur_month >= 6u) return cur_year;
+    return (cur_year > 0u) ? static_cast<uint16_t>(cur_year - 1u) : 0u;
+}
+
+static inline uint16_t mf_live_euro_season_year() {
+    if (g_in_fm2006_host) {
+        uint16_t gyr  = *reinterpret_cast<const volatile uint16_t*>(0x014EAB3Au);
+        uint16_t gdoy = *reinterpret_cast<const volatile uint16_t*>(0x014EAB38u);
+        if (gyr >= 1990u && gyr <= 2150u && gdoy <= 366u) {
+            bool leap = ((gyr % 4u == 0u) && (gyr % 100u != 0u)) || (gyr % 400u == 0u);
+            uint16_t jun1_doy = leap ? 152u : 151u; // 0-based DOY of June 1
+            return (gdoy >= jun1_doy) ? gyr : static_cast<uint16_t>(gyr - 1u);
+        }
+    }
+    return era_start_year();
+}
+
+static inline bool mf_euro24_active_for_year_pure(bool era_mod, bool dyn_en, bool cfg_en,
+                                                  bool cfg_e24, uint16_t euro_finals_yr) {
+    if (!cfg_en || !cfg_e24) return false;
+    if (era_mod) return true;
+    return dyn_en && (euro_finals_yr >= 2016u);
+}
+
+static inline bool mf_wc48_active_for_cycle_pure(bool era_mod, bool dyn_en, bool cfg_en,
+                                                 bool cfg_wc48, uint16_t wc_cycle_yr) {
+    if (!cfg_en || !cfg_wc48) return false;
+    if (era_mod) return true;
+    return dyn_en && (wc_cycle_yr >= 2026u);
+}
+
+static inline bool mf_ucl_uel_36_active_for_season_pure(bool era_mod, bool dyn_en, bool cfg_en,
+                                                        bool cfg_36, uint16_t season_yr) {
+    if (!cfg_en || !cfg_36) return false;
+    if (era_mod) return true;
+    return dyn_en && (season_yr >= 2024u);
+}
+
+static inline bool mf_uecl_active_for_season_pure(bool era_mod, bool dyn_en, bool cfg_en,
+                                                  bool cfg_uecl, uint16_t season_yr) {
+    if (!cfg_en || !cfg_uecl) return false;
+    if (era_mod) return true;
+    return dyn_en && (season_yr >= 2021u);
+}
+
+static inline bool mf_uecl_swiss36_active_for_season_pure(bool era_mod, bool dyn_en, bool cfg_en,
+                                                          bool cfg_uecl, uint16_t season_yr) {
+    if (!cfg_en || !cfg_uecl) return false;
+    if (era_mod) return true;
+    return dyn_en && (season_yr >= 2024u);
+}
+
+static inline bool mf_uecl_pre_swiss32_active_for_season_pure(bool era_mod, bool dyn_en, bool cfg_en,
+                                                              bool cfg_uecl, uint16_t season_yr) {
+    if (era_mod || !dyn_en || !cfg_en || !cfg_uecl) return false;
+    return (season_yr >= 2021u && season_yr <= 2023u);
+}
+
+static inline bool mf_multihost_active_for_comp_year_pure(bool era_mod, bool dyn_en, bool cfg_en,
+                                                          bool cfg_mh, bool cfg_e24, bool cfg_wc48,
+                                                          int32_t comp_uid, uint16_t yr) {
+    if (!cfg_en || !cfg_mh) return false;
+    if (comp_uid == MF_UID_EURO_CHAMP) {
+        if (!cfg_e24) return false;
+        if (era_mod) return (yr >= 2024u);
+        return dyn_en && (yr >= 2016u);
+    }
+    if (comp_uid == MF_UID_WORLD_CUP) {
+        if (!cfg_wc48) return false;
+        if (era_mod) return (yr >= 2026u);
+        return dyn_en && (yr >= 2026u);
+    }
+    return false;
+}
+
+static inline bool mf_euro24_active_for_year(uint16_t euro_finals_yr) {
+    return mf_euro24_active_for_year_pure(
+        era_is_modern_formats(), era_dynamic_format_evolution_enabled(),
+        g_mf_cfg.enabled, g_mf_cfg.euro24, euro_finals_yr);
+}
+
+static inline bool mf_wc48_active_for_cycle(uint16_t wc_cycle_yr) {
+    return mf_wc48_active_for_cycle_pure(
+        era_is_modern_formats(), era_dynamic_format_evolution_enabled(),
+        g_mf_cfg.enabled, g_mf_cfg.wc48, wc_cycle_yr);
+}
+
+static inline bool mf_ucl_uel_36_active_for_season(uint16_t season_yr) {
+    return mf_ucl_uel_36_active_for_season_pure(
+        era_is_modern_formats(), era_dynamic_format_evolution_enabled(),
+        g_mf_cfg.enabled, g_mf_cfg.ucl_uel_36, season_yr);
+}
+
+static inline bool mf_uecl_active_for_season(uint16_t season_yr) {
+    return mf_uecl_active_for_season_pure(
+        era_is_modern_formats(), era_dynamic_format_evolution_enabled(),
+        g_mf_cfg.enabled, g_mf_cfg.uecl_36, season_yr);
+}
+
+static inline bool mf_uecl_swiss36_active_for_season(uint16_t season_yr) {
+    return mf_uecl_swiss36_active_for_season_pure(
+        era_is_modern_formats(), era_dynamic_format_evolution_enabled(),
+        g_mf_cfg.enabled, g_mf_cfg.uecl_36, season_yr);
+}
+
+static inline bool mf_uecl_pre_swiss32_active_for_season(uint16_t season_yr) {
+    return mf_uecl_pre_swiss32_active_for_season_pure(
+        era_is_modern_formats(), era_dynamic_format_evolution_enabled(),
+        g_mf_cfg.enabled, g_mf_cfg.uecl_36, season_yr);
+}
+
+static inline bool mf_multihost_active_for_comp_year(int32_t comp_uid, uint16_t yr) {
+    return mf_multihost_active_for_comp_year_pure(
+        era_is_modern_formats(), era_dynamic_format_evolution_enabled(),
+        g_mf_cfg.enabled, g_mf_cfg.multihost, g_mf_cfg.euro24, g_mf_cfg.wc48,
+        comp_uid, yr);
+}
+
+static inline bool mf_suspend_russia_for_year(uint16_t yr) {
+    if (!era_is_modern_formats() && yr > 0u && yr < 2022u) return false;
+    return g_mf_cfg.suspend_russian_clubs_uefa;
+}
+
 // Pure UEFA club suspension filter (Russian clubs suspended by default under 2024/25+ UEFA regulation)
 static inline bool mf_is_uefa_nat_suspended(int32_t nat_uid, bool suspend_rus = g_mf_cfg.suspend_russian_clubs_uefa) {
     return suspend_rus && (nat_uid == MF_NAT_RUS);
@@ -471,6 +601,18 @@ static inline MultiHostCycle mh_resolve_cycle(int32_t comp_uid, uint16_t year, i
     if (e28_auto > 5) e28_auto = 5;
 
     if (comp_uid == MF_UID_EURO_CHAMP) {
+        if (year <= 2016u) {
+            // Euro 2016: France (1 auto-host; 20 direct + 3 PO winners + 1 host = 24!)
+            const int32_t u[] = { MF_NAT_FRA };
+            const int32_t k[] = { MF_CONT_UEFA };
+            return mh_make_cycle(2016u, comp_uid, 1, 1, u, k);
+        }
+        if (year <= 2020u) {
+            // Euro 2020: Pan-European (0 auto-hosts -> 20 direct + 4 PO winners = 24; Wembley Final!)
+            const int32_t u[] = { MF_NAT_ENG, MF_NAT_ITA, MF_NAT_GER, MF_NAT_ESP, MF_NAT_NED };
+            const int32_t k[] = { MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA, MF_CONT_UEFA };
+            return mh_make_cycle(2020u, comp_uid, 0, 5, u, k);
+        }
         if (year <= 2024u) {
             const int32_t u[] = { MF_NAT_GER };
             const int32_t k[] = { MF_CONT_UEFA };
@@ -713,6 +855,49 @@ static inline int32_t mh_locked_wc_final_stadium_uid_pure(uint16_t year) {
     return 0;
 }
 
+// Verified European UEFA Super Cup rotating stadiums (present in ALL 1999..2026 FM 2006 DBs, cap >= 18.5k..98k):
+//   - year <= 2012: returns 0 -> authentic Monaco (Stade Louis II, uid=926)
+//   - year >= 2013: authentic 2013..2025 Super Cup arenas where present + premier European stadiums (0 consecutive repeats!)
+static inline int32_t mh_pick_super_cup_stadium_uid_pure(uint16_t year) {
+    if (year < 2013u) return 0; // Historically played at Stade Louis II, Monaco (1998..2012)
+    static const int32_t kSuperCup2013_2025[13] = {
+        102962,  // 2013: Ernst-Happel-Stadion (Vienna, 62k)
+        102984,  // 2014: Millennium Stadium (Cardiff, 74.5k - host city!)
+        1300401, // 2015: Boris Paichadze Dinamo Arena (Tbilisi, 54-74k - exact real venue!)
+        1300450, // 2016: Lerkendal Stadion (Trondheim, 21k - exact real venue!)
+        102971,  // 2017: Tose Proeski National Arena (Skopje - exact real venue!)
+        1417,    // 2018: Johan Cruijff ArenA / Amsterdam ArenA (55k)
+        1078,    // 2019: Mestalla (Valencia, 50-55k)
+        741564,  // 2020: Estadio da Luz (Lisbon, 65k)
+        1300842, // 2021: Windsor Park (Belfast - exact real venue!)
+        102640,  // 2022: Hampden Park (Glasgow, 52k)
+        1300548, // 2023: Georgios Karaiskakis (Piraeus, 33k - exact real venue!)
+        102981,  // 2024: Arena Nationala / Lia Manoliu (Bucharest, 55-60k)
+        1273     // 2025: Stadio Friuli (Udine, 25-41k - exact real venue!)
+    };
+    if (year <= 2025u) return kSuperCup2013_2025[year - 2013u];
+
+    static const int32_t kSuperCupRotation[16] = {
+        1317,    // Olympiastadion Berlin (74k)
+        1205,    // San Siro (Milan, 75-85k)
+        1211,    // Stadio Olimpico (Rome, 69-81k)
+        1431,    // De Kuip (Rotterdam, 51k)
+        741565,  // Estadio Jose Alvalade (Lisbon, 52k)
+        102969,  // Wembley (London, 78-90k)
+        400123,  // Stade de France (Paris, 80k)
+        1293,    // Westfalenstadion / Signal Iduna Park (Dortmund, 81k)
+        838,     // Parken (Copenhagen, 38-42k)
+        115044,  // Lansdowne Road / Aviva (Dublin, 50k)
+        102618,  // Celtic Park (Glasgow, 60k)
+        1040,    // Camp Nou (Barcelona, 98k)
+        102962,  // Ernst-Happel-Stadion (Vienna, 62k)
+        102984,  // Millennium Stadium (Cardiff, 74.5k)
+        1417,    // Johan Cruijff ArenA (Amsterdam, 55k)
+        1300548  // Georgios Karaiskakis (Piraeus, 33k)
+    };
+    return kSuperCupRotation[(year - 2026u) % 16u];
+}
+
 struct MhFixtureVenueDecision {
     int32_t            host_nat_uid;
     uint8_t            forced_venue_type; // Always in [6..15] so 0x00B4E730 bypasses home-stadium branch!
@@ -950,9 +1135,8 @@ static void __cdecl mh_slot68_inner(void* raw) {
     c->handled = false;
     if (!is_plausible_ptr(c->comp)) return;
     int32_t uid = safe_get_uid(c->comp);
-    if (!mf_comp_uses_multihost(uid)) return;
     uint16_t yr = mf_comp_year(c->comp);
-    if (yr < 2024u) return;
+    if (!mf_multihost_active_for_comp_year(uid, yr)) return;
 
     MultiHostCycle cyc = mh_resolve_cycle(uid, yr);
     if (cyc.total_hosts == 0u) return;
@@ -988,7 +1172,7 @@ static void __cdecl mh_slot68_inner(void* raw) {
 }
 
 static void __fastcall hook_mh_slot68_add_hosts(void* comp, void* /*edx*/) {
-    if (mf_multihost_active() && is_plausible_ptr(comp)) {
+    if (g_mf_cfg.enabled && g_mf_cfg.multihost && is_plausible_ptr(comp)) {
         MhSlot68Ctx ctx{ comp, false };
         if (run_guarded_call(&mh_slot68_inner, &ctx) && ctx.handled) {
             return;
@@ -1017,8 +1201,7 @@ static void __cdecl mh_hosts_contains_inner(void* raw) {
         yr = is_plausible_ptr(parent) ? mf_comp_year(parent) : (yr + 2u);
         uid = MF_UID_EURO_CHAMP;
     }
-    if (!mf_comp_uses_multihost(uid)) return;
-    if (yr < 2024u) return;
+    if (!mf_multihost_active_for_comp_year(uid, yr)) return;
 
     MultiHostCycle cyc = mh_resolve_cycle(uid, yr);
     if (cyc.total_hosts == 0u) return;
@@ -1028,7 +1211,7 @@ static void __cdecl mh_hosts_contains_inner(void* raw) {
 }
 
 static uint8_t __fastcall hook_mh_hosts_contains(void* comp, void* /*edx*/, void* team) {
-    if (mf_multihost_active() && is_plausible_ptr(comp) && is_plausible_ptr(team)) {
+    if (g_mf_cfg.enabled && g_mf_cfg.multihost && is_plausible_ptr(comp) && is_plausible_ptr(team)) {
         MhHostsHasCtx ctx{ comp, team, false, 0u };
         if (run_guarded_call(&mh_hosts_contains_inner, &ctx) && ctx.handled) {
             return ctx.result;
@@ -1171,9 +1354,8 @@ static void __cdecl mh_stadium_pick_inner(void* raw) {
     void* comp = *reinterpret_cast<void* const*>(fx + 0x08);
     if (!is_plausible_ptr(comp)) return;
     int32_t cuid = safe_get_uid(comp);
-    if (!mf_comp_uses_multihost(cuid)) return;
     uint16_t yr = mf_comp_year(comp);
-    if (yr < 2024u) return;
+    if (!mf_multihost_active_for_comp_year(cuid, yr)) return;
 
     MultiHostCycle cyc = mh_resolve_cycle(cuid, yr);
     if (cyc.total_hosts < 1u) return;
@@ -1185,7 +1367,7 @@ static void __cdecl mh_stadium_pick_inner(void* raw) {
     // Binary-verified FIXTURE_CORE offsets: +0x38 is SI_DATE_TIME vtable; +0x3C = doy, +0x3E = year, +0x5C = STAGE_NAME*!
     uint16_t f_doy = *reinterpret_cast<const uint16_t*>(fx + 0x3Cu);
     uint16_t f_yr  = *reinterpret_cast<const uint16_t*>(fx + 0x3Eu);
-    uint16_t eff_yr = (f_yr >= 2024u && f_yr <= 2200u) ? f_yr : yr;
+    uint16_t eff_yr = (f_yr >= 2016u && f_yr <= 2200u) ? f_yr : yr;
     uint32_t stg_nm_id = mf_read_fixture_stage_name_id(fx);
     MhFixtureRoundTier rtier = mh_classify_fixture_round_pure(cuid, eff_yr, f_doy, stg_nm_id);
     bool is_final = (rtier == MH_RND_FINAL);
@@ -1209,7 +1391,7 @@ static void __fastcall hook_mh_stadium_select(void* sched, void* /*edx*/,
                                               void* fixture, void* nation, uint32_t rank) {
     void* eff_nat = nation;
     uint32_t eff_rank = rank;
-    if (mf_multihost_active() && is_plausible_ptr(fixture)) {
+    if (g_mf_cfg.enabled && g_mf_cfg.multihost && is_plausible_ptr(fixture)) {
         MhStadiumCtx ctx{ fixture, nation, rank, nation, rank };
         if (run_guarded_call(&mh_stadium_pick_inner, &ctx)) {
             eff_nat  = ctx.new_nation;
@@ -1233,6 +1415,32 @@ struct MhAssignPreCtx {
     MultiHostCycle cyc;
 };
 
+// UEFA Nations League Stage 5 (Final Four) single-host venue bridge (populated by uefa_nations_league_mod.h)
+static int32_t  g_nl_finals_host_nat_uid  = 0;
+static uint16_t g_nl_finals_host_cycle_yr = 0u;
+static uint32_t g_nl_finals_host_sf_seq   = 0u;
+
+// Pure deterministic Stage 5 Final Four stadium-slot selector (ALL 4 matches in ONE chosen host nation!)
+static inline bool nl_stage5_host_venue_spec_pure(int32_t host_nat_uid, uint32_t stg_nm_id, uint32_t sf_seq,
+                                                  int32_t* out_nat_uid, uint32_t* out_rank,
+                                                  int32_t* out_min_cap, bool* out_is_final) {
+    if (host_nat_uid <= 0) return false;
+    if (stg_nm_id != 0x12u && stg_nm_id != 0x13u && stg_nm_id != 0x14u) return false;
+    if (out_nat_uid)  *out_nat_uid  = host_nat_uid;
+    if (out_is_final) *out_is_final = (stg_nm_id == 0x14u);
+    if (stg_nm_id == 0x14u) {
+        if (out_rank)    *out_rank    = 0u;      // Final: host's flagship #1 stadium
+        if (out_min_cap) *out_min_cap = 35000;
+    } else if (stg_nm_id == 0x13u) {
+        if (out_rank)    *out_rank    = 1u;      // 3rd Place: host's #2 large stadium (graceful fallback to #1)
+        if (out_min_cap) *out_min_cap = 22000;
+    } else {
+        if (out_rank)    *out_rank    = (sf_seq & 1u); // SF1 -> #1 stadium, SF2 -> #2 stadium (same host country!)
+        if (out_min_cap) *out_min_cap = 25000;
+    }
+    return true;
+}
+
 static void __cdecl mh_assign_pre_inner(void* raw) {
     auto* c = reinterpret_cast<MhAssignPreCtx*>(raw);
     c->new_vtype          = c->orig_vtype;
@@ -1245,9 +1453,56 @@ static void __cdecl mh_assign_pre_inner(void* raw) {
     void* comp = *reinterpret_cast<void* const*>(fx + 0x08);
     if (!is_plausible_ptr(comp)) return;
     int32_t cuid = safe_get_uid(comp);
-    if (!mf_comp_uses_multihost(cuid)) return;
     uint16_t yr = mf_comp_year(comp);
-    if (yr < 2024u) return;
+    uint16_t f_doy = *reinterpret_cast<const uint16_t*>(fx + 0x3Cu);
+    uint16_t f_yr  = *reinterpret_cast<const uint16_t*>(fx + 0x3Eu);
+
+    // UEFA Nations League Stage 5 (Final Four: Semi-Finals 0x12, 3rd Place 0x13, Final 0x14):
+    // Route ALL 4 matches to verified top stadium(s) of the ONE selected finalist host nation!
+    if (cuid == 131306 && g_nl_finals_host_nat_uid > 0) {
+        uint32_t nl_stg_nm = mf_read_fixture_stage_name_id(fx);
+        int32_t nl_nat = 0, nl_cap = 25000;
+        uint32_t nl_rank = 0u;
+        bool nl_is_fin = false;
+        if (nl_stage5_host_venue_spec_pure(g_nl_finals_host_nat_uid, nl_stg_nm, g_nl_finals_host_sf_seq,
+                                           &nl_nat, &nl_rank, &nl_cap, &nl_is_fin)) {
+            if (nl_stg_nm == 0x12u) ++g_nl_finals_host_sf_seq;
+            c->is_target          = true;
+            c->is_final           = nl_is_fin;
+            c->locked_stadium_uid = 0;
+            c->new_vtype          = 6u;
+            c->picked_nat_uid     = nl_nat;
+            c->picked_rank        = nl_rank;
+            c->min_capacity       = nl_cap;
+            c->cyc.comp_uid       = 131306;
+            c->cyc.year           = (g_nl_finals_host_cycle_yr >= 2018u) ? g_nl_finals_host_cycle_yr : yr;
+            c->cyc.total_hosts    = 1u;
+            c->cyc.host_uids[0]   = nl_nat;
+            fx[0x14]              = 1u;
+            return;
+        }
+    }
+
+    // UEFA Super Cup (1301397): historic Monaco (Stade Louis II) through 2012;
+    // rotating top European stadiums from 2013/14 onward across ALL eras!
+    if (cuid == MF_UID_SUPER_CUP) {
+        uint16_t sc_yr = (f_yr >= 1995u && f_yr <= 2200u) ? f_yr : yr;
+        int32_t sc_stad_uid = mh_pick_super_cup_stadium_uid_pure(sc_yr);
+        if (sc_stad_uid > 0) {
+            c->is_target          = true;
+            c->is_final           = true;
+            c->locked_stadium_uid = sc_stad_uid;
+            c->new_vtype          = 6u;
+            c->min_capacity       = 18000;
+            c->cyc.comp_uid       = MF_UID_SUPER_CUP;
+            c->cyc.year           = sc_yr;
+            c->cyc.total_hosts    = 0u;
+            fx[0x14]              = 1u;
+        }
+        return;
+    }
+
+    if (!mf_multihost_active_for_comp_year(cuid, yr)) return;
 
     MultiHostCycle cyc = mh_resolve_cycle(cuid, yr);
     if (cyc.total_hosts < 1u) return;
@@ -1257,9 +1512,7 @@ static void __cdecl mh_assign_pre_inner(void* raw) {
     int32_t h_nat = mf_get_team_nation_uid(home_tm);
     int32_t a_nat = mf_get_team_nation_uid(away_tm);
     // Binary-verified FIXTURE_CORE offsets: +0x3C = doy, +0x3E = year, +0x5C = STAGE_NAME*!
-    uint16_t f_doy = *reinterpret_cast<const uint16_t*>(fx + 0x3Cu);
-    uint16_t f_yr  = *reinterpret_cast<const uint16_t*>(fx + 0x3Eu);
-    uint16_t eff_yr = (f_yr >= 2024u && f_yr <= 2200u) ? f_yr : yr;
+    uint16_t eff_yr = (f_yr >= 2016u && f_yr <= 2200u) ? f_yr : yr;
     uint32_t stg_nm_id = mf_read_fixture_stage_name_id(fx);
     MhFixtureRoundTier rtier = mh_classify_fixture_round_pure(cuid, eff_yr, f_doy, stg_nm_id);
     bool is_final = (rtier == MH_RND_FINAL);
@@ -1305,6 +1558,7 @@ static void __cdecl mh_assign_post_inner(void* raw) {
         void* fin_st = (c->locked_stadium_uid > 0) ? mf_find_stadium_by_uid(c->locked_stadium_uid) : nullptr;
         if (!fin_st && c->cyc.total_hosts > 0u) {
             fin_st = mf_find_host_stadium_in_db_ex(&c->cyc, c->cyc.host_uids[0], 0u, c->min_capacity);
+            if (!fin_st) fin_st = mf_find_host_stadium_in_db_ex(&c->cyc, c->cyc.host_uids[0], 0u, 5000);
         }
         if (fin_st) {
             *reinterpret_cast<void**>(fx + 0x10) = fin_st;
@@ -1331,6 +1585,12 @@ static void __cdecl mh_assign_post_inner(void* raw) {
         return; // Valid host-nation stadium meeting round capacity floor!
     }
     void* db_st = mf_find_host_stadium_in_db_ex(&c->cyc, c->picked_nat_uid, c->picked_rank, c->min_capacity);
+    if (!db_st && c->picked_rank > 0u) {
+        db_st = mf_find_host_stadium_in_db_ex(&c->cyc, c->picked_nat_uid, 0u, c->min_capacity);
+    }
+    if (!db_st && c->min_capacity > 5000) {
+        db_st = mf_find_host_stadium_in_db_ex(&c->cyc, c->picked_nat_uid, 0u, 5000);
+    }
     if (!db_st && c->cyc.total_hosts > 0u) {
         db_st = mf_find_host_stadium_in_db_ex(&c->cyc, c->cyc.host_uids[0], c->picked_rank, c->min_capacity);
     }
@@ -1352,7 +1612,7 @@ static void __fastcall hook_mh_assign_stadium(void* sched, void* /*edx*/,
                                               void* fixture, uint32_t venue_type) {
     uint32_t eff_vtype = venue_type;
     MhAssignPreCtx pre{ fixture, venue_type, venue_type, false, false, 0, 0, 0u, 5000, {} };
-    if (mf_multihost_active() && is_plausible_ptr(fixture)) {
+    if (is_plausible_ptr(fixture)) {
         if (run_guarded_call(&mh_assign_pre_inner, &pre) && pre.is_target) {
             eff_vtype = pre.new_vtype;
         }
@@ -1376,18 +1636,18 @@ static void __cdecl mh_euro_hcnt_inner(void* raw) {
     auto* c = reinterpret_cast<MhEuroHcntCtx*>(raw);
     c->handled = false;
     c->cnt = 1u;
-    if (!is_plausible_ptr(c->comp) || !mf_euro24_active() || !mf_multihost_active()) return;
+    if (!is_plausible_ptr(c->comp)) return;
     int32_t uid = safe_get_uid(c->comp);
     if (uid != MF_UID_EURO_CHAMP) return;
     uint16_t yr = mf_comp_year(c->comp);
-    if (yr < 2024u) return;
+    if (!mf_multihost_active_for_comp_year(uid, yr)) return;
     MultiHostCycle cyc = mh_resolve_cycle(uid, yr);
     c->cnt = cyc.auto_qual_count;
     c->handled = true;
 }
 
 static uint8_t __fastcall hook_mh_euro_hosts_count(void* comp, void* /*edx*/) {
-    if (mf_euro24_active() && mf_multihost_active() && is_plausible_ptr(comp)) {
+    if (g_mf_cfg.enabled && g_mf_cfg.multihost && g_mf_cfg.euro24 && is_plausible_ptr(comp)) {
         MhEuroHcntCtx ctx{ comp, false, 1u };
         if (run_guarded_call(&mh_euro_hcnt_inner, &ctx) && ctx.handled) {
             return ctx.cnt;
@@ -1408,12 +1668,11 @@ static void __cdecl mh_wc_cont_cnt_inner(void* raw) {
     auto* c = reinterpret_cast<MhWcContCntCtx*>(raw);
     c->handled = false;
     c->cnt = 0u;
-    if (!is_plausible_ptr(c->comp) || !mf_multihost_active()) return;
+    if (!is_plausible_ptr(c->comp)) return;
     if (c->region_uid != -1) return; // preserve native sub-region filtering if ever queried
     int32_t uid = safe_get_uid(c->comp);
-    if (!mf_comp_uses_multihost(uid)) return;
     uint16_t yr = mf_comp_year(c->comp);
-    if (yr < 2024u) return;
+    if (!mf_multihost_active_for_comp_year(uid, yr)) return;
     MultiHostCycle cyc = mh_resolve_cycle(uid, yr);
     if (cyc.total_hosts == 0u) return;
     c->cnt = static_cast<uint8_t>(mh_count_auto_hosts_in_cont(cyc, c->cont_uid));
@@ -1422,7 +1681,7 @@ static void __cdecl mh_wc_cont_cnt_inner(void* raw) {
 
 static uint8_t __fastcall hook_mh_wc_count_hosts_cont(void* comp, void* /*edx*/,
                                                       int32_t cont_uid, int32_t region_uid) {
-    if (mf_multihost_active() && region_uid == -1 && is_plausible_ptr(comp)) {
+    if (g_mf_cfg.enabled && g_mf_cfg.multihost && region_uid == -1 && is_plausible_ptr(comp)) {
         MhWcContCntCtx ctx{ comp, cont_uid, region_uid, false, 0u };
         if (run_guarded_call(&mh_wc_cont_cnt_inner, &ctx) && ctx.handled) {
             return ctx.cnt;
@@ -1572,12 +1831,20 @@ static inline MfCupPodium mf_extract_cup_podium_pure(const MfCupTeamRow* rows, i
 
 static bool g_nl_modern_history_active = false;
 
-static inline bool mf_comp_uses_modern_history(int32_t uid) {
-    if (uid == MF_UID_UCL || uid == MF_UID_UEL) return mf_ucl_uel_36_active();
-    if (uid == MF_UID_UECL)                     return mf_uecl_36_active();
-    if (uid == MF_UID_WORLD_CUP)                return mf_wc48_active();
-    if (uid == MF_UID_EURO_CHAMP)               return mf_euro24_active();
-    if (uid == 131306)                          return g_nl_modern_history_active;
+static inline bool mf_comp_uses_modern_history(int32_t uid, uint16_t comp_yr = 0u) {
+    if (uid == MF_UID_UCL || uid == MF_UID_UEL) {
+        return (comp_yr > 0u) ? mf_ucl_uel_36_active_for_season(comp_yr) : mf_ucl_uel_36_active();
+    }
+    if (uid == MF_UID_UECL) {
+        return (comp_yr > 0u) ? mf_uecl_active_for_season(comp_yr) : mf_uecl_36_active();
+    }
+    if (uid == MF_UID_WORLD_CUP) {
+        return (comp_yr > 0u) ? mf_wc48_active_for_cycle(comp_yr) : mf_wc48_active();
+    }
+    if (uid == MF_UID_EURO_CHAMP) {
+        return (comp_yr > 0u) ? mf_euro24_active_for_year(comp_yr) : mf_euro24_active();
+    }
+    if (uid == 131306) return g_nl_modern_history_active;
     return false;
 }
 
@@ -1602,8 +1869,8 @@ static inline bool mf_record_cup_stage_winner_once(void* comp, void* cup_stage) 
     if (*reinterpret_cast<const uintptr_t*>(cup_stage) != VA_CUP_STAGE_VT) return false;
 
     uint16_t cur_yr = *reinterpret_cast<const volatile uint16_t*>(VA_GAME_YEAR_U16);
-    if (cur_yr < 2024u) cur_yr = mf_comp_year(comp);
-    if (cur_yr < 2024u) return false;
+    if (cur_yr < 1998u) cur_yr = mf_comp_year(comp);
+    if (cur_yr < 2016u) return false;
     if (mf_comp_history_has_year(comp, cur_yr)) return true; // already recorded for this year!
 
     void** svt = *reinterpret_cast<void***>(cup_stage);
@@ -1689,10 +1956,11 @@ static void __cdecl mf_comp_rec_hist_inner(void* raw) {
     c->handled = false;
     if (!is_plausible_ptr(c->comp)) return;
     int32_t uid = safe_get_uid(c->comp);
-    if (!mf_comp_uses_modern_history(uid)) return;
+    uint16_t cyr = mf_comp_year(c->comp);
+    if (!mf_comp_uses_modern_history(uid, cyr)) return;
 
     uint16_t cur_yr = *reinterpret_cast<const volatile uint16_t*>(VA_GAME_YEAR_U16);
-    if (cur_yr >= 2024u && mf_comp_history_has_year(c->comp, cur_yr)) {
+    if (cur_yr >= 2016u && mf_comp_history_has_year(c->comp, cur_yr)) {
         // Already recorded cleanly when Final finished — skip native 0x00AC7590 to avoid duplicates!
         c->handled = true;
         return;
@@ -2608,7 +2876,8 @@ static void install_modern_formats_common_hooks() {
                      reinterpret_cast<void*>(&hook_popup_btn_layout_guard), true));
     const bool cf_nulldiv_ok = install_cf_null_div_guard_008ABFA2();
 
-    if (!mf_multihost_active()) {
+    if (!g_mf_cfg.enabled || !g_mf_cfg.multihost ||
+        (!era_is_modern_formats() && !era_dynamic_format_evolution_enabled())) {
         log_newgame_diag("ModernFormats Common (Multi-Host): disabled via INI / env (crash_shields=%d/%d/%d/%d/%d/%d/%d/%d/%d)",
                          g_orig_cup_create_fix ? 1 : 0, g_orig_fixture_watch ? 1 : 0,
                          g_orig_cup_slot98 ? 1 : 0, g_orig_db_write_team ? 1 : 0,

@@ -824,6 +824,411 @@ static inline bool uecl36_launch_stage0_qual(void* comp, bool create_stage = tru
 }
 
 // =============================================================================
+// 2B. Pre-Swiss UECL-32 Engine (2021/22 .. 2023/24 in long retro saves ONLY!)
+//     Runs classic 32-team UEFA Europa Conference League (8x4 Group Stage +
+//     16-team KO) on COMP(1301398) WITHOUT touching classic 32-team UCL/UEL
+//     EUR_SEEDING slots or waiting for 4-round UEL drop-downs!
+//     100% native FM 2006 RTTI (CUP_STAGE + GROUP_STAGE + CUP_STAGE).
+// =============================================================================
+struct Uecl32QualSpec {
+    uint8_t  rid;
+    uint8_t  prev_rid;
+    uint16_t n_teams;
+    uint16_t n_matches;
+    uint16_t new_teams;
+    uint8_t  day;
+    uint8_t  mon0;
+};
+
+static inline Uecl32QualSpec uecl32_get_qual_round_spec_pure(int r) {
+    // 2-round Qualifying (96 valid non-UCL/non-UEL European clubs -> exact 32 winners!):
+    //   r=0 (Q3, rid=0x20): 64 teams (64 new) -> 32 two-leg ties -> 32 winners (early Aug, Thu)
+    //   r=1 (PO, rid=0x15): 64 teams (32 Q3w + 32 seeded new) -> 32 ties -> 32 winners (late Aug, Thu)
+    if (r == 0) return { 0x20u, 0x00u, 64u, 32u, 64u,  5u, 7u /*Aug*/ };
+    return             { 0x15u, 0x20u, 64u, 32u, 32u, 19u, 7u /*Aug*/ };
+}
+
+static inline void* uecl32_build_stage0_qual_settings(void* comp) {
+    using GameNewFn     = void* (__cdecl*)(uint32_t);
+    using CssCtorFn     = void* (__thiscall*)(void*);
+    using CsBuilderCtor = void  (__thiscall*)(void*, uint16_t, void*, void*);
+    using CsSetRoundFn  = void  (__thiscall*)(void*, uint8_t);
+    using CsDrawYmdFn   = void  (__thiscall*)(void*, uint16_t, uint8_t, uint8_t, uint16_t, uint8_t);
+    using CsLinkPrevFn  = void  (__thiscall*)(void*, uint16_t, uint8_t, uint8_t);
+    using CsSetDateFn   = void  (__thiscall*)(void*, uint16_t, uint8_t, uint8_t, uint16_t, uint8_t, uint8_t);
+    using CsSetPrizeFn  = void  (__thiscall*)(void*, uint32_t, uint32_t, uint32_t);
+    using CsCommitFn    = void  (__thiscall*)(void*);
+    using CsDtorFn      = void  (__thiscall*)(void*);
+    using CssFlagsFn    = void  (__thiscall*)(void*, uint8_t, uint8_t);
+    using CssOutcomeFn  = void  (__thiscall*)(void*, uint8_t, uint8_t, int32_t, int32_t);
+
+    auto gnew = reinterpret_cast<GameNewFn>(VA_GAME_NEW);
+    void* css_mem = gnew(0x48u);
+    if (!css_mem) return nullptr;
+    uint8_t* css = reinterpret_cast<uint8_t*>(reinterpret_cast<CssCtorFn>(VA_CSS_CTOR)(css_mem));
+    if (!css) return nullptr;
+    *reinterpret_cast<uint32_t*>(css + 0x04) = 0u;
+    *reinterpret_cast<uint16_t*>(css + 0x08) = 96u; // 64 Q3 + 32 PO seeded = 96 -> exact 32 winners!
+
+    uint8_t cb[0x98] = {};
+    reinterpret_cast<CsBuilderCtor>(VA_CS_CTOR)(cb, 2000u, comp, css);
+    cb[0x25] = 7u;
+    *reinterpret_cast<uint16_t*>(cb + 0x2E) = 3u; // ET + Penalties, NO away goals (>= 2021-07-01!)
+    *reinterpret_cast<uint16_t*>(cb + 0x30) = 0u;
+    cb[0x33] = 0u;
+    cb[0x3E] = 0u;
+    cb[0x64] = 1u;
+
+    euro_prizes_load_ini_config();
+    for (int r = 0; r < 2; ++r) {
+        const Uecl32QualSpec qr = uecl32_get_qual_round_spec_pure(r);
+        reinterpret_cast<CsSetRoundFn>(VA_CS_SET_ROUND)(cb, qr.rid);
+        if (r == 0) {
+            reinterpret_cast<CsDrawYmdFn>(VA_CS_SET_DRAW_YMD)(cb, 1200u, 19u, 6u /*Jul*/, 2000u, 2u /*Mon*/);
+        } else {
+            reinterpret_cast<CsLinkPrevFn>(VA_CS_LINK_PREV_ROUND)(cb, 1200u, qr.prev_rid, 1u);
+        }
+        reinterpret_cast<CsSetDateFn>(VA_CS_SET_ROUND_DATE)(cb, 1945u, qr.day, qr.mon0, 2000u, 5u /*Thu*/, 0u);
+        *reinterpret_cast<uint16_t*>(cb + 0x20) = UEFA_QUAL_DRAW_FLAGS;
+        *reinterpret_cast<uint16_t*>(cb + 0x22) = 0u;
+        *reinterpret_cast<uint16_t*>(cb + 0x26) = qr.n_teams;
+        *reinterpret_cast<uint16_t*>(cb + 0x28) = qr.n_matches;
+        *reinterpret_cast<uint16_t*>(cb + 0x2A) = qr.new_teams;
+        cb[0x32] = 0u;
+        cb[0x34] = 2u;
+        *reinterpret_cast<uint16_t*>(cb + 0x36) = 7u;
+        *reinterpret_cast<uint16_t*>(cb + 0x38) = 1945u;
+        cb[0x4D] = (r == 1) ? 0xFEu : 0xFFu;
+        cb[0x4E] = 0xFEu;
+        reinterpret_cast<CsSetPrizeFn>(VA_CS_SET_PRIZE)(cb, euro_prize_uecl_qual_gbp(r + 2), 0u, 0u);
+        reinterpret_cast<CsCommitFn>(VA_CS_COMMIT_ROUND)(cb);
+    }
+
+    reinterpret_cast<CssFlagsFn>(VA_CSS_SET_FLAGS)(css, 0u, 0u);
+    reinterpret_cast<CssOutcomeFn>(VA_CSS_ADD_OUTCOME)(css, 0x20u, 1u, -1, -1);
+    reinterpret_cast<CssOutcomeFn>(VA_CSS_ADD_OUTCOME)(css, 0x15u, 1u, -1, -1);
+    reinterpret_cast<CsDtorFn>(VA_CS_DTOR)(cb);
+    return css;
+}
+
+static inline void* uecl32_build_stage1_groups_settings(void* comp) {
+    using GameNewFn      = void* (__cdecl*)(uint32_t);
+    using GsSettingsCtor = void* (__thiscall*)(void*);
+    using SetStageNameFn = void  (__thiscall*)(void*, uint8_t);
+    using GsAddGroupFn   = void  (__thiscall*)(void*, int32_t, void*);
+    using LssCtorFn      = void* (__thiscall*)(void*);
+    using LsBuilderCtor  = void  (__thiscall*)(void*, uint16_t, void*, void*);
+    using LsBuilderDtor  = void  (__thiscall*)(void*);
+    using LsSetDiscFn    = void  (__thiscall*)(void*, const uint8_t*, const uint8_t*, const uint8_t*);
+    using LsSetDrawFn    = void  (__thiscall*)(void*, uint8_t, uint16_t, uint8_t);
+    using LsAddDateFn    = void  (__thiscall*)(void*, uint8_t, uint8_t, uint16_t, uint16_t, uint8_t, uint8_t);
+    using LsAddCondFn    = void  (__thiscall*)(void*, uint8_t, const void*);
+
+    auto gnew = reinterpret_cast<GameNewFn>(VA_GAME_NEW);
+    void* gss_mem = gnew(0x24u);
+    if (!gss_mem) return nullptr;
+    uint8_t* gss = reinterpret_cast<uint8_t*>(reinterpret_cast<GsSettingsCtor>(VA_MF_GS_SETTINGS_CTOR)(gss_mem));
+    if (!gss) return nullptr;
+    gss[0x08] = 8u; // 8 groups (A..H) x 4 teams = 32 teams!
+    gss[0x09] = 0u;
+    reinterpret_cast<SetStageNameFn>(VA_MF_GS_SET_STAGE_NAME)(gss, 0x49u); // "Group Stage"
+    *reinterpret_cast<uint16_t*>(gss + 0x0A) = 0x0002u; // UEFA same-nation avoidance!
+
+    static const uint8_t kDiscA[4] = { 0, 0, 4, 5 };
+    static const uint8_t kDiscB[4] = { 0, 0, 4, 5 };
+    static const uint8_t kDiscC[4] = { 3, 3, 4, 5 };
+    static const uint8_t kMdDay[6]  = { 16u, 30u, 21u,  4u, 25u,  9u };
+    static const uint8_t kMdMon0[6] = {  8u,  8u,  9u, 10u, 10u, 11u }; // Sep..Dec
+
+    for (int g = 0; g < 8; ++g) {
+        void* lss_mem = gnew(0xA8u);
+        if (!lss_mem) break;
+        uint8_t* lss = reinterpret_cast<uint8_t*>(reinterpret_cast<LssCtorFn>(VA_LSS_CTOR)(lss_mem));
+        uint8_t builder[0x60] = {};
+        reinterpret_cast<LsBuilderCtor>(VA_LS_CTOR)(builder, 2000u, comp, lss);
+
+        *reinterpret_cast<uint32_t*>(lss + 0x04) = 0u;
+        *reinterpret_cast<uint16_t*>(lss + 0x08) = 0u;
+        lss[0x0A] = 2u; // Double round-robin (6 matchdays!)
+        lss[0x0B] = 4u;
+        *reinterpret_cast<uint16_t*>(lss + 0x0C) = 4u;
+        lss[0x11] = 2u; // Top 2 qualify -> 16 teams into Stage 2 R16!
+        lss[0x12] = 0u;
+        lss[0x13] = 0u;
+        lss[0x14] = 0u;
+        lss[0x15] = 3u;
+        lss[0x18] = 1u;
+        lss[0x2C] = 7u;
+        lss[0x2D] = 0u;
+        lss[0x2E] = 0u;
+
+        void* tb_arr = lss + 0x1C;
+        void** tb_vt = *reinterpret_cast<void***>(tb_arr);
+        auto tb_push = reinterpret_cast<void (__thiscall*)(void*, uint8_t)>(tb_vt[0]);
+        tb_push(tb_arr, 0u);
+        tb_push(tb_arr, 1u);
+        tb_push(tb_arr, 3u);
+
+        reinterpret_cast<LsSetDiscFn>(VA_MF_LS_SET_RULE_ARR)(lss, kDiscA, kDiscB, kDiscC);
+        uint32_t qcond[4] = { 0x01117604u, 0x011175F8u, static_cast<uint32_t>(MF_STAGE_ID_R16), 0xFFFFFFFFu };
+        reinterpret_cast<LsAddCondFn>(VA_MF_LS_ADD_RULE_COND)(lss, 5u, qcond);
+
+        reinterpret_cast<LsSetDrawFn>(VA_MF_LS_SET_DRAW_RULE)(builder, 0u, 1945u, 5u /*Thu*/);
+        for (int md = 0; md < 6; ++md) {
+            uint16_t hhmm = ((g + md) & 1) ? 2000u : 1745u;
+            reinterpret_cast<LsAddDateFn>(VA_MF_LS_ADD_MATCH_DATE)(
+                builder, kMdDay[md], kMdMon0[md], 2000u, hhmm, 5u /*Thu*/, 0u);
+        }
+        reinterpret_cast<GsAddGroupFn>(VA_MF_GS_ADD_GROUP)(gss, g, lss);
+        reinterpret_cast<LsBuilderDtor>(VA_LS_DTOR_OFF8)(builder + 8);
+    }
+    return gss;
+}
+
+static inline void* uecl32_build_stage2_ko16_settings(void* comp) {
+    using GameNewFn     = void* (__cdecl*)(uint32_t);
+    using CssCtorFn     = void* (__thiscall*)(void*);
+    using CsBuilderCtor = void  (__thiscall*)(void*, uint16_t, void*, void*);
+    using CsSetRoundFn  = void  (__thiscall*)(void*, uint8_t);
+    using CsSetDrawFn   = void  (__thiscall*)(void*, void*);
+    using CsLinkPrevFn  = void  (__thiscall*)(void*, uint16_t, uint8_t, uint8_t);
+    using CsSetDateFn   = void  (__thiscall*)(void*, uint16_t, uint8_t, uint8_t, uint16_t, uint8_t, uint8_t);
+    using CsSetETFn     = void  (__thiscall*)(void*, uint8_t, uint8_t, int32_t, int32_t);
+    using CsCommitFn    = void  (__thiscall*)(void*);
+    using CsDtorFn      = void  (__thiscall*)(void*);
+    using CssFlagsFn    = void  (__thiscall*)(void*, uint8_t, uint8_t);
+    using CssOutcomeFn  = void  (__thiscall*)(void*, uint8_t, uint8_t, int32_t, int32_t);
+
+    auto gnew = reinterpret_cast<GameNewFn>(VA_GAME_NEW);
+    void* css_mem = gnew(0x48u);
+    if (!css_mem) return nullptr;
+    uint8_t* css = reinterpret_cast<uint8_t*>(reinterpret_cast<CssCtorFn>(VA_CSS_CTOR)(css_mem));
+    if (!css) return nullptr;
+    *reinterpret_cast<uint32_t*>(css + 0x04) = 0u;
+    *reinterpret_cast<uint16_t*>(css + 0x08) = 16u;
+
+    uint8_t cb[0x98] = {};
+    reinterpret_cast<CsBuilderCtor>(VA_CS_CTOR)(cb, 2000u, comp, css);
+    cb[0x25] = 7u;
+    *reinterpret_cast<uint16_t*>(cb + 0x2E) = 3u; // ET + Pens (no away goals!)
+    *reinterpret_cast<uint16_t*>(cb + 0x30) = 0u;
+    cb[0x33] = 0u;
+    cb[0x3E] = 0u;
+    cb[0x64] = 1u;
+
+    struct Ko16Rnd { uint8_t rid; uint8_t prev; uint16_t nt; uint16_t nm; uint16_t nw; uint8_t day; uint8_t mon0; uint8_t dow; uint8_t legs; };
+    static const Ko16Rnd kKo16[4] = {
+        { MF_STAGE_ID_R16, 0x00u,           16u, 8u, 16u, 10u, 2u /*Mar*/, 5u /*Thu*/, 2u },
+        { 0x11u /*QF*/,    MF_STAGE_ID_R16,  8u, 4u,  0u,  7u, 3u /*Apr*/, 5u /*Thu*/, 2u },
+        { 0x12u /*SF*/,    0x11u,            4u, 2u,  0u, 28u, 3u /*Apr*/, 5u /*Thu*/, 2u },
+        { 0x14u /*Final*/, 0x12u,            2u, 1u,  0u, 25u, 4u /*May*/, 4u /*Wed*/, 1u },
+    };
+    for (int r = 0; r < 4; ++r) {
+        const auto& kr = kKo16[r];
+        reinterpret_cast<CsSetRoundFn>(VA_CS_SET_ROUND)(cb, kr.rid);
+        if (r == 0) {
+            reinterpret_cast<CsSetDrawFn>(VA_MF_CS_SET_DRAW_DATE)(cb, reinterpret_cast<void*>(0x014EAB34u));
+        } else {
+            reinterpret_cast<CsLinkPrevFn>(VA_CS_LINK_PREV_ROUND)(cb, 1200u, kr.prev, 1u);
+        }
+        reinterpret_cast<CsSetDateFn>(VA_CS_SET_ROUND_DATE)(cb, 1945u, kr.day, kr.mon0, 2001u, kr.dow, 0u);
+        *reinterpret_cast<uint16_t*>(cb + 0x20) = (r == 0) ? 4u : 0u;
+        *reinterpret_cast<uint16_t*>(cb + 0x22) = (kr.legs == 1u) ? 3u : 0u;
+        *reinterpret_cast<uint16_t*>(cb + 0x26) = kr.nt;
+        *reinterpret_cast<uint16_t*>(cb + 0x28) = kr.nm;
+        *reinterpret_cast<uint16_t*>(cb + 0x2A) = kr.nw;
+        cb[0x32] = (kr.legs == 1u) ? 6u : 0u; // Single-leg neutral venue Final!
+        cb[0x34] = kr.legs;
+        *reinterpret_cast<uint16_t*>(cb + 0x36) = (kr.legs == 2u) ? 7u : 0u;
+        *reinterpret_cast<uint16_t*>(cb + 0x38) = 1945u;
+        cb[0x4D] = (kr.rid == 0x14u) ? 0xFEu : 0xFFu;
+        cb[0x4E] = 0xFEu;
+        if (kr.rid == 0x14u) {
+            reinterpret_cast<CsSetETFn>(VA_MF_CS_SET_EXTRA_TIME)(cb, 0u, 0u, -1, -1);
+            reinterpret_cast<CsSetETFn>(VA_MF_CS_SET_EXTRA_TIME)(cb, 1u, 1u, -1, -1);
+        }
+        reinterpret_cast<CsCommitFn>(VA_CS_COMMIT_ROUND)(cb);
+    }
+
+    reinterpret_cast<CssFlagsFn>(VA_CSS_SET_FLAGS)(css, 0u, 0u);
+    for (int r = 0; r < 4; ++r) {
+        reinterpret_cast<CssOutcomeFn>(VA_CSS_ADD_OUTCOME)(css, kKo16[r].rid, 1u, -1, -1);
+    }
+    reinterpret_cast<CssOutcomeFn>(VA_CSS_ADD_OUTCOME)(css, 0x14u, 0u, -1, -1);
+    reinterpret_cast<CsDtorFn>(VA_CS_DTOR)(cb);
+    return css;
+}
+
+static inline bool uecl32_launch_stage0_qual(void* comp) {
+    if (!is_plausible_ptr(comp)) return false;
+    uint16_t yr = mf_comp_year(comp);
+    if (yr < 2000u) yr = mf_live_euro_season_year();
+    const bool sus_rus = mf_suspend_russia_for_year(yr);
+
+    // Collect top 96 valid European D1 clubs strictly disjoint from live UCL (1301394) & UEL (1301396)
+    struct Cand32 { void* tm; int32_t nat_uid; float score; };
+    static Cand32 s_c32[1024];
+    int nc = 0;
+
+    void* team_mgr = *reinterpret_cast<void* const*>(0x014EAA84u);
+    void* arr = is_plausible_ptr(team_mgr) ? *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(team_mgr) + 4) : nullptr;
+    int total_teams = is_plausible_ptr(arr) ? *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(arr) + 8) : 0;
+    using GetTeamByIdxFn = void* (__thiscall*)(void*, int32_t);
+    auto get_tm = reinterpret_cast<GetTeamByIdxFn>(0x009E8CF0u);
+
+    for (int idx = 0; idx < total_teams && nc < 1024; ++idx) {
+        void* tm = get_tm(reinterpret_cast<void*>(0x014EAA20u), idx);
+        if (!is_plausible_ptr(tm)) continue;
+        const uint8_t* tb = reinterpret_cast<const uint8_t*>(tm);
+        if (tb[0x40] != 0u || *reinterpret_cast<const int32_t*>(tb + 0x3C) != 0) continue;
+        void* cur_c = *reinterpret_cast<void* const*>(tb + 0xAC);
+        void* nxt_c = *reinterpret_cast<void* const*>(tb + 0xB4);
+        if ((is_plausible_ptr(cur_c) && cur_c != comp) || (is_plausible_ptr(nxt_c) && nxt_c != comp)) continue;
+        UefaTeamEligibility elig{};
+        if (!uefa_extract_live_eligibility(tm, elig)) continue;
+        if (!uefa_is_valid_euro_team_pure(elig, 2, false, sus_rus)) continue;
+        float sc = uefa36_get_club_coeff(tm) + static_cast<float>(elig.team_rep) * 0.004f;
+        int lp = uefa_read_d1_last_pos_live(tb);
+        if (lp >= 1 && lp <= 10) sc += static_cast<float>(12 - lp) * 2.5f;
+        s_c32[nc++] = { tm, elig.nat_uid, sc };
+    }
+    if (nc < 96) return false;
+
+    // Sort descending by score & enforce <= 3 clubs per association for broad European spread!
+    for (int a = 0; a < nc - 1; ++a) {
+        for (int b = a + 1; b < nc; ++b) {
+            if (s_c32[b].score > s_c32[a].score) { Cand32 t = s_c32[a]; s_c32[a] = s_c32[b]; s_c32[b] = t; }
+        }
+    }
+
+    void* picked[96] = {};
+    int n_pick = 0;
+    int32_t nat_ids[64] = {};
+    int nat_cnt[64] = {};
+    int n_nats = 0;
+    auto count_for_nat = [&](int32_t nu) -> int& {
+        for (int i = 0; i < n_nats; ++i) if (nat_ids[i] == nu) return nat_cnt[i];
+        if (n_nats < 64) { nat_ids[n_nats] = nu; nat_cnt[n_nats] = 0; return nat_cnt[n_nats++]; }
+        return nat_cnt[0];
+    };
+    for (int pass = 0; pass < 2 && n_pick < 96; ++pass) {
+        int cap = (pass == 0) ? 2 : 4;
+        for (int i = 0; i < nc && n_pick < 96; ++i) {
+            if (!s_c32[i].tm) continue;
+            int& c = count_for_nat(s_c32[i].nat_uid);
+            if (c >= cap) continue;
+            ++c;
+            picked[n_pick++] = s_c32[i].tm;
+            s_c32[i].tm = nullptr;
+        }
+    }
+    if (n_pick < 96) return false;
+
+    // Slot layout for 2-round CUP_STAGE: [0..63] = Q3 (ranks 32..95), [64..95] = PO seeded byes (ranks 0..31)!
+    FmTeamVec q_teams;
+    fm_team_vec_init(&q_teams);
+    using SetContFn = void (__thiscall*)(void*, void*);
+    using SetRndFn  = void (__thiscall*)(void*, uint8_t);
+    auto set_cont = reinterpret_cast<SetContFn>(VA_TEAM_SET_CONT_COMP);
+    auto set_rnd  = reinterpret_cast<SetRndFn>(VA_TEAM_SET_CONT_ROUND);
+    for (int i = 32; i < 96; ++i) { fm_team_vec_push(&q_teams, picked[i]); set_cont(picked[i], comp); set_rnd(picked[i], 1u); }
+    for (int i = 0;  i < 32; ++i) { fm_team_vec_push(&q_teams, picked[i]); set_cont(picked[i], comp); set_rnd(picked[i], 0u); }
+
+    using GameNewFn = void*   (__cdecl*)(uint32_t);
+    using CupCtorFn = void*   (__thiscall*)(void*, uint8_t, void*, void*, uint8_t);
+    using AttachFn  = uint8_t (__thiscall*)(void*, void*, uint8_t);
+    void* cs_mem = reinterpret_cast<GameNewFn>(VA_GAME_NEW)(0x30u);
+    void* cs = cs_mem ? reinterpret_cast<CupCtorFn>(VA_CUP_STAGE_CTOR)(cs_mem, 0u, &q_teams, nullptr, 0u) : nullptr;
+    bool ok = false;
+    if (cs) {
+        reinterpret_cast<AttachFn>(VA_COMP_ATTACH_STAGE)(comp, cs, 1u);
+        ok = true;
+        if (g_mf_cfg.log_events) {
+            log_newgame_diag("UECL32_PRESWISS_SETUP: yr=%u -> 96-club 2-round Qual -> 32-team 8x4 Groups -> 16-team KO (sus_rus=%d)",
+                             static_cast<unsigned>(yr), sus_rus ? 1 : 0);
+        }
+    }
+    fm_team_vec_destroy(&q_teams);
+    return ok;
+}
+
+static inline bool uecl32_launch_stage1_groups_from_st0(void* comp, void* st0) {
+    if (!is_plausible_ptr(comp) || !is_plausible_ptr(st0)) return false;
+    if (is_plausible_ptr(mf_comp_get_stage_safe(comp, 1u))) return true;
+    FmTeamVec tvec;
+    fm_team_vec_init(&tvec);
+    void** svt = *reinterpret_cast<void***>(st0);
+    using CntFn = int16_t (__thiscall*)(void*);
+    using RowFn = void*   (__thiscall*)(void*, int32_t);
+    int16_t n = reinterpret_cast<CntFn>(svt[0xA0 / 4])(st0);
+    for (int16_t i = 0; i < n && tvec.count < 32u; ++i) {
+        uint8_t* rec = reinterpret_cast<uint8_t*>(reinterpret_cast<RowFn>(svt[0xA4 / 4])(st0, i));
+        if (is_plausible_ptr(rec) && rec[0x06] == 0u) {
+            void* tm = *reinterpret_cast<void* const*>(rec);
+            if (is_plausible_ptr(tm)) fm_team_vec_push(&tvec, tm);
+        }
+    }
+    if (tvec.count < 32u) {
+        using FillTeamsFn = void (__thiscall*)(void*, void*, int16_t, int32_t);
+        reinterpret_cast<FillTeamsFn>(0x00ACDEF0u)(comp, &tvec, 32, 0);
+    }
+    bool ok = false;
+    if (tvec.count == 32u) {
+        uint8_t pots[32] = {};
+        for (int i = 0; i < 32; ++i) pots[i] = static_cast<uint8_t>(i / 8);
+        using GameNewFn = void*   (__cdecl*)(uint32_t);
+        using GsCtorFn  = void*   (__thiscall*)(void*, uint8_t, void*, const uint8_t*);
+        using AttachFn  = uint8_t (__thiscall*)(void*, void*, uint8_t);
+        void* gs_mem = reinterpret_cast<GameNewFn>(VA_GAME_NEW)(0x34u);
+        void* gs = gs_mem ? reinterpret_cast<GsCtorFn>(VA_MF_GS_CTOR)(gs_mem, 1u, &tvec, pots) : nullptr;
+        if (gs) {
+            reinterpret_cast<AttachFn>(VA_COMP_ATTACH_STAGE)(comp, gs, 1u);
+            ok = true;
+            if (g_mf_cfg.log_events) {
+                log_newgame_diag("UECL32_PRESWISS_STAGE1: yr=%u -> 32-team 8x4 GROUP_STAGE attached!",
+                                 static_cast<unsigned>(mf_comp_year(comp)));
+            }
+        }
+    }
+    fm_team_vec_destroy(&tvec);
+    return ok;
+}
+
+static inline bool uecl32_launch_stage2_ko16_from_st1(void* comp, void* st1) {
+    if (!is_plausible_ptr(comp) || !is_plausible_ptr(st1)) return false;
+    if (is_plausible_ptr(mf_comp_get_stage_safe(comp, 2u))) return true;
+    uint8_t ng = reinterpret_cast<const uint8_t*>(st1)[0x30];
+    if (ng != 8u) return false;
+    RankedGroupTeam winners[8]{}, runners[8]{};
+    for (int g = 0; g < 8; ++g) {
+        if (!mf_read_group_row(st1, g, 0, &winners[g])) return false;
+        if (!mf_read_group_row(st1, g, 1, &runners[g])) return false;
+    }
+    FmTeamVec ko;
+    fm_team_vec_init(&ko);
+    for (int g = 0; g < 8; ++g) {
+        fm_team_vec_push(&ko, winners[g].team);
+        fm_team_vec_push(&ko, runners[(g + 1) % 8].team);
+    }
+    using GameNewFn = void*   (__cdecl*)(uint32_t);
+    using CupCtorFn = void*   (__thiscall*)(void*, uint8_t, void*, void*, uint8_t);
+    using AttachFn  = uint8_t (__thiscall*)(void*, void*, uint8_t);
+    void* cs_mem = reinterpret_cast<GameNewFn>(VA_GAME_NEW)(0x30u);
+    void* cs = cs_mem ? reinterpret_cast<CupCtorFn>(VA_CUP_STAGE_CTOR)(cs_mem, 2u, &ko, nullptr, 0u) : nullptr;
+    bool ok = false;
+    if (cs) {
+        reinterpret_cast<AttachFn>(VA_COMP_ATTACH_STAGE)(comp, cs, 1u);
+        ok = true;
+        if (g_mf_cfg.log_events) {
+            log_newgame_diag("UECL32_PRESWISS_STAGE2: yr=%u -> 16-team R16..Final CUP_STAGE attached!",
+                             static_cast<unsigned>(mf_comp_year(comp)));
+        }
+    }
+    fm_team_vec_destroy(&ko);
+    return ok;
+}
+
+// =============================================================================
 // 3. Live Phase 4 Hook Handlers
 // =============================================================================
 using UeSetupStagesFn = void  (__thiscall*)(void* comp, uint32_t arg);
@@ -864,21 +1269,49 @@ static void __cdecl uecl36_setup_inner(void* raw) {
     }
 }
 
+static void __cdecl uecl32_setup_inner(void* raw) {
+    auto* c = reinterpret_cast<UeclSetupCtx*>(raw);
+    c->handled = false;
+    if (!is_plausible_ptr(c->comp) || safe_get_uid(c->comp) != MF_UID_UECL) return;
+    reinterpret_cast<void (__thiscall*)(void*, uint8_t)>(VA_COMP_RESERVE_STAGES)(c->comp, 3u);
+    if (!uecl32_launch_stage0_qual(c->comp)) return;
+    void** vt = *reinterpret_cast<void***>(c->comp);
+    reinterpret_cast<void (__thiscall*)(void*, int32_t)>(vt[0x220 / 4])(c->comp, -2);
+    c->handled = true;
+}
+
 static void __fastcall hook_uecl36_setup_stages(void* comp, void* /*edx*/, uint32_t arg) {
-    if (mf_uecl_36_active() && is_plausible_ptr(comp)) {
-        UeclSetupCtx ctx{ comp, false };
-        if (run_guarded_call(&uecl36_setup_inner, &ctx) && ctx.handled) return;
-    }
-    // Timeline retirement rule (era_timeline_rules.h): classic Intertoto Cup stops spawning after 2008
-    // while keeping all past trophy history and .fm save compatibility 100% intact.
-    if (!mf_uecl_36_active() && era_start_year() < 2024u && is_plausible_ptr(comp)) {
+    if (is_plausible_ptr(comp)) {
         uint16_t cy = mf_comp_year(comp);
-        if (cy > 2008u) return;
+        if (mf_uecl_swiss36_active_for_season(cy)) {
+            UeclSetupCtx ctx{ comp, false };
+            if (run_guarded_call(&uecl36_setup_inner, &ctx) && ctx.handled) return;
+        } else if (mf_uecl_pre_swiss32_active_for_season(cy)) {
+            UeclSetupCtx ctx{ comp, false };
+            if (run_guarded_call(&uecl32_setup_inner, &ctx) && ctx.handled) return;
+        } else if (era_start_year() < 2024u && cy > 2008u) {
+            // Timeline retirement rule: Intertoto dormant 2009..2020 (or 2021+ if evolution kill-switch ON)
+            return;
+        }
     }
     if (g_orig_uecl_setup) g_orig_uecl_setup(comp, arg);
 }
 
 // --- B. INTERTOTO::get_stage_settings (0x00B67560) ---
+static void __cdecl uecl32_slot71_inner(void* raw) {
+    auto* c = reinterpret_cast<UefaSlot71Ctx*>(raw);
+    c->out = nullptr;
+    if (!is_plausible_ptr(c->comp)) return;
+    if (c->stg == 0u) {
+        c->out = uecl32_build_stage0_qual_settings(c->comp);
+    } else if (c->stg == 1u) {
+        c->out = uecl32_build_stage1_groups_settings(c->comp);
+    } else if (c->stg == 2u) {
+        if (c->p_cnt && *c->p_cnt == 0xFFFFu) *c->p_cnt = 16u;
+        c->out = uecl32_build_stage2_ko16_settings(c->comp);
+    }
+}
+
 static void __cdecl uecl36_slot71_inner(void* raw) {
     auto* c = reinterpret_cast<UefaSlot71Ctx*>(raw);
     c->out = nullptr;
@@ -894,9 +1327,15 @@ static void __cdecl uecl36_slot71_inner(void* raw) {
 }
 
 static void* __fastcall hook_uecl36_slot71(void* comp, void* /*edx*/, uint8_t stg, uint16_t* p_cnt) {
-    if (mf_uecl_36_active() && is_plausible_ptr(comp)) {
-        UefaSlot71Ctx ctx{ comp, stg, p_cnt, 2, nullptr };
-        if (run_guarded_call(&uecl36_slot71_inner, &ctx) && ctx.out) return ctx.out;
+    if (is_plausible_ptr(comp)) {
+        uint16_t cy = mf_comp_year(comp);
+        if (mf_uecl_swiss36_active_for_season(cy)) {
+            UefaSlot71Ctx ctx{ comp, stg, p_cnt, 2, nullptr };
+            if (run_guarded_call(&uecl36_slot71_inner, &ctx) && ctx.out) return ctx.out;
+        } else if (mf_uecl_pre_swiss32_active_for_season(cy)) {
+            UefaSlot71Ctx ctx{ comp, stg, p_cnt, 2, nullptr };
+            if (run_guarded_call(&uecl32_slot71_inner, &ctx) && ctx.out) return ctx.out;
+        }
     }
     return g_orig_uecl_slot71 ? g_orig_uecl_slot71(comp, stg, p_cnt) : nullptr;
 }
@@ -967,7 +1406,8 @@ static void uecl36_flush_deferred_stage1_from_uel_done(void* uel_comp_opt) {
 
     // Save/Load-Invariant stateless rescue: if volatile pending state was cleared by save/reload,
     // probe live COMP(MF_UID_UECL) directly from COMP_MANAGER!
-    if (!is_plausible_ptr(uecl_c) && g_in_fm2006_host && mf_uecl_36_active()) {
+    if (!is_plausible_ptr(uecl_c) && g_in_fm2006_host &&
+        mf_uecl_swiss36_active_for_season(mf_live_euro_season_year())) {
         void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
         if (is_plausible_ptr(comp_mgr)) {
             void* lc = reinterpret_cast<void* (__thiscall*)(void*, int32_t)>(0x00582440u)(comp_mgr, MF_UID_UECL);
@@ -995,7 +1435,7 @@ static void uecl36_flush_deferred_stage1_from_uel_done(void* uel_comp_opt) {
 }
 
 static void __cdecl uecl36_day_tick_rescue_inner(void* /*unused*/) {
-    if (!mf_uecl_36_active()) return;
+    if (!mf_uecl_swiss36_active_for_season(mf_live_euro_season_year())) return;
     uint16_t cur_doy = *reinterpret_cast<const volatile uint16_t*>(0x014EAB38u);
     // Active window: late Aug -> mid Sep (covers both normal deferred flush and post-save/reload rescue!)
     if (g_uecl_stage1_pending_uel_yr == 0u && (cur_doy < 234u || cur_doy > 265u)) return;
@@ -1124,17 +1564,65 @@ static void __cdecl uecl36_stage_done_inner(void* raw) {
     }
 }
 
+static void __cdecl uecl32_stage_done_inner(void* raw) {
+    auto* c = reinterpret_cast<UeclDoneCtx*>(raw);
+    c->handled = false;
+    if (!is_plausible_ptr(c->comp) || !is_plausible_ptr(c->stage)) return;
+    if (safe_get_uid(c->comp) != MF_UID_UECL) return;
+    uint8_t sidx = reinterpret_cast<const uint8_t*>(c->stage)[0x08];
+    if (sidx == 0u) {
+        c->handled = uecl32_launch_stage1_groups_from_st0(c->comp, c->stage);
+        return;
+    }
+    if (sidx == 1u) {
+        c->handled = uecl32_launch_stage2_ko16_from_st1(c->comp, c->stage);
+        return;
+    }
+    if (sidx == 2u) {
+        mf_record_cup_stage_winner_once(c->comp, c->stage);
+        void** svt = *reinterpret_cast<void***>(c->stage);
+        using CntFn = int16_t (__thiscall*)(void*);
+        using RowFn = void*   (__thiscall*)(void*, int32_t);
+        int16_t n = reinterpret_cast<CntFn>(svt[0xA0 / 4])(c->stage);
+        void* comp_mgr = *reinterpret_cast<void* const*>(0x014EAA34u);
+        void* uel_comp = is_plausible_ptr(comp_mgr)
+            ? reinterpret_cast<void* (__thiscall*)(void*, int32_t)>(0x00582440u)(comp_mgr, MF_UID_UEL)
+            : nullptr;
+        for (int16_t i = 0; i < n; ++i) {
+            uint8_t* rec = reinterpret_cast<uint8_t*>(reinterpret_cast<RowFn>(svt[0xA4 / 4])(c->stage, i));
+            if (is_plausible_ptr(rec) && rec[0x06] == 0u) {
+                void* champ = *reinterpret_cast<void* const*>(rec);
+                if (is_plausible_ptr(champ) && is_plausible_ptr(uel_comp)) {
+                    void* cur_q = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(champ) + 0xB4);
+                    if (!is_plausible_ptr(cur_q) || safe_get_uid(cur_q) != MF_UID_UCL) {
+                        reinterpret_cast<void (__thiscall*)(void*, void*, int32_t)>(VA_TEAM_SET_QUAL_WINNER)(champ, uel_comp, -1);
+                    }
+                }
+                break;
+            }
+        }
+        c->handled = true;
+    }
+}
+
 static void __fastcall hook_uecl36_slot72(void* comp, void* /*edx*/, void* stage) {
-    if (mf_uecl_36_active() && is_plausible_ptr(comp) && is_plausible_ptr(stage)) {
-        UeclDoneCtx ctx{ comp, stage, false };
-        if (run_guarded_call(&uecl36_stage_done_inner, &ctx) && ctx.handled) return;
+    if (is_plausible_ptr(comp) && is_plausible_ptr(stage)) {
+        uint16_t cy = mf_comp_year(comp);
+        if (mf_uecl_swiss36_active_for_season(cy)) {
+            UeclDoneCtx ctx{ comp, stage, false };
+            if (run_guarded_call(&uecl36_stage_done_inner, &ctx) && ctx.handled) return;
+        } else if (mf_uecl_pre_swiss32_active_for_season(cy)) {
+            UeclDoneCtx ctx{ comp, stage, false };
+            if (run_guarded_call(&uecl32_stage_done_inner, &ctx) && ctx.handled) return;
+        }
     }
     if (g_orig_uecl_slot72) g_orig_uecl_slot72(comp, stage);
 }
 
 // --- D. INTERTOTO::slot[85] custom Swiss 36x6 (108 matches) fixture injector ---
 static void __fastcall hook_uecl36_slot85(void* comp, void* /*edx*/, void* ls, void* fx_list) {
-    if (mf_uecl_36_active() && is_plausible_ptr(comp) && is_plausible_ptr(ls)) {
+    if (is_plausible_ptr(comp) && is_plausible_ptr(ls) &&
+        mf_uecl_swiss36_active_for_season(mf_comp_year(comp))) {
         UefaSlot85Ctx ctx{ comp, ls, fx_list, 2 };
         run_guarded_call(&uefa36_slot85_guarded, &ctx);
         return;
@@ -1286,13 +1774,30 @@ static void __cdecl uecl36_slot115_seed_inner(void* raw) {
     }
 }
 
+static void __cdecl uecl32_slot115_seed_inner(void* raw) {
+    auto* c = reinterpret_cast<UeclSlot115Ctx*>(raw);
+    if (!is_plausible_ptr(c->comp) || !is_plausible_ptr(c->stage) || !is_plausible_ptr(c->rnd)) return;
+    using SeedRndFn = void (__thiscall*)(void* comp, void* stage, void* rnd);
+    reinterpret_cast<SeedRndFn>(VA_UEFA_SEED_CUP_ROUND)(c->comp, c->stage, c->rnd);
+}
+
 static void __fastcall hook_uecl36_slot115(void* comp, void* /*edx*/, void* stage, void* rnd) {
-    if (mf_uecl_36_active()) {
-        if (is_plausible_ptr(comp) && is_plausible_ptr(stage) && is_plausible_ptr(rnd)) {
-            UeclSlot115Ctx ctx{ comp, stage, rnd };
-            run_guarded_call(&uecl36_slot115_seed_inner, &ctx);
+    if (is_plausible_ptr(comp)) {
+        uint16_t cy = mf_comp_year(comp);
+        if (mf_uecl_swiss36_active_for_season(cy)) {
+            if (is_plausible_ptr(stage) && is_plausible_ptr(rnd)) {
+                UeclSlot115Ctx ctx{ comp, stage, rnd };
+                run_guarded_call(&uecl36_slot115_seed_inner, &ctx);
+            }
+            return;
         }
-        return;
+        if (mf_uecl_pre_swiss32_active_for_season(cy)) {
+            if (is_plausible_ptr(stage) && is_plausible_ptr(rnd)) {
+                UeclSlot115Ctx ctx{ comp, stage, rnd };
+                run_guarded_call(&uecl32_slot115_seed_inner, &ctx);
+            }
+            return;
+        }
     }
     if (g_orig_uecl_slot115) g_orig_uecl_slot115(comp, stage, rnd);
 }
@@ -1363,7 +1868,7 @@ static void __cdecl uecl36_post_set_nation_slots(void* raw) {
 
 static void __fastcall hook_eur_set_nation_slots(void* es, void* /*edx*/, uint8_t flag) {
     if (g_orig_eur_set_slots) g_orig_eur_set_slots(es, flag);
-    if (mf_uecl_36_active() && is_plausible_ptr(es)) {
+    if (is_plausible_ptr(es) && mf_uecl_swiss36_active_for_season(mf_live_euro_season_year())) {
         EurSlotsCtx ctx{ es };
         run_guarded_call(&uecl36_post_set_nation_slots, &ctx);
     }
@@ -1373,7 +1878,7 @@ static void __fastcall hook_eur_set_nation_slots(void* es, void* /*edx*/, uint8_
 // the exact 2024/25+ UEFA Coefficients & Quotas table (0 .fm binary format changes!).
 static uint8_t __fastcall hook_eur_seeding_load(void* es, void* /*edx*/, void* stream) {
     uint8_t ok = g_orig_eur_seeding_load ? g_orig_eur_seeding_load(es, stream) : 0u;
-    if (ok && mf_uecl_36_active() && is_plausible_ptr(es)) {
+    if (ok && is_plausible_ptr(es) && mf_uecl_swiss36_active_for_season(mf_live_euro_season_year())) {
         EurSlotsCtx ctx{ es };
         run_guarded_call(&uecl36_post_set_nation_slots, &ctx);
     }
@@ -1431,7 +1936,7 @@ static void __cdecl uecl36_post_alloc_itc(void* raw) {
 
 static void __fastcall hook_eur_alloc_itc(void* es, void* /*edx*/) {
     if (g_orig_eur_alloc_itc) g_orig_eur_alloc_itc(es);
-    if (mf_uecl_36_active() && is_plausible_ptr(es)) {
+    if (is_plausible_ptr(es) && mf_uecl_swiss36_active_for_season(mf_live_euro_season_year())) {
         EurSlotsCtx ctx{ es };
         // v0.6.3 Fix: Vanilla alloc_ucl/alloc_uel/alloc_itc decrement rec[+0x04..+0x0D] in-place when
         // modern 3-tier sums exceed 2005/06 caps (e.g. Intertoto 8/11/42); immediately restore exact
@@ -1515,7 +2020,8 @@ static void __cdecl uecl36_match_pts_inner(void* raw) {
 }
 
 static void __fastcall hook_eur_match_pts(void* es, void* /*edx*/, void* fx, void* arg2) {
-    if (mf_uecl_36_active() && is_plausible_ptr(es) && is_plausible_ptr(fx)) {
+    if (is_plausible_ptr(es) && is_plausible_ptr(fx) &&
+        mf_uecl_active_for_season(mf_live_euro_season_year())) {
         EurMatchPtsCtx ctx{ es, fx, arg2, false };
         if (run_guarded_call(&uecl36_match_pts_inner, &ctx) && ctx.handled) return;
     }
@@ -1527,10 +2033,13 @@ static void mf_v02_install_stage_name_hooks(int& out_lang_ok, int& out_load_ok);
 static void install_modern_uecl36_hooks() {
     mf_load_ini_config();
     int sn_lang_ok = 0, sn_load_ok = 0;
-    if (mf_ucl_uel_36_active() || mf_uecl_36_active()) {
+    const bool want_sn = g_mf_cfg.enabled && (g_mf_cfg.ucl_uel_36 || g_mf_cfg.uecl_36) &&
+                         (era_is_modern_formats() || era_dynamic_format_evolution_enabled());
+    if (want_sn) {
         mf_v02_install_stage_name_hooks(sn_lang_ok, sn_load_ok);
     }
-    if (!mf_uecl_36_active()) {
+    if (!g_mf_cfg.enabled || !g_mf_cfg.uecl_36 ||
+        (!era_is_modern_formats() && !era_dynamic_format_evolution_enabled())) {
         log_newgame_diag("ModernFormats Phase 4 (UECL-36 & 3-Tier UEFA): disabled via INI / env (sn_lang=%d sn_load=%d)", sn_lang_ok, sn_load_ok);
         return;
     }
@@ -1848,7 +2357,8 @@ static inline bool mf_v02_patch_single_stage_name(void* st_obj, int32_t uid, boo
 }
 
 static void mf_v02_apply_runtime_ui_strings_inner(void*) {
-    if (!mf_ucl_uel_36_active() && !mf_uecl_36_active()) return;
+    uint16_t sy = mf_live_euro_season_year();
+    if (!mf_ucl_uel_36_active_for_season(sy) && !mf_uecl_active_for_season(sy)) return;
     auto assign_fn  = reinterpret_cast<FmStrAssignFn>(VA_FM_STR_ASSIGN);
     auto changed_fn = reinterpret_cast<DbOnNameChangedFn>(VA_DB_ON_NAME_CHANGED);
     using StageFindFn = void* (__thiscall*)(void* db, int32_t uid);
@@ -1858,9 +2368,9 @@ static void mf_v02_apply_runtime_ui_strings_inner(void*) {
     mf_v02_init_static_ui_strings(is_ru);
     MfV02UiStrings target = mf_v02_get_ui_strings(is_ru);
 
-    // 1. Preserve original DB English name on COMP(1301398) ("UEFA Conference League") — NO forced Russian translation!
-    //    Only restore English strings if an older v0.2 save still carries Russian Cyrillic or legacy "Intertoto".
-    if (mf_uecl_36_active()) {
+    // 1. Preserve original DB English name on COMP(1301398) ("UEFA Conference League") from 2024/25+!
+    //    (For 2021..2023 in retro saves, era_timeline_rules.h handles "UEFA Europa Conference League".)
+    if (mf_uecl_swiss36_active_for_season(sy)) {
         DbTable* comp_db = *reinterpret_cast<DbTable**>(VA_COMP_DB_PTR);
         if (is_plausible_ptr(comp_db)) {
             void* uecl = hook_find_by_uid(comp_db, nullptr, MF_UID_UECL);
@@ -1923,7 +2433,8 @@ static ExtraStageNameCbFn   g_mf_v02_extra_stage_name_cb  = nullptr;
 struct SnPostCtx { void* sn_obj; int32_t uid; bool is_lang_rec; };
 static void __cdecl mf_v02_sn_post_inner(void* raw) {
     auto* c = reinterpret_cast<SnPostCtx*>(raw);
-    if (!mf_ucl_uel_36_active() && !mf_uecl_36_active() && !g_mf_v02_extra_stage_name_cb) return;
+    uint16_t sy = mf_live_euro_season_year();
+    if (!mf_ucl_uel_36_active_for_season(sy) && !mf_uecl_active_for_season(sy) && !g_mf_v02_extra_stage_name_cb) return;
     int32_t uid = c->uid;
     void* st_obj = c->sn_obj;
     bool is_std = false;
@@ -1943,7 +2454,7 @@ static void __cdecl mf_v02_sn_post_inner(void* raw) {
         if (!is_std && !g_mf_v02_extra_stage_name_cb) return;
     }
     bool is_ru = mf_v02_detect_is_russian_live();
-    if (is_std) {
+    if (is_std && (mf_ucl_uel_36_active_for_season(sy) || mf_uecl_active_for_season(sy))) {
         mf_v02_patch_single_stage_name(st_obj, uid, is_ru);
     } else if (g_mf_v02_extra_stage_name_cb) {
         g_mf_v02_extra_stage_name_cb(st_obj, uid, is_ru);
@@ -1952,7 +2463,9 @@ static void __cdecl mf_v02_sn_post_inner(void* raw) {
 
 static uint8_t __fastcall hook_sn_lang_apply(void* sn_lang, void* /*edx*/, void* db) {
     uint8_t ok = g_orig_sn_lang_apply ? g_orig_sn_lang_apply(sn_lang, db) : 0u;
-    if (ok && is_plausible_ptr(sn_lang) && (mf_ucl_uel_36_active() || mf_uecl_36_active())) {
+    uint16_t sy = mf_live_euro_season_year();
+    if (ok && is_plausible_ptr(sn_lang) &&
+        (mf_ucl_uel_36_active_for_season(sy) || mf_uecl_active_for_season(sy) || g_mf_v02_extra_stage_name_cb)) {
         SnPostCtx ctx{ sn_lang, 0, true };
         run_guarded_call(&mf_v02_sn_post_inner, &ctx);
     }
@@ -1962,7 +2475,9 @@ static uint8_t __fastcall hook_sn_lang_apply(void* sn_lang, void* /*edx*/, void*
 static uint8_t __fastcall hook_sn_load_stream(void* sn_obj, void* /*edx*/,
                                               void* stream, void* a2, void* a3, void* a4, void* a5, void* a6) {
     uint8_t ok = g_orig_sn_load ? g_orig_sn_load(sn_obj, stream, a2, a3, a4, a5, a6) : 0u;
-    if (ok && is_plausible_ptr(sn_obj) && (mf_ucl_uel_36_active() || mf_uecl_36_active())) {
+    uint16_t sy = mf_live_euro_season_year();
+    if (ok && is_plausible_ptr(sn_obj) &&
+        (mf_ucl_uel_36_active_for_season(sy) || mf_uecl_active_for_season(sy) || g_mf_v02_extra_stage_name_cb)) {
         SnPostCtx ctx{ sn_obj, 0, false };
         run_guarded_call(&mf_v02_sn_post_inner, &ctx);
     }

@@ -240,6 +240,21 @@ static inline void fm_team_vec_destroy(FmTeamVec* v) {
     reinterpret_cast<void (__thiscall*)(void*)>(VA_MF_TEAM_VEC_DTOR)(v);
 }
 
+// Helper: resolve Euro Finals year from EURO_Q (100109) parent pointer or eq->year + 2
+static inline uint16_t e24_resolve_parent_euro_year_pure(uint16_t parent_yr, uint16_t eq_yr) {
+    if (parent_yr >= 1996u && parent_yr <= 2200u) return parent_yr;
+    if (eq_yr >= 1994u && eq_yr <= 2200u) return static_cast<uint16_t>(eq_yr + 2u);
+    return 2024u;
+}
+
+static inline uint16_t e24_resolve_parent_euro_year(void* eq) {
+    if (!is_plausible_ptr(eq)) return 0u;
+    uint8_t* eb = reinterpret_cast<uint8_t*>(eq);
+    void* parent = *reinterpret_cast<void* const*>(eb + 0xD4);
+    uint16_t py = is_plausible_ptr(parent) ? mf_comp_year(parent) : 0u;
+    return e24_resolve_parent_euro_year_pure(py, mf_comp_year(eq));
+}
+
 // --- A. EURO_CH::pick_teams (called via Module 9 hook_euro_champ_pick_teams) ---
 struct E24PickCtx {
     void* ec;
@@ -253,7 +268,7 @@ static void __cdecl e24_pick_teams_inner(void* raw) {
     if (!is_plausible_ptr(ec)) return;
     if (safe_get_uid(ec) != MF_UID_EURO_CHAMP) return;
     uint16_t yr = mf_comp_year(ec);
-    if (!era_is_modern_formats() || yr <= 2004u) return;
+    if (!mf_euro24_active_for_year(yr) || yr <= 2004u) return;
 
     uint8_t* eb = reinterpret_cast<uint8_t*>(ec);
     FmTeamVec tvec;
@@ -328,7 +343,7 @@ static void __cdecl e24_pick_teams_inner(void* raw) {
 }
 
 static bool mf_euro24_handle_pick_teams(void* ec) {
-    if (!mf_euro24_active() || !is_plausible_ptr(ec)) return false;
+    if (!is_plausible_ptr(ec) || !mf_euro24_active_for_year(mf_comp_year(ec))) return false;
     E24PickCtx ctx{ ec, false };
     return (run_guarded_call(&e24_pick_teams_inner, &ctx) && ctx.handled);
 }
@@ -343,7 +358,8 @@ static void __cdecl e24_defer_stage1_inner(void* raw) {
     auto* c = reinterpret_cast<E24Stg1DeferCtx*>(raw);
     c->handled = false;
     if (!is_plausible_ptr(c->ec) || safe_get_uid(c->ec) != MF_UID_EURO_CHAMP) return;
-    if (!era_is_modern_formats() || mf_comp_year(c->ec) <= 2004u) return;
+    uint16_t yr = mf_comp_year(c->ec);
+    if (!mf_euro24_active_for_year(yr) || yr <= 2004u) return;
 
     // Run native squad/draw/news setup calls (0x00ACD4B0, 0x00ACD7B0, 0x00AC7EF0) WITHOUT
     // attaching premature 8-team Stage 1 — Stage 1 (16 teams) attaches cleanly on slot[72]!
@@ -359,7 +375,7 @@ static void __cdecl e24_defer_stage1_inner(void* raw) {
 }
 
 static void __fastcall hook_e24_stage1_placeholder(void* ec, void* /*edx*/) {
-    if (mf_euro24_active() && is_plausible_ptr(ec)) {
+    if (is_plausible_ptr(ec) && mf_euro24_active_for_year(mf_comp_year(ec))) {
         E24Stg1DeferCtx ctx{ ec, false };
         if (run_guarded_call(&e24_defer_stage1_inner, &ctx) && ctx.handled) {
             return;
@@ -439,7 +455,7 @@ static void __cdecl e24_on_stage_done_inner(void* raw) {
 }
 
 static void __fastcall hook_e24_slot72_on_stage_done(void* ec, void* /*edx*/, void* stage) {
-    if (mf_euro24_active() && is_plausible_ptr(ec) && is_plausible_ptr(stage)) {
+    if (is_plausible_ptr(ec) && is_plausible_ptr(stage) && mf_euro24_active_for_year(mf_comp_year(ec))) {
         E24StageDoneCtx ctx{ ec, stage, false };
         if (run_guarded_call(&e24_on_stage_done_inner, &ctx) && ctx.handled) {
             return;
@@ -517,7 +533,7 @@ static void __cdecl e24_slot71_inner(void* raw) {
     void* ec = c->ec;
     if (!is_plausible_ptr(ec) || safe_get_uid(ec) != MF_UID_EURO_CHAMP) return;
     uint16_t yr = mf_comp_year(ec);
-    if (!era_is_modern_formats() || yr <= 2004u) return;
+    if (!mf_euro24_active_for_year(yr) || yr <= 2004u) return;
 
     using GameNewFn       = void* (__cdecl*)(uint32_t);
     using GsSettingsCtor  = void* (__thiscall*)(void*);
@@ -697,7 +713,7 @@ static void __cdecl e24_slot71_inner(void* raw) {
 }
 
 static void* __fastcall hook_e24_slot71(void* ec, void* /*edx*/, uint8_t stg_idx, uint16_t* p_cnt) {
-    if (mf_euro24_active() && is_plausible_ptr(ec)) {
+    if (is_plausible_ptr(ec) && mf_euro24_active_for_year(mf_comp_year(ec))) {
         E24Slot71Ctx ctx{ ec, stg_idx, p_cnt, nullptr };
         if (run_guarded_call(&e24_slot71_inner, &ctx) && ctx.out_settings) {
             return ctx.out_settings;
@@ -709,7 +725,7 @@ static void* __fastcall hook_e24_slot71(void* ec, void* /*edx*/, uint8_t stg_idx
 // --- E. EURO_CH::slot[108] (0x00C23980): board expectations metadata (adds R16 = 0x07!) ---
 static uint8_t __fastcall hook_e24_slot108(void* ec, void* /*edx*/,
                                            uint8_t idx, void* out_rec, uint8_t* out_tot) {
-    if (!mf_euro24_active()) {
+    if (!is_plausible_ptr(ec) || !mf_euro24_active_for_year(mf_comp_year(ec))) {
         return g_orig_e24_slot108 ? g_orig_e24_slot108(ec, idx, out_rec, out_tot) : 0u;
     }
     if (out_tot) *out_tot = 7u;
@@ -735,10 +751,11 @@ static uint8_t __fastcall hook_e24_slot108(void* ec, void* /*edx*/,
 
 // --- F. EURO_Q (100109) Integration (10 groups x top-2 direct = 20 + PO for remaining 4 - N_auto_hosts!) ---
 static bool mf_euro24_handle_euro_q_slot69(void* eq, uint32_t /*arg*/) {
-    if (!mf_euro24_active() || !is_plausible_ptr(eq)) return false;
+    if (!is_plausible_ptr(eq)) return false;
+    uint16_t pyr = e24_resolve_parent_euro_year(eq);
+    if (!mf_euro24_active_for_year(pyr)) return false;
     uint8_t* eb = reinterpret_cast<uint8_t*>(eq);
     void* parent = *reinterpret_cast<void* const*>(eb + 0xD4);
-    uint16_t pyr = is_plausible_ptr(parent) ? mf_comp_year(parent) : (mf_comp_year(eq) + 2u);
     MultiHostCycle cyc = mh_resolve_cycle(MF_UID_EURO_CHAMP, pyr);
     // Explicitly purge any stale vanilla Euro-2008 (SUI 798 / AUT 755) HOST_RECORD on parent BEFORE
     // VA_EURO_Q_PICK_START(eq) runs so Euro 2028 qualifying has ZERO SUI/AUT host residue!
@@ -768,25 +785,33 @@ static bool mf_euro24_handle_euro_q_slot69(void* eq, uint32_t /*arg*/) {
 }
 
 // Pre-adjust EURO_Q::slot71 Stage 1 team count byte (0x00C32805: B0 <2*need_po>) right before native slot71!
+static bool g_e24_eq_s1_cnt_patched = false;
+static uint8_t g_e24_eq_s1_cnt_orig = 0x0Au;
+
 static void mf_euro24_pre_euro_q_slot71(void* eq, uint8_t stg_idx) {
-    if (!mf_euro24_active() || !is_plausible_ptr(eq) || stg_idx != 1u) return;
-    uint8_t* eb = reinterpret_cast<uint8_t*>(eq);
-    void* parent = *reinterpret_cast<void* const*>(eb + 0xD4);
-    uint16_t pyr = is_plausible_ptr(parent) ? mf_comp_year(parent) : (mf_comp_year(eq) + 2u);
+    g_e24_eq_s1_cnt_patched = false;
+    if (!is_plausible_ptr(eq) || stg_idx != 1u) return;
+    uint16_t pyr = e24_resolve_parent_euro_year(eq);
+    if (!mf_euro24_active_for_year(pyr)) return;
     MultiHostCycle cyc = mh_resolve_cycle(MF_UID_EURO_CHAMP, pyr);
     int need_po = euro24_calc_playoff_winners(cyc.auto_qual_count);
     uint8_t po_teams = static_cast<uint8_t>((need_po > 0) ? (need_po * 2) : 2);
     if (*reinterpret_cast<const uint8_t*>(0x00C32805u) == 0xB0u) {
+        g_e24_eq_s1_cnt_orig = *reinterpret_cast<const uint8_t*>(0x00C32806u);
         patch_code_bytes(0x00C32806u, &po_teams, 1);
+        g_e24_eq_s1_cnt_patched = true;
     }
 }
 
 // Post-adjust EURO_Q::slot71 settings for Euro-24 (top 2 direct in all 10 groups -> 20 direct qualifiers!)
 static void mf_euro24_post_euro_q_slot71(void* eq, uint8_t stg_idx, void* settings) {
-    if (!mf_euro24_active() || !is_plausible_ptr(eq) || !is_plausible_ptr(settings)) return;
-    uint8_t* eb = reinterpret_cast<uint8_t*>(eq);
-    void* parent = *reinterpret_cast<void* const*>(eb + 0xD4);
-    uint16_t pyr = is_plausible_ptr(parent) ? mf_comp_year(parent) : (mf_comp_year(eq) + 2u);
+    if (g_e24_eq_s1_cnt_patched) {
+        patch_code_bytes(0x00C32806u, &g_e24_eq_s1_cnt_orig, 1);
+        g_e24_eq_s1_cnt_patched = false;
+    }
+    if (!is_plausible_ptr(eq) || !is_plausible_ptr(settings)) return;
+    uint16_t pyr = e24_resolve_parent_euro_year(eq);
+    if (!mf_euro24_active_for_year(pyr)) return;
     MultiHostCycle cyc = mh_resolve_cycle(MF_UID_EURO_CHAMP, pyr);
     int need_po = euro24_calc_playoff_winners(cyc.auto_qual_count);
 
@@ -926,7 +951,7 @@ static void __cdecl e24_eq_stage1_inner(void* raw) {
 }
 
 static void __fastcall hook_e24_eq_stage1(void* eq, void* /*edx*/) {
-    if (mf_euro24_active() && is_plausible_ptr(eq)) {
+    if (is_plausible_ptr(eq) && mf_euro24_active_for_year(e24_resolve_parent_euro_year(eq))) {
         E24EqStg1Ctx ctx{ eq, false };
         if (run_guarded_call(&e24_eq_stage1_inner, &ctx) && ctx.handled) {
             return;
@@ -940,7 +965,8 @@ static void __fastcall hook_e24_eq_stage1(void* eq, void* /*edx*/) {
 // =============================================================================
 static void install_modern_euro24_hooks() {
     mf_load_ini_config();
-    if (!mf_euro24_active()) {
+    if (!g_mf_cfg.enabled || !g_mf_cfg.euro24 ||
+        (!era_is_modern_formats() && !era_dynamic_format_evolution_enabled())) {
         log_newgame_diag("ModernFormats Phase 1 (Euro-24): disabled via [ModernFormats] euro24=0 / FM2006_NO_EURO24=1");
         return;
     }

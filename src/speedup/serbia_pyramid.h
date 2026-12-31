@@ -39,7 +39,7 @@ static int srb_count_teams_in(void* comp) {
     return n;
 }
 static bool srb_detect() {
-    if (!era_is_modern_formats()) return false;
+    if (era_start_year() < 2006u) return false;
     void* m2 = srb_comp(SRB_MNE2); void* m3 = srb_comp(SRB_MNE3); void* pr = srb_comp(SRB_PRVA);
     if (!m2 || !m3 || !pr) return false;
     int n2 = srb_count_teams_in(m2), n3 = srb_count_teams_in(m3), np = srb_count_teams_in(pr);

@@ -4694,7 +4694,8 @@ static void __cdecl uel36_slot115_inner(void* raw) {
 }
 
 static void __fastcall hook_uel36_slot115(void* comp, void* /*edx*/, void* stage, void* rnd) {
-    if (mf_ucl_uel_36_active() && is_plausible_ptr(comp) && is_plausible_ptr(stage) && is_plausible_ptr(rnd)) {
+    if (is_plausible_ptr(comp) && is_plausible_ptr(stage) && is_plausible_ptr(rnd) &&
+        mf_ucl_uel_36_active_for_season(mf_comp_year(comp))) {
         UelSlot115Ctx ctx{ comp, stage, rnd, false };
         if (run_guarded_call(&uel36_slot115_inner, &ctx) && ctx.handled) return;
     }
@@ -4720,7 +4721,8 @@ static void __cdecl uefa36_slot71_inner(void* raw) {
 }
 
 static void* __fastcall hook_ucl36_slot71(void* comp, void* /*edx*/, uint8_t stg, uint16_t* p_cnt) {
-    if (mf_ucl_uel_36_active() && (stg == 0u || stg == 1u || stg == 2u) && is_plausible_ptr(comp)) {
+    if ((stg == 0u || stg == 1u || stg == 2u) && is_plausible_ptr(comp) &&
+        mf_ucl_uel_36_active_for_season(mf_comp_year(comp))) {
         UefaSlot71Ctx ctx{ comp, stg, p_cnt, 0, nullptr };
         if (run_guarded_call(&uefa36_slot71_inner, &ctx) && ctx.out) return ctx.out;
     }
@@ -4786,7 +4788,7 @@ static void __cdecl ucl36_setup_stages_inner(void* raw) {
 }
 
 static void __fastcall hook_ucl36_setup_stages(void* comp, void* /*edx*/, uint32_t arg) {
-    if (mf_ucl_uel_36_active() && is_plausible_ptr(comp)) {
+    if (is_plausible_ptr(comp) && mf_ucl_uel_36_active_for_season(mf_comp_year(comp))) {
         UclSetupCtx ctx{ comp, false };
         if (run_guarded_call(&ucl36_setup_stages_inner, &ctx) && ctx.handled) return;
     }
@@ -4846,7 +4848,8 @@ static void __cdecl ucl36_stage0_inner(void* raw) {
 }
 
 static void __fastcall hook_ucl36_stage0(void* comp, void* /*edx*/, void* cup_stage) {
-    if (mf_ucl_uel_36_active() && is_plausible_ptr(comp) && is_plausible_ptr(cup_stage)) {
+    if (is_plausible_ptr(comp) && is_plausible_ptr(cup_stage) &&
+        mf_ucl_uel_36_active_for_season(mf_comp_year(comp))) {
         UclStage0Ctx ctx{ comp, cup_stage, false };
         if (run_guarded_call(&ucl36_stage0_inner, &ctx) && ctx.handled) return;
     }
@@ -4854,7 +4857,7 @@ static void __fastcall hook_ucl36_stage0(void* comp, void* /*edx*/, void* cup_st
 }
 
 // Post-hook on EUR_SEEDING::alloc_ucl (0x00B65260): runs right BEFORE alloc_uel (0x00B655F0) & alloc_itc (0x00B659A0)!
-// Ensures Season 2025/26+ allocates 29 Direct UCL spots (Top-4 x4, #5 x3, #6 x2, #7..#10 x1, +2 EPS, +Holders)
+// Ensures Season 2024/25+ allocates 29 Direct UCL spots (Top-4 x4, #5 x3, #6 x2, #7..#10 x1, +2 EPS, +Holders)
 // so Arsenal/Atletico/Man Utd/Lazio/Napoli/Villarreal NEVER drop into August UCL Q3 qualifying!
 static void __cdecl eur_post_alloc_ucl_inner(void* es) {
     if (!is_plausible_ptr(es)) return;
@@ -4862,12 +4865,15 @@ static void __cdecl eur_post_alloc_ucl_inner(void* es) {
     if (!is_plausible_ptr(comp_mgr)) return;
     void* ucl_comp = reinterpret_cast<void* (__thiscall*)(void*, int32_t)>(0x00582440u)(comp_mgr, MF_UID_UCL);
     if (!is_plausible_ptr(ucl_comp)) return;
+    uint16_t ucl_yr = mf_comp_year(ucl_comp);
+    if (ucl_yr < 2000u) ucl_yr = mf_live_euro_season_year();
+    if (!mf_ucl_uel_36_active_for_season(ucl_yr)) return;
     uefa36_rebalance_ucl_alloc(es, ucl_comp, nullptr);
 }
 
 static void __fastcall hook_eur_alloc_ucl(void* es, void* /*edx*/) {
     if (g_orig_eur_alloc_ucl) g_orig_eur_alloc_ucl(es);
-    if (mf_ucl_uel_36_active() && is_plausible_ptr(es)) {
+    if (is_plausible_ptr(es) && mf_ucl_uel_36_active_for_season(mf_live_euro_season_year())) {
         run_guarded_call(&eur_post_alloc_ucl_inner, es);
     }
 }
@@ -4886,7 +4892,7 @@ static void __cdecl uel36_setup_stages_inner(void* raw) {
 }
 
 static void __fastcall hook_uel36_setup_stages(void* comp, void* /*edx*/, uint32_t arg) {
-    if (mf_ucl_uel_36_active() && is_plausible_ptr(comp)) {
+    if (is_plausible_ptr(comp) && mf_ucl_uel_36_active_for_season(mf_comp_year(comp))) {
         UelSetupCtx ctx{ comp, false };
         if (run_guarded_call(&uel36_setup_stages_inner, &ctx) && ctx.handled) return;
     }
@@ -4895,7 +4901,8 @@ static void __fastcall hook_uel36_setup_stages(void* comp, void* /*edx*/, uint32
 
 // v0.2.0-beta.3: Intercept UEL Stage 0 (4-round Q1..PO), Stage 1 (36-team Swiss) & Stage 2 (24-team KO)!
 static void* __fastcall hook_uel36_slot71(void* comp, void* /*edx*/, uint8_t stg, uint16_t* p_cnt) {
-    if (mf_ucl_uel_36_active() && (stg == 0u || stg == 1u || stg == 2u) && is_plausible_ptr(comp)) {
+    if ((stg == 0u || stg == 1u || stg == 2u) && is_plausible_ptr(comp) &&
+        mf_ucl_uel_36_active_for_season(mf_comp_year(comp))) {
         UefaSlot71Ctx ctx{ comp, stg, p_cnt, 1, nullptr };
         if (run_guarded_call(&uefa36_slot71_inner, &ctx) && ctx.out) return ctx.out;
     }
@@ -5087,7 +5094,7 @@ static void __cdecl uefa36_stage1_inner(void* raw) {
 }
 
 static void __fastcall hook_ucl36_stage1(void* comp, void* /*edx*/) {
-    if (mf_ucl_uel_36_active() && is_plausible_ptr(comp)) {
+    if (is_plausible_ptr(comp) && mf_ucl_uel_36_active_for_season(mf_comp_year(comp))) {
         UefaStageCtx ctx{ comp, 0, false };
         if (run_guarded_call(&uefa36_stage1_inner, &ctx) && ctx.handled) return;
     }
@@ -5095,7 +5102,7 @@ static void __fastcall hook_ucl36_stage1(void* comp, void* /*edx*/) {
 }
 
 static void __fastcall hook_uel36_stage1(void* comp, void* /*edx*/) {
-    if (mf_ucl_uel_36_active() && is_plausible_ptr(comp)) {
+    if (is_plausible_ptr(comp) && mf_ucl_uel_36_active_for_season(mf_comp_year(comp))) {
         UefaStageCtx ctx{ comp, 1, false };
         if (run_guarded_call(&uefa36_stage1_inner, &ctx) && ctx.handled) return;
     }
@@ -5120,7 +5127,7 @@ static void __cdecl uefa36_stage2_inner(void* raw) {
 }
 
 static void __fastcall hook_ucl36_stage2(void* comp, void* /*edx*/) {
-    if (mf_ucl_uel_36_active() && is_plausible_ptr(comp)) {
+    if (is_plausible_ptr(comp) && mf_ucl_uel_36_active_for_season(mf_comp_year(comp))) {
         UefaStageCtx ctx{ comp, 0, false };
         if (run_guarded_call(&uefa36_stage2_inner, &ctx) && ctx.handled) return;
     }
@@ -5128,7 +5135,7 @@ static void __fastcall hook_ucl36_stage2(void* comp, void* /*edx*/) {
 }
 
 static void __fastcall hook_uel36_stage2(void* comp, void* /*edx*/) {
-    if (mf_ucl_uel_36_active() && is_plausible_ptr(comp)) {
+    if (is_plausible_ptr(comp) && mf_ucl_uel_36_active_for_season(mf_comp_year(comp))) {
         UefaStageCtx ctx{ comp, 1, false };
         if (run_guarded_call(&uefa36_stage2_inner, &ctx) && ctx.handled) return;
     }
@@ -5142,7 +5149,8 @@ static void __cdecl uefa36_slot85_guarded(void* raw) {
 }
 
 static void __fastcall hook_ucl36_slot85(void* comp, void* /*edx*/, void* ls, void* fx_list) {
-    if (mf_ucl_uel_36_active() && is_plausible_ptr(comp) && is_plausible_ptr(ls)) {
+    if (is_plausible_ptr(comp) && is_plausible_ptr(ls) &&
+        mf_ucl_uel_36_active_for_season(mf_comp_year(comp))) {
         UefaSlot85Ctx ctx{ comp, ls, fx_list, 0 };
         run_guarded_call(&uefa36_slot85_guarded, &ctx);
         return;
@@ -5151,7 +5159,8 @@ static void __fastcall hook_ucl36_slot85(void* comp, void* /*edx*/, void* ls, vo
 }
 
 static void __fastcall hook_uel36_slot85(void* comp, void* /*edx*/, void* ls, void* fx_list) {
-    if (mf_ucl_uel_36_active() && is_plausible_ptr(comp) && is_plausible_ptr(ls)) {
+    if (is_plausible_ptr(comp) && is_plausible_ptr(ls) &&
+        mf_ucl_uel_36_active_for_season(mf_comp_year(comp))) {
         UefaSlot85Ctx ctx{ comp, ls, fx_list, 1 };
         run_guarded_call(&uefa36_slot85_guarded, &ctx);
         return;
@@ -5241,7 +5250,8 @@ static void __cdecl uefa36_post_stage_done_inner(void* raw) {
 
 static void __fastcall hook_ucl36_slot72(void* comp, void* /*edx*/, void* stage) {
     if (g_orig_ucl_slot72) g_orig_ucl_slot72(comp, stage);
-    if (mf_ucl_uel_36_active() && is_plausible_ptr(comp) && is_plausible_ptr(stage)) {
+    if (is_plausible_ptr(comp) && is_plausible_ptr(stage) &&
+        mf_ucl_uel_36_active_for_season(mf_comp_year(comp))) {
         UefaFinDoneCtx ctx{ comp, stage, 0 };
         run_guarded_call(&uefa36_post_stage_done_inner, &ctx);
     }
@@ -5249,7 +5259,8 @@ static void __fastcall hook_ucl36_slot72(void* comp, void* /*edx*/, void* stage)
 
 static void __fastcall hook_uel36_slot72(void* comp, void* /*edx*/, void* stage) {
     if (g_orig_uel_slot72) g_orig_uel_slot72(comp, stage);
-    if (mf_ucl_uel_36_active() && is_plausible_ptr(comp) && is_plausible_ptr(stage)) {
+    if (is_plausible_ptr(comp) && is_plausible_ptr(stage) &&
+        mf_ucl_uel_36_active_for_season(mf_comp_year(comp))) {
         UefaFinDoneCtx ctx{ comp, stage, 1 };
         run_guarded_call(&uefa36_post_stage_done_inner, &ctx);
     }
@@ -5260,7 +5271,8 @@ static void __cdecl ucl36_tv_pool_inner(void* comp) {
 }
 
 static void __fastcall hook_ucl36_tv_money(void* comp, void* /*edx*/) {
-    if (mf_ucl_uel_36_active() && g_euro_prizes_cfg.enabled && g_euro_prizes_cfg.tv_pool_enabled && is_plausible_ptr(comp)) {
+    if (g_euro_prizes_cfg.enabled && g_euro_prizes_cfg.tv_pool_enabled && is_plausible_ptr(comp) &&
+        mf_ucl_uel_36_active_for_season(mf_comp_year(comp))) {
         run_guarded_call(&ucl36_tv_pool_inner, comp);
         return;
     }
@@ -5291,6 +5303,10 @@ static void __cdecl uefa36_post_cup_draw_seeded_inner(void* raw) {
     int32_t cuid_comp = safe_get_uid(comp);
     int tier = (cuid_comp == MF_UID_UCL) ? 0 : ((cuid_comp == MF_UID_UEL) ? 1 : ((cuid_comp == MF_UID_UECL) ? 2 : -1));
     if (tier < 0) return;
+    uint16_t comp_yr = mf_comp_year(comp);
+    if (tier <= 1 && !mf_ucl_uel_36_active_for_season(comp_yr)) return;
+    bool uecl_pre32 = (tier == 2 && mf_uecl_pre_swiss32_active_for_season(comp_yr));
+    if (tier == 2 && !uecl_pre32 && !mf_uecl_swiss36_active_for_season(comp_yr)) return;
 
     int8_t r_idx = *reinterpret_cast<const int8_t*>(c->rnd);
     if (r_idx < 0 || r_idx > 3) return;
@@ -5354,13 +5370,17 @@ static void __cdecl uefa36_post_cup_draw_seeded_inner(void* raw) {
     }
     if (n_ents != nm * 2) return;
 
-    const UefaQualRoundSpec spec = uefa_get_qual_round_spec_pure(tier, r_idx);
+    int cp_target = 0;
+    if (!uecl_pre32) {
+        const UefaQualRoundSpec spec = uefa_get_qual_round_spec_pure(tier, r_idx);
+        cp_target = static_cast<int>(spec.cp_matches);
+    }
     uint32_t seed = static_cast<uint32_t>(cuid_comp) ^
                     (static_cast<uint32_t>(mf_comp_year(comp)) * 2654435761u) ^
                     (static_cast<uint32_t>(r_idx + 1) * 0x9E3779B9u);
     int16_t out_h[64]{}, out_a[64]{};
     int sn = 0, gv = 0;
-    int pairs = uefa_draw_qual_round_pure(ents, n_ents, static_cast<int>(spec.cp_matches), seed, out_h, out_a, &sn, &gv);
+    int pairs = uefa_draw_qual_round_pure(ents, n_ents, cp_target, seed, out_h, out_a, &sn, &gv);
     if (pairs != nm) return;
 
     auto sync_prev_backptr = [&](int16_t slot, int16_t new_m, uint8_t side_flag) {
@@ -5385,15 +5405,17 @@ static void __cdecl uefa36_post_cup_draw_seeded_inner(void* raw) {
         sync_prev_backptr(out_a[m], static_cast<int16_t>(m), 0u);
     }
     if (g_mf_cfg.log_events) {
-        log_newgame_diag("UEFA36_QUAL_DRAW: comp=%d tier=%d yr=%u rnd=%d pairs=%d cp_target=%u same_nat=%d geo_viol=%d",
+        log_newgame_diag("UEFA36_QUAL_DRAW: comp=%d tier=%d yr=%u rnd=%d pairs=%d cp_target=%d same_nat=%d geo_viol=%d",
                          cuid_comp, tier, static_cast<unsigned>(mf_comp_year(comp)), static_cast<int>(r_idx),
-                         pairs, static_cast<unsigned>(spec.cp_matches), sn, gv);
+                         pairs, cp_target, sn, gv);
     }
 }
 
 static void __fastcall hook_cup_stage_draw_seeded_round(void* cs, void* /*edx*/, void* rnd) {
     if (g_orig_cup_draw_seeded) g_orig_cup_draw_seeded(cs, rnd);
-    if ((mf_ucl_uel_36_active() || mf_uecl_36_active()) && is_plausible_ptr(cs) && is_plausible_ptr(rnd)) {
+    uint16_t sy = mf_live_euro_season_year();
+    if ((mf_ucl_uel_36_active_for_season(sy) || mf_uecl_active_for_season(sy)) &&
+        is_plausible_ptr(cs) && is_plausible_ptr(rnd)) {
         CupDrawPostCtx ctx{ cs, rnd };
         run_guarded_call(&uefa36_post_cup_draw_seeded_inner, &ctx);
     }
@@ -5402,7 +5424,8 @@ static void __fastcall hook_cup_stage_draw_seeded_round(void* cs, void* /*edx*/,
 static void install_modern_uefa36_hooks() {
     mf_load_ini_config();
     euro_prizes_load_ini_config();
-    if (!mf_ucl_uel_36_active()) {
+    if (!g_mf_cfg.enabled || !g_mf_cfg.ucl_uel_36 ||
+        (!era_is_modern_formats() && !era_dynamic_format_evolution_enabled())) {
         log_newgame_diag("ModernFormats Phase 3 (UCL-36 & UEL-36 Swiss): disabled via INI / env");
         return;
     }

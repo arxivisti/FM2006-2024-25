@@ -125,6 +125,41 @@ static inline bool nl_is_active_runtime() {
     return era_is_nations_league_enabled() && (g_nl_cfg.active_in_save || g_nl_cfg.ini_enabled);
 }
 
+// Pure cycle-boundary Nations League predicate (activates at 2018/19 in retro saves after Confed 2017!)
+static inline bool nl_is_active_for_year_pure(bool era_nl_enabled, bool dyn_en,
+                                              bool nl_allowed, uint16_t yr) {
+    if (!nl_allowed) return false;
+    if (era_nl_enabled) return true;
+    return dyn_en && (yr >= 2018u);
+}
+
+static inline uint16_t nl_live_game_year() {
+    if (g_in_fm2006_host) {
+        uint16_t ly = *reinterpret_cast<const volatile uint16_t*>(0x014EAB3Au);
+        if (ly >= 1990u && ly <= 2150u) return ly;
+    }
+    return era_start_year();
+}
+
+static inline bool nl_is_active_for_year(uint16_t yr) {
+    return nl_is_active_for_year_pure(
+        era_is_nations_league_enabled(),
+        era_dynamic_format_evolution_enabled(),
+        (g_nl_cfg.active_in_save || g_nl_cfg.ini_enabled),
+        yr);
+}
+
+// Pure target cycle-year computation for Confed Cup (<=2017) -> UEFA Nations League (>=2018/19):
+//   * Strictly 0 before July 2017 (NEVER disrupts Confederations Cup 2017!)
+//   * July..Dec 2017 or Jan..Jul 2018 -> 2018 (exact 2018/19 inaugural cycle -> Final Four Jun 2019!)
+//   * Later dates (e.g. old retro save loaded in 2019/2020) -> next clean even cycle year!
+static inline uint16_t nl_compute_confed_to_nl_target_year_pure(uint16_t cur_year, uint8_t cur_month) {
+    if (cur_year < 2017u || (cur_year == 2017u && cur_month < 7u)) return 0u;
+    if (cur_year <= 2017u) return 2018u;
+    if ((cur_year & 1u) == 0u && cur_month < 8u) return cur_year;
+    return static_cast<uint16_t>((cur_year + 2u) & ~1u);
+}
+
 static void nl_load_ini_config() {
     if (g_nl_cfg_loaded) return;
     g_nl_cfg_loaded = true;
@@ -186,6 +221,7 @@ struct NlSidecarState {
     uint8_t        tier_d_count;        // 6 (54 teams) or 7 (55 teams)
     int32_t        stage4_ties[14][2];  // 0..3 QF, 4..7 A/B PO, 8..11 B/C PO, 12..13 C/D PO
     int32_t        qf_winners[4];
+    int32_t        finals_host_uid;     // Single selected host nation among the 4 League A finalists!
     int32_t        ab_po_winners[4];
     int32_t        bc_po_winners[4];
     int32_t        cd_po_winners[2];
@@ -266,7 +302,8 @@ static inline bool nl_serialize_sidecar_json(const NlSidecarState& st, char* buf
              "  \"champion_uid\": %d,\n"
              "  \"runner_up_uid\": %d,\n"
              "  \"third_uid\": %d,\n"
-             "  \"fourth_uid\": %d,\n",
+             "  \"fourth_uid\": %d,\n"
+             "  \"finals_host_uid\": %d,\n",
              st.enabled ? "true" : "false",
              st.locked ? "true" : "false",
              st.deferred_until_next_cycle ? "true" : "false",
@@ -278,7 +315,8 @@ static inline bool nl_serialize_sidecar_json(const NlSidecarState& st, char* buf
              st.stage5_spawned ? "true" : "false",
              static_cast<unsigned>(st.cycles_completed),
              static_cast<unsigned>(st.tier_d_count),
-             st.champion_uid, st.runner_up_uid, st.third_uid, st.fourth_uid)) return false;
+             st.champion_uid, st.runner_up_uid, st.third_uid, st.fourth_uid,
+             st.finals_host_uid)) return false;
 
     if (!app_arr("tier_a", st.tier_a, 16, true)) return false;
     if (!app_arr("tier_b", st.tier_b, 16, true)) return false;
@@ -359,6 +397,7 @@ static inline bool nl_parse_sidecar_json(const char* buf, NlSidecarState& out) {
     tmp.runner_up_uid             = read_int("runner_up_uid", 0);
     tmp.third_uid                 = read_int("third_uid", 0);
     tmp.fourth_uid                = read_int("fourth_uid", 0);
+    tmp.finals_host_uid           = read_int("finals_host_uid", 0);
 
     read_arr("tier_a", tmp.tier_a, 16);
     read_arr("tier_b", tmp.tier_b, 16);
@@ -1021,7 +1060,7 @@ static void nl_init_static_ui_strings(bool is_ru) {
 }
 
 static inline bool nl_patch_single_stage_name_if_active(void* st_obj, int32_t uid, bool is_ru) {
-    if (!nl_is_active_runtime() || !is_plausible_ptr(st_obj)) return false;
+    if (!nl_is_active_for_year(nl_live_game_year()) || !is_plausible_ptr(st_obj)) return false;
     int idx = nl_find_stage_name_idx(uid);
     if (idx < 0) return false;
     nl_init_static_ui_strings(is_ru);
@@ -1042,7 +1081,7 @@ static inline bool nl_should_apply_early_branding_pure(bool nl_active, bool defe
 }
 
 static void __cdecl nl_apply_runtime_branding_inner(void* /*arg*/) {
-    if (!nl_should_apply_early_branding_pure(nl_is_active_runtime(), g_nl_state.deferred_until_next_cycle)) return;
+    if (!nl_should_apply_early_branding_pure(nl_is_active_for_year(nl_live_game_year()), g_nl_state.deferred_until_next_cycle)) return;
     bool is_ru = mf_v02_detect_is_russian_live();
     nl_init_static_ui_strings(is_ru);
     auto assign_fn  = reinterpret_cast<FmStrAssignFn>(VA_FM_STR_ASSIGN);
@@ -1222,13 +1261,44 @@ static inline NlCupTiebreakSpec nl_stage4_tiebreak_spec_pure() {
     };
 }
 
+// Pure deterministic single-host selector for UEFA Nations League Final Four (Stage 5):
+// Picks ONE valid host nation strictly from the 4 League A QF winners, avoiding back-to-back repeat hosts
+// whenever at least one other finalist is available (matching real UEFA Nations League Finals hosting!).
+static inline int32_t nl_select_finals_host_pure(const int32_t qf_winners[4],
+                                                 uint16_t cycle_year,
+                                                 int32_t prev_host_uid) {
+    if (!qf_winners) return 0;
+    int32_t valid[4] = {};
+    int nv = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (qf_winners[i] > 0) {
+            bool dup = false;
+            for (int k = 0; k < nv; ++k) if (valid[k] == qf_winners[i]) { dup = true; break; }
+            if (!dup) valid[nv++] = qf_winners[i];
+        }
+    }
+    if (nv == 0) return 0;
+    if (nv == 1) return valid[0];
+    int32_t fresh[4] = {};
+    int nf = 0;
+    for (int i = 0; i < nv; ++i) {
+        if (valid[i] != prev_host_uid) fresh[nf++] = valid[i];
+    }
+    const int32_t* pool = (nf > 0) ? fresh : valid;
+    int np = (nf > 0) ? nf : nv;
+    uint32_t h = (static_cast<uint32_t>(cycle_year) * 2654435761u) ^
+                 static_cast<uint32_t>(pool[0] * 131u) ^
+                 static_cast<uint32_t>(pool[np - 1] * 17u);
+    return pool[h % static_cast<uint32_t>(np)];
+}
+
 static inline NlCupTiebreakSpec nl_stage5_tiebreak_spec_pure() {
     return NlCupTiebreakSpec{
         NL_CUP_DRAW_FIXED_BRACKET,
         NL_CUP_TIEBREAK_ET_PENS, // Single-leg SF / 3rd Place / Final: Extra Time + Penalties (0 replays!)
         NL_CUP_TIEBREAK_ET_PENS, // Defensive fallback
         NL_CUP_TIEBREAK_ET_PENS, // Defensive fallback
-        1u,                      // Hosted at home finalist's national stadium (guaranteed non-NULL!)
+        1u,                      // Safe non-NULL fallback; hook_mh_assign_stadium routes ALL 4 matches to single chosen host nation!
         0u,                      // No replay mode
         1u,                      // Single leg
         false                    // Replays strictly forbidden
@@ -1742,7 +1812,7 @@ static volatile LONG    g_nl_early_brand_calls      = 0;
 
 static void nl_apply_early_branding_if_active(const char* trigger) {
     if (!g_in_fm2006_host) return;
-    if (!nl_should_apply_early_branding_pure(nl_is_active_runtime(), g_nl_state.deferred_until_next_cycle)) return;
+    if (!nl_should_apply_early_branding_pure(nl_is_active_for_year(nl_live_game_year()), g_nl_state.deferred_until_next_cycle)) return;
     if (run_guarded_call(&nl_apply_runtime_branding_inner, nullptr)) {
         LONG n = InterlockedIncrement(&g_nl_early_brand_calls);
         if (n <= 8 && g_nl_cfg.log_events) {
@@ -1750,6 +1820,95 @@ static void nl_apply_early_branding_if_active(const char* trigger) {
                              n, trigger ? trigger : "?");
         }
     }
+}
+
+// Pure tier synchronization when transitioning Russia policy (55 -> 54 in 2022/23 or 54 -> 55):
+// Preserves all non-Russia tier assignments while cleanly cascading 1 promoted nation up if Russia leaves A/B/C!
+static inline void nl_sync_tiers_russia_policy_pure(NlSidecarState& st, bool inc_rus) {
+    if (st.tier_a[0] <= 0 || st.tier_b[0] <= 0 || st.tier_c[0] <= 0) return;
+    int32_t all[60] = {};
+    int n = 0;
+    bool has_rus = false;
+    auto push_u = [&](int32_t u) {
+        if (u <= 0 || n >= 60) return;
+        for (int k = 0; k < n; ++k) if (all[k] == u) return;
+        if (u == MF_NAT_RUS) {
+            if (!inc_rus) return; // drop Russia cleanly!
+            has_rus = true;
+        }
+        all[n++] = u;
+    };
+    for (int i = 0; i < 16; ++i) push_u(st.tier_a[i]);
+    for (int i = 0; i < 16; ++i) push_u(st.tier_b[i]);
+    for (int i = 0; i < 16; ++i) push_u(st.tier_c[i]);
+    int dc = (st.tier_d_count <= 7u) ? static_cast<int>(st.tier_d_count) : 7;
+    for (int i = 0; i < dc; ++i) push_u(st.tier_d[i]);
+    if (inc_rus && !has_rus) push_u(MF_NAT_RUS);
+
+    int expect = inc_rus ? 55 : 54;
+    if (n != expect) {
+        NlTierPartition fb = nl_seed_initial_tiers_pure(inc_rus);
+        memcpy(st.tier_a, fb.tier_a, sizeof(st.tier_a));
+        memcpy(st.tier_b, fb.tier_b, sizeof(st.tier_b));
+        memcpy(st.tier_c, fb.tier_c, sizeof(st.tier_c));
+        memcpy(st.tier_d, fb.tier_d, sizeof(st.tier_d));
+        st.tier_d_count = fb.tier_d_count;
+        return;
+    }
+    for (int i = 0; i < 16; ++i) st.tier_a[i] = all[i];
+    for (int i = 0; i < 16; ++i) st.tier_b[i] = all[16 + i];
+    for (int i = 0; i < 16; ++i) st.tier_c[i] = all[32 + i];
+    memset(st.tier_d, 0, sizeof(st.tier_d));
+    int new_dc = n - 48;
+    for (int i = 0; i < new_dc; ++i) st.tier_d[i] = all[48 + i];
+    st.tier_d_count = static_cast<uint8_t>(new_dc);
+}
+
+// Live cycle-boundary wake-up of COMP(131306) after Confederations Cup 2017 finishes (called from era_timeline_on_date_tick_live)
+struct NlTrans2018Ctx { uint16_t cur_year; uint8_t cur_month; uint8_t cur_day; };
+static void __cdecl nl_transition_2018_inner(void* raw) {
+    auto* c = reinterpret_cast<NlTrans2018Ctx*>(raw);
+    uint16_t target_yr = nl_compute_confed_to_nl_target_year_pure(c->cur_year, c->cur_month);
+    if (target_yr < 2018u) return;
+    DbTable* comp_db = *reinterpret_cast<DbTable**>(VA_COMP_DB_PTR);
+    if (!is_plausible_ptr(comp_db)) return;
+    void* nl_comp = hook_find_by_uid(comp_db, nullptr, NL_HOST_COMP_UID);
+    if (!is_plausible_ptr(nl_comp)) return;
+    uint8_t* cb = reinterpret_cast<uint8_t*>(nl_comp);
+    if (cb[0x98] != 0u) return; // NEVER mutate while Confed 2017 or an active NL cycle has running stages!
+
+    uint16_t cur_comp_yr = *reinterpret_cast<const uint16_t*>(cb + 0x9C);
+    bool needs_reconfig = (cb[0xA9] != 2u) ||
+                          (*reinterpret_cast<const uint16_t*>(cb + 0xAA) != 2000u) ||
+                          ((cur_comp_yr & 1u) != 0u) ||
+                          (cur_comp_yr < target_yr) ||
+                          (cur_comp_yr > target_yr && cur_comp_yr <= 2021u);
+    if (!needs_reconfig && !g_nl_state.deferred_until_next_cycle) return;
+
+    cb[0xA9] = 2u;
+    *reinterpret_cast<uint16_t*>(cb + 0xAA) = 2000u;
+    *reinterpret_cast<uint16_t*>(cb + 0x9C) = target_yr;
+    cb[0x85] = 8u; cb[0x86] = 0u;
+    cb[0x87] = 5u; cb[0x88] = 1u;
+    *reinterpret_cast<uint16_t*>(cb + 0xB4) = mf_gregorian_doy0(2000, 8, 1);
+    cb[0xB6] = 0u;
+    g_nl_state.deferred_until_next_cycle = false;
+    g_nl_state.enabled = true;
+    g_nl_state.locked  = true;
+    g_nl_cfg.active_in_save = true;
+    g_nl_modern_history_active = true;
+    nl_apply_runtime_branding_inner(nullptr);
+    log_newgame_diag("ERA_TIMELINE_NL_ACTIVATED: date=%04u-%02u-%02u COMP(131306) Confed(<=2017) -> UEFA Nations League target_cycle=%u/%u!",
+                     static_cast<unsigned>(c->cur_year), static_cast<unsigned>(c->cur_month), static_cast<unsigned>(c->cur_day),
+                     static_cast<unsigned>(target_yr), static_cast<unsigned>((target_yr + 1u) % 100u));
+}
+
+static void nl_timeline_check_2018_transition_live(uint16_t cur_year, uint8_t cur_month, uint8_t cur_day) {
+    if (!g_in_fm2006_host || era_is_nations_league_enabled()) return;
+    if (!nl_is_active_for_year(2018u)) return;
+    if (cur_year < 2017u || (cur_year == 2017u && (cur_month < 7u || (cur_month == 7u && cur_day < 15u)))) return;
+    NlTrans2018Ctx ctx{ cur_year, cur_month, cur_day };
+    run_guarded_call(&nl_transition_2018_inner, &ctx);
 }
 
 static void __fastcall hook_nl_build_cmps_menu(void* menu_ui, void* /*edx*/) {
@@ -1807,16 +1966,29 @@ static void __cdecl nl_confed_s73_inner(void* raw) {
 }
 
 static void __fastcall hook_nl_confed_s73(void* comp, void* /*edx*/) {
-    if (nl_is_active_runtime() && !g_nl_state.deferred_until_next_cycle && is_plausible_ptr(comp)) {
-        run_guarded_call(&nl_confed_s73_inner, comp);
-        return;
-    }
-    if (!nl_is_active_runtime() && g_nl_cfg.ini_enabled && is_plausible_ptr(comp)) {
-        // Restore vanilla 4-year Confed Cup defaults when classic era (e.g. 2005/06) runs under NL-enabled INI!
-        uint8_t* cb = reinterpret_cast<uint8_t*>(comp);
-        cb[0xA9] = 4u;
-        *reinterpret_cast<uint16_t*>(cb + 0xAA) = 2001u;
-        *reinterpret_cast<uint16_t*>(cb + 0xB4) = mf_gregorian_doy0(2000, 12, 12);
+    if (is_plausible_ptr(comp)) {
+        uint16_t cyr = mf_comp_year(comp);
+        if (nl_is_active_for_year(cyr) && !g_nl_state.deferred_until_next_cycle) {
+            // Post-Confed-2017 rollover snap: if FM jumped 2017+4=2021 (odd), snap cleanly to 2018 (or next even cycle)!
+            if (!era_is_nations_league_enabled() && (cyr & 1u) != 0u) {
+                uint16_t snap = nl_compute_confed_to_nl_target_year_pure(nl_live_game_year(), 7u);
+                if (snap >= 2018u) {
+                    *reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(comp) + 0x9C) = snap;
+                }
+            }
+            run_guarded_call(&nl_confed_s73_inner, comp);
+            return;
+        }
+        if (!nl_is_active_for_year(cyr) && g_nl_cfg.ini_enabled) {
+            // Restore vanilla Confed Cup defaults when classic era (<=2017) runs under NL-enabled INI!
+            uint8_t* cb = reinterpret_cast<uint8_t*>(comp);
+            cb[0xA9] = (era_start_year() < 2005u && cyr < 2005u) ? 2u : 4u;
+            *reinterpret_cast<uint16_t*>(cb + 0xAA) = 2001u;
+            cb[0x85] = 4u; cb[0x86] = 0u;
+            cb[0x87] = 6u; cb[0x88] = 0u;
+            *reinterpret_cast<uint16_t*>(cb + 0xB4) = mf_gregorian_doy0(2000, 12, 12);
+            cb[0xB6] = 0xFFu;
+        }
     }
     if (g_orig_nl_confed_s73) g_orig_nl_confed_s73(comp);
 }
@@ -1837,7 +2009,8 @@ static void __cdecl nl_register_compressed_qual_dates_inner(void* raw) {
 }
 
 static void __fastcall hook_nl_wc_eur_s73(void* comp, void* /*edx*/) {
-    if (nl_is_active_runtime() && !g_nl_state.deferred_until_next_cycle && is_plausible_ptr(comp)) {
+    if (is_plausible_ptr(comp) && nl_is_active_for_year(mf_comp_year(comp)) &&
+        !g_nl_state.deferred_until_next_cycle) {
         run_guarded_call(&nl_register_compressed_qual_dates_inner, comp);
         return;
     }
@@ -1845,7 +2018,8 @@ static void __fastcall hook_nl_wc_eur_s73(void* comp, void* /*edx*/) {
 }
 
 static void __fastcall hook_nl_euro_q_s73(void* comp, void* /*edx*/) {
-    if (nl_is_active_runtime() && !g_nl_state.deferred_until_next_cycle && is_plausible_ptr(comp)) {
+    if (is_plausible_ptr(comp) && nl_is_active_for_year(mf_comp_year(comp)) &&
+        !g_nl_state.deferred_until_next_cycle) {
         run_guarded_call(&nl_register_compressed_qual_dates_inner, comp);
         return;
     }
@@ -1865,7 +2039,8 @@ static void __cdecl nl_confed_s69_inner(void* raw) {
 
     nl_apply_runtime_branding_inner(nullptr);
 
-    bool inc_rus = g_mf_cfg.include_russia_in_europe;
+    // Historical Russia eligibility: included in 2018/19 & 2020/21 in retro saves; from 2022/23+ follows INI!
+    bool inc_rus = (!era_is_nations_league_enabled() && yr < 2022u) ? true : g_mf_cfg.include_russia_in_europe;
     // Seed Cycle 1 if tiers are not yet populated from a previous cycle's Pro/Rel
     if (g_nl_state.tier_a[0] <= 0 || g_nl_state.tier_b[0] <= 0 || g_nl_state.tier_c[0] <= 0) {
         if (g_era_fifa_init.has_nl_tiers && !inc_rus) {
@@ -1885,6 +2060,8 @@ static void __cdecl nl_confed_s69_inner(void* raw) {
             memcpy(g_nl_state.tier_d, init_p.tier_d, sizeof(g_nl_state.tier_d));
             g_nl_state.tier_d_count = init_p.tier_d_count;
         }
+    } else if (g_nl_state.include_russia != inc_rus) {
+        nl_sync_tiers_russia_policy_pure(g_nl_state, inc_rus);
     }
 
     g_nl_state.enabled        = true;
@@ -1894,6 +2071,9 @@ static void __cdecl nl_confed_s69_inner(void* raw) {
     g_nl_state.stage_done_mask= 0u;
     g_nl_state.stage4_spawned = false;
     g_nl_state.stage5_spawned = false;
+    g_nl_finals_host_nat_uid  = 0;
+    g_nl_finals_host_cycle_yr = yr;
+    g_nl_finals_host_sf_seq   = 0u;
     memset(g_nl_state.stage4_ties, 0, sizeof(g_nl_state.stage4_ties));
     memset(&g_nl_last_league_res,  0, sizeof(g_nl_last_league_res));
     memset(&g_nl_last_stage4_plan, 0, sizeof(g_nl_last_stage4_plan));
@@ -1965,13 +2145,13 @@ static void __cdecl nl_confed_s69_inner(void* raw) {
 }
 
 static void __fastcall hook_nl_confed_s69(void* comp, void* /*edx*/, uint32_t arg) {
-    if (nl_is_active_runtime() && is_plausible_ptr(comp)) {
-        NlSlot69Ctx ctx{ comp, false };
-        if (run_guarded_call(&nl_confed_s69_inner, &ctx) && ctx.handled) return;
-    }
-    if (!nl_is_active_runtime() && era_start_year() < 2024u && is_plausible_ptr(comp)) {
+    if (is_plausible_ptr(comp)) {
         uint16_t yr = mf_comp_year(comp);
-        if (yr > 2017u) {
+        if (nl_is_active_for_year(yr)) {
+            NlSlot69Ctx ctx{ comp, false };
+            if (run_guarded_call(&nl_confed_s69_inner, &ctx) && ctx.handled) return;
+        }
+        if (!nl_is_active_for_year(yr) && era_start_year() < 2024u && yr > 2017u) {
             log_newgame_diag("ERA_TIMELINE_CONFED_RETIRED: classic era Confederations Cup retired for yr=%u (> 2017)",
                              static_cast<unsigned>(yr));
             return;
@@ -2000,7 +2180,8 @@ static void __cdecl nl_confed_s71_inner(void* raw) {
 
 static void* __fastcall hook_nl_confed_s71(void* comp, void* /*edx*/, uint8_t stg_idx, uint16_t* p_cnt) {
     bool is_multistage = nl_comp_has_multistage_nl_layout(comp);
-    bool active = nl_is_active_runtime();
+    uint16_t cyr = is_plausible_ptr(comp) ? mf_comp_year(comp) : nl_live_game_year();
+    bool active = nl_is_active_for_year(cyr);
     if ((active && !g_nl_state.deferred_until_next_cycle) || stg_idx >= 2u || is_multistage) {
         if (!active) ++g_nl_defensive_guard_hits; // Enabled=1 -> 0 manual toggle caught safely!
         NlSlot71Ctx ctx{ comp, stg_idx, p_cnt, nullptr };
@@ -2189,8 +2370,10 @@ static void __cdecl nl_confed_s72_inner(void* raw) {
             memcpy(old_b, g_nl_state.tier_b, sizeof(old_b));
             memcpy(old_c, g_nl_state.tier_c, sizeof(old_c));
             memcpy(old_d, g_nl_state.tier_d, sizeof(old_d));
+            bool nxt_inc_rus = (!era_is_nations_league_enabled() && (g_nl_state.cycle_year + 2u) < 2022u)
+                ? true : g_mf_cfg.include_russia_in_europe;
             NlTierPartition nxt = nl_compute_next_cycle_tiers_pure(
-                g_nl_last_league_res, g_nl_last_stage4_plan, out4, g_mf_cfg.include_russia_in_europe);
+                g_nl_last_league_res, g_nl_last_stage4_plan, out4, nxt_inc_rus);
             if (nxt.total_teams == 54u || nxt.total_teams == 55u) {
                 auto count_diff = [](const int32_t* prev, const int32_t* cur, int n) -> int {
                     int diff = 0;
@@ -2237,6 +2420,15 @@ static void __cdecl nl_confed_s72_inner(void* raw) {
         }
         for (int i = 0; i < 4; ++i) g_nl_state.qf_winners[i] = picked_qf[i];
 
+        // Select ONE single host nation among the 4 League A finalists for ALL 4 Stage 5 matches
+        // (both Semi-Finals, 3rd Place, and Final -> stadium(s) of that chosen host country!).
+        int32_t chosen_host = nl_select_finals_host_pure(
+            g_nl_state.qf_winners, g_nl_state.cycle_year, g_nl_state.finals_host_uid);
+        g_nl_state.finals_host_uid = chosen_host;
+        g_nl_finals_host_nat_uid   = chosen_host;
+        g_nl_finals_host_cycle_yr  = g_nl_state.cycle_year;
+        g_nl_finals_host_sf_seq    = 0u;
+
         if (fin_vec.count == 4u) {
             using GameNewFn = void*   (__cdecl*)(uint32_t);
             using CupCtorFn = void*   (__thiscall*)(void*, uint8_t, void*, void*, uint8_t);
@@ -2247,8 +2439,9 @@ static void __cdecl nl_confed_s72_inner(void* raw) {
                 reinterpret_cast<AttachFn>(VA_COMP_ATTACH_STAGE)(c->comp, cs, 1u);
                 g_nl_modern_history_active = true;
                 if (g_nl_cfg.log_events) {
-                    log_newgame_diag("NATIONS_LEAGUE_STAGE5: cycle=%u -> 4-team Finals attached (Jun 04/08, teams=%d,%d,%d,%d, cup_w=%d/%d)!",
+                    log_newgame_diag("NATIONS_LEAGUE_STAGE5: cycle=%u -> 4-team Finals attached (Jun 04/08, host=%d, teams=%d,%d,%d,%d, cup_w=%d/%d)!",
                                      static_cast<unsigned>(g_nl_state.cycle_year),
+                                     chosen_host,
                                      g_nl_state.qf_winners[0], g_nl_state.qf_winners[1],
                                      g_nl_state.qf_winners[2], g_nl_state.qf_winners[3], nw, nl);
                 }
@@ -2302,7 +2495,8 @@ static void __cdecl nl_confed_s72_inner(void* raw) {
 
 static void __fastcall hook_nl_confed_s72(void* comp, void* /*edx*/, void* stage) {
     bool is_multistage = nl_comp_has_multistage_nl_layout(comp);
-    bool active = nl_is_active_runtime();
+    uint16_t cyr = is_plausible_ptr(comp) ? mf_comp_year(comp) : nl_live_game_year();
+    bool active = nl_is_active_for_year(cyr);
     uint8_t stg_idx = is_plausible_ptr(stage) ? reinterpret_cast<const uint8_t*>(stage)[0x08] : 0u;
     if ((active && !g_nl_state.deferred_until_next_cycle) || stg_idx >= 2u || is_multistage) {
         if (!active) {
@@ -2319,7 +2513,8 @@ static void __fastcall hook_nl_confed_s72(void* comp, void* /*edx*/, void* stage
 // --- Hook 131306::slot[108] (0x00C28790): Nations League 6-tier board/media expectations ---
 static uint8_t __fastcall hook_nl_confed_s108(void* comp, void* /*edx*/,
                                               uint8_t idx, void* out_rec, uint8_t* out_tot) {
-    if (!nl_is_active_runtime() || g_nl_state.deferred_until_next_cycle) {
+    uint16_t cyr = is_plausible_ptr(comp) ? mf_comp_year(comp) : nl_live_game_year();
+    if (!nl_is_active_for_year(cyr) || g_nl_state.deferred_until_next_cycle) {
         return g_orig_nl_confed_s108 ? g_orig_nl_confed_s108(comp, idx, out_rec, out_tot) : 0u;
     }
     if (out_tot) *out_tot = 6u;
@@ -2357,7 +2552,7 @@ static void __cdecl nl_read_fixture_meta_inner(void* raw) {
 
 static float __fastcall hook_nl_fifa_get_imp(void* fifa_mgr, void* /*edx*/, void* fixture) {
     float orig_val = g_orig_nl_fifa_get_imp ? g_orig_nl_fifa_get_imp(fifa_mgr, fixture) : 1.0f;
-    if (!nl_is_active_runtime() || !is_plausible_ptr(fixture)) return orig_val;
+    if (!nl_is_active_for_year(nl_live_game_year()) || !is_plausible_ptr(fixture)) return orig_val;
     NlFifaImpCtx ctx{ fixture, 0, 0u };
     if (run_guarded_call(&nl_read_fixture_meta_inner, &ctx) && ctx.comp_uid == NL_HOST_COMP_UID) {
         return nl_adjust_fifa_importance_pure(orig_val, ctx.comp_uid, ctx.stage_idx, true);
@@ -2435,7 +2630,7 @@ static void __cdecl nl_filter_hist_inner(void* raw) {
 
 static NlCompHistList* __fastcall hook_nl_get_comp_hist_list(void* hist_mgr, void* /*edx*/, void* comp) {
     NlCompHistList* list = g_orig_nl_get_comp_hist_list ? g_orig_nl_get_comp_hist_list(hist_mgr, comp) : nullptr;
-    if (!list || !nl_is_active_runtime() || g_nl_state.deferred_until_next_cycle || !is_plausible_ptr(comp)) {
+    if (!list || !nl_is_active_for_year(nl_live_game_year()) || g_nl_state.deferred_until_next_cycle || !is_plausible_ptr(comp)) {
         return list;
     }
     NlHistFilterCtx ctx{ comp, list, 0 };
@@ -2453,6 +2648,9 @@ static void nl_on_return_to_main_menu() {
     g_nl_cfg.active_in_save = g_nl_cfg.ini_enabled;
     g_nl_modern_history_active = g_nl_cfg.ini_enabled;
     memset(&g_nl_state, 0, sizeof(g_nl_state));
+    g_nl_finals_host_nat_uid  = 0;
+    g_nl_finals_host_cycle_yr = 0u;
+    g_nl_finals_host_sf_seq   = 0u;
     memset(&g_nl_last_league_res,  0, sizeof(g_nl_last_league_res));
     memset(&g_nl_last_stage4_plan, 0, sizeof(g_nl_last_stage4_plan));
     g_nl_has_last_league_res = false;
@@ -2467,26 +2665,30 @@ static void nl_on_fm_save_loaded_w(const wchar_t* fm_path) {
     NlSidecarState parsed{};
     if (nl_read_sidecar_safe_w(sc, parsed)) {
         g_nl_state = parsed;
+        g_nl_finals_host_nat_uid  = (parsed.enabled && parsed.finals_host_uid > 0) ? parsed.finals_host_uid : 0;
+        g_nl_finals_host_cycle_yr = parsed.cycle_year;
+        g_nl_finals_host_sf_seq   = 0u;
         g_nl_cfg.active_in_save = parsed.enabled;
         g_nl_modern_history_active = parsed.enabled && !parsed.deferred_until_next_cycle;
-        if (parsed.enabled && g_in_fm2006_host) {
+        if (parsed.enabled && g_in_fm2006_host && nl_is_active_for_year(nl_live_game_year())) {
             run_guarded_call(&nl_apply_runtime_branding_inner, nullptr);
         }
     } else {
-        // Pre-NL save loaded: honor ini_enabled ONLY at next clean even-year boundary!
+        // Pre-NL save loaded: honor ini_enabled ONLY at next clean even-year boundary (>= 2018 in retro saves)!
         memset(&g_nl_state, 0, sizeof(g_nl_state));
+        g_nl_finals_host_nat_uid  = 0;
+        g_nl_finals_host_cycle_yr = 0u;
+        g_nl_finals_host_sf_seq   = 0u;
         g_nl_cfg.active_in_save = g_nl_cfg.ini_enabled;
         g_nl_modern_history_active = false;
         if (g_nl_cfg.ini_enabled) {
             g_nl_state.enabled = true;
             g_nl_state.locked  = true;
             g_nl_state.deferred_until_next_cycle = true;
-            uint16_t cur_yr = era_start_year();
-            if (g_in_fm2006_host) {
-                uint16_t live_yr = *reinterpret_cast<const volatile uint16_t*>(0x014EAB3Au);
-                if (live_yr >= 1990u && live_yr <= 2150u) cur_yr = live_yr;
-            }
-            g_nl_state.defer_target_year = static_cast<uint16_t>((cur_yr + 2u) & ~1u);
+            uint16_t cur_yr = nl_live_game_year();
+            uint16_t next_even = static_cast<uint16_t>((cur_yr + 2u) & ~1u);
+            if (!era_is_nations_league_enabled() && next_even < 2018u) next_even = 2018u;
+            g_nl_state.defer_target_year = next_even;
         }
     }
 }
@@ -2495,7 +2697,10 @@ static void nl_on_fm_save_committed_w(const wchar_t* fm_path) {
     if (!fm_path || !fm_path[0]) return;
     wcsncpy(g_nl_active_fm_path, fm_path, MAX_PATH - 1);
     g_nl_active_fm_path[MAX_PATH - 1] = L'\0';
-    if (!nl_is_active_runtime()) return;
+    bool should_persist = nl_is_active_for_year(nl_live_game_year()) ||
+                          g_nl_state.cycles_completed > 0u ||
+                          g_nl_state.cycle_year >= 2018u;
+    if (!should_persist) return;
     g_nl_state.enabled = true;
     g_nl_state.locked  = true;
     wchar_t sc[MAX_PATH] = {};

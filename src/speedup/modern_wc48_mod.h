@@ -529,10 +529,10 @@ struct Wc48KoRoundSpec {
 
 // 2026 baseline table (Sun Jul 19 Final, Sat Jul 18 3rd Place, Wed Jun 24 MD3 end -> Sat Jun 27..Wed Jul 1 R32 across 5 matchdays!)
 static const Wc48KoRoundSpec kWc48KoRounds[6] = {
-    { 0x06u,           0x00u,           0u, 32u, 16u, 32u, 27u, 5u, 1500u }, // R32 (Sat Jun 27 .. Wed Jul 1: 5 matchdays, +3d after GS end!)
-    { MF_STAGE_ID_R16, 0x06u,           0u, 16u,  8u,  0u,  5u, 6u, 1600u }, // R16 (Sun Jul 5 .. Mon Jul 6: 2 matchdays, +4..8d rest!)
-    { 0x11u,           MF_STAGE_ID_R16, 0u,  8u,  4u,  0u,  9u, 6u, 1700u }, // QF  (Thu Jul 9 .. Fri Jul 10: 2 matchdays, +4d rest!)
-    { 0x12u,           0x11u,           0u,  4u,  2u,  0u, 14u, 6u, 2000u }, // SF  (Tue Jul 14 .. Wed Jul 15: 2 matchdays, +5d rest!)
+    { 0x06u,           0x00u,           0u, 32u, 16u, 32u, 27u, 5u, 1500u }, // R32 (Sat Jun 27 .. Wed Jul 1: 5 matchdays, 3+3+4+3+3, +3d after GS end!)
+    { MF_STAGE_ID_R16, 0x06u,           0u, 16u,  8u,  0u,  4u, 6u, 1500u }, // R16 (Sat Jul 4 .. Mon Jul 6: 3 matchdays, 3+3+2, +3..7d rest!)
+    { 0x11u,           MF_STAGE_ID_R16, 0u,  8u,  4u,  0u,  9u, 6u, 1700u }, // QF  (Thu Jul 9 .. Fri Jul 10: 2 matchdays, 2+2, +3..5d rest!)
+    { 0x12u,           0x11u,           0u,  4u,  2u,  0u, 14u, 6u, 2000u }, // SF  (Tue Jul 14 .. Wed Jul 15: 2 matchdays, 1+1, +4..5d rest!)
     { 0x13u,           0x12u,           1u,  2u,  1u,  0u, 18u, 6u, 1800u }, // 3rd Place (Sat Jul 18, +3..4d)
     { 0x14u,           0x12u,           0u,  2u,  1u,  0u, 19u, 6u, 2000u }, // Final (Sun Jul 19, +4..5d after SF!)
 };
@@ -579,8 +579,9 @@ static inline int wc48_get_ko_round_match_slots_pure(int round_idx, Wc48KoMatchS
         return 16;
     }
     if (round_idx == 1) {
-        static const int8_t   kR16Days[8]  = { 0,0,0,0, 1,1,1,1 };
-        static const uint16_t kR16Times[8] = { 1400, 1700, 1930, 2130, 1400, 1700, 1930, 2130 };
+        // 8 R16 matches across 3 consecutive days: Day0(3), Day1(3), Day2(2) — max 3 matches/day, >=3d rest before QF!
+        static const int8_t   kR16Days[8]  = { 0,0,0, 1,1,1, 2,2 };
+        static const uint16_t kR16Times[8] = { 1500, 1800, 2100, 1500, 1800, 2100, 1700, 2030 };
         for (int m = 0; m < 8; ++m) {
             out_slots[m].venue_type = static_cast<uint8_t>(6u + (m % 8));
             out_slots[m].day_offset = kR16Days[m];
@@ -630,12 +631,14 @@ static inline void wc48_day_num_to_date(int dnum, uint8_t& out_mon0, uint8_t& ou
     }
 }
 
-// 2026 baseline Group Stage matchdays (Thu Jun 11 .. Wed Jun 24: 3 groups/day across 4 days, exact 5d rest per group!)
+// 2026 baseline Group Stage matchdays (Sun Jun 7 .. Wed Jun 24: 2 groups/day = 4 matches/day across 6 waves, exact 6d rest per group!)
 static const uint8_t kWc48GsMdDays[12][3] = {
-    { 11, 16, 21 }, { 11, 16, 21 }, { 11, 16, 21 },
-    { 12, 17, 22 }, { 12, 17, 22 }, { 12, 17, 22 },
-    { 13, 18, 23 }, { 13, 18, 23 }, { 13, 18, 23 },
-    { 14, 19, 24 }, { 14, 19, 24 }, { 14, 19, 24 },
+    {  7, 13, 19 }, {  7, 13, 19 },
+    {  8, 14, 20 }, {  8, 14, 20 },
+    {  9, 15, 21 }, {  9, 15, 21 },
+    { 10, 16, 22 }, { 10, 16, 22 },
+    { 11, 17, 23 }, { 11, 17, 23 },
+    { 12, 18, 24 }, { 12, 18, 24 },
 };
 
 struct Wc48CycleCalendar {
@@ -669,7 +672,7 @@ static inline void wc48_build_cycle_calendar_pure(uint16_t yr, Wc48CycleCalendar
     uint8_t fin_jul = mf_wc48_final_jul_day(yr);
     int f_num = 30 + static_cast<int>(fin_jul); // e.g., 2026->49(Jul 19), 2030->51(Jul 21), 2034->46(Jul 16)
 
-    static const int kKoOffsets[6] = { -22, -14, -10, -5, -1, 0 };
+    static const int kKoOffsets[6] = { -22, -15, -10, -5, -1, 0 };
     for (int r = 0; r < 6; ++r) {
         out->ko[r] = kWc48KoRounds[r];
         wc48_day_num_to_date(f_num + kKoOffsets[r], out->ko[r].month0, out->ko[r].day);
@@ -677,10 +680,10 @@ static inline void wc48_build_cycle_calendar_pure(uint16_t yr, Wc48CycleCalendar
 
     int gs_end = f_num - 25; // Wednesday, exact 3 days before Saturday R32 kickoff!
     for (int g = 0; g < 12; ++g) {
-        int wave = g / 3; // 0..3 (3 groups/day): A-C end at gs_end-3, J-L end at gs_end
-        int md3 = gs_end - (3 - wave);
-        int md2 = md3 - 5;
-        int md1 = md2 - 5;
+        int wave = g / 2; // 0..5 (2 groups/day = 4 matches/day, 0 days > 4 matches, exact 6d rest per group!)
+        int md3 = gs_end - (5 - wave);
+        int md2 = md3 - 6;
+        int md1 = md2 - 6;
         wc48_day_num_to_date(md1, out->gs_mon0[g][0], out->gs_day[g][0]);
         wc48_day_num_to_date(md2, out->gs_mon0[g][1], out->gs_day[g][1]);
         wc48_day_num_to_date(md3, out->gs_mon0[g][2], out->gs_day[g][2]);
@@ -698,7 +701,7 @@ static inline void wc48_build_cycle_calendar_pure(uint16_t yr, Wc48CycleCalendar
     int distinct = 0;
     for (int b = 0; b < 16; ++b) if (day_mask & (1u << b)) ++distinct;
 
-    out->gs_md3_start_dnum = gs_end - 3;
+    out->gs_md3_start_dnum = gs_end - 5;
     out->gs_md3_end_dnum   = gs_end;
     out->r32_dnum          = f_num - 22;
     out->r32_end_dnum      = out->r32_dnum + max_off;
@@ -1806,6 +1809,27 @@ struct Wc48AuditSnapshot {
 };
 static Wc48AuditSnapshot g_wc48_last_audit = {};
 
+// Pure cycle-year resolver for all 6 WC confederation qualifiers (100100..100105):
+//   * Uses parent WORLD_CUP->year directly whenever valid (>= 1998), preserving exact WC 2002..2022 vs 2026+!
+//   * Fallback maps any qualifier year cleanly to its next WC year (4k+2 >= qual_yr):
+//       2019/2020/2021/2022 -> 2022 (classic 32-team); 2023/2024/2025/2026 -> 2026 (WC-48)!
+static inline uint16_t wc48_resolve_cycle_year_pure(uint16_t parent_yr, uint16_t qual_yr) {
+    if (parent_yr >= 1998u && parent_yr <= 2200u) return parent_yr;
+    if (qual_yr >= 1998u && qual_yr <= 2200u) {
+        return static_cast<uint16_t>(((qual_yr + 1u) / 4u) * 4u + 2u);
+    }
+    return 2026u;
+}
+
+static inline uint16_t wc48_resolve_parent_wc_year(void* qcomp) {
+    if (!is_plausible_ptr(qcomp)) return 0u;
+    uint8_t* wb = reinterpret_cast<uint8_t*>(qcomp);
+    void* parent = *reinterpret_cast<void* const*>(wb + 0xD4);
+    uint16_t py = (is_plausible_ptr(parent) && safe_get_uid(parent) == MF_UID_WORLD_CUP)
+        ? mf_comp_year(parent) : 0u;
+    return wc48_resolve_cycle_year_pure(py, mf_comp_year(qcomp));
+}
+
 // --- A. WC_WORLD_CUP::pick_teams (0x00C42E20): build 48-team 12x4 GROUP_STAGE ---
 struct Wc48PickCtx {
     void* wc;
@@ -1818,7 +1842,7 @@ static void __cdecl wc48_pick_teams_inner(void* raw) {
     void* wc = c->wc;
     if (!is_plausible_ptr(wc) || safe_get_uid(wc) != MF_UID_WORLD_CUP) return;
     uint16_t yr = mf_comp_year(wc);
-    if (!era_is_modern_formats() || yr < 2026u) return;
+    if (!mf_wc48_active_for_cycle(yr) || yr < 2026u) return;
 
     uint8_t* wb = reinterpret_cast<uint8_t*>(wc);
     MultiHostCycle cyc = mh_resolve_cycle(MF_UID_WORLD_CUP, yr);
@@ -2152,7 +2176,7 @@ static void __cdecl wc48_pick_teams_inner(void* raw) {
 }
 
 static void __fastcall hook_wc48_pick_teams(void* wc, void* /*edx*/) {
-    if (mf_wc48_active() && is_plausible_ptr(wc)) {
+    if (is_plausible_ptr(wc) && mf_wc48_active_for_cycle(mf_comp_year(wc))) {
         Wc48PickCtx ctx{ wc, false };
         if (run_guarded_call(&wc48_pick_teams_inner, &ctx) && ctx.handled) {
             return;
@@ -2171,13 +2195,14 @@ static void __cdecl wc48_defer_stage1_inner(void* raw) {
     auto* c = reinterpret_cast<Wc48Stg1DeferCtx*>(raw);
     c->handled = false;
     if (!is_plausible_ptr(c->wc) || safe_get_uid(c->wc) != MF_UID_WORLD_CUP) return;
-    if (!era_is_modern_formats() || mf_comp_year(c->wc) < 2026u) return;
+    uint16_t yr = mf_comp_year(c->wc);
+    if (!mf_wc48_active_for_cycle(yr) || yr < 2026u) return;
     reinterpret_cast<void (__thiscall*)(void*)>(VA_MF_COMP_POST_STAGE1_C)(c->wc);
     c->handled = true;
 }
 
 static void __fastcall hook_wc48_stage1_placeholder(void* wc, void* /*edx*/) {
-    if (mf_wc48_active() && is_plausible_ptr(wc)) {
+    if (is_plausible_ptr(wc) && mf_wc48_active_for_cycle(mf_comp_year(wc))) {
         Wc48Stg1DeferCtx ctx{ wc, false };
         if (run_guarded_call(&wc48_defer_stage1_inner, &ctx) && ctx.handled) {
             return;
@@ -2255,7 +2280,7 @@ static void __cdecl wc48_on_stage_done_inner(void* raw) {
 }
 
 static void __fastcall hook_wc48_slot72_on_stage_done(void* wc, void* /*edx*/, void* stage) {
-    if (mf_wc48_active() && is_plausible_ptr(wc) && is_plausible_ptr(stage)) {
+    if (is_plausible_ptr(wc) && is_plausible_ptr(stage) && mf_wc48_active_for_cycle(mf_comp_year(wc))) {
         Wc48StageDoneCtx ctx{ wc, stage, false };
         if (run_guarded_call(&wc48_on_stage_done_inner, &ctx) && ctx.handled) {
             return;
@@ -2278,7 +2303,7 @@ static void __cdecl wc48_slot71_inner(void* raw) {
     void* wc = c->wc;
     if (!is_plausible_ptr(wc) || safe_get_uid(wc) != MF_UID_WORLD_CUP) return;
     uint16_t yr = mf_comp_year(wc);
-    if (!era_is_modern_formats() || yr < 2026u) return;
+    if (!mf_wc48_active_for_cycle(yr) || yr < 2026u) return;
 
     Wc48CycleCalendar cal{};
     wc48_build_cycle_calendar_pure(yr, &cal);
@@ -2480,7 +2505,7 @@ static void __cdecl wc48_slot71_inner(void* raw) {
 }
 
 static void* __fastcall hook_wc48_slot71(void* wc, void* /*edx*/, uint8_t stg_idx, uint16_t* p_cnt) {
-    if (mf_wc48_active() && is_plausible_ptr(wc)) {
+    if (is_plausible_ptr(wc) && mf_wc48_active_for_cycle(mf_comp_year(wc))) {
         Wc48Slot71Ctx ctx{ wc, stg_idx, p_cnt, nullptr };
         if (run_guarded_call(&wc48_slot71_inner, &ctx) && ctx.out_settings) {
             return ctx.out_settings;
@@ -2500,7 +2525,7 @@ static inline uint32_t wc48_slot108_total_teams_pure() {
 // --- E. WC_WORLD_CUP::slot[108] (0x00C3EE60): adds Round of 32 (0x06) to board expectations ---
 static uint8_t __fastcall hook_wc48_slot108(void* wc, void* /*edx*/,
                                             uint8_t idx, void* out_rec, uint8_t* out_tot) {
-    if (!mf_wc48_active()) {
+    if (!is_plausible_ptr(wc) || !mf_wc48_active_for_cycle(mf_comp_year(wc))) {
         return g_orig_wc48_slot108 ? g_orig_wc48_slot108(wc, idx, out_rec, out_tot) : 0u;
     }
     if (out_tot) *out_tot = 9u;
@@ -2529,18 +2554,18 @@ static uint8_t __fastcall hook_wc48_slot108(void* wc, void* /*edx*/,
 // --- F. WC_SOUTH_AMERICA::slot71 (0x00C45080): upgrade CONMEBOL direct spots 4 -> 6 - auto_conmebol! ---
 static void* __fastcall hook_wc48_sa_slot71(void* comp, void* /*edx*/, uint8_t stg_idx, uint16_t* p_cnt) {
     void* res = g_orig_wc48_sa_s71 ? g_orig_wc48_sa_s71(comp, stg_idx, p_cnt) : nullptr;
-    if (mf_wc48_active() && stg_idx == 0u && is_plausible_ptr(res) && is_plausible_ptr(comp)) {
-        uint8_t* wb = reinterpret_cast<uint8_t*>(comp);
-        void* parent = *reinterpret_cast<void* const*>(wb + 0xD4);
-        uint16_t pyr = is_plausible_ptr(parent) ? mf_comp_year(parent) : (mf_comp_year(comp) + 2u);
-        MultiHostCycle cyc = mh_resolve_cycle(MF_UID_WORLD_CUP, pyr);
-        Wc48QuotaPlan q = wc48_compute_quotas(cyc);
-        // Single 10-team league settings: [lss + 0x11] = direct qualifiers (6 - auto_conmebol),
-        // [lss + 0x12] = 1 (7th place -> live WC_SA Stage 1 Intercontinental Playoff vs CONCACAF!)
-        uint8_t* lss = reinterpret_cast<uint8_t*>(res);
-        if (lss[0x0B] >= 7u && lss[0x0B] <= 10u) {
-            lss[0x11] = static_cast<uint8_t>(q.direct_conmebol);
-            lss[0x12] = (static_cast<int>(lss[0x11]) + 1 <= static_cast<int>(lss[0x0B])) ? 1u : 0u;
+    if (stg_idx == 0u && is_plausible_ptr(res) && is_plausible_ptr(comp)) {
+        uint16_t pyr = wc48_resolve_parent_wc_year(comp);
+        if (mf_wc48_active_for_cycle(pyr)) {
+            MultiHostCycle cyc = mh_resolve_cycle(MF_UID_WORLD_CUP, pyr);
+            Wc48QuotaPlan q = wc48_compute_quotas(cyc);
+            // Single 10-team league settings: [lss + 0x11] = direct qualifiers (6 - auto_conmebol),
+            // [lss + 0x12] = 1 (7th place -> live WC_SA Stage 1 Intercontinental Playoff vs CONCACAF!)
+            uint8_t* lss = reinterpret_cast<uint8_t*>(res);
+            if (lss[0x0B] >= 7u && lss[0x0B] <= 10u) {
+                lss[0x11] = static_cast<uint8_t>(q.direct_conmebol);
+                lss[0x12] = (static_cast<int>(lss[0x11]) + 1 <= static_cast<int>(lss[0x0B])) ? 1u : 0u;
+            }
         }
     }
     return res;
@@ -2720,7 +2745,8 @@ static void __cdecl wc48_concacaf_stage0_inner(void* raw) {
 }
 
 static void __fastcall hook_wc48_concacaf_stage0(void* comp, void* /*edx*/) {
-    if (mf_multihost_active() && is_plausible_ptr(comp)) {
+    if (is_plausible_ptr(comp) &&
+        mf_multihost_active_for_comp_year(MF_UID_WORLD_CUP, wc48_resolve_parent_wc_year(comp))) {
         Wc48CcStage0Ctx ctx{ comp, false };
         if (run_guarded_call(&wc48_concacaf_stage0_inner, &ctx) && ctx.handled) return;
     }
@@ -2834,7 +2860,9 @@ static void __cdecl wc48_concacaf_slot71_inner(void* raw) {
 }
 
 static void* __fastcall hook_wc48_concacaf_slot71(void* comp, void* /*edx*/, uint8_t stg_idx, uint16_t* p_cnt) {
-    if (mf_multihost_active() && stg_idx == 0u && is_plausible_ptr(comp)) {
+    uint16_t pyr = is_plausible_ptr(comp) ? wc48_resolve_parent_wc_year(comp) : 0u;
+    if (stg_idx == 0u && is_plausible_ptr(comp) &&
+        mf_multihost_active_for_comp_year(MF_UID_WORLD_CUP, pyr)) {
         Wc48CcSlot71Ctx ctx{ comp, stg_idx, p_cnt, nullptr };
         if (run_guarded_call(&wc48_concacaf_slot71_inner, &ctx) && ctx.out_settings) {
             return ctx.out_settings;
@@ -2844,10 +2872,7 @@ static void* __fastcall hook_wc48_concacaf_slot71(void* comp, void* /*edx*/, uin
     // Also update Stage 2 (Hexagonal 6-team final group) direct spots for WC-48 so 3 hosts don't yield 3-3=0!
     // v0.5.12 Bug 4 Fix: ALWAYS set lss[0x12] = 1 (exact 1 Hexagonal playoff spot -> matches WC_SA Stage 1
     // CONMEBOL 7th vs CONCACAF Playoff 1-to-1 with ZERO dangling flag and ZERO NULL return from 0x00C41810!)
-    if (mf_wc48_active() && stg_idx == 2u && is_plausible_ptr(res) && is_plausible_ptr(comp)) {
-        uint8_t* wb = reinterpret_cast<uint8_t*>(comp);
-        void* parent = *reinterpret_cast<void* const*>(wb + 0xD4);
-        uint16_t pyr = is_plausible_ptr(parent) ? mf_comp_year(parent) : (mf_comp_year(comp) + 2u);
+    if (stg_idx == 2u && is_plausible_ptr(res) && is_plausible_ptr(comp) && mf_wc48_active_for_cycle(pyr)) {
         MultiHostCycle cyc = mh_resolve_cycle(MF_UID_WORLD_CUP, pyr);
         Wc48QuotaPlan q = wc48_compute_quotas(cyc);
         uint8_t* lss = reinterpret_cast<uint8_t*>(res);
@@ -2955,25 +2980,13 @@ static void __fastcall hook_wc48_ofc_ipo_vs_sam(void* comp, void* /*edx*/) {
     if (g_orig_wc48_ofc_ipo) g_orig_wc48_ofc_ipo(comp);
 }
 
-// Helper: resolve WC cycle year from any WC_* qualifier comp
-static inline uint16_t wc48_resolve_parent_wc_year(void* qcomp) {
-    if (!is_plausible_ptr(qcomp)) return 2026u;
-    uint8_t* wb = reinterpret_cast<uint8_t*>(qcomp);
-    void* parent = *reinterpret_cast<void* const*>(wb + 0xD4);
-    if (is_plausible_ptr(parent) && safe_get_uid(parent) == MF_UID_WORLD_CUP) {
-        uint16_t py = mf_comp_year(parent);
-        if (py >= 2026u) return py;
-    }
-    uint16_t qy = mf_comp_year(qcomp);
-    return (qy >= 2023u) ? static_cast<uint16_t>(((qy + 3u) / 4u) * 4u + 2u) : 2026u;
-}
-
 // --- Bug 1 Fix: WC_OCEANIA::slot71 (0x00C44D20) ---
 // OFC Stage 0 Final WINNER (e.g. New Zealand) -> DIRECT TO WORLD_CUP (1301385)!
 // OFC Stage 0 Final LOSER  (2nd place)        -> cond 0x15 (Intercontinental Playoff vs AFC PO Winner)!
 static void* __fastcall hook_wc48_ofc_slot71(void* comp, void* /*edx*/, uint8_t stg_idx, uint16_t* p_cnt) {
     void* res = g_orig_wc48_ofc_slot71 ? g_orig_wc48_ofc_slot71(comp, stg_idx, p_cnt) : nullptr;
-    if (mf_wc48_active() && stg_idx == 0u && is_plausible_ptr(res) && is_plausible_ptr(comp)) {
+    if (stg_idx == 0u && is_plausible_ptr(res) && is_plausible_ptr(comp) &&
+        mf_wc48_active_for_cycle(wc48_resolve_parent_wc_year(comp))) {
         uint8_t* css = reinterpret_cast<uint8_t*>(res);
         // Flip the single vanilla outcome [css+0x18] (rid=0x14, is_loser=0 -> cond 0x15) to is_loser=1 (OFC 2nd -> IPO!)
         uint8_t ocnt = css[0x20];
@@ -2995,7 +3008,7 @@ static void* __fastcall hook_wc48_ofc_slot71(void* comp, void* /*edx*/, uint8_t 
 }
 
 // Guard WC_ASIA::start_interconf_po (0x00C429E0):
-//   1) Ensure OFC Stage 0's outcome targets OFC 2nd (loser), NEVER OFC 1st!
+//   1) Ensure OFC Stage 0's outcome targets OFC 2nd (loser) ONLY for WC-48 cycles (>= 2026)!
 //   2) Prevent unchecked NULL deref at 0x00C42B30 -> 0x00B3E6E0(NULL) when year > 2006 and OFC Stage 0 is NULL!
 struct Wc48OfcGuardCtx { void* asi; bool safe_to_run; };
 static void __cdecl wc48_ensure_ofc_stg0_ipo_is_loser_inner(void* raw) {
@@ -3014,6 +3027,7 @@ static void __cdecl wc48_ensure_ofc_stg0_ipo_is_loser_inner(void* raw) {
         c->safe_to_run = false;
         return;
     }
+    if (!mf_wc48_active_for_cycle(wc48_resolve_parent_wc_year(c->asi))) return;
     void* s0 = mf_comp_get_stage_safe(ofc, 0u);
     if (!is_plausible_ptr(s0) || *reinterpret_cast<const uintptr_t*>(s0) != VA_WC48_CUP_STAGE_VT) return;
     // CUP_STAGE + 0x24 -> CUP_STAGE_SETTINGS* (patch legacy saves before 0x00B3E6E0 queries cond 0x15!)
@@ -3048,7 +3062,7 @@ static void __fastcall hook_wc48_asia_interconf(void* comp, void* /*edx*/) {
 //   * Stage 2 (4x4 = 16 teams, same 6 native dates!): 8 direct (or 7 when 1 AFC host) + 2 best 3rd -> Stage 3 AFC PO!
 //   * Stage 3 (2-team AFC PO): ALWAYS Winner -> Stage 4 IPO (vs OFC 2nd), Loser -> ELIMINATED!
 static void* __fastcall hook_wc48_asia_slot71(void* comp, void* /*edx*/, uint8_t stg_idx, uint16_t* p_cnt) {
-    if (!mf_wc48_active() || !is_plausible_ptr(comp)) {
+    if (!is_plausible_ptr(comp) || !mf_wc48_active_for_cycle(wc48_resolve_parent_wc_year(comp))) {
         return g_orig_wc48_asia_slot71 ? g_orig_wc48_asia_slot71(comp, stg_idx, p_cnt) : nullptr;
     }
 
@@ -3139,8 +3153,9 @@ static bool g_wc48_eur_s2_patched = false;
 
 static void mf_wc48_pre_wc_eur_slot71(void* comp, uint8_t stg_idx) {
     g_wc48_eur_s2_patched = false;
-    if (!mf_wc48_active() || stg_idx != 2u || !is_plausible_ptr(comp)) return;
+    if (stg_idx != 2u || !is_plausible_ptr(comp)) return;
     uint16_t pyr = wc48_resolve_parent_wc_year(comp);
+    if (!mf_wc48_active_for_cycle(pyr)) return;
     MultiHostCycle cyc = mh_resolve_cycle(MF_UID_WORLD_CUP, pyr);
     int h_uefa = mh_count_auto_hosts_in_cont(cyc, MF_CONT_UEFA);
     uint8_t comp_hosts = reinterpret_cast<const uint8_t*>(comp)[0x190];
@@ -3168,9 +3183,10 @@ static void mf_wc48_post_wc_eur_slot71(void* comp, uint8_t stg_idx, void* res) {
         patch_code_bytes(VA_WC48_EUR_S2_CNT_B, orig_b, sizeof(orig_b));
         g_wc48_eur_s2_patched = false;
     }
-    if (!mf_wc48_active() || stg_idx != 1u || !is_plausible_ptr(comp) || !is_plausible_ptr(res)) return;
+    if (stg_idx != 1u || !is_plausible_ptr(comp) || !is_plausible_ptr(res)) return;
 
     uint16_t pyr = wc48_resolve_parent_wc_year(comp);
+    if (!mf_wc48_active_for_cycle(pyr)) return;
     MultiHostCycle cyc = mh_resolve_cycle(MF_UID_WORLD_CUP, pyr);
     int h_uefa = mh_count_auto_hosts_in_cont(cyc, MF_CONT_UEFA);
     uint8_t* lss = reinterpret_cast<uint8_t*>(res);
@@ -3218,7 +3234,7 @@ static void __cdecl wc48_concacaf_get_po_inner(void* raw) {
 }
 
 static void* __fastcall hook_wc48_concacaf_get_po(void* comp, void* /*edx*/) {
-    if (mf_wc48_active() && is_plausible_ptr(comp)) {
+    if (is_plausible_ptr(comp) && mf_wc48_active_for_cycle(wc48_resolve_parent_wc_year(comp))) {
         Wc48ConcPoCtx ctx{ comp, nullptr };
         if (run_guarded_call(&wc48_concacaf_get_po_inner, &ctx) && ctx.out_team) {
             return ctx.out_team;
@@ -3234,8 +3250,9 @@ static void* __fastcall hook_wc48_concacaf_get_po(void* comp, void* /*edx*/) {
 //   * hosts=2/3:            lss[0x11]=1 + VA_MF_GS_ADD_BEST_PLACED(1/2, direct) + WORLD_CUP qual dest!
 static void* __fastcall hook_wc48_caf_slot71(void* comp, void* /*edx*/, uint8_t stg_idx, uint16_t* p_cnt) {
     void* res = g_orig_wc48_caf_slot71 ? g_orig_wc48_caf_slot71(comp, stg_idx, p_cnt) : nullptr;
-    if (mf_wc48_active() && stg_idx == 1u && is_plausible_ptr(res) && is_plausible_ptr(comp)) {
+    if (stg_idx == 1u && is_plausible_ptr(res) && is_plausible_ptr(comp)) {
         uint16_t pyr = wc48_resolve_parent_wc_year(comp);
+        if (!mf_wc48_active_for_cycle(pyr)) return res;
         MultiHostCycle cyc = mh_resolve_cycle(MF_UID_WORLD_CUP, pyr);
         Wc48QuotaPlan q = wc48_compute_quotas(cyc);
 
@@ -3389,7 +3406,8 @@ static void install_modern_wc48_hooks() {
         install_hook(VA_WC48_OFC_IPO_VS_SAM, exp_ofc_ipo, sizeof(exp_ofc_ipo),
                      reinterpret_cast<void*>(&hook_wc48_ofc_ipo_vs_sam), true));
 
-    if (!mf_wc48_active()) {
+    if (!g_mf_cfg.enabled || !g_mf_cfg.wc48 ||
+        (!era_is_modern_formats() && !era_dynamic_format_evolution_enabled())) {
         log_newgame_diag("ModernFormats Phase 2 (WC-48): disabled via [ModernFormats] wc48=0 / FM2006_NO_WC48=1 (ipo_guards sam=%d ofc=%d)",
                          g_orig_wc48_sam_ipo ? 1 : 0, g_orig_wc48_ofc_ipo ? 1 : 0);
         return;
