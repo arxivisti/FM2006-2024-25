@@ -242,8 +242,12 @@ def main():
     nat_uefa = []
     nat_fifa = []
     eu_errs = []
+    short_uefa_a3 = []
+    uefa_check_uids = set(a99.UEFA_NATION_1999_TOTALS.keys()) | {120, 802, 68002127, 68002128, 68002129}
     for nr, nu, nraw in st["nation"]:
         fifa_off, a3_off, n3, tail22_off = a99.locate_nation_offsets(nraw)
+        if nu in uefa_check_uids and n3 < 6:
+            short_uefa_a3.append((nu, n3))
         fpts = struct.unpack_from("<h", nraw, fifa_off)[0]
         a3 = [struct.unpack_from("<f", nraw, a3_off + i * 4)[0] for i in range(max(0, n3))]
         nrep = struct.unpack_from("<h", nraw, tail22_off)[0]
@@ -257,6 +261,8 @@ def main():
             eu_errs.append((nu, eu_b, 2))
         elif nu in a99.NON_EU_1999_ACCESSION_UIDS and eu_b != 1:
             eu_errs.append((nu, eu_b, 1))
+    if short_uefa_a3:
+        fail(f"UEFA nations with <6 coeff slots (eur_upd_coeff OOB risk): {short_uefa_a3}")
     if eu_errs:
         fail(f"1999 EU-15 membership flag errors: {eu_errs[:8]}")
     nat_uefa.sort(reverse=True)
@@ -291,7 +297,9 @@ def main():
     c_p, c_pd, c_pld, c_npd = rp.i32(), rp.i32(), rp.i32(), rp.i32()
     seen_u = set(); seen_nd = set()
     dupes = ca_gt_pa = fut_dob = exp_bad = multi_chair = 0
-    no_ct_club_pl = bad_ct_hdr = synth_1900m = 0
+    no_ct_club_pl = bad_ct_hdr = synth_1900m = bad_1984_ct = 0
+    n_pl_hw = bad_h_cnt = bad_w_cnt = h_180_cnt = w_75_cnt = 0
+    hw_spot = {}
     club_chairs = collections.Counter()
     icons_found = set()
     checked_juniors = {}
@@ -336,11 +344,21 @@ def main():
                     bad_ct_hdr += 1
                 if ey < 2001:
                     exp_bad += 1
+                if dob_y == 1984 and (b3a != 1 or b3b != 0 or wage < 150 or ey < 2002):
+                    bad_1984_ct += 1
                 if nk in ("viktor budyansky", "serhiy kovalenko", "fernando torres", "bastian schweinsteiger"):
                     checked_juniors[nk] = (uid, dob_y, meta["cl_rid"], b3a, b3b, wage, ey)
         if pl_b:
             _, _, _, ca, pa = struct.unpack_from("<hhhhh", pl_b, 0)
             if pa > 0 and ca > pa: ca_gt_pa += 1
+            w_kg, h_cm = struct.unpack_from("<hh", pl_b, 37)
+            n_pl_hw += 1
+            if h_cm < 150 or h_cm > 208: bad_h_cnt += 1
+            if w_kg < 48 or w_kg > 118: bad_w_cnt += 1
+            if h_cm == 180: h_180_cnt += 1
+            if w_kg == 75: w_75_cnt += 1
+            if uid in (821112, 8967, 2003043):
+                hw_spot[uid] = (h_cm, w_kg)
         if np_b:
             _, _, _, ca, pa = struct.unpack_from("<hhhhh", np_b, 0)
             if pa > 0 and ca > pa: ca_gt_pa += 1
@@ -357,6 +375,17 @@ def main():
     if no_ct_club_pl: fail(f"Club-attached players missing contract: {no_ct_club_pl}")
     if bad_ct_hdr: fail(f"Club-attached players with invalid contract header/wage: {bad_ct_hdr}")
     if exp_bad: fail(f"Club-attached players with expiry < 2001: {exp_bad}")
+    if bad_1984_ct: fail(f"1984-born club-attached juniors with invalid/short (<2002) contracts: {bad_1984_ct}")
+    if bad_h_cnt: fail(f"Players with invalid height (<150 or >208 cm): {bad_h_cnt}")
+    if bad_w_cnt: fail(f"Players with invalid weight (<48 or >118 kg): {bad_w_cnt}")
+    if n_pl_hw > 0 and (100.0 * w_75_cnt / n_pl_hw) >= 20.0:
+        fail(f"Template weight==75 spike still present: {100.0 * w_75_cnt / n_pl_hw:.1f}%")
+    if n_pl_hw > 0 and (100.0 * h_180_cnt / n_pl_hw) >= 20.0:
+        fail(f"Template height==180 spike still present: {100.0 * h_180_cnt / n_pl_hw:.1f}%")
+    if 821112 not in hw_spot or not (180 <= hw_spot[821112][0] <= 188):
+        fail(f"Fernando Torres (821112) height out of authentic range: {hw_spot.get(821112)}")
+    if 8967 in hw_spot and hw_spot[8967][0] != 202:
+        fail(f"Jan Koller (8967) authentic 202 cm height altered: {hw_spot.get(8967)}")
     for jn in ("viktor budyansky", "serhiy kovalenko", "fernando torres", "bastian schweinsteiger"):
         if jn not in checked_juniors:
             fail(f"Expected 1984 junior missing or contractless: {jn}")
@@ -393,13 +422,44 @@ def main():
                 fail(f"uid_face_map_1999 fm20_uid mismatch for {wnm}: got={got} want={wfid}")
         print(f"  [OK] uid_face_map_1999.json verified: {len(fmap):,} entries, 7/7 spot-check fm20_uids EXACT (0 drift)")
 
-    # 4. pl_hist <= 1998
+    # 4. pl_hist <= 1998, 0 unknown club UIDs, restored history coverage & Peter Schmeichel (2003043)
+    hi = open(os.path.join(d, "pl_hist_index.dat"), "rb").read()
+    hd = open(os.path.join(d, "pl_hist_id.dat"), "rb").read()
     ht = open(os.path.join(d, "pl_hist_dt.dat"), "rb").read()
+    n_hpl = struct.unpack_from("<i", hi, 9)[0]
     n_hrows = (len(ht) - 9) // 17
-    fut_hr = sum(1 for i in range(n_hrows) if struct.unpack_from("<H", ht, 9 + i * 17)[0] > 1998)
+    fut_hr = 0
+    unk_cl_hr = 0
+    for i in range(n_hrows):
+        yr_h, _, _, _, _, cl_u_h, _ = struct.unpack_from("<HBBBiii", ht, 9 + i * 17)
+        if yr_h > 1998: fut_hr += 1
+        if cl_u_h >= 0 and cl_u_h not in club_u2r: unk_cl_hr += 1
     if fut_hr > 0:
         fail(f"pl_hist has {fut_hr} rows > 1998!")
-    print(f"  [OK] pl_hist verified: {n_hrows:,} rows (0 rows > 1998)")
+    if unk_cl_hr > 0:
+        fail(f"pl_hist has {unk_cl_hr} unknown club UIDs (dangling FK / OOB risk)!")
+    if n_hpl < 25000:
+        fail(f"pl_hist coverage too low ({n_hpl:,} players, expected >= 25,000)")
+    # Verify Peter Schmeichel (2003043) has authentic pre-1999 career rows incl. Man Utd (680)
+    sch_rows = []
+    lo_s, hi_s = 0, n_hpl - 1
+    sch_sl = -1
+    while lo_s <= hi_s:
+        mid_s = (lo_s + hi_s) // 2
+        pu_s, sl_s = struct.unpack_from("<ii", hi, 13 + mid_s * 8)
+        if pu_s == 2003043: sch_sl = sl_s; break
+        elif pu_s < 2003043: lo_s = mid_s + 1
+        else: hi_s = mid_s - 1
+    if sch_sl >= 0:
+        off_s = struct.unpack_from("<i", hd, 9 + sch_sl * 8)[0]
+        g_s = 0
+        while off_s >= 0 and g_s < 64:
+            yr_s, fl_s, ap_s, gl_s, fe_s, cl_s, nxt_s = struct.unpack_from("<HBBBiii", ht, 9 + off_s)
+            sch_rows.append((yr_s, cl_s, ap_s))
+            off_s = nxt_s; g_s += 1
+    if len(sch_rows) < 10 or not any(r[1] == 680 for r in sch_rows):
+        fail(f"Peter Schmeichel (2003043) pre-1999 career history incomplete: {len(sch_rows)} rows")
+    print(f"  [OK] pl_hist verified: {n_hpl:,} players / {n_hrows:,} rows (0 >1998, 0 unknown clubs, Schmeichel={len(sch_rows)} rows, H/W w75={100.0*w_75_cnt/max(1,n_pl_hw):.1f}% h180={100.0*h_180_cnt/max(1,n_pl_hw):.1f}% spot={hw_spot})")
 
     # 5. regens_1999_00.bin (HREG v1)
     rbin = open(os.path.join(d, "regens_1999_00.bin"), "rb").read()

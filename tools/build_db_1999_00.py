@@ -1415,7 +1415,7 @@ def main():
         pld_b80 = build_playing_data_80b_from_fm20(p, ca_p)[0] if pt06 in (2, 3) else None
         npd_b40 = build_non_playing_data_40b_from_fm20(p, job06 & ~1, ca_s) if pt06 in (1, 3) else None
 
-        ht = clamp(p.get("Phes") or 180, 155, 210)
+        ht = clamp(p.get("Phes") or 180, 155, 208)
         wt = clamp(p.get("Pwes") or 75, 52, 108)
         caps = clamp(p.get("Piap") or 0, 0, 175)
         goals = clamp(p.get("Pigl") or 0, 0, min(caps * 2, 110))

@@ -40,6 +40,7 @@ import ingest_fm_db as ing
 import build_db_2008_09 as b08
 import build_db_2013_14 as b13
 import populate_era_world_leagues as pwl
+import apply_1999_authenticity as a99
 import sync_era_kits_and_reps as skr
 import convert_db_2024_to_2006 as conv
 
@@ -137,6 +138,17 @@ def audit_one_era(music_dir, wl_entries, era_id, start_year, rel_db, is_modern, 
     srv_team = ing._read_table_raw(rs, ing._skip_team_base, True, poly=True)
     _, _, _, comp_hist, _ = b08.parse_server_tail_tables(srv_raw, rs.p)
 
+    # Verify UEFA 5-year coefficient array len >= 6 for all 55 UEFA nations (0 eur_upd_coeff OOB!)
+    uefa_55_uids = set(a99.UEFA_NATION_1999_TOTALS.keys()) | {802, 68002127, 68002128, 68002129}
+    short_uefa_n3 = []
+    for _nr, _nu, _nraw in srv_tbls["nation"]:
+        if _nu in uefa_55_uids:
+            _n3 = a99.locate_nation_offsets(_nraw)[2]
+            if _n3 < 6:
+                short_uefa_n3.append((_nu, _n3))
+    if short_uefa_n3:
+        err(f"UEFA nations with <6 coeff slots (eur_upd_coeff OOB risk): {short_uefa_n3}")
+
     # Verify 95 modern injuries (83 stock + 12 modern UID 84..95) + stadium owner_club_rid bounds!
     inj_cnt = len(srv_tbls.get("injury", []))
     if inj_cnt != 95:
@@ -169,21 +181,26 @@ def audit_one_era(music_dir, wl_entries, era_id, start_year, rel_db, is_modern, 
     c_p, c_pd, c_pld, c_npd = rp.i32(), rp.i32(), rp.i32(), rp.i32()
     ppl_uids = set()
     dups = ca_gt_pa = nt_roleless = exp_bad = 0
+    n_pl_hw = bad_h_hw = bad_w_hw = h180_hw = w75_hw = 0
+    torres_hw = None
     chair_cnt = collections.Counter()
     pld_by_uid = {}
     min_exp_yr = start_year + 1 if era_id == "2013_14" else start_year
     for _ in range(c_p):
         rp.i32(); pt = rp.u8()
         ca = pa = pld_r = 0
+        h_cm = w_kg = -1
         if pt == 1:
             _, _, _, ca, pa = struct.unpack_from("<5h", ppl_raw, rp.p); rp.raw(22)
             pb = ing._parse_person_base(rp); rp.i16(); rp.i32(); uid = rp.i32()
         elif pt == 2:
             _, _, _, ca, pa, pld_r = struct.unpack_from("<5hi", ppl_raw, rp.p)
+            w_kg, h_cm = struct.unpack_from("<hh", ppl_raw, rp.p + 37)
             ing._skip_player_part(rp)
             pb = ing._parse_person_base(rp); rp.i16(); rp.i32(); uid = rp.i32()
         elif pt == 3:
             _, _, _, ca, pa, pld_r = struct.unpack_from("<5hi", ppl_raw, rp.p)
+            w_kg, h_cm = struct.unpack_from("<hh", ppl_raw, rp.p + 37)
             ing._skip_player_part(rp); rp.raw(22)
             pb = ing._parse_person_base(rp); rp.i16(); rp.i32(); uid = rp.i32(); rp.raw(2)
         elif pt == 4:
@@ -199,6 +216,12 @@ def audit_one_era(music_dir, wl_entries, era_id, start_year, rel_db, is_modern, 
         if pt in (2, 3):
             if pa > 0 and ca > pa: ca_gt_pa += 1
             pld_by_uid[uid] = pld_r
+            n_pl_hw += 1
+            if h_cm < 150 or h_cm > 208: bad_h_hw += 1
+            if w_kg < 48 or w_kg > 118: bad_w_hw += 1
+            if h_cm == 180: h180_hw += 1
+            if w_kg == 75: w75_hw += 1
+            if uid == 821112: torres_hw = (h_cm, w_kg)
         if pb:
             if pb["nt_rid"] >= 0 and pb["nt_job"] == 0: nt_roleless += 1
             if pt in (1, 3) and pb["cl_rid"] >= 0 and (pb["cl_job"] & ~1) == 4:
@@ -234,12 +257,41 @@ def audit_one_era(music_dir, wl_entries, era_id, start_year, rel_db, is_modern, 
     if nt_roleless > 0 and not is_modern: err(f"Role-less NT staff: {nt_roleless}")
     if exp_bad > 0: err(f"Expired active contracts: {exp_bad}")
     if zero_gks > 0 and era_id == "2013_14": err(f"Zero/broken GKs: {zero_gks}")
+    if not is_modern:
+        if bad_h_hw > 0: err(f"Invalid retro player heights (<150 or >208 cm): {bad_h_hw}")
+        if bad_w_hw > 0: err(f"Invalid retro player weights (<48 or >118 kg): {bad_w_hw}")
+        if n_pl_hw > 0 and (100.0 * w75_hw / n_pl_hw) >= 20.0:
+            err(f"Retro template w==75 spike: {100.0 * w75_hw / n_pl_hw:.1f}%")
+        if n_pl_hw > 0 and (100.0 * h180_hw / n_pl_hw) >= 20.0:
+            err(f"Retro template h==180 spike: {100.0 * h180_hw / n_pl_hw:.1f}%")
+        if torres_hw is not None and not (180 <= torres_hw[0] <= 188):
+            err(f"Fernando Torres (821112) height mismatch in {era_id}: {torres_hw}")
 
     # --- 3. Open World Leagues, Historical Gating & Schedule Generation ---
     comp_r2u = {r: u for r, u, _ in srv_tbls["comp"]}
     comp_u2r = {u: r for r, u, _ in srv_tbls["comp"]}
     club_u2r = {u: r for r, u, _ in srv_tbls["club"]}
     club_r2u = {r: u for r, u, _ in srv_tbls["club"]}
+
+    # Verify pl_hist club FK & future-year bounds across ALL 6 eras!
+    ph_dt_p = os.path.join(db_dir, "pl_hist_dt.dat")
+    if os.path.isfile(ph_dt_p):
+        ph_dt = open(ph_dt_p, "rb").read()
+        ph_idx = open(os.path.join(db_dir, "pl_hist_index.dat"), "rb").read()
+        n_ph_pl = struct.unpack_from("<i", ph_idx, 9)[0]
+        n_ph_rows = (len(ph_dt) - 9) // 17
+        max_ph_yr = 1998 if era_id == "1999_00" else (start_year + 1 if era_id == "2024_25" else start_year)
+        ph_fut = ph_unk_cl = 0
+        for _i in range(n_ph_rows):
+            _yr, _, _, _, _, _clu, _ = struct.unpack_from("<HBBBiii", ph_dt, 9 + _i * 17)
+            if _yr > max_ph_yr: ph_fut += 1
+            if _clu >= 0 and _clu not in club_u2r: ph_unk_cl += 1
+        if ph_fut > 0:
+            err(f"Future pl_hist rows (> {max_ph_yr}): {ph_fut}")
+        if ph_unk_cl > 0:
+            err(f"Unknown club UIDs in pl_hist: {ph_unk_cl}")
+        if era_id == "1999_00" and n_ph_pl < 25000:
+            err(f"1999_00 pl_hist coverage too low: {n_ph_pl:,} players")
     club_nat_r = {}
     club_is_ext = {}
     for cr, cu, craw in srv_tbls["club"]:

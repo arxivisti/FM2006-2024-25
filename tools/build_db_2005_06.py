@@ -313,8 +313,10 @@ def rewrite_nation_record(raw_bytes, is_server, long_name, short_name,
             n = fn()
             raw_a = r.raw(n * sz) if n > 0 else b""
             if clear_uefa_coeffs and idx_a == 2:
-                # Zero out cloned SCG 6-float UEFA 5-year coefficient array (prevents bogus 20.165 coeff!)
-                out.extend(struct.pack(fmt, 0))
+                # Zero out cloned SCG 6-float UEFA 5-year coefficient array while keeping len == 6
+                # (prevents BOTH bogus 20.165 coeff AND eur_upd_coeff 0x00B63B66 OOB on idx 0..4!)
+                out.extend(struct.pack(fmt, 6))
+                out.extend(b"\x00" * (6 * sz))
             else:
                 out.extend(struct.pack(fmt, n))
                 if raw_a:
