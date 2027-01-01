@@ -193,11 +193,18 @@ def verify_one_zip(zip_path: str, mode: str):
             for eb in ERA_PROFILE_BINS:
                 req_file(eb, 1_000)
 
-        # Verify Zero-Risk Speedup flags present in INI
+        # Verify Zero-Risk Speedup + Season Speedup Suite flags present in INI
         if ini_fp:
-            for k in ("fast_match_geom_sse2", "fast_strcmp_ascii", "fast_mt19937_sse2", "fast_skin_asset_cache", "fast_ai_tail_opt"):
+            for k in (
+                "fast_match_geom_sse2", "fast_strcmp_ascii", "fast_mt19937_sse2",
+                "fast_skin_asset_cache", "fast_ai_tail_opt",
+                "season_squad_cache", "season_no_idle_wait", "season_comment_index",
+                "season_staff_scan", "season_shortlist_filter",
+            ):
                 if read_ini_val(ini_fp, "Speedup", k) != "1":
                     errors.append(f"Expected [Speedup] {k}=1")
+            if read_ini_val(ini_fp, "Speedup", "mt_match_sim") != "0":
+                errors.append("Expected [Speedup] mt_match_sim=0 (opt-in)")
 
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -211,9 +218,9 @@ def main():
     args = ap.parse_args()
 
     specs = [
-        ("Full (v0.7.5.4)",      "full",     "OSFM_v0.7.5.4_Full_AllInOne_CC0.zip"),
-        ("Base (v0.5.4)",        "base",     "OSFM_v0.5.4_Base_AllInOne_CC0.zip"),
-        ("Multi-Era (era-0.2.5.4)", "multiera", "OSFM_MultiEra_era-0.2.5.4_AllInOne_CC0.zip"),
+        ("Full (v0.7.5.5)",      "full",     "OSFM_v0.7.5.5_Full_AllInOne_CC0.zip"),
+        ("Base (v0.5.5)",        "base",     "OSFM_v0.5.5_Base_AllInOne_CC0.zip"),
+        ("Multi-Era (era-0.2.5.5)", "multiera", "OSFM_MultiEra_era-0.2.5.5_AllInOne_CC0.zip"),
     ]
 
     print("=== verify_release_zips.py: Extracting & Verifying All 3 All-in-One ZIPs ===")
