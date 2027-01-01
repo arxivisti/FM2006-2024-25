@@ -7931,6 +7931,7 @@ struct SeasonAuditArg {
 static void ger_format_pyramid_audit(char* audit_out, size_t audit_cap, char* diag_out, size_t diag_cap);
 static void ita_format_pyramid_audit(char* audit_out, size_t audit_cap, char* diag_out, size_t diag_cap);
 static void ger_refresh_flags();
+static void ger_on_save_load();
 static void ita_on_save_load();
 static void ita_format_pyramid_audit(char* audit_out, size_t audit_cap, char* diag_out, size_t diag_cap);
 static void ukr_refresh_flags();
@@ -8553,8 +8554,8 @@ static void on_rgm_load_success() {
     }
     comp_integrity_on_db_ready("RGM_LOAD");
     youth_on_db_ready();
-    // v58/v60/v0.6.1: Re-sync Germany, Italy, Ukraine, Russia & France/Spain pyramid hooks immediately on Save Load!
-    ger_refresh_flags();
+    // v58/v60/v0.6.1/v0.9.9: Re-sync Germany, Italy, Ukraine, Russia & France/Spain pyramid hooks immediately on Save Load!
+    ger_on_save_load();
     ita_on_save_load();
     ukr_refresh_flags();
     rus_refresh_flags();

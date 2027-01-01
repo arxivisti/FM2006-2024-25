@@ -2173,6 +2173,38 @@ static ReadI16Fn    g_orig_read_i16     = nullptr;
 static ReadI32Fn    g_orig_read_i32     = nullptr;
 static ReadExactFn  g_orig_read_exact   = nullptr;
 
+// Module 48 (v0.9.10): Safely build full normalized path from WINDOWS_FOLDER (dir+0x18 = FM_STRING*) + name + ext.
+// Never falls back to basename alone (prevents cross-folder skin collisions on default.png / button.xml!).
+static inline bool perf_try_build_folder_full_wpath(const void* dir, const wchar_t* name_w, const wchar_t* ext_w,
+                                                    wchar_t* out_full, size_t cap) {
+    if (!dir || !name_w || !name_w[0] || !ext_w || !out_full || cap < 16u || !is_plausible_ptr(dir)) return false;
+    const void* dir_fmstr = *reinterpret_cast<const void* const*>(reinterpret_cast<const uint8_t*>(dir) + 0x18);
+    if (!is_plausible_ptr(dir_fmstr)) return false;
+    wchar_t dir_w[240] = {};
+    if (!perf_extract_fm_wstr_lower(dir_fmstr, dir_w, 240, false)) return false;
+    const size_t dlen = wcslen(dir_w);
+    if (dlen < 3u) return false;
+    const bool valid_abs = ((dir_w[1] == L':' && (dir_w[2] == L'\\' || dir_w[2] == L'/')) ||
+                            (dir_w[0] == L'\\' && dir_w[1] == L'\\'));
+    if (!valid_abs) return false;
+    const wchar_t* ec = (ext_w[0] == L'.') ? (ext_w + 1) : ext_w;
+    const size_t nlen = wcslen(name_w);
+    const size_t elen = wcslen(ec);
+    const bool need_sep = (dir_w[dlen - 1u] != L'\\' && dir_w[dlen - 1u] != L'/');
+    const size_t total  = dlen + (need_sep ? 1u : 0u) + nlen + (elen > 0u ? (1u + elen) : 0u);
+    if (total + 1u > cap) return false;
+    size_t p = 0u;
+    for (size_t i = 0u; i < dlen; ++i) out_full[p++] = (dir_w[i] == L'/') ? L'\\' : dir_w[i];
+    if (need_sep) out_full[p++] = L'\\';
+    memcpy(out_full + p, name_w, nlen * sizeof(wchar_t)); p += nlen;
+    if (elen > 0u) {
+        out_full[p++] = L'.';
+        memcpy(out_full + p, ec, elen * sizeof(wchar_t)); p += elen;
+    }
+    out_full[p] = L'\0';
+    return true;
+}
+
 static bool __fastcall hook_fs_open(void* fs, void* /*edx*/, void* dir, void* name,
                                     void* ext, void* mode_ptr, uint32_t ver) {
     if (g_hdb_wslot_active_cnt > 0) {
@@ -2195,10 +2227,11 @@ static bool __fastcall hook_fs_open(void* fs, void* /*edx*/, void* dir, void* na
     }
 
     const bool is_main = (perf_fast_tid() == g_main_tid);
-    // Module 45B Fast-Path: Zero-syscall RAM-cache virtual open for ms_*.pks & static ball_at_feet_offsets.mdt
-    // (and immediate coherency eviction on wb/r+b opens so SAVE_PACKER always sees fresh disk files!)
-    if (g_in_fm2006_host && g_hdb_cfg.fast_pks_mdt_ramcache &&
-        (g_hdb_pks_file_cnt > 0 || g_hdb_mdt_ready != 0) &&
+    // Module 45B + 48 Fast-Path: Zero-syscall RAM-cache virtual open for ms_*.pks, ball_at_feet_offsets.mdt,
+    // and small read-only skin .png/.xml files (<= 128 KB, strictly full-path keyed, NEVER .pkm!).
+    if (g_in_fm2006_host &&
+        ((g_hdb_cfg.fast_pks_mdt_ramcache && (g_hdb_pks_file_cnt > 0 || g_hdb_mdt_ready != 0)) ||
+         (g_hdb_cfg.fast_skin_asset_cache && g_hdb_skin_file_cnt > 0)) &&
         is_main && is_plausible_ptr(fs) && is_plausible_ptr(mode_ptr) && name && ext) {
         const uint32_t req_mode     = *reinterpret_cast<const uint32_t*>(mode_ptr);
         const uint32_t bin_rd_mode  = *reinterpret_cast<const uint32_t*>(0x014EDB38u);
@@ -2211,8 +2244,16 @@ static bool __fastcall hook_fs_open(void* fs, void* /*edx*/, void* dir, void* na
             const void* ext_node = is_plausible_ptr(ext) ? *reinterpret_cast<const void* const*>(ext) : nullptr;
             if (perf_extract_fm_wstr_lower(name, nw, 96, false) &&
                 perf_extract_fm_wstr_lower(ext_node, ew, 32, true)) {
-                if (hdb_ro_try_virtual_open(fs, nw, ew, ver, bin_rd_mode)) {
+                if (g_hdb_cfg.fast_pks_mdt_ramcache && (g_hdb_pks_file_cnt > 0 || g_hdb_mdt_ready != 0) &&
+                    hdb_ro_try_virtual_open(fs, nw, ew, ver, req_mode)) {
                     return true;
+                }
+                if (g_hdb_cfg.fast_skin_asset_cache && g_hdb_skin_file_cnt > 0 && hdb_is_skin_asset_ext(ew)) {
+                    wchar_t full_k[320] = {};
+                    if (perf_try_build_folder_full_wpath(dir, nw, ew, full_k, 320u) &&
+                        hdb_skin_try_virtual_open(fs, full_k, ew, ver, req_mode)) {
+                        return true;
+                    }
                 }
             }
         } else if (req_mode == bin_wr_mode || req_mode == rpb_mode) {
@@ -2221,6 +2262,12 @@ static bool __fastcall hook_fs_open(void* fs, void* /*edx*/, void* dir, void* na
             if (perf_extract_fm_wstr_lower(name, nw, 96, false) &&
                 perf_extract_fm_wstr_lower(ext_node, ew, 32, true)) {
                 hdb_pks_mdt_invalidate_by_name(nw, ew);
+                if (g_hdb_skin_file_cnt > 0 && hdb_is_skin_asset_ext(ew)) {
+                    wchar_t full_k[320] = {};
+                    if (perf_try_build_folder_full_wpath(dir, nw, ew, full_k, 320u)) {
+                        hdb_skin_invalidate_path(full_k);
+                    }
+                }
             }
         }
     }
@@ -2255,7 +2302,8 @@ static bool __fastcall hook_fs_open(void* fs, void* /*edx*/, void* dir, void* na
         }
     }
 
-    bool cap = (g_speedup_db_ram_cache || g_speedup_filestream_guard || g_speedup_fast_cmt_ramdisk || g_hdb_cfg.fast_pks_mdt_ramcache) && is_main;
+    bool cap = (g_speedup_db_ram_cache || g_speedup_filestream_guard || g_speedup_fast_cmt_ramdisk ||
+                g_hdb_cfg.fast_pks_mdt_ramcache || g_hdb_cfg.fast_skin_asset_cache) && is_main;
     if (cap) {
         g_fs_open_captured_wpath[0] = L'\0';
         g_fs_open_last_attempted_wpath[0] = L'\0';
@@ -2428,14 +2476,34 @@ static bool __fastcall hook_fs_open(void* fs, void* /*edx*/, void* dir, void* na
                               fp != &g_virtual_mmap_fp_sentinel && fp != &g_hdb_ro_fp_sentinel);
         if (real_fp && mode_val == bin_wr_mode && g_hdb_cfg.fast_save_write_buf && g_orig_fs_raw_fwrite) {
             // v0.6.1 256 KB write-coalescing buffer for writable non-CMT FILE_STREAMs (save temp files, .fm, unpack)!
-            hdb_wstream_attach(fs);
+            if (hdb_wstream_attach(fs) && g_hdb_cfg.fast_pks_mdt_ramcache &&
+                g_fs_open_captured_wpath[0] && hdb_is_pks_wpath(g_fs_open_captured_wpath)) {
+                // Module 48 (v0.9.10): write-through PKS warming (strictly ms_*.pks, NEVER .pkm!)
+                const int32_t  header_base = *reinterpret_cast<const int32_t*>(p + 0x38);
+                const uint32_t flags_54    = *reinterpret_cast<const uint32_t*>(p + 0x54);
+                const uint32_t ext_hash    = *reinterpret_cast<const uint32_t*>(p + 0x30);
+                const uint16_t file_ver    = *reinterpret_cast<const uint16_t*>(p + 0x34);
+                const bool     big_endian  = (flags_54 & 1u) != 0u;
+                wchar_t nw[96] = {}, ew[32] = {};
+                const void* ext_node = is_plausible_ptr(ext) ? *reinterpret_cast<const void* const*>(ext) : nullptr;
+                if (!perf_extract_fm_wstr_lower(name, nw, 96, false) ||
+                    !perf_extract_fm_wstr_lower(ext_node, ew, 32, true)) {
+                    perf_split_wpath_base_ext(g_fs_open_captured_wpath, nw, 96, ew, 32);
+                }
+                if (nw[0]) {
+                    hdb_wstream_enable_pks_writethrough(fs, g_fs_open_captured_wpath, nw, ew,
+                                                        header_base, ext_hash, file_ver, flags_54, big_endian);
+                }
+            }
         } else if (real_fp && (mode_val == bin_rd_mode || mode_val == bin_rd_alias) && g_orig_fs_raw_fread) {
             bool ro_attached = false;
-            const bool is_mdt = g_hdb_cfg.fast_pks_mdt_ramcache && g_fs_open_captured_wpath[0] &&
-                                hdb_is_mdt_wpath(g_fs_open_captured_wpath);
-            const bool is_pks = !is_mdt && g_hdb_cfg.fast_pks_mdt_ramcache && g_fs_open_captured_wpath[0] &&
-                                hdb_is_pks_wpath(g_fs_open_captured_wpath);
-            if (is_mdt || is_pks) {
+            const bool is_mdt  = g_hdb_cfg.fast_pks_mdt_ramcache && g_fs_open_captured_wpath[0] &&
+                                 hdb_is_mdt_wpath(g_fs_open_captured_wpath);
+            const bool is_pks  = !is_mdt && g_hdb_cfg.fast_pks_mdt_ramcache && g_fs_open_captured_wpath[0] &&
+                                 hdb_is_pks_wpath(g_fs_open_captured_wpath);
+            const bool is_skin = !is_mdt && !is_pks && g_hdb_cfg.fast_skin_asset_cache && g_fs_open_captured_wpath[0] &&
+                                 hdb_is_skin_asset_wpath(g_fs_open_captured_wpath);
+            if (is_mdt || is_pks || is_skin) {
                 const uint8_t is_buf = *(p + 0x3C);
                 if (is_buf && g_orig_fs_reset_buf) g_orig_fs_reset_buf(fs);
                 const int32_t  header_base = *reinterpret_cast<const int32_t*>(p + 0x38);
@@ -2449,8 +2517,10 @@ static bool __fastcall hook_fs_open(void* fs, void* /*edx*/, void* dir, void* na
                 const int32_t cur_pos = crt_ftell(fp);
                 if (cur_pos >= 0 && header_base >= 0 && crt_fseek(fp, 0, 2 /*SEEK_END*/) == 0) {
                     const int32_t fsz = crt_ftell(fp);
-                    const uint32_t max_lim = is_mdt ? HDB_MDT_MAX_FILE_BYTES : HDB_PKS_MAX_FILE_BYTES;
-                    if (fsz >= header_base && static_cast<uint32_t>(fsz) <= max_lim && cur_pos <= fsz) {
+                    const uint32_t max_lim = is_mdt ? HDB_MDT_MAX_FILE_BYTES
+                                           : (is_pks ? HDB_PKS_MAX_FILE_BYTES : HDB_SKIN_MAX_FILE_BYTES);
+                    if (fsz >= header_base && (!is_skin || fsz > 0) &&
+                        static_cast<uint32_t>(fsz) <= max_lim && cur_pos <= fsz) {
                         uint8_t* tmp = (fsz > 0) ? reinterpret_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), 0, static_cast<SIZE_T>(fsz))) : nullptr;
                         bool rd_ok = (fsz == 0);
                         if (fsz > 0 && tmp && crt_fseek(fp, 0, 0 /*SEEK_SET*/) == 0) {
@@ -2463,9 +2533,14 @@ static bool __fastcall hook_fs_open(void* fs, void* /*edx*/, void* dir, void* na
                                 !perf_extract_fm_wstr_lower(ext_node, ew, 32, true)) {
                                 perf_split_wpath_base_ext(g_fs_open_captured_wpath, nw, 96, ew, 32);
                             }
-                            if (hdb_ro_cache_store_and_attach(fs, g_fs_open_captured_wpath, nw, ew,
-                                                              tmp, fsz, cur_pos, header_base, ext_hash,
-                                                              file_ver, flags_54, big_endian, bin_rd_mode, is_mdt)) {
+                            bool stored = is_skin
+                                ? hdb_skin_cache_store_and_attach(fs, g_fs_open_captured_wpath, nw, ew,
+                                                                  tmp, fsz, cur_pos, header_base, ext_hash,
+                                                                  file_ver, flags_54, big_endian, mode_val)
+                                : hdb_ro_cache_store_and_attach(fs, g_fs_open_captured_wpath, nw, ew,
+                                                                tmp, fsz, cur_pos, header_base, ext_hash,
+                                                                file_ver, flags_54, big_endian, mode_val, is_mdt);
+                            if (stored) {
                                 crt_fclose(fp);
                                 ro_attached = true;
                             } else {
@@ -4485,6 +4560,63 @@ static bool perf_install_ai_loop_bridge_v52(uintptr_t entry_va, const uint8_t* e
     return patch_code_bytes(entry_va, jmp_buf, exp_len);
 }
 
+// Module 48 (v0.9.10): Loop #2 zero-duplicate bridge.
+// When helper verifies wants_player + wants_person + is_foreign + cct and outputs *out_cct != nullptr,
+// sets ebx = *out_cct and jumps straight to 0x00417351 (skipping 25.7M redundant re-checks at 0x004172CE!).
+// Preserves ebx untouched on exhausted (jz) and fallback (0x004172CE) paths.
+static bool perf_install_ai_loop2_bridge_v0910(uintptr_t entry_va, const uint8_t* exp_bytes, size_t exp_len,
+                                               void* helper_fn, uintptr_t fallback_va, uintptr_t fast_va,
+                                               uintptr_t exhausted_va) {
+    if (!verify_bytes(entry_va, exp_bytes, exp_len)) return false;
+    if (!g_tramp_page) {
+        g_tramp_page = reinterpret_cast<uint8_t*>(
+            VirtualAlloc(nullptr, TRAMP_PAGE_SIZE, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+        if (!g_tramp_page) return false;
+    }
+    if (g_tramp_used + 64u > TRAMP_PAGE_SIZE) return false;
+    uint8_t* stub = g_tramp_page + g_tramp_used;
+    size_t pos = 0u;
+    // push 0; mov eax, esp; lea edx, [esp+4]; push eax; push edx; call helper_fn; add esp, 8; pop ecx
+    stub[pos++] = 0x6A; stub[pos++] = 0x00;
+    stub[pos++] = 0x89; stub[pos++] = 0xE0;
+    stub[pos++] = 0x8D; stub[pos++] = 0x54; stub[pos++] = 0x24; stub[pos++] = 0x04;
+    stub[pos++] = 0x50;
+    stub[pos++] = 0x52;
+    stub[pos++] = 0xE8;
+    int32_t rel_call = static_cast<int32_t>(reinterpret_cast<uintptr_t>(helper_fn) - (reinterpret_cast<uintptr_t>(stub) + pos + 4u));
+    memcpy(stub + pos, &rel_call, 4); pos += 4u;
+    stub[pos++] = 0x83; stub[pos++] = 0xC4; stub[pos++] = 0x08;
+    stub[pos++] = 0x59; // pop ecx (out_cct)
+    // test eax, eax; jz exhausted_va
+    stub[pos++] = 0x85; stub[pos++] = 0xC0;
+    stub[pos++] = 0x0F; stub[pos++] = 0x84;
+    int32_t rel_exh = static_cast<int32_t>(exhausted_va - (reinterpret_cast<uintptr_t>(stub) + pos + 4u));
+    memcpy(stub + pos, &rel_exh, 4); pos += 4u;
+    // mov esi, eax; mov ebp, [esp+0x58]
+    stub[pos++] = 0x89; stub[pos++] = 0xC6;
+    stub[pos++] = 0x8B; stub[pos++] = 0x6C; stub[pos++] = 0x24; stub[pos++] = 0x58;
+    // test ecx, ecx; jz fallback_va
+    stub[pos++] = 0x85; stub[pos++] = 0xC9;
+    stub[pos++] = 0x0F; stub[pos++] = 0x84;
+    int32_t rel_fb = static_cast<int32_t>(fallback_va - (reinterpret_cast<uintptr_t>(stub) + pos + 4u));
+    memcpy(stub + pos, &rel_fb, 4); pos += 4u;
+    // mov ebx, ecx; jmp fast_va
+    stub[pos++] = 0x89; stub[pos++] = 0xCB;
+    stub[pos++] = 0xE9;
+    int32_t rel_fast = static_cast<int32_t>(fast_va - (reinterpret_cast<uintptr_t>(stub) + pos + 4u));
+    memcpy(stub + pos, &rel_fast, 4); pos += 4u;
+
+    g_tramp_used = (g_tramp_used + pos + 15u) & ~size_t(15);
+
+    uint8_t jmp_buf[16];
+    if (exp_len < 5u || exp_len > sizeof(jmp_buf)) return false;
+    jmp_buf[0] = 0xE9;
+    int32_t rel_entry = static_cast<int32_t>(reinterpret_cast<uintptr_t>(stub) - (entry_va + 5u));
+    memcpy(jmp_buf + 1, &rel_entry, 4);
+    for (size_t i = 5u; i < exp_len; ++i) jmp_buf[i] = 0x90;
+    return patch_code_bytes(entry_va, jmp_buf, exp_len);
+}
+
 // ============================================================================
 // 3d. v53 Maximum Safe Speedup Suite (from live v52 BOOT_TOP10_EIP & 7D telemetry):
 //   (1) Fast Directory Scan (FindFirstFileExW LargeFetch + list_dir pre-filter @ 0x00C5D482
@@ -5287,8 +5419,9 @@ static inline void* perf_ai_loop2_find_next_core_v54(
     uint8_t* frame, const uint8_t* cur_date, uintptr_t fast_step_at_va, uintptr_t fast_tiny_at_va,
     TeamGetNatFn get_team_nat, TeamGetNat2Fn get_team_nat2, PersonGetAgeFn get_age, PersonGetRepFn get_rep,
     PlaysPosFn fallback_plays_pos, IsListedFn is_listed_fn, Vt68Fn get_vt68, OrigNatFn orig_nat_fb,
-    uint64_t* stat_skips, uint64_t* stat_club_skips)
+    uint64_t* stat_skips, uint64_t* stat_club_skips, void** out_verified_cct = nullptr)
 {
+    if (out_verified_cct) *out_verified_cct = nullptr;
     int32_t* cur_ptr        = *reinterpret_cast<int32_t**>(frame + 0x30);
     int32_t  remaining      = *reinterpret_cast<int32_t*>(frame + 0x38);
     const uint8_t* db       = *reinterpret_cast<const uint8_t* const*>(frame + 0x40);
@@ -5357,6 +5490,7 @@ static inline void* perf_ai_loop2_find_next_core_v54(
             if (!team0) { ++local_skips; continue; }
 
             // v54 hoisted search_club pre-filter (exact match to 0x004172CE..0x0041734B, zero bridge exits on rejects!)
+            const uint8_t* verified_cct = nullptr;
             if (__builtin_expect(hc.valid, 1)) {
                 if (perf_club_wants_player_hoisted_v54(hc, p, player, cur_date, get_team_nat, is_listed_fn) == 0u) {
                     ++local_cskips; continue;
@@ -5372,8 +5506,10 @@ static inline void* perf_ai_loop2_find_next_core_v54(
                 if (!cct || *reinterpret_cast<const void* const*>(cct + 8) == hc.club) {
                     ++local_cskips; continue;
                 }
+                verified_cct = cct;
             }
 
+            if (out_verified_cct) *out_verified_cct = const_cast<uint8_t*>(verified_cct);
             *reinterpret_cast<const uint8_t**>(frame + 0x1C) = person;
             *reinterpret_cast<const uint8_t**>(frame + 0x58) = club;
             *reinterpret_cast<void**>(frame + 0x24)          = team0;
@@ -5418,7 +5554,8 @@ static inline void* perf_ai_loop2_find_next_core_v54(
     return nullptr;
 }
 
-static void* __cdecl perf_ai_loop2_find_next_live_v54(uint8_t* frame) {
+static void* __cdecl perf_ai_loop2_find_next_live_v54(uint8_t* frame, void** out_cct) {
+    if (out_cct) *out_cct = nullptr;
     if (!g_speedup_fast_club_wants_person || !g_speedup_fast_club_wants_player || !g_speedup_fast_person_foreign) {
         return perf_ai_loop2_find_next_live(frame);
     }
@@ -5439,7 +5576,8 @@ static void* __cdecl perf_ai_loop2_find_next_live_v54(uint8_t* frame) {
         [](void* ps, void* tn, uint8_t f1, uint8_t f2) -> uint8_t {
             return g_orig_person_is_foreign_nat ? g_orig_person_is_foreign_nat(ps, tn, f1, f2) : 1u;
         },
-        &g_stat_fast_ai_loop2_skips, &g_stat_fast_loop2_club_skips);
+        &g_stat_fast_ai_loop2_skips, &g_stat_fast_loop2_club_skips,
+        g_hdb_cfg.fast_ai_tail_opt ? out_cct : nullptr);
 }
 
 // ============================================================================
@@ -6677,8 +6815,9 @@ static inline void* perf_ai_loop2_find_next_core_v56(
     TeamGetNatFn get_team_nat, TeamGetNat2Fn get_team_nat2, PersonGetAgeFn get_age, PersonGetRepFn get_rep,
     PlaysPosFn fallback_plays_pos, IsListedFn is_listed_fn, Vt68Fn get_vt68, OrigNatFn orig_nat_fb,
     uint64_t* stat_skips, uint64_t* stat_club_skips, uint64_t* stat_bkt_skips,
-    uint64_t* stat_qhits = nullptr)
+    uint64_t* stat_qhits = nullptr, void** out_verified_cct = nullptr)
 {
+    if (out_verified_cct) *out_verified_cct = nullptr;
     int32_t* cur_ptr    = *reinterpret_cast<int32_t**>(frame + 0x30);
     int32_t  remaining  = *reinterpret_cast<int32_t*>(frame + 0x38);
 
@@ -6688,7 +6827,7 @@ static inline void* perf_ai_loop2_find_next_core_v56(
             frame, cur_date, fast_step_at_va, fast_tiny_at_va,
             get_team_nat, get_team_nat2, get_age, get_rep,
             fallback_plays_pos, is_listed_fn, get_vt68, orig_nat_fb,
-            stat_skips, stat_club_skips);
+            stat_skips, stat_club_skips, out_verified_cct);
     }
 
     const uint8_t* db        = *reinterpret_cast<const uint8_t* const*>(frame + 0x40);
@@ -6883,6 +7022,7 @@ static inline void* perf_ai_loop2_find_next_core_v56(
             void* team0 = perf_club_get_team_at_core_v51(club, 0u, fast_tiny_at_va);
             if (!team0) { ++off; ++cur_ptr; --remaining; ++local_skips; continue; }
 
+            const uint8_t* verified_cct = nullptr;
             if (__builtin_expect(q.hc.valid, 1)) {
                 if (perf_club_wants_player_hoisted_v54(q.hc, p, player, cur_date, get_team_nat, is_listed_fn) == 0u) {
                     ++off; ++cur_ptr; --remaining; ++local_cskips; continue;
@@ -6898,8 +7038,10 @@ static inline void* perf_ai_loop2_find_next_core_v56(
                 if (!cct || *reinterpret_cast<const void* const*>(cct + 8) == q.hc.club) {
                     ++off; ++cur_ptr; --remaining; ++local_cskips; continue;
                 }
+                verified_cct = cct;
             }
 
+            if (out_verified_cct) *out_verified_cct = const_cast<uint8_t*>(verified_cct);
             *reinterpret_cast<const uint8_t**>(frame + 0x1C) = person;
             *reinterpret_cast<const uint8_t**>(frame + 0x58) = club;
             *reinterpret_cast<void**>(frame + 0x24)          = team0;
@@ -7035,12 +7177,13 @@ static void* __cdecl perf_ai_loop1_find_next_live_v56(uint8_t* frame) {
         g_in_new_game_preseason, en_l1_post, &g_stat_bkt_qhits);
 }
 
-static void* __cdecl perf_ai_loop2_find_next_live_v56(uint8_t* frame) {
+static void* __cdecl perf_ai_loop2_find_next_live_v56(uint8_t* frame, void** out_cct) {
+    if (out_cct) *out_cct = nullptr;
     if (!g_speedup_fast_club_wants_person || !g_speedup_fast_club_wants_player || !g_speedup_fast_person_foreign) {
         return perf_ai_loop2_find_next_live(frame);
     }
     if (!g_speedup_fast_ai_bucket_index) {
-        return perf_ai_loop2_find_next_live_v54(frame);
+        return perf_ai_loop2_find_next_live_v54(frame, out_cct);
     }
     const uint8_t* db = *reinterpret_cast<const uint8_t* const*>(frame + 0x40);
     const StepArray* arr = db ? *reinterpret_cast<const StepArray* const*>(db + 4) : nullptr;
@@ -7064,7 +7207,7 @@ static void* __cdecl perf_ai_loop2_find_next_live_v56(uint8_t* frame) {
             return g_orig_person_is_foreign_nat ? g_orig_person_is_foreign_nat(ps, tn, f1, f2) : 1u;
         },
         &g_stat_fast_ai_loop2_skips, &g_stat_fast_loop2_club_skips, &g_stat_bkt_skips,
-        &g_stat_bkt_qhits);
+        &g_stat_bkt_qhits, g_hdb_cfg.fast_ai_tail_opt ? out_cct : nullptr);
 }
 
 // ============================================================================
@@ -8760,9 +8903,9 @@ static void install_perf_speedup_v32() {
         int ok1 = perf_install_ai_loop_bridge_v52(0x00417BF0u, b_ai1, sizeof(b_ai1),
                                                   reinterpret_cast<void*>(g_speedup_fast_ai_bucket_index ? &perf_ai_loop1_find_next_live_v56 : &perf_ai_loop1_find_next_live),
                                                   0x00417CEFu, 0x00418ADBu, false) ? 1 : 0;
-        int ok2 = perf_install_ai_loop_bridge_v52(0x004171E0u, b_ai2, sizeof(b_ai2),
-                                                  reinterpret_cast<void*>(g_speedup_fast_ai_bucket_index ? &perf_ai_loop2_find_next_live_v56 : &perf_ai_loop2_find_next_live_v54),
-                                                  0x004172CEu, 0x00417918u, true) ? 1 : 0;
+        int ok2 = perf_install_ai_loop2_bridge_v0910(0x004171E0u, b_ai2, sizeof(b_ai2),
+                                                     reinterpret_cast<void*>(g_speedup_fast_ai_bucket_index ? &perf_ai_loop2_find_next_live_v56 : &perf_ai_loop2_find_next_live_v54),
+                                                     0x004172CEu, 0x00417351u, 0x00417918u) ? 1 : 0;
         aiscan_ok = ok1 + ok2;
     }
     if (g_speedup_fast_staff_bucket_index) {

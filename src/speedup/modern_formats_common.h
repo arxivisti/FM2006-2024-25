@@ -21,10 +21,20 @@
 static constexpr int32_t MF_UID_WORLD_CUP        = 1301385; // 0x13DB89 WC_WORLD_CUP
 static constexpr int32_t MF_UID_EURO_CHAMP       = 1301388; // 0x13DB8C INTER_EURO_CHAMP
 static constexpr int32_t MF_UID_EURO_QUAL        = 100109;  // 0x01870D INTER_EURO_CHAMP_QUAL
+static constexpr int32_t MF_UID_CONFED_NL        = 131306;  // 0x0200EA FIFA Confed Cup / UEFA Nations League
+static constexpr int32_t MF_UID_COPA_AMERICA     = 1301389; // 0x13DB8D CONMEBOL Copa America
+static constexpr int32_t MF_UID_AFCON            = 1301390; // 0x13DB8E CAF Africa Cup of Nations
+static constexpr int32_t MF_UID_ASIAN_CUP        = 102414;  // 0x01900E AFC Asian Cup
+static constexpr int32_t MF_UID_GOLD_CUP         = 145509;  // 0x023865 CONCACAF Gold Cup
+static constexpr int32_t MF_UID_OFC_NATIONS      = 129986;  // 0x01FBC2 OFC Nations Cup
+static constexpr int32_t MF_UID_EURO_U21         = 150783;  // 0x024CFF UEFA Euro U-21
+static constexpr int32_t MF_UID_EURO_U19         = 150786;  // 0x024D02 UEFA Euro U-19
+static constexpr int32_t MF_UID_EURO_U17         = 5781023; // 0x58361F UEFA Euro U-17
 static constexpr int32_t MF_UID_UCL              = 1301394; // 0x13DB92 EUR_CHAMPIONS_LEAGUE
 static constexpr int32_t MF_UID_UEL              = 1301396; // 0x13DB94 EUR_UEFA_CUP
 static constexpr int32_t MF_UID_SUPER_CUP        = 1301397; // 0x13DB95 EUR_SUPER_CUP
 static constexpr int32_t MF_UID_UECL             = 1301398; // 0x13DB96 EUR_INTERTOTO_CUP -> UECL
+static constexpr int32_t MF_UID_GER_SUPERCUP     = 109135;  // 0x01AA4F DFB-Ligapokal (<=2007) -> DFL-Supercup (>=2010)
 
 // Verified DB Nation UIDs (audited directly from data\db)
 static constexpr int32_t MF_NAT_EGY = 16;
@@ -92,6 +102,8 @@ static constexpr int32_t MF_CONT_CONMEBOL = 6;
 
 // Verified FM 2006 engine hook/helper addresses
 static constexpr uintptr_t VA_MF_EURO_WC_SLOT68     = 0x00C294E0u; // EURO_CH & WC :: slot[68] add hosts
+static constexpr uintptr_t VA_MF_ADD_HOST_FOR_YEAR  = 0x00B50C70u; // HOST_COMP_INFO::add_host_for_year(u16 yr, HOST_COMP_CHOICE*)
+static constexpr uintptr_t VA_MF_FIND_NATION_UID    = 0x00582440u; // DB_TABLE::find_by_uid
 static constexpr uintptr_t VA_MF_HOSTS_CONTAINS     = 0x00C3E570u; // bool __thiscall(comp, TEAM*)
 static constexpr uintptr_t VA_MF_STADIUM_PICK_DB60  = 0x00B4DB60u; // void __thiscall(sched, FIXTURE*, NATION*, u32 rank)
 static constexpr uintptr_t VA_MF_ASSIGN_STADIUM     = 0x00B4E730u; // void __thiscall(sched, FIXTURE*, u32 venue_type)
@@ -544,6 +556,293 @@ static inline MultiHostCycle mh_resolve_cycle(int32_t comp_uid, uint16_t year, i
 
     MultiHostCycle empty{};
     return empty;
+}
+
+// =============================================================================
+// 2B. Unified Historical, Confirmed & Future Tournament Host Authority + Guard
+//     Prevents impossible hosts (Nepal 128, Senegal 41 for WC 2010, microstates)
+//     across BOTH main (2024/25) and exp/multi-era (1999..2026+) for ALL cycles!
+// =============================================================================
+struct MfVerifiedHostEntry {
+    uint32_t comp_uid;
+    uint16_t year;
+    int32_t  host1_uid;
+    int32_t  host2_uid;
+};
+
+static const MfVerifiedHostEntry kMfVerifiedHosts[] = {
+    // --- FIFA World Cup (1301385) ---
+    { 1301385u, 2002u,  116,  135 }, // Japan / South Korea
+    { 1301385u, 2006u,  771,   -1 }, // Germany
+    { 1301385u, 2010u,   45,   -1 }, // South Africa (NEVER Senegal 41!)
+    { 1301385u, 2014u, 1651,   -1 }, // Brazil
+    { 1301385u, 2018u,  791,   -1 }, // Russia
+    { 1301385u, 2022u,  132,   -1 }, // Qatar (NEVER Nepal 128!)
+    { 1301385u, 2026u,  390,   -1 }, // USA (+ MEX/CAN via MultiHost)
+    { 1301385u, 2030u,  796,  788 }, // Spain / Portugal (+ MAR via MultiHost)
+    { 1301385u, 2034u,  133,   -1 }, // Saudi Arabia
+
+    // --- UEFA European Championship (1301388) ---
+    { 1301388u, 2000u,  757,  784 }, // Belgium / Netherlands
+    { 1301388u, 2004u,  788,   -1 }, // Portugal
+    { 1301388u, 2008u,  755,  798 }, // Austria / Switzerland (NEVER Sweden 797!)
+    { 1301388u, 2012u,  787,  800 }, // Poland / Ukraine
+    { 1301388u, 2016u,  769,   -1 }, // France
+    { 1301388u, 2020u,  765,   -1 }, // England (Pan-European, Wembley final)
+    { 1301388u, 2024u,  771,   -1 }, // Germany
+    { 1301388u, 2028u,  765,  789 }, // UK & Ireland
+    { 1301388u, 2032u,  776,  799 }, // Italy / Turkiye
+
+    // --- FIFA Confederations Cup (131306, retired after 2017) ---
+    { 131306u,  2001u,  135,  116 }, // South Korea / Japan
+    { 131306u,  2003u,  769,   -1 }, // France
+    { 131306u,  2005u,  771,   -1 }, // Germany
+    { 131306u,  2009u,   45,   -1 }, // South Africa
+    { 131306u,  2013u, 1651,   -1 }, // Brazil
+    { 131306u,  2017u,  791,   -1 }, // Russia
+
+    // --- CONMEBOL Copa America (1301389) ---
+    { 1301389u, 2001u, 1653,   -1 }, // Colombia
+    { 1301389u, 2004u, 1656,   -1 }, // Peru
+    { 1301389u, 2007u, 1658,   -1 }, // Venezuela
+    { 1301389u, 2011u, 1649,   -1 }, // Argentina
+    { 1301389u, 2015u, 1652,   -1 }, // Chile
+    { 1301389u, 2016u,  390,   -1 }, // USA (Centenario)
+    { 1301389u, 2019u, 1651,   -1 }, // Brazil
+    { 1301389u, 2021u, 1651,   -1 }, // Brazil
+    { 1301389u, 2024u,  390,   -1 }, // USA
+
+    // --- CAF Africa Cup of Nations (1301390) ---
+    { 1301390u, 2000u,   21,   38 }, // Ghana / Nigeria
+    { 1301390u, 2002u,   31,   -1 }, // Mali
+    { 1301390u, 2004u,   51,   -1 }, // Tunisia
+    { 1301390u, 2006u,   16,   -1 }, // Egypt
+    { 1301390u, 2008u,   21,   -1 }, // Ghana
+    { 1301390u, 2010u,    6,   -1 }, // Angola
+    { 1301390u, 2012u,   19,   17 }, // Gabon / Equatorial Guinea
+    { 1301390u, 2013u,   45,   -1 }, // South Africa
+    { 1301390u, 2015u,   17,   -1 }, // Equatorial Guinea
+    { 1301390u, 2017u,   19,   -1 }, // Gabon
+    { 1301390u, 2019u,   16,   -1 }, // Egypt
+    { 1301390u, 2021u,   11,   -1 }, // Cameroon
+    { 1301390u, 2023u,   24,   -1 }, // Ivory Coast
+    { 1301390u, 2025u,   34,   -1 }, // Morocco
+    { 1301390u, 2027u,   25,   48 }, // Kenya / Tanzania (+ Uganda)
+
+    // --- AFC Asian Cup (102414) ---
+    { 102414u,  2000u,  123,   -1 }, // Lebanon (UID 123; 122 is Laos!)
+    { 102414u,  2004u,  110,   -1 }, // China PR
+    { 102414u,  2007u,  113,  125 }, // Indonesia / Malaysia (4-host 2007)
+    { 102414u,  2011u,  132,   -1 }, // Qatar
+    { 102414u,  2015u, 1435,   -1 }, // Australia
+    { 102414u,  2019u,  143,   -1 }, // United Arab Emirates
+    { 102414u,  2023u,  132,   -1 }, // Qatar
+    { 102414u,  2024u,  132,   -1 }, // Qatar (played Jan-Feb 2024)
+    { 102414u,  2027u,  133,   -1 }, // Saudi Arabia
+
+    // --- Summer Olympics Football (1301387) ---
+    { 1301387u, 2000u, 1435,   -1 }, // Australia
+    { 1301387u, 2004u,  772,   -1 }, // Greece
+    { 1301387u, 2008u,  110,   -1 }, // China PR
+    { 1301387u, 2012u,  765,   -1 }, // Great Britain (England)
+    { 1301387u, 2016u, 1651,   -1 }, // Brazil
+    { 1301387u, 2020u,  116,   -1 }, // Japan
+    { 1301387u, 2024u,  769,   -1 }, // France
+    { 1301387u, 2028u,  390,   -1 }, // USA
+    { 1301387u, 2032u, 1435,   -1 }, // Australia
+
+    // --- CONCACAF Gold Cup (145509) ---
+    { 145509u,  2000u,  390,   -1 }, // USA
+    { 145509u,  2002u,  390,   -1 }, // USA
+    { 145509u,  2003u,  390,  379 }, // USA / Mexico
+    { 145509u,  2005u,  390,   -1 }, // USA
+    { 145509u,  2007u,  390,   -1 }, // USA
+    { 145509u,  2009u,  390,   -1 }, // USA
+    { 145509u,  2011u,  390,   -1 }, // USA
+    { 145509u,  2013u,  390,   -1 }, // USA
+    { 145509u,  2015u,  390,  364 }, // USA / Canada
+    { 145509u,  2017u,  390,   -1 }, // USA
+    { 145509u,  2019u,  390,  366 }, // USA / Costa Rica
+    { 145509u,  2021u,  390,   -1 }, // USA
+    { 145509u,  2023u,  390,  364 }, // USA / Canada
+    { 145509u,  2025u,  390,  364 }, // USA / Canada
+
+    // --- OFC Nations Cup (129986) ---
+    { 129986u,  2000u, 1441,   -1 }, // Tahiti
+    { 129986u,  2002u, 1438,   -1 }, // New Zealand
+    { 129986u,  2004u, 1435,   -1 }, // Australia
+    { 129986u,  2008u, 1438,   -1 }, // New Zealand
+    { 129986u,  2012u, 1440,   -1 }, // Solomon Islands
+    { 129986u,  2016u, 1439,   -1 }, // Papua New Guinea
+    { 129986u,  2024u, 1437, 1443 }, // Fiji / Vanuatu
+
+    // --- UEFA Euro U-21 (150783) ---
+    { 150783u,  2000u,  794,   -1 }, // Slovakia
+    { 150783u,  2002u,  798,   -1 }, // Switzerland
+    { 150783u,  2004u,  771,   -1 }, // Germany
+    { 150783u,  2006u,  788,   -1 }, // Portugal
+    { 150783u,  2007u,  784,   -1 }, // Netherlands
+    { 150783u,  2009u,  797,   -1 }, // Sweden
+    { 150783u,  2011u,  764,   -1 }, // Denmark
+    { 150783u,  2013u,  775,   -1 }, // Israel
+    { 150783u,  2015u,  763,   -1 }, // Czechia
+    { 150783u,  2017u,  787,   -1 }, // Poland
+    { 150783u,  2019u,  776,  792 }, // Italy / San Marino
+    { 150783u,  2021u,  773,  795 }, // Hungary / Slovenia
+    { 150783u,  2023u,  790,  770 }, // Romania / Georgia
+    { 150783u,  2025u,  794,   -1 }, // Slovakia
+    { 150783u,  2027u,  752,  802 }, // Albania / Serbia
+
+    // --- UEFA Euro U-19 (150786) ---
+    { 150786u,  2000u,  771,   -1 }, { 150786u,  2001u,  768,   -1 },
+    { 150786u,  2002u,  786,   -1 }, { 150786u,  2003u,  778,   -1 },
+    { 150786u,  2004u,  798,   -1 }, { 150786u,  2005u,  785,   -1 },
+    { 150786u,  2006u,  787,   -1 }, { 150786u,  2007u,  755,   -1 },
+    { 150786u,  2008u,  763,   -1 }, { 150786u,  2009u,  800,   -1 },
+    { 150786u,  2010u,  769,   -1 }, { 150786u,  2011u,  790,   -1 },
+    { 150786u,  2012u,  766,   -1 }, { 150786u,  2013u,  779,   -1 },
+    { 150786u,  2014u,  773,   -1 }, { 150786u,  2015u,  772,   -1 },
+    { 150786u,  2016u,  771,   -1 }, { 150786u,  2017u,  770,   -1 },
+    { 150786u,  2018u,  768,   -1 }, { 150786u,  2019u,  754,   -1 },
+    { 150786u,  2022u,  794,   -1 }, { 150786u,  2023u,  782,   -1 },
+    { 150786u,  2024u,  785,   -1 }, { 150786u,  2025u,  790,   -1 },
+    { 150786u,  2026u,  801,   -1 }, { 150786u,  2027u,  763,   -1 },
+};
+static constexpr int MF_VERIFIED_HOST_COUNT =
+    static_cast<int>(sizeof(kMfVerifiedHosts) / sizeof(kMfVerifiedHosts[0]));
+
+// Strict confederation & infrastructure host-eligibility guard:
+// Blocks impossible hosts (Nepal 128, microstates, wrong confederation, invalid <=0 UIDs)
+// from ever being accepted as hosts for World Cup, Euro, Copa America, AFCON, or Asian Cup!
+static inline bool mf_is_valid_major_host_nation_pure(uint32_t comp_uid, int32_t nat_uid) {
+    if (nat_uid <= 0) return false;
+    auto in_list = [](int32_t u, const int32_t* arr, int n) -> bool {
+        for (int i = 0; i < n; ++i) if (arr[i] == u) return true;
+        return false;
+    };
+    if (comp_uid == 1301385u) { // FIFA World Cup: major football infrastructure nations ONLY (0 Nepal, 0 microstates!)
+        static const int32_t kWcValid[] = {
+            765, 796, 771, 769, 776, 788, 784, 757, 791, 797, 787, 800, 798, 755, 799, 793, 801, 789,
+            390, 379, 364,
+            1651, 1649, 1657, 1655, 1652, 1653, 1656, 1654,
+            116, 135, 1435, 133, 132, 110, 143,
+            45, 34, 16, 38, 5, 51,
+            1438
+        };
+        return in_list(nat_uid, kWcValid, static_cast<int>(sizeof(kWcValid) / sizeof(kWcValid[0])));
+    }
+    if (comp_uid == 1301388u) { // UEFA Euro: infrastructure-ready UEFA associations only
+        static const int32_t kEuroValid[] = {
+            765, 796, 771, 769, 776, 788, 784, 757, 791, 797, 786, 764, 768,
+            787, 800, 798, 755, 799, 793, 801, 789, 785, 761, 802, 772, 763,
+            794, 773, 790, 760
+        };
+        return in_list(nat_uid, kEuroValid, static_cast<int>(sizeof(kEuroValid) / sizeof(kEuroValid[0])));
+    }
+    if (comp_uid == 1301389u) { // Copa America: CONMEBOL + invited USA/MEX/CAN
+        static const int32_t kCopaValid[] = { 1649, 1650, 1651, 1652, 1653, 1654, 1655, 1656, 1657, 1658, 390, 379, 364 };
+        return in_list(nat_uid, kCopaValid, static_cast<int>(sizeof(kCopaValid) / sizeof(kCopaValid[0])));
+    }
+    if (comp_uid == 1301390u) { // AFCON: infrastructure-ready CAF associations
+        static const int32_t kAfconValid[] = {
+            16, 34, 45, 51, 5, 38, 21, 11, 24, 41, 31, 6, 19, 17, 25, 48, 52, 54, 55, 9, 53
+        };
+        return in_list(nat_uid, kAfconValid, static_cast<int>(sizeof(kAfconValid) / sizeof(kAfconValid[0])));
+    }
+    if (comp_uid == 102414u) { // AFC Asian Cup: infrastructure-ready AFC associations (0 Nepal 128!)
+        static const int32_t kAsianValid[] = {
+            116, 135, 1435, 133, 132, 143, 110, 114, 115, 144, 117, 113, 125, 140, 145, 123
+        };
+        return in_list(nat_uid, kAsianValid, static_cast<int>(sizeof(kAsianValid) / sizeof(kAsianValid[0])));
+    }
+    if (comp_uid == 145509u) { // CONCACAF Gold Cup
+        static const int32_t kGoldValid[] = { 390, 379, 364, 366, 377, 382, 376 };
+        return in_list(nat_uid, kGoldValid, static_cast<int>(sizeof(kGoldValid) / sizeof(kGoldValid[0])));
+    }
+    if (comp_uid == 129986u) { // OFC Nations Cup
+        static const int32_t kOfcValid[] = { 1438, 1435, 1437, 1443, 1440, 1439, 1441 };
+        return in_list(nat_uid, kOfcValid, static_cast<int>(sizeof(kOfcValid) / sizeof(kOfcValid[0])));
+    }
+    if (comp_uid == 1301387u) { // Summer Olympics
+        static const int32_t kOlyValid[] = { 1435, 772, 110, 765, 1651, 116, 769, 390, 771, 796, 776, 135, 364, 132, 133 };
+        return in_list(nat_uid, kOlyValid, static_cast<int>(sizeof(kOlyValid) / sizeof(kOlyValid[0])));
+    }
+    return true;
+}
+
+// Unified verified host resolver for historical, confirmed (2000..2034), AND future (2035+) cycles!
+static inline bool mf_resolve_verified_tournament_host_pure(uint32_t comp_uid,
+                                                            uint16_t year,
+                                                            bool     comp_allows_cohost,
+                                                            int32_t* out_h1,
+                                                            int32_t* out_h2,
+                                                            bool     include_future_rotation = true) {
+    if (out_h1) *out_h1 = -1;
+    if (out_h2) *out_h2 = -1;
+
+    // 1. Exact historical & confirmed table (2000..2034)
+    for (int i = 0; i < MF_VERIFIED_HOST_COUNT; ++i) {
+        if (kMfVerifiedHosts[i].comp_uid == comp_uid && kMfVerifiedHosts[i].year == year) {
+            int32_t h1 = kMfVerifiedHosts[i].host1_uid;
+            int32_t h2 = kMfVerifiedHosts[i].host2_uid;
+            if (!comp_allows_cohost || h2 <= 0 || h2 == h1) h2 = -1;
+            if (out_h1) *out_h1 = h1;
+            if (out_h2) *out_h2 = h2;
+            return (h1 > 0);
+        }
+    }
+    if (!include_future_rotation) return false;
+
+    // 2. Future cycles (>= 2035 for WC/Euro/Olympics, >= 2028 for regional cups):
+    //    Deterministic realistic rotating hosts -> ZERO impossible hosts (Nepal/microstates) EVER!
+    if ((comp_uid == 1301385u && year >= 2035u) || (comp_uid == 1301388u && year >= 2035u)) {
+        MultiHostCycle cyc = mh_resolve_cycle(static_cast<int32_t>(comp_uid), year);
+        if (cyc.total_hosts >= 1u && cyc.host_uids[0] > 0) {
+            int32_t h1 = cyc.host_uids[0];
+            int32_t h2 = (comp_allows_cohost && cyc.total_hosts >= 2u && cyc.host_uids[1] != h1) ? cyc.host_uids[1] : -1;
+            if (out_h1) *out_h1 = h1;
+            if (out_h2) *out_h2 = h2;
+            return true;
+        }
+    }
+    if (comp_uid == 1301389u && year >= 2028u) { // Copa America rotating CONMEBOL + USA
+        static const int32_t kCopaRot[8] = { 1654, 1653, 1649, 1651, 1657, 1652, 1656, 390 };
+        int32_t h1 = kCopaRot[((year - 2028u) / 4u) % 8u];
+        if (out_h1) *out_h1 = h1;
+        return true;
+    }
+    if (comp_uid == 1301390u && year >= 2028u) { // AFCON rotating viable CAF hosts
+        static const int32_t kAfconRot[8] = { 16, 45, 38, 5, 41, 34, 21, 51 };
+        int32_t h1 = kAfconRot[((year - 2028u) / 2u) % 8u];
+        if (out_h1) *out_h1 = h1;
+        return true;
+    }
+    if (comp_uid == 102414u && year >= 2028u) { // AFC Asian Cup rotating major AFC hosts
+        static const int32_t kAsianRot[8] = { 135, 1435, 116, 143, 144, 110, 132, 133 };
+        int32_t h1 = kAsianRot[((year - 2028u) / 4u) % 8u];
+        if (out_h1) *out_h1 = h1;
+        return true;
+    }
+    if (comp_uid == 145509u && year >= 2027u) { // CONCACAF Gold Cup
+        int32_t h1 = 390;
+        int32_t h2 = (comp_allows_cohost && (((year - 2027u) / 2u) % 2u == 0u)) ? 364 : -1;
+        if (out_h1) *out_h1 = h1;
+        if (out_h2) *out_h2 = h2;
+        return true;
+    }
+    if (comp_uid == 1301387u && year >= 2036u) { // Summer Olympics rotating major hosts
+        static const int32_t kOlyRot[6] = { 771, 796, 135, 776, 364, 132 };
+        int32_t h1 = kOlyRot[((year - 2036u) / 4u) % 6u];
+        if (out_h1) *out_h1 = h1;
+        return true;
+    }
+    if (comp_uid == 150783u && year >= 2029u) { // UEFA Euro U-21
+        static const int32_t kU21Rot[8] = { 788, 784, 764, 787, 797, 763, 755, 757 };
+        int32_t h1 = kU21Rot[((year - 2029u) / 2u) % 8u];
+        if (out_h1) *out_h1 = h1;
+        return true;
+    }
+    return false;
 }
 
 static inline bool mh_is_auto_host_uid(const MultiHostCycle& c, int32_t nat_uid) {
@@ -2674,11 +2973,129 @@ static void __cdecl hook_mf_sios_warning_fmstr(int32_t sev, const void* fm_str, 
     if (g_orig_mf_sios_warn_fmstr) g_orig_mf_sios_warn_fmstr(sev, fm_str, flag);
 }
 
+using MfAddHostYearFn = void (__thiscall*)(void* host_comp_info, uint16_t year, void* host_choice);
+static MfAddHostYearFn g_orig_mf_add_host_year = nullptr;
+static uint32_t        g_mf_pre2004_seeded_mask = 0u;
+static std::atomic<uint32_t> g_mf_host_overrides{ 0u };
+static std::atomic<uint32_t> g_mf_invalid_hosts_blocked{ 0u };
+
+static inline uint32_t mf_pre2004_host_comp_bit(uint32_t comp_uid) {
+    switch (comp_uid) {
+        case 1301388u: return 1u << 0;
+        case 1301390u: return 1u << 1;
+        case 102414u:  return 1u << 2;
+        case 1301389u: return 1u << 3;
+        case 131306u:  return 1u << 4;
+        case 1301387u: return 1u << 5;
+        case 145509u:  return 1u << 6;
+        case 129986u:  return 1u << 7;
+        case 150783u:  return 1u << 8;
+        case 150786u:  return 1u << 9;
+        default:       return 0u;
+    }
+}
+
+struct MfAddHostCtx {
+    void*    host_comp_info;
+    uint16_t year;
+    void*    host_choice;
+};
+
+static void __cdecl mf_add_host_pre_inner(void* raw) {
+    auto* c = reinterpret_cast<MfAddHostCtx*>(raw);
+    if (!is_plausible_ptr(c->host_comp_info) || !is_plausible_ptr(c->host_choice)) return;
+    uint8_t* hci = reinterpret_cast<uint8_t*>(c->host_comp_info);
+    void* comp = *reinterpret_cast<void**>(hci + 0x14);
+    if (!is_plausible_ptr(comp)) return;
+    uint32_t comp_uid = static_cast<uint32_t>(safe_get_uid(comp));
+    bool allows_cohost = (hci[0x1F] != 0u);
+    void* nat_db = *reinterpret_cast<void**>(0x014EAA4Cu);
+    if (!is_plausible_ptr(nat_db)) return;
+    using FindUidFn = void* (__thiscall*)(void*, int32_t);
+    auto find_nat = reinterpret_cast<FindUidFn>(VA_MF_FIND_NATION_UID);
+
+    // Prepend missing 2000..2003 hosts for pre-2004 starts (no-op on 2024/25 start)
+    static constexpr uint16_t kStartYr = 2024u;
+    if (kStartYr < 2004u && g_orig_mf_add_host_year) {
+        uint32_t bit = mf_pre2004_host_comp_bit(comp_uid);
+        if (bit != 0u && (g_mf_pre2004_seeded_mask & bit) == 0u) {
+            g_mf_pre2004_seeded_mask |= bit;
+            for (int i = 0; i < MF_VERIFIED_HOST_COUNT; ++i) {
+                const auto& e = kMfVerifiedHosts[i];
+                if (e.comp_uid != comp_uid) continue;
+                if (e.year <= kStartYr || e.year >= c->year) continue;
+                void* n1 = find_nat(nat_db, e.host1_uid);
+                if (!is_plausible_ptr(n1)) continue;
+                void* n2 = (allows_cohost && e.host2_uid > 0) ? find_nat(nat_db, e.host2_uid) : nullptr;
+                if (n2 == n1) n2 = nullptr;
+                uint8_t local_ch[0x24];
+                memcpy(local_ch, c->host_choice, sizeof(local_ch));
+                *reinterpret_cast<void**>(local_ch + 0x08) = n1;
+                *reinterpret_cast<void**>(local_ch + 0x0C) = is_plausible_ptr(n2) ? n2 : nullptr;
+                *reinterpret_cast<void**>(local_ch + 0x10) = nullptr;
+                g_orig_mf_add_host_year(c->host_comp_info, e.year, local_ch);
+                g_mf_host_overrides.fetch_add(1u, std::memory_order_relaxed);
+            }
+        }
+    }
+
+    // 1. Apply verified historical / confirmed / rotating future host table (2000..2150)
+    int32_t h1_uid = -1, h2_uid = -1;
+    uint8_t* ch = reinterpret_cast<uint8_t*>(c->host_choice);
+    if (mf_resolve_verified_tournament_host_pure(comp_uid, c->year, allows_cohost, &h1_uid, &h2_uid)) {
+        void* n1 = find_nat(nat_db, h1_uid);
+        if (is_plausible_ptr(n1)) {
+            void* n2 = (h2_uid > 0) ? find_nat(nat_db, h2_uid) : nullptr;
+            if (n2 == n1) n2 = nullptr;
+            *reinterpret_cast<void**>(ch + 0x08) = n1;
+            *reinterpret_cast<void**>(ch + 0x0C) = is_plausible_ptr(n2) ? n2 : nullptr;
+            *reinterpret_cast<void**>(ch + 0x10) = nullptr;
+            g_mf_host_overrides.fetch_add(1u, std::memory_order_relaxed);
+            return;
+        }
+    }
+
+    // 2. Hard infrastructure/confederation guard against ANY invalid vanilla fallback host (e.g. Nepal 128!)
+    void* cur_n1 = *reinterpret_cast<void**>(ch + 0x08);
+    int32_t cur_uid1 = is_plausible_ptr(cur_n1) ? safe_get_uid(cur_n1) : -1;
+    if (!mf_is_valid_major_host_nation_pure(comp_uid, cur_uid1)) {
+        int32_t fb_uid = (comp_uid == 1301385u) ? 796 :
+                         (comp_uid == 1301388u) ? 771 :
+                         (comp_uid == 1301389u) ? 1651 :
+                         (comp_uid == 1301390u) ? 34 :
+                         (comp_uid == 102414u)  ? 116 :
+                         (comp_uid == 145509u)  ? 390 :
+                         (comp_uid == 129986u)  ? 1438 : 765;
+        void* fb_nat = find_nat(nat_db, fb_uid);
+        if (is_plausible_ptr(fb_nat)) {
+            *reinterpret_cast<void**>(ch + 0x08) = fb_nat;
+            *reinterpret_cast<void**>(ch + 0x0C) = nullptr;
+            *reinterpret_cast<void**>(ch + 0x10) = nullptr;
+            g_mf_invalid_hosts_blocked.fetch_add(1u, std::memory_order_relaxed);
+            log_newgame_diag("MF_HOST_GUARD: blocked invalid host uid=%d for comp=%u yr=%u -> replaced with uid=%d",
+                             cur_uid1, static_cast<unsigned>(comp_uid), static_cast<unsigned>(c->year), fb_uid);
+        }
+    }
+}
+
+static void __fastcall hook_mf_add_host_for_year(void* host_comp_info, void* /*edx*/,
+                                                 uint16_t year, void* host_choice) {
+    if (g_in_fm2006_host && is_plausible_ptr(host_comp_info) && is_plausible_ptr(host_choice)) {
+        MfAddHostCtx ctx{ host_comp_info, year, host_choice };
+        run_guarded_call(&mf_add_host_pre_inner, &ctx);
+    }
+    if (g_orig_mf_add_host_year) g_orig_mf_add_host_year(host_comp_info, year, host_choice);
+}
+
 static void install_modern_formats_common_hooks() {
     mf_load_ini_config();
     euro_prizes_load_ini_config();
 
-    // Always install crash shields, COMP_HISTORY hook, evaluate_best_placed OOB guard & SIOS::warning forensic logger!
+    // Always install crash shields, verified tournament host guard (0x00B50C70), COMP_HISTORY hook, evaluate_best_placed OOB guard & SIOS::warning forensic logger!
+    static const uint8_t exp_host[5] = { 0x56, 0x6A, 0x24, 0x8B, 0xF1 };
+    g_orig_mf_add_host_year = reinterpret_cast<MfAddHostYearFn>(
+        install_hook(VA_MF_ADD_HOST_FOR_YEAR, exp_host, sizeof(exp_host),
+                     reinterpret_cast<void*>(&hook_mf_add_host_for_year), true));
     static const uint8_t exp_cfix[7] = { 0x6A, 0xFF, 0x68, 0x9E, 0xEE, 0xDE, 0x00 };
     static const uint8_t exp_fwat[8] = { 0x83, 0xEC, 0x14, 0x56, 0x8B, 0x74, 0x24, 0x24 };
     static const uint8_t exp_cs98[6] = { 0x53, 0x55, 0x8B, 0x6C, 0x24, 0x14 };

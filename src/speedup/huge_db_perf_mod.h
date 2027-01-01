@@ -61,9 +61,12 @@ struct HugeDbPerfConfig {
     bool fast_read_buf_256k;      // [Speedup] fast_read_buf_256k=1
     bool fast_pks_mdt_ramcache;   // [Speedup] fast_pks_mdt_ramcache=1
     bool fast_match_isqrt_sse2;   // [Speedup] fast_match_isqrt_sse2=1
+    // Module 48 (v0.9.10):
+    bool fast_skin_asset_cache;   // [Speedup] fast_skin_asset_cache=1
+    bool fast_ai_tail_opt;        // [Speedup] fast_ai_tail_opt=1
 };
 
-static HugeDbPerfConfig g_hdb_cfg = { true, true, true, true, true, true, false, true, true, true, true };
+static HugeDbPerfConfig g_hdb_cfg = { true, true, true, true, true, true, false, true, true, true, true, true, true };
 static bool             g_hdb_cfg_loaded = false;
 
 // Monotonic cache epoch incremented on New Game, Load Game, RGM::load, DATABASE::clear
@@ -101,12 +104,18 @@ struct HugeDbPerfStats {
     std::atomic<uint64_t> rbuf_inbuf_seeks{ 0 };
     std::atomic<uint64_t> pks_vopens{ 0 };
     std::atomic<uint64_t> pks_stores{ 0 };
+    std::atomic<uint64_t> pks_wt_stores{ 0 };
     std::atomic<uint64_t> pks_evictions{ 0 };
     std::atomic<uint64_t> mdt_vopens{ 0 };
     std::atomic<uint64_t> mdt_stores{ 0 };
+    std::atomic<uint64_t> skin_vopens{ 0 };
+    std::atomic<uint64_t> skin_stores{ 0 };
+    std::atomic<uint64_t> skin_evictions{ 0 };
+    std::atomic<uint64_t> skin_pkm_blocked{ 0 };
     std::atomic<uint64_t> isqrt_sse2_calls{ 0 };
 };
 static HugeDbPerfStats g_hdb_stats;
+static uint64_t        g_hdb_isqrt_calls_fast = 0;
 
 static CRITICAL_SECTION g_hdb_cs;
 static volatile LONG    g_hdb_cs_init = 0;
@@ -124,11 +133,11 @@ static inline void hdb_ensure_cs() {
 static void hdb_load_ini_config() {
     if (g_hdb_cfg_loaded) return;
     g_hdb_cfg_loaded = true;
-    g_hdb_cfg = { true, true, true, true, true, true, false, true, true, true, true };
+    g_hdb_cfg = { true, true, true, true, true, true, false, true, true, true, true, true, true };
 
     char env_buf[16];
     if (GetEnvironmentVariableA("FM2006_NO_HUGE_DB_PERF", env_buf, sizeof(env_buf)) > 0 && env_buf[0] == '1') {
-        g_hdb_cfg = { false, false, false, false, false, false, false, false, false, false, false };
+        g_hdb_cfg = { false, false, false, false, false, false, false, false, false, false, false, false, false };
         return;
     }
 
@@ -154,12 +163,24 @@ static void hdb_load_ini_config() {
                 g_hdb_cfg.fast_read_buf_256k      = GetPrivateProfileIntA("Speedup", "fast_read_buf_256k",      1, ini_path) != 0;
                 g_hdb_cfg.fast_pks_mdt_ramcache   = GetPrivateProfileIntA("Speedup", "fast_pks_mdt_ramcache",   1, ini_path) != 0;
                 g_hdb_cfg.fast_match_isqrt_sse2   = GetPrivateProfileIntA("Speedup", "fast_match_isqrt_sse2",   1, ini_path) != 0;
+                g_hdb_cfg.fast_skin_asset_cache   = GetPrivateProfileIntA("Speedup", "fast_skin_asset_cache",   1, ini_path) != 0;
+                g_hdb_cfg.fast_ai_tail_opt        = GetPrivateProfileIntA("Speedup", "fast_ai_tail_opt",        1, ini_path) != 0;
             }
         }
     }
+    if (GetEnvironmentVariableA("FM2006_NO_ZERO_RISK_SPEEDUP", env_buf, sizeof(env_buf)) > 0 && env_buf[0] == '1') {
+        g_hdb_cfg.fast_skin_asset_cache = false;
+        g_hdb_cfg.fast_ai_tail_opt      = false;
+    }
+    if (GetEnvironmentVariableA("FM2006_NO_FAST_SKIN_CACHE", env_buf, sizeof(env_buf)) > 0 && env_buf[0] == '1') {
+        g_hdb_cfg.fast_skin_asset_cache = false;
+    }
+    if (GetEnvironmentVariableA("FM2006_NO_FAST_AI_TAIL_OPT", env_buf, sizeof(env_buf)) > 0 && env_buf[0] == '1') {
+        g_hdb_cfg.fast_ai_tail_opt = false;
+    }
 }
 
-// Forward declarations for Module 45B coherency & lifecycle helpers
+// Forward declarations for Module 45B & 48 coherency & lifecycle helpers
 static bool hdb_gfx_index_lookup(const wchar_t* full_path, DWORD* out_attrs, DWORD* out_err);
 static void hdb_gfx_index_on_fs_mutation(const wchar_t* path);
 static void hdb_gfx_index_invalidate_all();
@@ -168,6 +189,11 @@ static void hdb_rstream_shutdown();
 static void hdb_pks_mdt_invalidate_path(const wchar_t* wpath);
 static void hdb_pks_clear_all();
 static void hdb_pks_mdt_shutdown();
+static void hdb_pks_wt_store_closed(const wchar_t* full_wpath, const wchar_t* name_w, const wchar_t* ext_w,
+                                    const uint8_t* data, int32_t size, int32_t header_base,
+                                    uint32_t ext_hash, uint16_t file_ver, uint32_t flags_54, bool big_endian);
+static void hdb_skin_invalidate_path(const wchar_t* wpath);
+static void hdb_skin_shutdown();
 static int  hdb_install_match_isqrt_sse2_hook();
 
 // =============================================================================
@@ -185,6 +211,18 @@ struct HdbWriteStreamSlot {
     uint8_t*          buf;
     uint32_t          pos;
     bool              had_error;
+    // Module 48 (v0.9.10): write-through PKS RAM cache warming (strictly ms_*.pks <= 256 KB, NEVER .pkm!)
+    bool              pks_wt_active;
+    uint8_t*          pks_wt_buf;
+    uint32_t          pks_wt_len;
+    int32_t           pks_wt_header_base;
+    uint32_t          pks_wt_ext_hash;
+    uint16_t          pks_wt_file_ver;
+    uint32_t          pks_wt_flags_54;
+    bool              pks_wt_big_endian;
+    wchar_t           pks_wt_path[260];
+    wchar_t           pks_wt_name[96];
+    wchar_t           pks_wt_ext[16];
 };
 
 static HdbWriteStreamSlot           g_hdb_wslots[HDB_WSTREAM_SLOTS] = {};
@@ -212,10 +250,12 @@ static bool hdb_wstream_attach(void* fs) {
     // Re-use existing slot if already attached
     for (uint32_t i = 0; i < HDB_WSTREAM_SLOTS; ++i) {
         if (g_hdb_wslots[i].active && g_hdb_wslots[i].fs == fs) {
-            g_hdb_wslots[i].pos       = 0u;
-            g_hdb_wslots[i].had_error = false;
-            g_hdb_wslots[i].owner_tid = GetCurrentThreadId();
-            g_hdb_wslot_mru           = &g_hdb_wslots[i];
+            g_hdb_wslots[i].pos           = 0u;
+            g_hdb_wslots[i].had_error     = false;
+            g_hdb_wslots[i].pks_wt_active = false;
+            g_hdb_wslots[i].pks_wt_len    = 0u;
+            g_hdb_wslots[i].owner_tid     = GetCurrentThreadId();
+            g_hdb_wslot_mru               = &g_hdb_wslots[i];
             LeaveCriticalSection(&g_hdb_cs);
             return true;
         }
@@ -236,15 +276,45 @@ static bool hdb_wstream_attach(void* fs) {
             return false;
         }
     }
-    slot->fs        = fs;
-    slot->owner_tid = GetCurrentThreadId();
-    slot->pos       = 0u;
-    slot->had_error = false;
+    slot->fs            = fs;
+    slot->owner_tid     = GetCurrentThreadId();
+    slot->pos           = 0u;
+    slot->had_error     = false;
+    slot->pks_wt_active = false;
+    slot->pks_wt_len    = 0u;
     MemoryBarrier();
-    slot->active    = 1u;
+    slot->active        = 1u;
     InterlockedIncrement(&g_hdb_wslot_active_cnt);
     g_hdb_wslot_mru = slot;
     LeaveCriticalSection(&g_hdb_cs);
+    return true;
+}
+
+static bool hdb_wstream_enable_pks_writethrough(void* fs, const wchar_t* full_wpath,
+                                                const wchar_t* name_w, const wchar_t* ext_w,
+                                                int32_t header_base, uint32_t ext_hash, uint16_t file_ver,
+                                                uint32_t flags_54, bool big_endian) {
+    if (!g_hdb_cfg.fast_pks_mdt_ramcache || !fs || !full_wpath || !name_w || header_base < 0 ||
+        static_cast<uint32_t>(header_base) >= HDB_WSTREAM_BUF_BYTES) return false;
+    HdbWriteStreamSlot* ws = hdb_wstream_find(fs);
+    if (!ws) return false;
+    if (!ws->pks_wt_buf) {
+        ws->pks_wt_buf = reinterpret_cast<uint8_t*>(
+            VirtualAlloc(nullptr, HDB_WSTREAM_BUF_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (!ws->pks_wt_buf) return false;
+    }
+    if (header_base > 0) memset(ws->pks_wt_buf, 0, static_cast<size_t>(header_base));
+    ws->pks_wt_len         = static_cast<uint32_t>(header_base);
+    ws->pks_wt_header_base = header_base;
+    ws->pks_wt_ext_hash    = ext_hash;
+    ws->pks_wt_file_ver    = file_ver;
+    ws->pks_wt_flags_54    = flags_54;
+    ws->pks_wt_big_endian  = big_endian;
+    wcsncpy(ws->pks_wt_path, full_wpath, 259); ws->pks_wt_path[259] = L'\0';
+    wcsncpy(ws->pks_wt_name, name_w, 95);      ws->pks_wt_name[95]  = L'\0';
+    const wchar_t* ec = (ext_w && ext_w[0] == L'.') ? (ext_w + 1) : (ext_w ? ext_w : L"pks");
+    wcsncpy(ws->pks_wt_ext, ec, 15);           ws->pks_wt_ext[15]   = L'\0';
+    ws->pks_wt_active = true;
     return true;
 }
 
@@ -254,13 +324,15 @@ static bool hdb_wstream_flush_slot(HdbWriteStreamSlot* ws, HdbRawWriteFn raw_wri
     uint32_t n = ws->pos;
     ws->pos = 0u;
     if (!raw_write_fn) {
-        ws->had_error = true;
+        ws->had_error     = true;
+        ws->pks_wt_active = false;
         return false;
     }
     uint32_t written = raw_write_fn(ws->fs, ws->buf, 1u, n);
     g_hdb_stats.write_flushes.fetch_add(1u, std::memory_order_relaxed);
     if (written != n) {
-        ws->had_error = true;
+        ws->had_error     = true;
+        ws->pks_wt_active = false;
         return false;
     }
     return true;
@@ -270,16 +342,29 @@ static bool hdb_wstream_flush_and_maybe_detach(void* fs, HdbRawWriteFn raw_write
     if (!fs || g_hdb_wslot_active_cnt <= 0) return true;
     HdbWriteStreamSlot* ws = hdb_wstream_find(fs);
     if (!ws) return true;
+    if (!detach) {
+        // Seek or read on an open write stream invalidates sequential write-through capture
+        ws->pks_wt_active = false;
+    }
     bool ok = hdb_wstream_flush_slot(ws, raw_write_fn);
     if (detach) {
+        if (ok && !ws->had_error && ws->pks_wt_active && ws->pks_wt_buf &&
+            ws->pks_wt_len >= static_cast<uint32_t>(ws->pks_wt_header_base)) {
+            hdb_pks_wt_store_closed(ws->pks_wt_path, ws->pks_wt_name, ws->pks_wt_ext,
+                                    ws->pks_wt_buf, static_cast<int32_t>(ws->pks_wt_len),
+                                    ws->pks_wt_header_base, ws->pks_wt_ext_hash, ws->pks_wt_file_ver,
+                                    ws->pks_wt_flags_54, ws->pks_wt_big_endian);
+        }
         hdb_ensure_cs();
         EnterCriticalSection(&g_hdb_cs);
         if (g_hdb_wslot_mru == ws) g_hdb_wslot_mru = nullptr;
-        ws->active    = 0u;
+        ws->active        = 0u;
         MemoryBarrier();
-        ws->fs        = nullptr;
-        ws->pos       = 0u;
-        ws->had_error = false;
+        ws->fs            = nullptr;
+        ws->pos           = 0u;
+        ws->had_error     = false;
+        ws->pks_wt_active = false;
+        ws->pks_wt_len    = 0u;
         InterlockedDecrement(&g_hdb_wslot_active_cnt);
         LeaveCriticalSection(&g_hdb_cs);
     }
@@ -298,6 +383,7 @@ static bool hdb_wstream_try_write(void* fs, void* buf, uint32_t size, uint32_t c
     }
     const uint64_t total64 = static_cast<uint64_t>(size) * static_cast<uint64_t>(count);
     if (total64 > 0x7FFFFFFFull) {
+        ws->pks_wt_active = false;
         if (!hdb_wstream_flush_slot(ws, raw_write_fn)) {
             if (out_rc) *out_rc = 0u;
             return true;
@@ -305,6 +391,14 @@ static bool hdb_wstream_try_write(void* fs, void* buf, uint32_t size, uint32_t c
         return false;
     }
     const uint32_t total = static_cast<uint32_t>(total64);
+    if (ws->pks_wt_active) {
+        if (ws->pks_wt_buf && ws->pks_wt_len + total <= HDB_WSTREAM_BUF_BYTES) {
+            memcpy(ws->pks_wt_buf + ws->pks_wt_len, buf, total);
+            ws->pks_wt_len += total;
+        } else {
+            ws->pks_wt_active = false;
+        }
+    }
     if (ws->pos + total <= HDB_WSTREAM_BUF_BYTES) {
         memcpy(ws->buf + ws->pos, buf, total);
         ws->pos += total;
@@ -321,7 +415,7 @@ static bool hdb_wstream_try_write(void* fs, void* buf, uint32_t size, uint32_t c
     if (total >= HDB_WSTREAM_BUF_BYTES) {
         // Large contiguous write: bypass copy directly to underlying stream!
         uint32_t rc = raw_write_fn ? raw_write_fn(fs, buf, size, count) : 0u;
-        if (rc != count) ws->had_error = true;
+        if (rc != count) { ws->had_error = true; ws->pks_wt_active = false; }
         g_hdb_stats.write_flushes.fetch_add(1u, std::memory_order_relaxed);
         if (out_rc) *out_rc = rc;
         return true;
@@ -347,8 +441,14 @@ static void hdb_wstream_shutdown() {
             VirtualFree(g_hdb_wslots[i].buf, 0, MEM_RELEASE);
             g_hdb_wslots[i].buf = nullptr;
         }
-        g_hdb_wslots[i].fs  = nullptr;
-        g_hdb_wslots[i].pos = 0u;
+        if (g_hdb_wslots[i].pks_wt_buf) {
+            VirtualFree(g_hdb_wslots[i].pks_wt_buf, 0, MEM_RELEASE);
+            g_hdb_wslots[i].pks_wt_buf = nullptr;
+        }
+        g_hdb_wslots[i].fs            = nullptr;
+        g_hdb_wslots[i].pos           = 0u;
+        g_hdb_wslots[i].pks_wt_active = false;
+        g_hdb_wslots[i].pks_wt_len    = 0u;
     }
     LeaveCriticalSection(&g_hdb_cs);
 }
@@ -715,6 +815,7 @@ static inline void hdb_stat_cache_invalidate_path(const wchar_t* path) {
     if (path && path[0]) {
         hdb_gfx_index_on_fs_mutation(path);
         hdb_pks_mdt_invalidate_path(path);
+        hdb_skin_invalidate_path(path);
     }
     if (!g_hdb_stat_table || !path || !path[0]) return;
     size_t len = wcslen(path);
@@ -1335,32 +1436,50 @@ static inline int64_t hdb_pure_rbuf_tell(const HdbPureReadBuffer* r) {
 }
 
 // =============================================================================
-// 8. Module 45B — Safe Read-Only RAM Cache for ms_*.pks (<= 4 MB) &
-//                 Static ball_at_feet_offsets.mdt (14 KB)
+// 8. Module 45B + 48 — Safe Read-Only RAM Cache for:
+//      (A) ms_*.pks (2048 slots / <= 24 MB, O(1) hash + write-through warming)
+//      (B) Static ball_at_feet_offsets.mdt (14 KB)
+//      (C) Small skin .png/.xml files (<= 128 KB, 1024 slots / <= 24 MB, FULL-PATH KEYED!)
+//    STRICT RULE: .pkm match files are NEVER read-cached!
 // =============================================================================
-static constexpr uint32_t HDB_PKS_MAX_FILES       = 128u;
-static constexpr uint32_t HDB_PKS_MAX_FILE_BYTES  = 256u * 1024u;
-static constexpr uint64_t HDB_PKS_MAX_TOTAL_BYTES = 4ull * 1024ull * 1024ull; // 4.0 MB hard cap
-static constexpr uint32_t HDB_MDT_MAX_FILE_BYTES  = 512u * 1024u;
-static constexpr uint32_t HDB_RO_MAX_STREAMS      = 8u;
+static constexpr uint32_t HDB_PKS_MAX_FILES        = 2048u;
+static constexpr uint32_t HDB_PKS_HASH_SLOTS       = 4096u;
+static constexpr uint32_t HDB_PKS_HASH_MASK        = HDB_PKS_HASH_SLOTS - 1u;
+static constexpr uint32_t HDB_PKS_MAX_FILE_BYTES   = 256u * 1024u;
+static constexpr uint64_t HDB_PKS_MAX_TOTAL_BYTES  = 24ull * 1024ull * 1024ull; // 24 MB cap
+static constexpr uint32_t HDB_MDT_MAX_FILE_BYTES   = 512u * 1024u;
+static constexpr uint32_t HDB_SKIN_MAX_FILES       = 1024u;
+static constexpr uint32_t HDB_SKIN_HASH_SLOTS      = 2048u;
+static constexpr uint32_t HDB_SKIN_HASH_MASK       = HDB_SKIN_HASH_SLOTS - 1u;
+static constexpr uint32_t HDB_SKIN_MAX_FILE_BYTES  = 128u * 1024u;              // <= 128 KB ONLY
+static constexpr uint64_t HDB_SKIN_MAX_TOTAL_BYTES = 24ull * 1024ull * 1024ull; // 24 MB cap
+static constexpr uint32_t HDB_RO_MAX_STREAMS       = 16u;
+
+enum HdbRoKind : uint8_t {
+    HDB_RO_PKS  = 0u,
+    HDB_RO_MDT  = 1u,
+    HDB_RO_SKIN = 2u
+};
 
 struct HdbRoCacheFile {
-    bool     active;
-    bool     evicted;
-    bool     is_mdt;
-    bool     big_endian;
-    int32_t  open_count;
-    uint32_t lru_seq;
-    uint32_t gen;
-    wchar_t  norm_path[512];
-    wchar_t  name_w[96];
-    wchar_t  ext_w[16];
-    uint8_t* buf;
-    int32_t  size;
-    int32_t  header_base;
-    uint32_t ext_hash;
-    uint32_t flags_54;
-    uint16_t file_ver;
+    bool      active;
+    bool      evicted;
+    bool      is_mdt;
+    bool      big_endian;
+    uint8_t   kind;
+    int32_t   open_count;
+    uint32_t  lru_seq;
+    uint32_t  gen;
+    uint64_t  key_hash;
+    wchar_t   norm_path[320];
+    wchar_t   name_w[96];
+    wchar_t   ext_w[16];
+    uint8_t*  buf;
+    int32_t   size;
+    int32_t   header_base;
+    uint32_t  ext_hash;
+    uint32_t  flags_54;
+    uint16_t  file_ver;
 };
 
 struct HdbRoOpenStream {
@@ -1371,16 +1490,34 @@ struct HdbRoOpenStream {
     int32_t           pos;
 };
 
-static HdbRoCacheFile            g_hdb_pks_files[HDB_PKS_MAX_FILES] = {};
+static HdbRoCacheFile*           g_hdb_pks_files                    = nullptr;
+static int32_t*                  g_hdb_pks_hash                     = nullptr; // -1=empty, -2=tombstone, >=0=slot
+static HdbRoCacheFile*           g_hdb_skin_files                   = nullptr;
+static int32_t*                  g_hdb_skin_hash                    = nullptr;
 static HdbRoCacheFile            g_hdb_mdt_file                     = {};
 static HdbRoOpenStream           g_hdb_ro_streams[HDB_RO_MAX_STREAMS] = {};
 static HdbRoOpenStream* volatile g_hdb_ro_mru                       = nullptr;
 static volatile LONG             g_hdb_ro_open_cnt                  = 0;
 static volatile LONG             g_hdb_pks_file_cnt                 = 0;
+static volatile LONG             g_hdb_skin_file_cnt                = 0;
 static volatile LONG             g_hdb_mdt_ready                    = 0;
 static uint64_t                  g_hdb_pks_total_bytes              = 0;
+static uint64_t                  g_hdb_skin_total_bytes             = 0;
 static uint32_t                  g_hdb_ro_lru_clock                 = 0;
 static uint32_t                  g_hdb_ro_fp_sentinel               = 0x504B534Du; // "PKSM"
+
+static inline uint64_t hdb_fnv1a64_wstr_lower(const wchar_t* s) {
+    uint64_t h = 14695981039346656037ull;
+    if (!s) return 1ull;
+    for (const wchar_t* p = s; *p; ++p) {
+        wchar_t c = *p;
+        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c + (L'a' - L'A'));
+        else if (c == L'/') c = L'\\';
+        h ^= static_cast<uint64_t>(c);
+        h *= 1099511628211ull;
+    }
+    return h ? h : 1ull;
+}
 
 static inline const wchar_t* hdb_wbasename(const wchar_t* wpath) {
     if (!wpath) return L"";
@@ -1403,8 +1540,20 @@ static inline void hdb_norm_wpath_lower(const wchar_t* src, wchar_t* dst, size_t
     dst[n] = L'\0';
 }
 
-static inline bool hdb_is_pks_wpath(const wchar_t* wpath) {
+static inline bool hdb_is_pkm_wpath(const wchar_t* wpath) {
     if (!wpath || !wpath[0]) return false;
+    size_t len = wcslen(wpath);
+    return (len >= 4u && _wcsicmp(wpath + len - 4u, L".pkm") == 0);
+}
+
+static inline bool hdb_is_pkm_ext(const wchar_t* ext_w) {
+    if (!ext_w || !ext_w[0]) return false;
+    const wchar_t* ec = (ext_w[0] == L'.') ? (ext_w + 1) : ext_w;
+    return (_wcsicmp(ec, L"pkm") == 0);
+}
+
+static inline bool hdb_is_pks_wpath(const wchar_t* wpath) {
+    if (!wpath || !wpath[0] || hdb_is_pkm_wpath(wpath)) return false;
     const wchar_t* base = hdb_wbasename(wpath);
     size_t len = wcslen(base);
     if (len < 8u) return false; // "ms_0.pks"
@@ -1417,28 +1566,128 @@ static inline bool hdb_is_mdt_wpath(const wchar_t* wpath) {
     return (_wcsicmp(base, L"ball_at_feet_offsets.mdt") == 0);
 }
 
+static inline bool hdb_is_skin_asset_ext(const wchar_t* ext_w) {
+    if (!ext_w || !ext_w[0]) return false;
+    const wchar_t* ec = (ext_w[0] == L'.') ? (ext_w + 1) : ext_w;
+    return (_wcsicmp(ec, L"png") == 0 || _wcsicmp(ec, L"xml") == 0);
+}
+
+static inline bool hdb_is_skin_asset_wpath(const wchar_t* wpath) {
+    if (!wpath || !wpath[0]) return false;
+    if (hdb_is_pkm_wpath(wpath)) {
+        g_hdb_stats.skin_pkm_blocked.fetch_add(1u, std::memory_order_relaxed);
+        return false;
+    }
+    const size_t len = wcslen(wpath);
+    if (len < 5u || len >= 319u) return false;
+    const wchar_t* ext4 = wpath + len - 4u;
+    if (_wcsicmp(ext4, L".png") != 0 && _wcsicmp(ext4, L".xml") != 0) return false;
+    if (hdb_stat_is_mutable_wpath(wpath, len)) return false;
+    return true;
+}
+
+static bool hdb_pks_ensure_pool_locked() {
+    if (g_hdb_pks_files && g_hdb_pks_hash) return true;
+    if (!g_hdb_pks_files) {
+        g_hdb_pks_files = reinterpret_cast<HdbRoCacheFile*>(
+            VirtualAlloc(nullptr, HDB_PKS_MAX_FILES * sizeof(HdbRoCacheFile), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    }
+    if (!g_hdb_pks_hash) {
+        g_hdb_pks_hash = reinterpret_cast<int32_t*>(
+            VirtualAlloc(nullptr, HDB_PKS_HASH_SLOTS * sizeof(int32_t), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (g_hdb_pks_hash) {
+            for (uint32_t i = 0u; i < HDB_PKS_HASH_SLOTS; ++i) g_hdb_pks_hash[i] = -1;
+        }
+    }
+    return g_hdb_pks_files != nullptr && g_hdb_pks_hash != nullptr;
+}
+
+static bool hdb_skin_ensure_pool_locked() {
+    if (g_hdb_skin_files && g_hdb_skin_hash) return true;
+    if (!g_hdb_skin_files) {
+        g_hdb_skin_files = reinterpret_cast<HdbRoCacheFile*>(
+            VirtualAlloc(nullptr, HDB_SKIN_MAX_FILES * sizeof(HdbRoCacheFile), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    }
+    if (!g_hdb_skin_hash) {
+        g_hdb_skin_hash = reinterpret_cast<int32_t*>(
+            VirtualAlloc(nullptr, HDB_SKIN_HASH_SLOTS * sizeof(int32_t), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        if (g_hdb_skin_hash) {
+            for (uint32_t i = 0u; i < HDB_SKIN_HASH_SLOTS; ++i) g_hdb_skin_hash[i] = -1;
+        }
+    }
+    return g_hdb_skin_files != nullptr && g_hdb_skin_hash != nullptr;
+}
+
+static inline void hdb_hash_index_insert_locked(int32_t* htbl, uint32_t mask, uint64_t kh, int32_t slot_idx) {
+    if (!htbl) return;
+    uint32_t idx = static_cast<uint32_t>(kh ^ (kh >> 32)) & mask;
+    int32_t first_tomb = -1;
+    for (uint32_t step = 0u; step <= mask; ++step) {
+        int32_t cur = htbl[idx];
+        if (cur == slot_idx) return;
+        if (cur == -1) {
+            htbl[(first_tomb >= 0) ? static_cast<uint32_t>(first_tomb) : idx] = slot_idx;
+            return;
+        }
+        if (cur == -2 && first_tomb < 0) first_tomb = static_cast<int32_t>(idx);
+        idx = (idx + 1u) & mask;
+    }
+    if (first_tomb >= 0) htbl[static_cast<uint32_t>(first_tomb)] = slot_idx;
+}
+
+static inline void hdb_hash_index_remove_locked(int32_t* htbl, uint32_t mask, uint64_t kh, int32_t slot_idx) {
+    if (!htbl) return;
+    uint32_t idx = static_cast<uint32_t>(kh ^ (kh >> 32)) & mask;
+    for (uint32_t step = 0u; step <= mask; ++step) {
+        int32_t cur = htbl[idx];
+        if (cur == -1) return;
+        if (cur == slot_idx) { htbl[idx] = -2; return; }
+        idx = (idx + 1u) & mask;
+    }
+}
+
 static inline void hdb_ro_free_entry_locked(HdbRoCacheFile* f) {
     if (!f || !f->active) return;
+    const uint8_t kind = f->kind;
+    if (kind == HDB_RO_PKS && g_hdb_pks_files && g_hdb_pks_hash) {
+        int32_t sidx = static_cast<int32_t>(f - g_hdb_pks_files);
+        if (sidx >= 0 && sidx < static_cast<int32_t>(HDB_PKS_MAX_FILES)) {
+            hdb_hash_index_remove_locked(g_hdb_pks_hash, HDB_PKS_HASH_MASK, f->key_hash, sidx);
+        }
+    } else if (kind == HDB_RO_SKIN && g_hdb_skin_files && g_hdb_skin_hash) {
+        int32_t sidx = static_cast<int32_t>(f - g_hdb_skin_files);
+        if (sidx >= 0 && sidx < static_cast<int32_t>(HDB_SKIN_MAX_FILES)) {
+            hdb_hash_index_remove_locked(g_hdb_skin_hash, HDB_SKIN_HASH_MASK, f->key_hash, sidx);
+        }
+    }
     if (f->buf) {
-        if (!f->is_mdt) {
+        if (kind == HDB_RO_PKS) {
             if (g_hdb_pks_total_bytes >= static_cast<uint64_t>(f->size)) {
                 g_hdb_pks_total_bytes -= static_cast<uint64_t>(f->size);
             } else {
                 g_hdb_pks_total_bytes = 0;
             }
+        } else if (kind == HDB_RO_SKIN) {
+            if (g_hdb_skin_total_bytes >= static_cast<uint64_t>(f->size)) {
+                g_hdb_skin_total_bytes -= static_cast<uint64_t>(f->size);
+            } else {
+                g_hdb_skin_total_bytes = 0;
+            }
         }
         HeapFree(GetProcessHeap(), 0, f->buf);
     }
-    const bool was_mdt = f->is_mdt;
     memset(f, 0, sizeof(*f));
-    if (was_mdt) {
+    if (kind == HDB_RO_MDT) {
         InterlockedExchange(&g_hdb_mdt_ready, 0);
+    } else if (kind == HDB_RO_SKIN) {
+        InterlockedDecrement(&g_hdb_skin_file_cnt);
     } else {
         InterlockedDecrement(&g_hdb_pks_file_cnt);
     }
 }
 
 static void hdb_pks_evict_lru_locked(uint64_t need_bytes, bool need_slot) {
+    if (!g_hdb_pks_files) return;
     for (;;) {
         bool over_mem  = (g_hdb_pks_total_bytes + need_bytes > HDB_PKS_MAX_TOTAL_BYTES);
         bool over_slot = need_slot && (g_hdb_pks_file_cnt >= static_cast<LONG>(HDB_PKS_MAX_FILES));
@@ -1452,6 +1701,24 @@ static void hdb_pks_evict_lru_locked(uint64_t need_bytes, bool need_slot) {
         if (!victim) break;
         hdb_ro_free_entry_locked(victim);
         g_hdb_stats.pks_evictions.fetch_add(1u, std::memory_order_relaxed);
+    }
+}
+
+static void hdb_skin_evict_lru_locked(uint64_t need_bytes, bool need_slot) {
+    if (!g_hdb_skin_files) return;
+    for (;;) {
+        bool over_mem  = (g_hdb_skin_total_bytes + need_bytes > HDB_SKIN_MAX_TOTAL_BYTES);
+        bool over_slot = need_slot && (g_hdb_skin_file_cnt >= static_cast<LONG>(HDB_SKIN_MAX_FILES));
+        if (!over_mem && !over_slot) break;
+        HdbRoCacheFile* victim = nullptr;
+        for (uint32_t i = 0u; i < HDB_SKIN_MAX_FILES; ++i) {
+            HdbRoCacheFile& e = g_hdb_skin_files[i];
+            if (!e.active || e.open_count > 0) continue;
+            if (!victim || e.lru_seq < victim->lru_seq) victim = &e;
+        }
+        if (!victim) break;
+        hdb_ro_free_entry_locked(victim);
+        g_hdb_stats.skin_evictions.fetch_add(1u, std::memory_order_relaxed);
     }
 }
 
@@ -1541,6 +1808,10 @@ static HdbRoOpenStream* hdb_ro_attach_stream_locked(void* fs, HdbRoCacheFile* f,
 static bool hdb_ro_try_virtual_open(void* fs, const wchar_t* name_w, const wchar_t* ext_w,
                                     uint32_t ver, uint32_t bin_rd_mode) {
     if (!g_hdb_cfg.fast_pks_mdt_ramcache || !fs || !name_w || !name_w[0] || !ext_w) return false;
+    if (hdb_is_pkm_ext(ext_w)) {
+        g_hdb_stats.skin_pkm_blocked.fetch_add(1u, std::memory_order_relaxed);
+        return false;
+    }
     const wchar_t* ext_clean = (ext_w[0] == L'.') ? (ext_w + 1) : ext_w;
     const bool is_mdt = (_wcsicmp(ext_clean, L"mdt") == 0 && _wcsicmp(name_w, L"ball_at_feet_offsets") == 0);
     const bool is_pks = (!is_mdt && _wcsicmp(ext_clean, L"pks") == 0 && _wcsnicmp(name_w, L"ms_", 3) == 0);
@@ -1550,6 +1821,7 @@ static bool hdb_ro_try_virtual_open(void* fs, const wchar_t* name_w, const wchar
 
     const uint16_t want_ver = static_cast<uint16_t>(ver & 0xFFFFu);
     const uint32_t cur_gen  = g_huge_db_cache_gen.load(std::memory_order_acquire);
+    const uint64_t kh       = is_pks ? hdb_fnv1a64_wstr_lower(name_w) : 0ull;
     hdb_ensure_cs();
     EnterCriticalSection(&g_hdb_cs);
     HdbRoCacheFile* hit = nullptr;
@@ -1558,15 +1830,20 @@ static bool hdb_ro_try_virtual_open(void* fs, const wchar_t* name_w, const wchar
             (want_ver == 0u || want_ver == g_hdb_mdt_file.file_ver)) {
             hit = &g_hdb_mdt_file;
         }
-    } else {
-        for (uint32_t i = 0u; i < HDB_PKS_MAX_FILES; ++i) {
-            HdbRoCacheFile& e = g_hdb_pks_files[i];
-            if (!e.active || e.evicted) continue;
-            if (e.gen != cur_gen) continue;
-            if (_wcsicmp(e.name_w, name_w) == 0 && (want_ver == 0u || want_ver == e.file_ver)) {
-                hit = &e;
-                break;
+    } else if (g_hdb_pks_files && g_hdb_pks_hash) {
+        uint32_t idx = static_cast<uint32_t>(kh ^ (kh >> 32)) & HDB_PKS_HASH_MASK;
+        for (uint32_t step = 0u; step < HDB_PKS_HASH_SLOTS; ++step) {
+            int32_t sidx = g_hdb_pks_hash[idx];
+            if (sidx == -1) break;
+            if (sidx >= 0) {
+                HdbRoCacheFile& e = g_hdb_pks_files[sidx];
+                if (e.active && !e.evicted && e.gen == cur_gen && e.key_hash == kh &&
+                    _wcsicmp(e.name_w, name_w) == 0 && (want_ver == 0u || want_ver == e.file_ver)) {
+                    hit = &e;
+                    break;
+                }
             }
+            idx = (idx + 1u) & HDB_PKS_HASH_MASK;
         }
     }
     bool ok = false;
@@ -1581,20 +1858,27 @@ static bool hdb_ro_try_virtual_open(void* fs, const wchar_t* name_w, const wchar
     return ok;
 }
 
-static bool hdb_ro_cache_store_and_attach(void* fs, const wchar_t* full_wpath,
-                                          const wchar_t* name_w, const wchar_t* ext_w,
-                                          const uint8_t* data, int32_t size, int32_t cur_pos,
-                                          int32_t header_base, uint32_t ext_hash, uint16_t file_ver,
-                                          uint32_t flags_54, bool big_endian, uint32_t mode_val, bool is_mdt) {
-    if (!g_hdb_cfg.fast_pks_mdt_ramcache || !fs || !full_wpath || !name_w || size < header_base || cur_pos < 0 || cur_pos > size) {
+static bool hdb_ro_cache_store_impl(void* fs, const wchar_t* full_wpath,
+                                    const wchar_t* name_w, const wchar_t* ext_w,
+                                    const uint8_t* data, int32_t size, int32_t cur_pos,
+                                    int32_t header_base, uint32_t ext_hash, uint16_t file_ver,
+                                    uint32_t flags_54, bool big_endian, uint32_t mode_val,
+                                    bool is_mdt, bool attach_now) {
+    if (!g_hdb_cfg.fast_pks_mdt_ramcache || !full_wpath || !name_w || size < header_base || cur_pos < 0 || cur_pos > size) {
         return false;
     }
+    if (hdb_is_pkm_wpath(full_wpath) || hdb_is_pkm_ext(ext_w)) {
+        g_hdb_stats.skin_pkm_blocked.fetch_add(1u, std::memory_order_relaxed);
+        return false;
+    }
+    if (attach_now && !fs) return false;
     const uint32_t cap_lim = is_mdt ? HDB_MDT_MAX_FILE_BYTES : HDB_PKS_MAX_FILE_BYTES;
     if (static_cast<uint32_t>(size) > cap_lim) return false;
 
-    wchar_t norm[512];
-    hdb_norm_wpath_lower(full_wpath, norm, 512);
+    wchar_t norm[320];
+    hdb_norm_wpath_lower(full_wpath, norm, 320);
     const wchar_t* ext_clean = (ext_w && ext_w[0] == L'.') ? (ext_w + 1) : (ext_w ? ext_w : L"");
+    const uint64_t kh        = is_mdt ? 0ull : hdb_fnv1a64_wstr_lower(name_w);
 
     uint8_t* copy = (size > 0) ? reinterpret_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), 0, static_cast<SIZE_T>(size))) : nullptr;
     if (size > 0 && !copy) return false;
@@ -1603,6 +1887,7 @@ static bool hdb_ro_cache_store_and_attach(void* fs, const wchar_t* full_wpath,
     hdb_ensure_cs();
     EnterCriticalSection(&g_hdb_cs);
     HdbRoCacheFile* target = nullptr;
+    int32_t target_sidx = -1;
     if (is_mdt) {
         if (g_hdb_mdt_file.active) {
             if (g_hdb_mdt_file.open_count > 0) {
@@ -1613,19 +1898,25 @@ static bool hdb_ro_cache_store_and_attach(void* fs, const wchar_t* full_wpath,
             hdb_ro_free_entry_locked(&g_hdb_mdt_file);
         }
         target = &g_hdb_mdt_file;
-    } else {
-        // Evict any existing entry for same path or name
-        for (uint32_t i = 0u; i < HDB_PKS_MAX_FILES; ++i) {
-            HdbRoCacheFile& e = g_hdb_pks_files[i];
-            if (e.active && !e.evicted && (wcscmp(e.norm_path, norm) == 0 || _wcsicmp(e.name_w, name_w) == 0)) {
-                if (e.open_count <= 0) hdb_ro_free_entry_locked(&e);
-                else e.evicted = true;
+    } else if (hdb_pks_ensure_pool_locked()) {
+        // Evict any existing entry for same name_w in O(1) via hash table
+        uint32_t hidx = static_cast<uint32_t>(kh ^ (kh >> 32)) & HDB_PKS_HASH_MASK;
+        for (uint32_t step = 0u; step < HDB_PKS_HASH_SLOTS; ++step) {
+            int32_t sidx = g_hdb_pks_hash[hidx];
+            if (sidx == -1) break;
+            if (sidx >= 0) {
+                HdbRoCacheFile& e = g_hdb_pks_files[sidx];
+                if (e.active && !e.evicted && (_wcsicmp(e.name_w, name_w) == 0 || wcscmp(e.norm_path, norm) == 0)) {
+                    if (e.open_count <= 0) hdb_ro_free_entry_locked(&e);
+                    else { e.evicted = true; g_hdb_pks_hash[hidx] = -2; }
+                }
             }
+            hidx = (hidx + 1u) & HDB_PKS_HASH_MASK;
         }
         hdb_pks_evict_lru_locked(static_cast<uint64_t>(size), true);
         if (g_hdb_pks_total_bytes + static_cast<uint64_t>(size) <= HDB_PKS_MAX_TOTAL_BYTES) {
             for (uint32_t i = 0u; i < HDB_PKS_MAX_FILES; ++i) {
-                if (!g_hdb_pks_files[i].active) { target = &g_hdb_pks_files[i]; break; }
+                if (!g_hdb_pks_files[i].active) { target = &g_hdb_pks_files[i]; target_sidx = static_cast<int32_t>(i); break; }
             }
         }
     }
@@ -1637,15 +1928,18 @@ static bool hdb_ro_cache_store_and_attach(void* fs, const wchar_t* full_wpath,
     memset(target, 0, sizeof(*target));
     target->active      = true;
     target->is_mdt      = is_mdt;
+    target->kind        = is_mdt ? HDB_RO_MDT : HDB_RO_PKS;
     target->big_endian  = big_endian;
     target->gen         = g_huge_db_cache_gen.load(std::memory_order_acquire);
+    target->key_hash    = kh;
     target->buf         = copy;
     target->size        = size;
     target->header_base = header_base;
     target->ext_hash    = ext_hash;
     target->flags_54    = flags_54;
     target->file_ver    = file_ver;
-    wcsncpy(target->norm_path, norm, 511); target->norm_path[511] = L'\0';
+    target->lru_seq     = ++g_hdb_ro_lru_clock;
+    wcsncpy(target->norm_path, norm, 319); target->norm_path[319] = L'\0';
     wcsncpy(target->name_w, name_w, 95);   target->name_w[95] = L'\0';
     wcsncpy(target->ext_w, ext_clean, 15); target->ext_w[15] = L'\0';
     if (is_mdt) {
@@ -1654,11 +1948,202 @@ static bool hdb_ro_cache_store_and_attach(void* fs, const wchar_t* full_wpath,
     } else {
         g_hdb_pks_total_bytes += static_cast<uint64_t>(size);
         InterlockedIncrement(&g_hdb_pks_file_cnt);
+        hdb_hash_index_insert_locked(g_hdb_pks_hash, HDB_PKS_HASH_MASK, kh, target_sidx);
         g_hdb_stats.pks_stores.fetch_add(1u, std::memory_order_relaxed);
+        if (!attach_now) g_hdb_stats.pks_wt_stores.fetch_add(1u, std::memory_order_relaxed);
     }
+    bool ok = attach_now ? (hdb_ro_attach_stream_locked(fs, target, cur_pos, mode_val, false) != nullptr) : true;
+    LeaveCriticalSection(&g_hdb_cs);
+    return ok;
+}
+
+static bool hdb_ro_cache_store_and_attach(void* fs, const wchar_t* full_wpath,
+                                          const wchar_t* name_w, const wchar_t* ext_w,
+                                          const uint8_t* data, int32_t size, int32_t cur_pos,
+                                          int32_t header_base, uint32_t ext_hash, uint16_t file_ver,
+                                          uint32_t flags_54, bool big_endian, uint32_t mode_val, bool is_mdt) {
+    return hdb_ro_cache_store_impl(fs, full_wpath, name_w, ext_w, data, size, cur_pos,
+                                   header_base, ext_hash, file_ver, flags_54, big_endian, mode_val, is_mdt, true);
+}
+
+static void hdb_pks_wt_store_closed(const wchar_t* full_wpath, const wchar_t* name_w, const wchar_t* ext_w,
+                                    const uint8_t* data, int32_t size, int32_t header_base,
+                                    uint32_t ext_hash, uint16_t file_ver, uint32_t flags_54, bool big_endian) {
+    if (!hdb_is_pks_wpath(full_wpath)) return;
+    hdb_ro_cache_store_impl(nullptr, full_wpath, name_w, ext_w, data, size, header_base,
+                            header_base, ext_hash, file_ver, flags_54, big_endian, 0u, false, false);
+}
+
+// ---- Module 48: Skin PNG/XML Read-Only RAM Cache (<= 128 KB, FULL-PATH KEYED!) ----
+static bool hdb_skin_try_virtual_open(void* fs, const wchar_t* full_wpath, const wchar_t* ext_w,
+                                      uint32_t ver, uint32_t req_mode) {
+    if (!g_hdb_cfg.fast_skin_asset_cache || g_hdb_skin_file_cnt <= 0 || !fs || !full_wpath || !full_wpath[0]) return false;
+    if (hdb_is_pkm_wpath(full_wpath) || hdb_is_pkm_ext(ext_w)) {
+        g_hdb_stats.skin_pkm_blocked.fetch_add(1u, std::memory_order_relaxed);
+        return false;
+    }
+    if (!hdb_is_skin_asset_ext(ext_w)) return false;
+
+    wchar_t norm[320];
+    hdb_norm_wpath_lower(full_wpath, norm, 320);
+    const uint64_t kh       = hdb_fnv1a64_wstr_lower(norm);
+    const uint16_t want_ver = static_cast<uint16_t>(ver & 0xFFFFu);
+
+    hdb_ensure_cs();
+    EnterCriticalSection(&g_hdb_cs);
+    HdbRoCacheFile* hit = nullptr;
+    if (g_hdb_skin_files && g_hdb_skin_hash) {
+        uint32_t idx = static_cast<uint32_t>(kh ^ (kh >> 32)) & HDB_SKIN_HASH_MASK;
+        for (uint32_t step = 0u; step < HDB_SKIN_HASH_SLOTS; ++step) {
+            int32_t sidx = g_hdb_skin_hash[idx];
+            if (sidx == -1) break;
+            if (sidx >= 0) {
+                HdbRoCacheFile& e = g_hdb_skin_files[sidx];
+                if (e.active && !e.evicted && e.key_hash == kh && wcscmp(e.norm_path, norm) == 0 &&
+                    (want_ver == 0u || want_ver == e.file_ver)) {
+                    hit = &e;
+                    break;
+                }
+            }
+            idx = (idx + 1u) & HDB_SKIN_HASH_MASK;
+        }
+    }
+    bool ok = false;
+    if (hit) {
+        ok = (hdb_ro_attach_stream_locked(fs, hit, hit->header_base, req_mode, true) != nullptr);
+        if (ok) g_hdb_stats.skin_vopens.fetch_add(1u, std::memory_order_relaxed);
+    }
+    LeaveCriticalSection(&g_hdb_cs);
+    return ok;
+}
+
+static bool hdb_skin_cache_store_and_attach(void* fs, const wchar_t* full_wpath,
+                                            const wchar_t* name_w, const wchar_t* ext_w,
+                                            const uint8_t* data, int32_t size, int32_t cur_pos,
+                                            int32_t header_base, uint32_t ext_hash, uint16_t file_ver,
+                                            uint32_t flags_54, bool big_endian, uint32_t mode_val) {
+    if (!g_hdb_cfg.fast_skin_asset_cache || !fs || !full_wpath || !hdb_is_skin_asset_wpath(full_wpath)) return false;
+    if (size <= 0 || static_cast<uint32_t>(size) > HDB_SKIN_MAX_FILE_BYTES || size < header_base || cur_pos < 0 || cur_pos > size) {
+        return false;
+    }
+
+    wchar_t norm[320];
+    hdb_norm_wpath_lower(full_wpath, norm, 320);
+    const uint64_t kh        = hdb_fnv1a64_wstr_lower(norm);
+    const wchar_t* ext_clean = (ext_w && ext_w[0] == L'.') ? (ext_w + 1) : (ext_w ? ext_w : L"");
+
+    uint8_t* copy = reinterpret_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), 0, static_cast<SIZE_T>(size)));
+    if (!copy) return false;
+    if (data) memcpy(copy, data, static_cast<size_t>(size));
+
+    hdb_ensure_cs();
+    EnterCriticalSection(&g_hdb_cs);
+    HdbRoCacheFile* target = nullptr;
+    int32_t target_sidx = -1;
+    if (hdb_skin_ensure_pool_locked()) {
+        // Evict any existing entry for the exact same normalized full path
+        uint32_t hidx = static_cast<uint32_t>(kh ^ (kh >> 32)) & HDB_SKIN_HASH_MASK;
+        for (uint32_t step = 0u; step < HDB_SKIN_HASH_SLOTS; ++step) {
+            int32_t sidx = g_hdb_skin_hash[hidx];
+            if (sidx == -1) break;
+            if (sidx >= 0) {
+                HdbRoCacheFile& e = g_hdb_skin_files[sidx];
+                if (e.active && !e.evicted && e.key_hash == kh && wcscmp(e.norm_path, norm) == 0) {
+                    if (e.open_count <= 0) hdb_ro_free_entry_locked(&e);
+                    else { e.evicted = true; g_hdb_skin_hash[hidx] = -2; }
+                }
+            }
+            hidx = (hidx + 1u) & HDB_SKIN_HASH_MASK;
+        }
+        hdb_skin_evict_lru_locked(static_cast<uint64_t>(size), true);
+        if (g_hdb_skin_total_bytes + static_cast<uint64_t>(size) <= HDB_SKIN_MAX_TOTAL_BYTES) {
+            for (uint32_t i = 0u; i < HDB_SKIN_MAX_FILES; ++i) {
+                if (!g_hdb_skin_files[i].active) { target = &g_hdb_skin_files[i]; target_sidx = static_cast<int32_t>(i); break; }
+            }
+        }
+    }
+    if (!target) {
+        LeaveCriticalSection(&g_hdb_cs);
+        HeapFree(GetProcessHeap(), 0, copy);
+        return false;
+    }
+    memset(target, 0, sizeof(*target));
+    target->active      = true;
+    target->is_mdt      = false;
+    target->kind        = HDB_RO_SKIN;
+    target->big_endian  = big_endian;
+    target->gen         = 0u; // persistent across game sessions until invalidated or evicted
+    target->key_hash    = kh;
+    target->buf         = copy;
+    target->size        = size;
+    target->header_base = header_base;
+    target->ext_hash    = ext_hash;
+    target->flags_54    = flags_54;
+    target->file_ver    = file_ver;
+    target->lru_seq     = ++g_hdb_ro_lru_clock;
+    wcsncpy(target->norm_path, norm, 319); target->norm_path[319] = L'\0';
+    if (name_w) { wcsncpy(target->name_w, name_w, 95); target->name_w[95] = L'\0'; }
+    wcsncpy(target->ext_w, ext_clean, 15); target->ext_w[15] = L'\0';
+    g_hdb_skin_total_bytes += static_cast<uint64_t>(size);
+    InterlockedIncrement(&g_hdb_skin_file_cnt);
+    hdb_hash_index_insert_locked(g_hdb_skin_hash, HDB_SKIN_HASH_MASK, kh, target_sidx);
+    g_hdb_stats.skin_stores.fetch_add(1u, std::memory_order_relaxed);
     bool attached = (hdb_ro_attach_stream_locked(fs, target, cur_pos, mode_val, false) != nullptr);
     LeaveCriticalSection(&g_hdb_cs);
     return attached;
+}
+
+static void hdb_skin_invalidate_path(const wchar_t* wpath) {
+    if (g_hdb_skin_file_cnt <= 0 || !wpath || !wpath[0]) return;
+    const size_t len = wcslen(wpath);
+    if (len < 5u || len >= 319u) return;
+    const wchar_t* ext4 = wpath + len - 4u;
+    if (_wcsicmp(ext4, L".png") != 0 && _wcsicmp(ext4, L".xml") != 0) return;
+    wchar_t norm[320];
+    hdb_norm_wpath_lower(wpath, norm, 320);
+    const uint64_t kh = hdb_fnv1a64_wstr_lower(norm);
+    hdb_ensure_cs();
+    EnterCriticalSection(&g_hdb_cs);
+    if (g_hdb_skin_files && g_hdb_skin_hash) {
+        uint32_t idx = static_cast<uint32_t>(kh ^ (kh >> 32)) & HDB_SKIN_HASH_MASK;
+        for (uint32_t step = 0u; step < HDB_SKIN_HASH_SLOTS; ++step) {
+            int32_t sidx = g_hdb_skin_hash[idx];
+            if (sidx == -1) break;
+            if (sidx >= 0) {
+                HdbRoCacheFile& e = g_hdb_skin_files[sidx];
+                if (e.active && !e.evicted && e.key_hash == kh && wcscmp(e.norm_path, norm) == 0) {
+                    if (e.open_count <= 0) hdb_ro_free_entry_locked(&e);
+                    else { e.evicted = true; g_hdb_skin_hash[idx] = -2; }
+                    g_hdb_stats.skin_evictions.fetch_add(1u, std::memory_order_relaxed);
+                    break;
+                }
+            }
+            idx = (idx + 1u) & HDB_SKIN_HASH_MASK;
+        }
+    }
+    LeaveCriticalSection(&g_hdb_cs);
+}
+
+static void hdb_skin_shutdown() {
+    hdb_ensure_cs();
+    EnterCriticalSection(&g_hdb_cs);
+    if (g_hdb_skin_files) {
+        for (uint32_t i = 0u; i < HDB_SKIN_MAX_FILES; ++i) {
+            if (g_hdb_skin_files[i].active) {
+                g_hdb_skin_files[i].open_count = 0;
+                hdb_ro_free_entry_locked(&g_hdb_skin_files[i]);
+            }
+        }
+        VirtualFree(g_hdb_skin_files, 0, MEM_RELEASE);
+        g_hdb_skin_files = nullptr;
+    }
+    if (g_hdb_skin_hash) {
+        VirtualFree(g_hdb_skin_hash, 0, MEM_RELEASE);
+        g_hdb_skin_hash = nullptr;
+    }
+    g_hdb_skin_total_bytes = 0;
+    InterlockedExchange(&g_hdb_skin_file_cnt, 0);
+    LeaveCriticalSection(&g_hdb_cs);
 }
 
 static bool hdb_ro_stream_read(HdbRoOpenStream* cs, void* dst, int32_t n, int32_t* out_got) {
@@ -1698,25 +2183,33 @@ static void hdb_pks_mdt_invalidate_path(const wchar_t* wpath) {
     const bool is_mdt = (g_hdb_mdt_ready != 0) && hdb_is_mdt_wpath(wpath);
     const bool is_pks = (g_hdb_pks_file_cnt > 0) && hdb_is_pks_wpath(wpath);
     if (!is_mdt && !is_pks) return;
-    wchar_t norm[512];
-    hdb_norm_wpath_lower(wpath, norm, 512);
+    wchar_t norm[320];
+    hdb_norm_wpath_lower(wpath, norm, 320);
     const wchar_t* base = hdb_wbasename(norm);
+    wchar_t name_only[96] = {};
+    size_t blen = wcslen(base);
+    if (blen > 4u && blen - 4u < 96u) { memcpy(name_only, base, (blen - 4u) * sizeof(wchar_t)); }
+    const uint64_t kh = is_pks ? hdb_fnv1a64_wstr_lower(name_only) : 0ull;
     hdb_ensure_cs();
     EnterCriticalSection(&g_hdb_cs);
     if (is_mdt && g_hdb_mdt_file.active) {
         if (g_hdb_mdt_file.open_count <= 0) hdb_ro_free_entry_locked(&g_hdb_mdt_file);
         else g_hdb_mdt_file.evicted = true;
     }
-    if (is_pks) {
-        for (uint32_t i = 0u; i < HDB_PKS_MAX_FILES; ++i) {
-            HdbRoCacheFile& e = g_hdb_pks_files[i];
-            if (!e.active || e.evicted) continue;
-            if (wcscmp(e.norm_path, norm) == 0 ||
-                (wcsncmp(base, e.name_w, wcslen(e.name_w)) == 0 && base[wcslen(e.name_w)] == L'.')) {
-                if (e.open_count <= 0) hdb_ro_free_entry_locked(&e);
-                else e.evicted = true;
-                g_hdb_stats.pks_evictions.fetch_add(1u, std::memory_order_relaxed);
+    if (is_pks && g_hdb_pks_files && g_hdb_pks_hash) {
+        uint32_t idx = static_cast<uint32_t>(kh ^ (kh >> 32)) & HDB_PKS_HASH_MASK;
+        for (uint32_t step = 0u; step < HDB_PKS_HASH_SLOTS; ++step) {
+            int32_t sidx = g_hdb_pks_hash[idx];
+            if (sidx == -1) break;
+            if (sidx >= 0) {
+                HdbRoCacheFile& e = g_hdb_pks_files[sidx];
+                if (e.active && !e.evicted && (wcscmp(e.norm_path, norm) == 0 || _wcsicmp(e.name_w, name_only) == 0)) {
+                    if (e.open_count <= 0) hdb_ro_free_entry_locked(&e);
+                    else { e.evicted = true; g_hdb_pks_hash[idx] = -2; }
+                    g_hdb_stats.pks_evictions.fetch_add(1u, std::memory_order_relaxed);
+                }
             }
+            idx = (idx + 1u) & HDB_PKS_HASH_MASK;
         }
     }
     LeaveCriticalSection(&g_hdb_cs);
@@ -1725,17 +2218,23 @@ static void hdb_pks_mdt_invalidate_path(const wchar_t* wpath) {
 static void hdb_pks_mdt_invalidate_by_name(const wchar_t* name_w, const wchar_t* ext_w) {
     if (!name_w || !name_w[0] || !ext_w) return;
     const wchar_t* ec = (ext_w[0] == L'.') ? (ext_w + 1) : ext_w;
-    if (_wcsicmp(ec, L"pks") == 0 && g_hdb_pks_file_cnt > 0) {
+    if (_wcsicmp(ec, L"pks") == 0 && g_hdb_pks_file_cnt > 0 && g_hdb_pks_files && g_hdb_pks_hash) {
+        const uint64_t kh = hdb_fnv1a64_wstr_lower(name_w);
         hdb_ensure_cs();
         EnterCriticalSection(&g_hdb_cs);
-        for (uint32_t i = 0u; i < HDB_PKS_MAX_FILES; ++i) {
-            HdbRoCacheFile& e = g_hdb_pks_files[i];
-            if (!e.active || e.evicted) continue;
-            if (_wcsicmp(e.name_w, name_w) == 0) {
-                if (e.open_count <= 0) hdb_ro_free_entry_locked(&e);
-                else e.evicted = true;
-                g_hdb_stats.pks_evictions.fetch_add(1u, std::memory_order_relaxed);
+        uint32_t idx = static_cast<uint32_t>(kh ^ (kh >> 32)) & HDB_PKS_HASH_MASK;
+        for (uint32_t step = 0u; step < HDB_PKS_HASH_SLOTS; ++step) {
+            int32_t sidx = g_hdb_pks_hash[idx];
+            if (sidx == -1) break;
+            if (sidx >= 0) {
+                HdbRoCacheFile& e = g_hdb_pks_files[sidx];
+                if (e.active && !e.evicted && _wcsicmp(e.name_w, name_w) == 0) {
+                    if (e.open_count <= 0) hdb_ro_free_entry_locked(&e);
+                    else { e.evicted = true; g_hdb_pks_hash[idx] = -2; }
+                    g_hdb_stats.pks_evictions.fetch_add(1u, std::memory_order_relaxed);
+                }
             }
+            idx = (idx + 1u) & HDB_PKS_HASH_MASK;
         }
         LeaveCriticalSection(&g_hdb_cs);
     } else if (_wcsicmp(ec, L"mdt") == 0 && g_hdb_mdt_ready != 0 &&
@@ -1754,11 +2253,16 @@ static void hdb_pks_clear_all() {
     if (g_hdb_pks_file_cnt <= 0 && g_hdb_ro_open_cnt <= 0) return;
     hdb_ensure_cs();
     EnterCriticalSection(&g_hdb_cs);
-    for (uint32_t i = 0u; i < HDB_PKS_MAX_FILES; ++i) {
-        HdbRoCacheFile& e = g_hdb_pks_files[i];
-        if (!e.active) continue;
-        if (e.open_count <= 0) hdb_ro_free_entry_locked(&e);
-        else e.evicted = true;
+    if (g_hdb_pks_files) {
+        for (uint32_t i = 0u; i < HDB_PKS_MAX_FILES; ++i) {
+            HdbRoCacheFile& e = g_hdb_pks_files[i];
+            if (!e.active) continue;
+            if (e.open_count <= 0) hdb_ro_free_entry_locked(&e);
+            else e.evicted = true;
+        }
+    }
+    if (g_hdb_pks_hash && g_hdb_pks_file_cnt <= 0) {
+        for (uint32_t i = 0u; i < HDB_PKS_HASH_SLOTS; ++i) g_hdb_pks_hash[i] = -1;
     }
     LeaveCriticalSection(&g_hdb_cs);
 }
@@ -1775,17 +2279,28 @@ static void hdb_pks_mdt_shutdown() {
             InterlockedDecrement(&g_hdb_ro_open_cnt);
         }
     }
-    for (uint32_t i = 0u; i < HDB_PKS_MAX_FILES; ++i) {
-        if (g_hdb_pks_files[i].active) {
-            g_hdb_pks_files[i].open_count = 0;
-            hdb_ro_free_entry_locked(&g_hdb_pks_files[i]);
+    if (g_hdb_pks_files) {
+        for (uint32_t i = 0u; i < HDB_PKS_MAX_FILES; ++i) {
+            if (g_hdb_pks_files[i].active) {
+                g_hdb_pks_files[i].open_count = 0;
+                hdb_ro_free_entry_locked(&g_hdb_pks_files[i]);
+            }
         }
+        VirtualFree(g_hdb_pks_files, 0, MEM_RELEASE);
+        g_hdb_pks_files = nullptr;
+    }
+    if (g_hdb_pks_hash) {
+        VirtualFree(g_hdb_pks_hash, 0, MEM_RELEASE);
+        g_hdb_pks_hash = nullptr;
     }
     if (g_hdb_mdt_file.active) {
         g_hdb_mdt_file.open_count = 0;
         hdb_ro_free_entry_locked(&g_hdb_mdt_file);
     }
+    g_hdb_pks_total_bytes = 0;
+    InterlockedExchange(&g_hdb_pks_file_cnt, 0);
     LeaveCriticalSection(&g_hdb_cs);
+    hdb_skin_shutdown();
 }
 
 // =============================================================================
@@ -2694,7 +3209,7 @@ using HdbMatchIsqrtFn = uint32_t (__stdcall*)(int32_t dx, int32_t dy);
 static HdbMatchIsqrtFn g_orig_hdb_match_isqrt = nullptr;
 
 static uint32_t __stdcall hook_hdb_match_isqrt_sse2(int32_t dx, int32_t dy) {
-    g_hdb_stats.isqrt_sse2_calls.fetch_add(1u, std::memory_order_relaxed);
+    ++g_hdb_isqrt_calls_fast;
     return hdb_match_isqrt_sse2_core(dx, dy);
 }
 
