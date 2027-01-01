@@ -1488,6 +1488,8 @@ static void write_crash_minidump_once(const char* tag, PEXCEPTION_POINTERS ep) {
     }
 }
 
+static void (*g_diag_crash_extra)(const char* why) = nullptr; // Module 49: which matches were being played
+
 static void dump_exception_context(const char* src, PEXCEPTION_POINTERS ep) {
     if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return;
     DWORD code = ep->ExceptionRecord->ExceptionCode;
@@ -1524,6 +1526,7 @@ static void dump_exception_context(const char* src, PEXCEPTION_POINTERS ep) {
                      static_cast<unsigned long>(reinterpret_cast<uintptr_t>(g_tramp_page)),
                      static_cast<unsigned>(g_tramp_used));
     dump_stack_words(src, c->Esp, c->Ebp);
+    if (g_diag_crash_extra) g_diag_crash_extra(src);
 }
 
 static void log_gfx_error(const char* fmt, ...) {
@@ -5122,6 +5125,7 @@ static inline uint8_t fm_read_comp_div_level_0based(const void* comp) {
     return cb[0x74];
 }
 
+#include "season_speed_cfg.h"
 #include "huge_db_perf_mod.h"
 #include "bteams_global_mod.h"
 #include "world_leagues_mod.h"
@@ -5461,6 +5465,9 @@ static void hang_sample_now(const char* why, int dump_no) {
 #include "memory_mod.h"
 #include "perf_speedup_mod.h"
 #include "zero_risk_speedup_mod.h"
+#include "season_speed_mod.h"
+#include "mt_match_sim_mod.h"
+#include "mt_match_harness_mod.h"
 using GetAsyncKeyStateFn = SHORT (WINAPI*)(int);
 static DWORD WINAPI hang_watch_thread(LPVOID) {
     HMODULE u32 = LoadLibraryA("user32.dll");
@@ -5654,6 +5661,17 @@ static void install_all_hooks() {
                 db_res_club_ok = true;
             }
         }
+        bool db_res_chist_ok = false;
+        static const uint8_t exp_res_chist[5] = { 0x3B, 0x41, 0x08, 0x7D, 0x0E };
+        if (memcmp(reinterpret_cast<const void*>(0x009E88F1u), exp_res_chist, sizeof(exp_res_chist)) == 0) {
+            DWORD oldp = 0;
+            if (VirtualProtect(reinterpret_cast<void*>(0x009E88F4u), 1, PAGE_EXECUTE_READWRITE, &oldp)) {
+                *reinterpret_cast<uint8_t*>(0x009E88F4u) = 0x73u; // jae (unsigned >=) prevents negative COMP_HISTORY RID OOB!
+                VirtualProtect(reinterpret_cast<void*>(0x009E88F4u), 1, oldp, &oldp);
+                FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(0x009E88F4u), 1);
+                db_res_chist_ok = true;
+            }
+        }
         static const uint8_t exp_db_set[9] = { 0x8B, 0x54, 0x24, 0x0C, 0x8B, 0x49, 0x04, 0x8B, 0x01 };
         g_orig_db_table_set_at = reinterpret_cast<DbTableSetAtFn>(
             install_hook(0x00A93F10u, exp_db_set, sizeof(exp_db_set),
@@ -5681,8 +5699,8 @@ static void install_all_hooks() {
                 }
             }
         }
-        log_newgame_diag("DB_NEG_IDX_GUARDS: get_by_index_jae=%d resolve_club_jae=%d set_at_hook=%d tr_floor=%d/3",
-                         db_get_ok ? 1 : 0, db_res_club_ok ? 1 : 0, g_orig_db_table_set_at ? 1 : 0, tr_floor_patched);
+        log_newgame_diag("DB_NEG_IDX_GUARDS: get_by_index_jae=%d resolve_club_jae=%d resolve_chist_jae=%d set_at_hook=%d tr_floor=%d/3",
+                         db_get_ok ? 1 : 0, db_res_club_ok ? 1 : 0, db_res_chist_ok ? 1 : 0, g_orig_db_table_set_at ? 1 : 0, tr_floor_patched);
     }
 
     // 3. Embedded zlib 1.2.2 -> SIMD zlib-ng 2.3.3 (all 7 entry points)
@@ -5902,11 +5920,14 @@ static void install_all_hooks() {
                      static_cast<unsigned>(g_tramp_used), static_cast<unsigned>(TRAMP_PAGE_SIZE));
     hdb_load_ini_config();
     zrs_load_ini_config();
+    season_load_ini_config();
     install_bteams_global_hooks();
     install_kit_loop_cap();
     install_perf_speedup_v32();
     install_huge_db_perf_hooks();
     install_zero_risk_speedup_hooks();
+    install_mt_match_sim_hooks();
+    install_season_speed_hooks();
     start_hang_sampler();
 }
 
@@ -36455,16 +36476,123 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0910_skin_cache_and_pk
     return 0;
 }
 
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0755_crashes_and_super_cup(double out_m[4]) {
+    // 1. Crash #1 regression: dirty upper-16-bit m_idx_raw (0x0114010B) decodes to int16_t 267,
+    //    negative signed 16-bit decodes to -1, and all OOB indices are rejected before any memory write!
+    if (mf_cup_create_fix_decode_idx_pure(0x0114010Bu) != 267) return -1;
+    if (mf_cup_create_fix_decode_idx_pure(0xABCD0005u) != 5)   return -2;
+    if (mf_cup_create_fix_decode_idx_pure(0x0000FFFFu) != -1)  return -3;
+    if (!mf_cup_create_fix_bounds_ok_pure(1, 4, 5, 16, 12, 32)) return -4;
+    if (!mf_cup_create_fix_bounds_ok_pure(1, 4, 5, 16, -1, 32)) return -5; // -1 bye valid
+    if (mf_cup_create_fix_bounds_ok_pure(-1, 4, 5, 16, 12, 32)) return -6; // r_idx < 0
+    if (mf_cup_create_fix_bounds_ok_pure(4, 4, 5, 16, 12, 32))  return -7; // r_idx >= n_rounds
+    if (mf_cup_create_fix_bounds_ok_pure(1, 4, 16, 16, 12, 32)) return -8; // m_idx >= rnd_matches
+    if (mf_cup_create_fix_bounds_ok_pure(1, 4, 5, 16, 32, 32))  return -9; // team_idx >= num_teams
+    if (mf_cup_create_fix_bounds_ok_pure(1, 4, 5, 16, 0, 0))    return -10; // num_teams <= 0
+
+    // 2. Crash #2 regression: geo-box vtable whitelist rejects 0x010E19A4 base COMP & accepts regional subclasses!
+    if (ger_is_regional_div_vtable_pure(0x010E19A4u)) return -11;
+    if (ger_is_regional_div_vtable_pure(0x00000000u)) return -12;
+    if (!ger_is_regional_div_vtable_pure(0x0114C874u)) return -13; // GER_REGIONAL_DIVISION
+    if (!ger_is_regional_div_vtable_pure(0x0114C5BCu)) return -14; // GER_LOWER_DIVISIONS
+    if (ita_is_regional_div_vtable_pure(0x010E19A4u)) return -15;
+    if (!ita_is_regional_div_vtable_pure(0x011562C4u)) return -16; // ITA_C1_DIVISION
+    if (!ita_is_regional_div_vtable_pure(0x0115552Cu)) return -17; // ITA_C2_DIVISION
+    if (!ita_is_regional_div_vtable_pure(0x0115600Cu)) return -18; // ITA_D_DIVISION
+    if (!mf_is_inactive_base_comp_vt_pure(0x010E19A4u)) return -19;
+    if (mf_is_inactive_base_comp_vt_pure(0x0114C874u))  return -20;
+
+    // 3. Defense-in-depth save-time guards: PERSON_RECORD_DATA SI_DATE vtables + COMP::latest_hist!
+    uint8_t fake_prd[0x1C8] = {};
+    for (int i = 0; i < 12; ++i) {
+        *reinterpret_cast<uint32_t*>(fake_prd + kPrdSiDateOffsets[i]) = VA_VT_SI_DATE;
+    }
+    if (prd_sanitize_date_vtables_pure(fake_prd) != 0) return -21;
+    *reinterpret_cast<uint32_t*>(fake_prd + 0x88u) = 0u; // exact Crash #1 corruption at +0x88!
+    int prd_healed = prd_sanitize_date_vtables_pure(fake_prd);
+    if (prd_healed != 1 || *reinterpret_cast<uint32_t*>(fake_prd + 0x88u) != VA_VT_SI_DATE) return -22;
+
+    uint32_t valid_chist_obj = VA_VT_COMP_HISTORY;
+    uint32_t wrong_vt_obj    = 0x010E19A4u;
+    auto fake_read_vt = [](uintptr_t p, bool* ok) -> uint32_t {
+        if (p == 0x40D66666u) { *ok = false; return 0u; } // exact Crash #2 float 6.7f!
+        *ok = true;
+        return *reinterpret_cast<const uint32_t*>(p);
+    };
+    uintptr_t lh1 = reinterpret_cast<uintptr_t>(&valid_chist_obj);
+    if (comp_sanitize_latest_hist_pure(&lh1, fake_read_vt) || lh1 != reinterpret_cast<uintptr_t>(&valid_chist_obj)) return -23;
+    uintptr_t lh2 = 0x40D66666u; // float 6.7f
+    if (!comp_sanitize_latest_hist_pure(&lh2, fake_read_vt) || lh2 != 0u) return -24;
+    uintptr_t lh3 = reinterpret_cast<uintptr_t>(&wrong_vt_obj);
+    if (!comp_sanitize_latest_hist_pure(&lh3, fake_read_vt) || lh3 != 0u) return -25;
+
+    // 4. UEFA Super Cup (1301397) tiebreak rule: < 2023 = 0x0003 (ET+Pens), >= 2023 = 0x0002 (Penalties only, NO ET)
+    if (mf_super_cup_tiebreak_for_year_pure(1999) != MF_TIEBREAK_ET_AND_PENALTIES) return -26;
+    if (mf_super_cup_tiebreak_for_year_pure(2022) != MF_TIEBREAK_ET_AND_PENALTIES) return -27;
+    if (mf_super_cup_tiebreak_for_year_pure(2023) != MF_TIEBREAK_PENALTIES_ONLY)   return -28;
+    if (mf_super_cup_tiebreak_for_year_pure(2024) != MF_TIEBREAK_PENALTIES_ONLY)   return -29;
+    if (mf_super_cup_tiebreak_for_year_pure(2026) != MF_TIEBREAK_PENALTIES_ONLY)   return -30;
+
+    // Exercise live CUP_STAGE_SETTINGS patcher on synthetic 0x48-byte CSS + 0x74-byte round0
+    uint8_t fake_r0[0x74] = {};
+    *reinterpret_cast<uint16_t*>(fake_r0 + 0x22) = MF_TIEBREAK_ET_AND_PENALTIES;
+    uint8_t* fake_rounds[1] = { fake_r0 };
+    uint8_t fake_css[0x48] = {};
+    *reinterpret_cast<uint8_t***>(fake_css + 0x10) = fake_rounds;
+    fake_css[0x14] = 1u;
+    SuperCupPatchCtx sc_old{ fake_css, 2022, false };
+    mf_super_cup_patch_ss_inner(&sc_old);
+    if (sc_old.patched || *reinterpret_cast<uint16_t*>(fake_r0 + 0x22) != MF_TIEBREAK_ET_AND_PENALTIES) return -31;
+    SuperCupPatchCtx sc_new{ fake_css, 2024, false };
+    mf_super_cup_patch_ss_inner(&sc_new);
+    if (!sc_new.patched || *reinterpret_cast<uint16_t*>(fake_r0 + 0x22) != MF_TIEBREAK_PENALTIES_ONLY) return -32;
+
+    // 5. Crash #3 regression: TEAM+0x80 squad UAF / dangling UTF-16LE buffer ("ng" 0x0067006E) self-heal!
+    if (team_squad_entry_valid_pure(0x0067006Eu, VA_SA_VT_ACTUAL_PLAYER, 0x01100000u, 0xC8, 0x010DF614u)) return -33; // rejects UTF-16LE "ng"
+    if (team_squad_entry_valid_pure(0x1C000000u, 0x0067006Eu, 0x01100000u, 0xC8, 0x010DF614u)) return -34; // rejects bad primary vtable
+    if (!team_squad_entry_valid_pure(0x1C000000u, VA_SA_VT_ACTUAL_PLAYER, 0x01100000u, 0xC8, 0x010DF614u)) return -35;
+    if (!team_squad_entry_valid_pure(0x1C000100u, VA_SA_VT_VIRTUAL_PLAYER, 0x01100000u, 0x2C, 0x010F7524u)) return -36;
+
+    // 5a. Entire buffer freed & reused as UTF-16 string -> MUST detach without writing into string memory!
+    uintptr_t str_buf[4] = { 0x0067006Eu, 0x0061006Cu, 0x0064006Eu, 0x00000000u };
+    int16_t cnt_str = 4;
+    auto probe_mock = [](uintptr_t p) -> bool { return p == 0x1C000000u || p == 0x1C000100u; };
+    TeamSquadSanResult r_str = team_squad_sanitize_array_pure(str_buf, &cnt_str, probe_mock);
+    if (!r_str.detached_dangling_buf || cnt_str != 0 || r_str.first_bad_val != 0x0067006Eu) return -37;
+    if (str_buf[0] != 0x0067006Eu) return -38; // string buffer MUST NOT be mutated!
+
+    // 5b. Isolated dangling PLAYER* in live squad -> MUST compact out while preserving valid players!
+    uintptr_t live_sq[4] = { 0x1C000000u, 0x0067006Eu, 0x1C000100u, 0x00000000u };
+    int16_t cnt_live = 4;
+    TeamSquadSanResult r_live = team_squad_sanitize_array_pure(live_sq, &cnt_live, probe_mock);
+    // 2 valid + 2 bad on cnt=4 triggers >=half detach; test 3 valid + 1 bad for compact!
+    if (!r_live.detached_dangling_buf) return -39;
+    uintptr_t live_sq2[4] = { 0x1C000000u, 0x0067006Eu, 0x1C000100u, 0x1C000000u };
+    int16_t cnt_live2 = 4;
+    TeamSquadSanResult r_live2 = team_squad_sanitize_array_pure(live_sq2, &cnt_live2, probe_mock);
+    if (r_live2.detached_dangling_buf || cnt_live2 != 3 || live_sq2[1] != 0x1C000100u) return -40;
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(prd_healed);
+        out_m[1] = 2.0; // both float 6.7f & wrong-vtable nulled
+        out_m[2] = static_cast<double>(MF_TIEBREAK_PENALTIES_ONLY);
+        out_m[3] = 40.0; // 40 assertions passed (Crash #1 + Crash #2 + Crash #3 + Super Cup)
+    }
+    return 0;
+}
+
 extern "C" BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinst);
         g_main_tid = GetCurrentThreadId();
-        install_memory_mod(hinst);   // v28: before the game's C runtime creates its heap
+        const bool mt_harness = mth_requested(); // only in a child process started by run_x86_tests.exe
+        if (!mt_harness || !mth_guard_heap()) install_memory_mod(hinst);   // v28: before the game's C runtime creates its heap
         InitializeCriticalSection(&g_cache_cs);
         g_veh_tls = TlsAlloc();
         g_img_tls = TlsAlloc();
         g_veh_handle = AddVectoredExceptionHandler(1, &trophy_veh_handler);
         install_all_hooks();
+        if (mt_harness) mth_take_over();
     } else if (reason == DLL_PROCESS_DETACH) {
         // CRITICAL: Never release Direct2D/DirectWrite COM interfaces when reserved != nullptr (ExitProcess!),
         // because d2d1.dll may already be torn down by the Windows loader -> prevents d2d1.dll+0x2D8912 AV on exit!

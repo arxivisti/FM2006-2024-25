@@ -381,6 +381,72 @@ static inline bool comp_is_team_nat_staff_ghost_live(void* elem, void* expected_
 //   Pass 2 (TEAM_DB):   scrubs ALL TEAM_NAT manager (+0x70), physios (+0x74), and staff (+0x90)
 //                       slots holding RETIRED_PERSON / missing-nat / JOB_NONE / detached ghosts
 //                       (instantly heals both fresh saves and existing pre-v0.7.5 saves to 0!).
+// One record of the person table: the PERSON base whose national-team link (+0x64) has to be cleared, or nullptr.
+static inline uint8_t* comp_roleless_staff_base(void* p) {
+    using GetPtrFn = void*   (__thiscall*)(void*);
+    using GetU8Fn  = uint8_t (__thiscall*)(void*);
+    void** vt = *reinterpret_cast<void***>(p);
+    if (!is_plausible_ptr(vt)) return nullptr;
+    uintptr_t f_tm  = reinterpret_cast<uintptr_t>(vt[0xE0 / 4]);
+    uintptr_t f_job = reinterpret_cast<uintptr_t>(vt[0xE4 / 4]);
+    if (f_tm < 0x00401000u || f_tm > 0x01000000u || f_job < 0x00401000u || f_job > 0x01000000u) return nullptr;
+    void*   nt_tm  = reinterpret_cast<GetPtrFn>(f_tm)(p);
+    uint8_t nt_job = reinterpret_cast<GetU8Fn>(f_job)(p);
+    if (!comp_is_roleless_nt_staff_pure(nt_tm, nt_job)) return nullptr;
+    // Double-verify exact PERSON base offset before clearing (mirrors 0x00A46F00 thunk + 0x00A025E0!)
+    int32_t adj = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(p) - 4);
+    if (adj < -0x400 || adj > 0x400) return nullptr;
+    uint8_t* base = reinterpret_cast<uint8_t*>(p) - adj;
+    return (*reinterpret_cast<void**>(base + 0x64) == nt_tm && base[0x68] == 0u) ? base : nullptr;
+}
+
+// A virtual player has no record of his own: both questions above generate him from his seed first, and what comes back
+// belongs to the generator's slot, never to a PERSON that could be cleared. A database holds some 56,000 of them, that
+// is 0.7 s per clean-up, and while the U21 group stage is prepared the clean-up runs more than a hundred times in a row:
+// the game stood still for 84 s. [Speedup] season_staff_scan=1 leaves them out.
+static constexpr uintptr_t VA_COMP_VT_VIRTUAL_PL_PERS = 0x010F7524u; // VIRTUAL_PLAYER::PERSON
+
+static inline bool comp_is_virtual_player(const void* p) {
+    return *reinterpret_cast<const uintptr_t*>(p) == VA_COMP_VT_VIRTUAL_PL_PERS;
+}
+
+// Finds the records to clear without touching them (compare mode). Returns how many there are.
+static uint32_t comp_list_roleless_staff(StepArray* parr, bool with_virtual, uint8_t** out, uint32_t cap, uint32_t* virtuals) {
+    uint32_t n = 0u;
+    for (int32_t rid = 0; rid < parr->count; ++rid) {
+        void* p = get_array_elem(parr, rid);
+        if (!is_plausible_ptr(p)) continue;
+        if (comp_is_virtual_player(p)) {
+            ++*virtuals;
+            if (!with_virtual) continue;
+        }
+        uint8_t* base = comp_roleless_staff_base(p);
+        if (!base) continue;
+        if (n < cap) out[n] = base;
+        ++n;
+    }
+    return n;
+}
+
+// Compare mode: both scans, then the records of the full one are cleared. Returns false if there were too many to list.
+static bool comp_compare_staff_scan(StepArray* parr, uint32_t* cleaned) {
+    static uint8_t* lists[2][4096];
+    uint32_t n[2] = {}, virtuals[2] = {}, ms[2] = {};
+    for (int k = 0; k < 2; ++k) { // the short scan first: it must not profit from what the long one generated
+        const uint32_t t = GetTickCount();
+        n[k]  = comp_list_roleless_staff(parr, k == 1, lists[k], 4096u, &virtuals[k]);
+        ms[k] = GetTickCount() - t;
+    }
+    const bool same = n[0] == n[1] && n[0] <= 4096u && memcmp(lists[0], lists[1], n[0] * sizeof(uint8_t*)) == 0;
+    season_compare(g_season_cmp_staff, same);
+    log_newgame_diag("SEASON_COMPARE staff_scan: people=%d virtual=%u | all: %u records to clear, %u ms | without virtual: %u records, %u ms | %s",
+                     parr->count, virtuals[1], n[1], ms[1], n[0], ms[0], same ? "same records" : "DIFFERENT");
+    if (n[1] > 4096u) return false;
+    for (uint32_t i = 0; i < n[1]; ++i) *reinterpret_cast<void**>(lists[1][i] + 0x64) = nullptr;
+    *cleaned = n[1];
+    return true;
+}
+
 static void __cdecl comp_sanitize_roleless_nt_staff_inner(void* /*unused*/) {
     uint8_t* db_base = reinterpret_cast<uint8_t*>(VA_DATABASE_INST);
     DbTable* pers_db = *reinterpret_cast<DbTable**>(db_base + 0x34);
@@ -389,24 +455,13 @@ static void __cdecl comp_sanitize_roleless_nt_staff_inner(void* /*unused*/) {
         StepArray* parr = pers_db->arr;
         int32_t p_cnt = parr->count;
         if (p_cnt > 0 && p_cnt <= 2000000) {
-            using GetPtrFn = void*   (__thiscall*)(void*);
-            using GetU8Fn  = uint8_t (__thiscall*)(void*);
-            for (int32_t rid = 0; rid < p_cnt; ++rid) {
+            const bool done = g_season_cfg.staff_scan == 2 && comp_compare_staff_scan(parr, &cleaned_job_none);
+            for (int32_t rid = 0; rid < p_cnt && !done; ++rid) {
                 void* p = get_array_elem(parr, rid);
                 if (!is_plausible_ptr(p)) continue;
-                void** vt = *reinterpret_cast<void***>(p);
-                if (!is_plausible_ptr(vt)) continue;
-                uintptr_t f_tm  = reinterpret_cast<uintptr_t>(vt[0xE0 / 4]);
-                uintptr_t f_job = reinterpret_cast<uintptr_t>(vt[0xE4 / 4]);
-                if (f_tm < 0x00401000u || f_tm > 0x01000000u || f_job < 0x00401000u || f_job > 0x01000000u) continue;
-                void*   nt_tm  = reinterpret_cast<GetPtrFn>(f_tm)(p);
-                uint8_t nt_job = reinterpret_cast<GetU8Fn>(f_job)(p);
-                if (!comp_is_roleless_nt_staff_pure(nt_tm, nt_job)) continue;
-                // Double-verify exact PERSON base offset before clearing (mirrors 0x00A46F00 thunk + 0x00A025E0!)
-                int32_t adj = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(p) - 4);
-                if (adj < -0x400 || adj > 0x400) continue;
-                uint8_t* base = reinterpret_cast<uint8_t*>(p) - adj;
-                if (*reinterpret_cast<void**>(base + 0x64) == nt_tm && base[0x68] == 0u) {
+                if (g_season_cfg.staff_scan == 1 && comp_is_virtual_player(p)) continue;
+                uint8_t* base = comp_roleless_staff_base(p);
+                if (base) {
                     *reinterpret_cast<void**>(base + 0x64) = nullptr;
                     ++cleaned_job_none;
                 }

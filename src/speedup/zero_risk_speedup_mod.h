@@ -14,7 +14,7 @@
 //        && ver >= 0x1A9 path).
 //      - 0x00965B20 (4.8% weekly): inlined trig/angle_diff/goal-dist/SSE2 isqrt.
 //      - 0x008E9390 & 0x008E93E0 (8.9% weekly): streamlined direct table lookup.
-//      - Lock-free counter in 0x0098E100 (removes atomic lock xadd per call).
+//      - No call counters inside match-engine hooks: they run on all match threads.
 //   2. fast_strcmp_ascii=1 (CompareStringW MSLU 0x0131F0A0 + 0x00C4E770):
 //      - Note: 0x00C6A400 in fm2006_2024.exe is MessageBoxW (untouched!).
 //      - Real CompareStringW is MSLU slot 0x0131F0A0 (called by wcscoll via
@@ -70,16 +70,12 @@ struct ZrsConfig {
 static ZrsConfig g_zrs_cfg        = { true, true, true, true, true };
 static bool      g_zrs_cfg_loaded = false;
 
+// Main-thread code only. Match-engine hooks (geometry, MT19937) must not write here:
+// every match thread would fight over the same cache line.
 struct ZrsStats {
-    uint64_t geom_923_calls       = 0;
-    uint64_t geom_923_early_rej   = 0;
-    uint64_t geom_923_d2_skipped  = 0;
-    uint64_t geom_965_calls       = 0;
     uint64_t csw_fast_hits        = 0;
     uint64_t csw_fallbacks        = 0;
     uint64_t fmstr_icmp_fast      = 0;
-    uint64_t mt_twist_calls       = 0;
-    uint64_t mt_seed_calls        = 0;
     uint64_t ai_loop2_bypasses    = 0;
     uint64_t ai_41802d_calls      = 0;
     uint64_t ai_796517_calls      = 0;
@@ -476,7 +472,6 @@ using ZrsMatchPrepFn   = void    (__thiscall*)(void* match);
 static int32_t __fastcall hook_zrs_match_geom_923AD0(
     uint8_t* self, void* /*edx*/, int32_t dir_deg, uint8_t* team_obj, int32_t dist, uint8_t* ignore_player)
 {
-    ++g_zrs_stats.geom_923_calls;
     return zrs_match_geom_923AD0_core(
         self, dir_deg, team_obj, dist, ignore_player,
         reinterpret_cast<const int32_t*>(0x013336E8u),
@@ -486,8 +481,7 @@ static int32_t __fastcall hook_zrs_match_geom_923AD0(
         },
         [](void* m) {
             reinterpret_cast<ZrsMatchPrepFn>(0x008E9B20u)(m);
-        },
-        &g_zrs_stats.geom_923_early_rej, &g_zrs_stats.geom_923_d2_skipped);
+        });
 }
 
 // ---- 0x00965B20: Bit-Exact Fast Implementation & Vanilla Reference ----
@@ -589,7 +583,6 @@ using ZrsAvgAngFn  = int32_t (__thiscall*)(void* match, int32_t a1, int32_t a2, 
 using ZrsPtAngFn   = int32_t (__thiscall*)(void* match, int32_t x1, int32_t y1, int32_t x2, int32_t y2);
 
 static uint8_t __fastcall hook_zrs_match_geom_965B20(uint8_t* self, void* /*edx*/, int32_t y_pos, uint8_t check_flag) {
-    ++g_zrs_stats.geom_965_calls;
     return zrs_match_geom_965B20_core(
         self, y_pos, check_flag,
         reinterpret_cast<const int32_t*>(0x013336E8u),
@@ -920,12 +913,10 @@ static inline void zrs_mt19937_seed_fast(uint32_t* st, uint32_t seed) {
 }
 
 static void __fastcall hook_zrs_mt19937_twist(uint32_t* st, void* /*edx*/) {
-    ++g_zrs_stats.mt_twist_calls;
     zrs_mt19937_twist_sse2(st);
 }
 
 static void __fastcall hook_zrs_mt19937_seed(uint32_t* st, void* /*edx*/, uint32_t seed) {
-    ++g_zrs_stats.mt_seed_calls;
     zrs_mt19937_seed_fast(st, seed);
 }
 

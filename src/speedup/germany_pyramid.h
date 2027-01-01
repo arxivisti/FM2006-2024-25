@@ -948,8 +948,17 @@ static const GerGeoBox kGerOlGeoBoxes[GER_OL_COUNT] = {
     { 50.3f, 51.2f,  6.0f,  7.8f }, // 12: Mittelrheinliga
     { 47.3f, 49.1f,  9.5f, 13.8f }, // 13: Bayernliga Sued
 };
+static inline bool ger_is_regional_div_vtable_pure(uint32_t vt) {
+    // Only active 0x1A4-byte regional/lower division subclasses own geo-box floats at +0x194..+0x1A0.
+    // Inactive base COMP objects (0x010E19A4) are 0x80 bytes in DB_POOL(0x80) — writing +0x194 overflows
+    // +3 slots forward into unrelated COMP objects (e.g. writing 6.7f into COMP[i+3]::latest_hist)!
+    return vt == 0x0114C874u /* GER_REGIONAL_DIVISION */ ||
+           vt == 0x0114C5BCu /* GER_LOWER_DIVISIONS */;
+}
 static void ger_apply_child_geo_box(uint8_t* child, const GerGeoBox& box) {
     if (!is_plausible_ptr(child)) return;
+    uint32_t vt = *reinterpret_cast<const uint32_t*>(child);
+    if (!ger_is_regional_div_vtable_pure(vt)) return;
     *reinterpret_cast<float*>(child + 0x194) = box.min_lat;
     *reinterpret_cast<float*>(child + 0x198) = box.max_lat;
     *reinterpret_cast<float*>(child + 0x19C) = box.min_lon;
@@ -1228,6 +1237,7 @@ static int ger_pull_deficit_from_lower_pool(void* dst_parent, int32_t puid, int 
 static void __cdecl ger_par_slot152_inner(void* raw) {
     uint8_t* parent = reinterpret_cast<uint8_t*>(raw);
     if (!is_plausible_ptr(parent)) return;
+    if (*reinterpret_cast<const uint32_t*>(parent) == 0x010E19A4u) return; // Inactive 0x80B base COMP!
     int32_t puid = call_get_uid(parent);
     uint8_t** kids = *reinterpret_cast<uint8_t***>(parent + 0x194);
     int nk = static_cast<int>(parent[0x198]);
