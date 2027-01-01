@@ -49,6 +49,7 @@ static constexpr uint32_t ET_COMP_UEFA_CUP_UEL = 1301396u;
 static constexpr uint32_t ET_COMP_INTERTOTO    = 1301398u; // UECL host in modern eras
 static constexpr uint32_t ET_COMP_CLUB_WC      = 121092u;  // FIFA Club World Championship (2005) -> FIFA Club World Cup (2006+)
 static constexpr uint32_t ET_COMP_ENG_LG_CUP   = 1301427u; // Football League Cup (<2016) -> EFL Cup (2016+)
+static constexpr uint32_t ET_COMP_GER_SUPERCUP = 109135u;  // DFB-Ligapokal (<2010) -> DFL-Supercup (>=2010)
 static constexpr uint32_t ET_COMP_YUG_FIRST    = 132321u;  // Prva Liga SCG (<Jul 2006) -> Serbian SuperLiga (>=Jul 2006)
 static constexpr uint32_t ET_COMP_YUG_SRB_D2   = 5776050u; // Serbian First League (20 teams)
 static constexpr uint32_t ET_COMP_YUG_MNE_D1   = 5745020u; // Montenegrin First League -> Prva CFL Montenegro (10 teams)
@@ -101,8 +102,57 @@ static constexpr uintptr_t VA_ET_RELEASE_ON_FREE    = 0x007DD0D0u; // CONTRACT_M
 static constexpr uintptr_t VA_ET_PL_HIST_CTOR       = 0x00773290u; // PLAYER_HISTORY::ctor (vt=0x010B697C, clean empty career)
 static constexpr uintptr_t VA_ET_PL_HIST_DB_PTR     = 0x014EAA58u; // g_player_history_db*
 static constexpr uintptr_t VA_ET_PERSON_INIT_HIST   = 0x00A54B10u; // PERSON_DATA::init_career_history(const SI_DATE* now, void* rng)
+static constexpr uintptr_t VA_ET_PSI_CLEAR          = 0x00AB14F0u; // PLAYER_STATS_INFO::clear() (wipes current-season stats +0x14..+0x28)
+static constexpr uintptr_t VA_ET_PSI_VTBL           = 0x0110DDA0u; // PLAYER_STATS_INFO primary vtable (+0x10 = hist_id, -1 = none)
+static constexpr uintptr_t VA_ET_ACTUAL_PLAYER_VTBL = 0x010F12F4u; // ACTUAL_PLAYER primary vtable (+0x3C = PSI*, +0x92 = weight_kg u16, +0x94 = height_cm u16)
+static constexpr uintptr_t VA_ET_ACT_PL_NONPL_VTBL  = 0x0110AFECu; // ACTUAL_PLAYER_AND_NON_PLAYER primary vtable (same +0x3C/+0x92/+0x94 layout)
 static constexpr uintptr_t VA_ET_CUR_DATE_PTR       = 0x014EAB34u; // Global current SI_DATE
 static constexpr uintptr_t VA_ET_GLOBAL_RNG_PTR     = 0x014EC000u; // Global RNG instance
+
+// Pure unit-testable helpers for Historical Legend reshaping & portrait/history integrity:
+//   - PERSON+0x1C bit 0x40 is FM 2006's IS_NEWGEN / SUPPRESS_UID_PORTRAIT flag (verified @ 0x00A25579:
+//     `mov al,[esi+0x1C]; shr eax,6; test al,1; jnz skip_portrait`). NEVER set bit 0x40 on real/legend people!
+static inline void era_unblock_person_portrait_bit_pure(uint8_t* person_flags_1c) {
+    if (!person_flags_1c) return;
+    *person_flags_1c &= static_cast<uint8_t>(~0x40u);
+}
+
+// Writes real height_cm (+0x94 uint16) & weight_kg (+0x92 uint16) onto ACTUAL_PLAYER / ACTUAL_PLAYER_AND_NON_PLAYER
+static inline bool era_apply_actual_player_hw_pure(uint8_t* actual_player, uint8_t height_cm, uint8_t weight_kg) {
+    if (!actual_player) return false;
+    bool wrote = false;
+    if (weight_kg >= 45u && weight_kg <= 125u) {
+        *reinterpret_cast<uint16_t*>(actual_player + 0x92u) = static_cast<uint16_t>(weight_kg);
+        wrote = true;
+    }
+    if (height_cm >= 150u && height_cm <= 212u) {
+        *reinterpret_cast<uint16_t*>(actual_player + 0x94u) = static_cast<uint16_t>(height_cm);
+        wrote = true;
+    }
+    return wrote;
+}
+
+// Detaches donor runtime career history (`player_stats_hist_dt.cmt`) from PLAYER_STATS_INFO (+0x10 = hist_id = -1)
+static inline bool era_detach_psi_donor_history_pure(uint8_t* psi_bytes) {
+    if (!psi_bytes) return false;
+    *reinterpret_cast<int32_t*>(psi_bytes + 0x10u) = -1;
+    return true;
+}
+
+// Returns true iff PLAYER_STATS_INFO has a non-negative runtime hist_id (+0x10 >= 0) AND zero current-season
+// match-stat subobjects (+0x14..+0x28 all NULL), identifying untouched donor-released phantom rows on load.
+static inline bool era_psi_has_zero_current_stats_pure(const uint8_t* psi_bytes) {
+    if (!psi_bytes) return false;
+    if (*reinterpret_cast<const int32_t*>(psi_bytes + 0x10u) < 0) return false;
+    const void* const* slots = reinterpret_cast<const void* const*>(psi_bytes + 0x14u);
+    for (int i = 0; i < 6; ++i) {
+        if (slots[i] != nullptr) return false;
+    }
+    return true;
+}
+
+static bool g_et_post_load_heal_pending = false;
+static void era_maybe_heal_spawned_legends_post_load_live();
 
 // =============================================================================
 // 1B. Exact Calendar & Dormant Nation Guard Helpers (Pure, Unit-Testable)
@@ -586,6 +636,10 @@ static inline const char* era_timeline_comp_rename_pure(uint32_t comp_uid,
         if (current_year >= 2016u) return "EFL Cup";
         return is_short ? "League Cup" : "Football League Cup";
     }
+    if (comp_uid == ET_COMP_GER_SUPERCUP) {
+        if (current_year >= 2010u) return is_short ? "Supercup" : "DFL-Supercup";
+        return is_short ? "Ligapokal" : "DFB-Ligapokal";
+    }
     if (start_year <= 2005u) {
         bool post_split = (current_year > 2006u) || (current_year == 2006u && current_month >= 7u);
         if (comp_uid == ET_COMP_YUG_FIRST && post_split) {
@@ -776,19 +830,7 @@ static inline bool era_lookup_historical_host_pure(uint32_t comp_uid,
                                                    bool     comp_allows_cohost,
                                                    int32_t* out_h1,
                                                    int32_t* out_h2) {
-    if (out_h1) *out_h1 = -1;
-    if (out_h2) *out_h2 = -1;
-    for (int i = 0; i < ET_HIST_HOST_COUNT; ++i) {
-        if (kEraHistoricalHosts[i].comp_uid == comp_uid && kEraHistoricalHosts[i].year == year) {
-            int32_t h1 = kEraHistoricalHosts[i].host1_uid;
-            int32_t h2 = kEraHistoricalHosts[i].host2_uid;
-            if (!comp_allows_cohost || h2 <= 0 || h2 == h1) h2 = -1;
-            if (out_h1) *out_h1 = h1;
-            if (out_h2) *out_h2 = h2;
-            return (h1 > 0);
-        }
-    }
-    return false;
+    return mf_resolve_verified_tournament_host_pure(comp_uid, year, comp_allows_cohost, out_h1, out_h2, false);
 }
 
 // =============================================================================
@@ -1805,6 +1847,7 @@ static void era_regens_load_sidecar_w(const wchar_t* fm_path) {
             era_record_live_puid_reshaped(s_loaded_remaps[i].live_puid);
         }
     }
+    g_et_post_load_heal_pending = (ok && (st.face_remap_count > 0 || g_et_scg_split_done));
     log_newgame_diag("ERA_REGENS_SIDECAR_LOAD: found=%d scg=%d star_yr=%u spawned=%d face_remaps=%d",
                      ok ? 1 : 0, g_et_scg_split_done ? 1 : 0,
                      static_cast<unsigned>(g_et_star_intake_last_year),
@@ -1819,6 +1862,7 @@ static void era_timeline_reset_runtime_state() {
     memset(g_et_regen_spawned, 0, sizeof(g_et_regen_spawned));
     ReleaseSRWLockExclusive(&g_et_regen_srw);
     era_face_remap_clear();
+    g_et_post_load_heal_pending = false;
     g_et_mne_uids_loaded       = false;
     g_et_mne_uid_count         = 0;
     g_et_scg_split_done        = false;
@@ -1855,7 +1899,9 @@ static void era_timeline_reset_runtime_state() {
 //   26/27: Serbian SuperLiga / SuperLiga (132321 from July 2006)
 //   28/29: Prva CFL Montenegro / Prva CFL (5745020 from July 2006)
 //   30/31: Kosovo Superliga / Superliga (8351580 from May 2016)
-static constexpr int ET_UI_STR_COUNT = 32;
+//   32/33: DFB-Ligapokal / Ligapokal (109135 <2010)
+//   34/35: DFL-Supercup / Supercup (109135 >=2010)
+static constexpr int ET_UI_STR_COUNT = 36;
 alignas(4) static StaticSiString     g_et_ui_str[ET_UI_STR_COUNT]   = {};
 alignas(4) static StaticSiStringData g_et_ui_sdata[ET_UI_STR_COUNT] = {};
 static bool                          g_et_ui_str_init  = false;
@@ -1879,7 +1925,9 @@ static void era_timeline_init_ui_strings(bool is_ru) {
         L"Serbia",                         L"Serbia",
         L"Serbian SuperLiga",              L"SuperLiga",
         L"Prva CFL Montenegro",            L"Prva CFL",
-        L"Kosovo Superliga",               L"Superliga"
+        L"Kosovo Superliga",               L"Superliga",
+        L"DFB-Ligapokal",                  L"Ligapokal",
+        L"DFL-Supercup",                   L"Supercup"
     };
     static const wchar_t* kSrbRu = L"\u0421\u0435\u0440\u0431\u0438\u044F";
     for (int i = 0; i < ET_UI_STR_COUNT; ++i) {
@@ -1937,6 +1985,7 @@ static void __cdecl era_timeline_apply_renames_inner(void* /*arg*/) {
         rename_comp(ET_COMP_CONFED_NL,    st.confed_is_nl      ? 14 : 12, st.confed_is_nl      ? 15 : 13);
         rename_comp(ET_COMP_CLUB_WC,      st.club_wc_is_cup    ? 18 : 16, st.club_wc_is_cup    ? 19 : 17);
         rename_comp(ET_COMP_ENG_LG_CUP,   st.eng_lg_cup_is_efl ? 22 : 20, st.eng_lg_cup_is_efl ? 23 : 21);
+        rename_comp(ET_COMP_GER_SUPERCUP, (cur_yr >= 2010u)    ? 34 : 32, (cur_yr >= 2010u)    ? 35 : 33);
         if (st.scg_split_active && g_era.start_year <= 2005u) {
             rename_comp(ET_COMP_YUG_FIRST,  26, 27);
             rename_comp(ET_COMP_YUG_MNE_D1, 28, 29);
@@ -1966,6 +2015,7 @@ static void era_timeline_maybe_apply_renames_live() {
     if (!g_in_fm2006_host || g_era.start_year >= 2024u) return;
     run_guarded_call(&era_timeline_apply_renames_inner, nullptr);
     hist_events_reapply_renames_live();
+    era_maybe_heal_spawned_legends_post_load_live();
 }
 
 // =============================================================================
@@ -2240,6 +2290,8 @@ static void era_timeline_activate_dormant_nation_live(int32_t nat_uid, int32_t /
     if (*reinterpret_cast<int16_t*>(nb + 0x11E) <= 0 && init_fifa_pts > 0) {
         *reinterpret_cast<int16_t*>(nb + 0x11E) = init_fifa_pts;
     }
+    // Ensure 5-year UEFA coefficient array (NATION+0x148) has >= 6 float slots before EUR_SEEDING reads 0..4!
+    dynrep_ensure_nation_coeff_array_min6_live(nat);
 
     // 2. Ensure youth national teams exist (since nation was dormant during Day-1 precheck)
     comp_ensure_nation_youth_team(nat, FM_TEAM_TYPE_U21, nullptr);
@@ -2370,7 +2422,8 @@ static void __cdecl era_timeline_run_scg_split_inner(void* raw) {
                 reinterpret_cast<SetNatFn>(fn_set)(p, mne_nat);
                 void* post_nat = reinterpret_cast<GetNatFn>(fn_get)(p);
                 if (post_nat == mne_nat) {
-                    *(reinterpret_cast<uint8_t*>(p) + 0x1Cu) |= 0x40u;
+                    // Never set PERSON+0x1C bit 0x40 (FM 2006 suppresses UID portraits when bit 0x40 == 1!)
+                    era_unblock_person_portrait_bit_pure(reinterpret_cast<uint8_t*>(p) + 0x1Cu);
                     changed_fn(g_db, p);
                     ++moved;
                     ++mne_total;
@@ -2997,9 +3050,17 @@ static bool era_shape_live_person_as_regen(void* person,
     }
 
     // 5. Write balanced starting CA & sustained peak_ca-derived PA on ACTUAL_PLAYER* (+0x14 CA, +0x16 PA)
+    //    AND real height_cm (+0x94 u16) & weight_kg (+0x92 u16) so legends never inherit donor body build!
     uint8_t* plb = reinterpret_cast<uint8_t*>(player);
     *reinterpret_cast<int16_t*>(plb + 0x14) = static_cast<int16_t>(rec.start_ca);
     *reinterpret_cast<int16_t*>(plb + 0x16) = static_cast<int16_t>(rec.target_pa);
+    bool hw_applied = false;
+    {
+        uintptr_t pvt0 = *reinterpret_cast<const uintptr_t*>(player);
+        if (pvt0 == VA_ET_ACTUAL_PLAYER_VTBL || pvt0 == VA_ET_ACT_PL_NONPL_VTBL) {
+            hw_applied = era_apply_actual_player_hw_pure(plb, rec.height_cm, rec.weight_kg);
+        }
+    }
 
     // 6. Shape PLAYING_DATA+0x1C positions via ACTUAL_PLAYER::get_playing_data (vtbl +0xF8)
     void** pl_vt = *reinterpret_cast<void***>(player);
@@ -3119,9 +3180,29 @@ static bool era_shape_live_person_as_regen(void* person,
         }
     }
 
-    // 8. Mark PERSON dirty/name-updated (+0x1C |= 0x40) & notify DATABASE::on_name_changed (0x009E2580)
-    //    so search index & Client UI mirror reflect the new name/DOB/nation/club immediately!
-    *(reinterpret_cast<uint8_t*>(person) + 0x1Cu) |= 0x40u;
+    // 7F. Wipe donor's archived runtime career history from PLAYER_STATS_INFO (ACTUAL_PLAYER+0x3C):
+    //     RELEASE_ON_FREE (Step 7A) flushes the donor's old club spell (e.g. "2000-01 Man Utd - 0 apps")
+    //     into player_stats_hist_dt.cmt and stores its hist_id at PSI+0x10. Clearing PSI + resetting
+    //     PSI+0x10 = -1 leaves ONLY the clean current-season target_club entry (100% .fm save-compatible)!
+    bool psi_detached = false;
+    {
+        uintptr_t pvt0 = *reinterpret_cast<const uintptr_t*>(player);
+        if (pvt0 == VA_ET_ACTUAL_PLAYER_VTBL || pvt0 == VA_ET_ACT_PL_NONPL_VTBL) {
+            void* psi = *reinterpret_cast<void**>(plb + 0x3Cu);
+            if (is_plausible_ptr(psi) && *reinterpret_cast<const uintptr_t*>(psi) == VA_ET_PSI_VTBL) {
+                using PsiClearFn = void (__thiscall*)(void*);
+                reinterpret_cast<PsiClearFn>(VA_ET_PSI_CLEAR)(psi);
+                era_detach_psi_donor_history_pure(reinterpret_cast<uint8_t*>(psi));
+                psi_detached = true;
+                hist_wiped   = true;
+            }
+        }
+    }
+
+    // 8. Clear PERSON+0x1C bit 0x40 (IS_NEWGEN / suppress UID portrait flag @ 0x00A25579!) so FM 2006
+    //    queries "pictures/person/<live_puid>/portrait" -> remapped to canonical legend face PNG, then
+    //    notify DATABASE::on_name_changed (0x009E2580) to refresh UI search/display caches immediately!
+    era_unblock_person_portrait_bit_pure(reinterpret_cast<uint8_t*>(person) + 0x1Cu);
     reinterpret_cast<DbOnNameChangedFn>(VA_ET_DB_ON_NAME_CHANGED)(g_db, person);
 
     // 9. Record live_puid -> rec.uid persistent portrait remap (Block 2B: real faces across ALL waves!)
@@ -3139,15 +3220,112 @@ static bool era_shape_live_person_as_regen(void* person,
 
     g_et_regens_spawned_total.fetch_add(1u, std::memory_order_relaxed);
     log_newgame_diag(
-        "HIST_REGEN_SPAWN [%s]: %s %s (%s) | yr=%u | live_puid=%d->face_uid=%d | club=%d(target=%d,moved=%d) | hist_wiped=%d ct_exp=%u-06-30(ok=%d) | nat=%d(set=%d) | CA/PA=%u/%u",
+        "HIST_REGEN_SPAWN [%s]: %s %s (%s) | yr=%u | live_puid=%d->face_uid=%d | club=%d(target=%d,moved=%d) | hist_wiped=%d(psi=%d) hw=%u/%u(ok=%d) ct_exp=%u-06-30(ok=%d) | nat=%d(set=%d) | CA/PA=%u/%u",
         source_tag ? source_tag : "HOOK",
         rec.first_name, rec.second_name, rec.common_name,
         static_cast<unsigned>(cur_year), live_puid, rec.uid,
         actual_club_uid, rec.debut_club_uid, moved_club ? 1 : 0,
-        hist_wiped ? 1 : 0, static_cast<unsigned>(cplan.expiry_year), ct_fresh ? 1 : 0,
+        hist_wiped ? 1 : 0, psi_detached ? 1 : 0,
+        static_cast<unsigned>(rec.height_cm), static_cast<unsigned>(rec.weight_kg), hw_applied ? 1 : 0,
+        static_cast<unsigned>(cplan.expiry_year), ct_fresh ? 1 : 0,
         rec.nation_uid, set_nation ? 1 : 0,
         static_cast<unsigned>(rec.start_ca), static_cast<unsigned>(rec.target_pa));
     return true;
+}
+
+// One-shot save-load self-heal for already-spawned historical legends & migrated Montenegrins in
+// existing classic saves (e.g. saves created prior to clearing PERSON+0x1C bit 0x40, H/W, and PSI+0x10):
+//   1. Unblocks bit 0x40 so real legend & MNE portraits immediately appear without restarting a save.
+//   2. Applies real height_cm/weight_kg from regens_*.bin onto ACTUAL_PLAYER +0x92/+0x94.
+//   3. Detaches untouched donor-released phantom career rows (PSI+0x10 = -1) for freshly spawned legends.
+static void __cdecl era_heal_spawned_legends_post_load_inner(void* /*raw*/) {
+    void* per_db = *reinterpret_cast<void**>(0x014EAA54u);
+    int32_t p_cnt = et_per_db_count(per_db);
+    if (p_cnt <= 0) return;
+
+    g_et_post_load_heal_pending = false;
+    era_ensure_hist_regens_loaded();
+    if (g_et_scg_split_done && !g_et_mne_uids_loaded) {
+        era_load_scg_to_mne_uids_from_profile();
+    }
+
+    static EraFaceRemapEntry s_heal_remaps[ERA_MAX_FACE_REMAPS];
+    int fmap_n = era_face_remap_snapshot(s_heal_remaps, ERA_MAX_FACE_REMAPS);
+    if (fmap_n <= 0 && (!g_et_scg_split_done || g_et_mne_uid_count <= 0)) return;
+
+    uint16_t cur_year = *reinterpret_cast<const volatile uint16_t*>(0x014EAB3Au);
+    uint32_t faces_unblocked = 0u, hw_fixed = 0u, psi_detached = 0u, mne_unblocked = 0u;
+    using AsPlayerFn = void* (__thiscall*)(void*);
+
+    for (int32_t i = 0; i < p_cnt; ++i) {
+        void* p = et_per_db_get_at(per_db, i);
+        if (!is_plausible_ptr(p)) continue;
+        int32_t puid = safe_get_uid(p);
+        if (puid <= 0) continue;
+
+        int32_t face_uid = 0;
+        for (int r = 0; r < fmap_n; ++r) {
+            if (s_heal_remaps[r].live_puid == puid) {
+                face_uid = s_heal_remaps[r].face_uid;
+                break;
+            }
+        }
+        if (face_uid > 0) {
+            uint8_t* f1c = reinterpret_cast<uint8_t*>(p) + 0x1Cu;
+            if ((*f1c & 0x40u) != 0u) {
+                era_unblock_person_portrait_bit_pure(f1c);
+                ++faces_unblocked;
+            }
+            const HistRegenRec* matched = nullptr;
+            for (int k = 0; k < g_et_regen_count; ++k) {
+                if (g_et_regens[k].uid == face_uid) { matched = &g_et_regens[k]; break; }
+            }
+            if (matched) {
+                void** pvt = *reinterpret_cast<void***>(p);
+                uintptr_t fn_as_pl = is_plausible_ptr(pvt) ? reinterpret_cast<uintptr_t>(pvt[0x278 / 4]) : 0u;
+                if (fn_as_pl >= 0x00401000u && fn_as_pl <= 0x01000000u) {
+                    void* player = reinterpret_cast<AsPlayerFn>(fn_as_pl)(p);
+                    if (is_plausible_ptr(player)) {
+                        uintptr_t pvt0 = *reinterpret_cast<const uintptr_t*>(player);
+                        if (pvt0 == VA_ET_ACTUAL_PLAYER_VTBL || pvt0 == VA_ET_ACT_PL_NONPL_VTBL) {
+                            uint8_t* plb = reinterpret_cast<uint8_t*>(player);
+                            if (era_apply_actual_player_hw_pure(plb, matched->height_cm, matched->weight_kg)) {
+                                ++hw_fixed;
+                            }
+                            if (cur_year >= g_era.start_year && cur_year <= static_cast<uint16_t>(matched->debut_year + 1u)) {
+                                void* psi = *reinterpret_cast<void**>(plb + 0x3Cu);
+                                if (is_plausible_ptr(psi) && *reinterpret_cast<const uintptr_t*>(psi) == VA_ET_PSI_VTBL) {
+                                    uint8_t* psib = reinterpret_cast<uint8_t*>(psi);
+                                    if (era_psi_has_zero_current_stats_pure(psib)) {
+                                        era_detach_psi_donor_history_pure(psib);
+                                        ++psi_detached;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (g_et_scg_split_done && g_et_mne_uid_count > 0 &&
+                   era_is_mne_heritage_uid_pure(puid, g_et_mne_uids, g_et_mne_uid_count)) {
+            uint8_t* f1c = reinterpret_cast<uint8_t*>(p) + 0x1Cu;
+            if ((*f1c & 0x40u) != 0u) {
+                era_unblock_person_portrait_bit_pure(f1c);
+                ++mne_unblocked;
+            }
+        }
+    }
+
+    if (faces_unblocked > 0u || hw_fixed > 0u || psi_detached > 0u || mne_unblocked > 0u) {
+        log_newgame_diag(
+            "ERA_POST_LOAD_HEAL: remaps=%d faces_unblocked=%u hw_fixed=%u psi_hist_detached=%u mne_faces=%u",
+            fmap_n, faces_unblocked, hw_fixed, psi_detached, mne_unblocked);
+    }
+}
+
+static void era_maybe_heal_spawned_legends_post_load_live() {
+    if (!g_et_post_load_heal_pending || !g_in_fm2006_host || g_era.start_year >= 2024u) return;
+    run_guarded_call(&era_heal_spawned_legends_post_load_inner, nullptr);
 }
 
 struct StarFallbackCtx {
@@ -3518,11 +3696,14 @@ static void __fastcall hook_et_cup_setup_fix_rule(void* cup_stage, void* /*edx*/
 
 static void install_era_timeline_rules_hooks() {
     if (!g_in_fm2006_host) return;
-    // 1. Historical & Confirmed Tournament Hosts hook at HOST_COMP_INFO::add_host_for_year (0x00B50C70)
-    static const uint8_t exp_host[5] = { 0x56, 0x6A, 0x24, 0x8B, 0xF1 };
-    g_orig_et_add_host_year = reinterpret_cast<EtAddHostYearFn>(
-        install_hook(VA_ET_ADD_HOST_FOR_YEAR, exp_host, sizeof(exp_host),
-                     reinterpret_cast<void*>(&hook_et_add_host_for_year), true));
+    // 1. Unified Historical, Confirmed & Future Tournament Hosts hook (0x00B50C70) is now installed
+    //    inside install_modern_formats_common_hooks() so BOTH main and exp/multi-era share 1 clean hook!
+    if (!g_orig_mf_add_host_year) {
+        static const uint8_t exp_host[5] = { 0x56, 0x6A, 0x24, 0x8B, 0xF1 };
+        g_orig_et_add_host_year = reinterpret_cast<EtAddHostYearFn>(
+            install_hook(VA_ET_ADD_HOST_FOR_YEAR, exp_host, sizeof(exp_host),
+                         reinterpret_cast<void*>(&hook_et_add_host_for_year), true));
+    }
 
     // 1B. 1999/00 International Cycles: Copa America valid-year hook (0x00C28910) + Euro 2000 16-team seed hook (0x00C2A630)
     static const uint8_t exp_copa_yr[7] = { 0x66, 0x8B, 0x81, 0x9C, 0x00, 0x00, 0x00 };
@@ -3574,8 +3755,9 @@ static void install_era_timeline_rules_hooks() {
     // 5. Synchronize in-memory scalar match rules for currently active era immediately
     era_timeline_sync_match_rules_live("boot");
 
-    log_newgame_diag("EraTimelineRules (Module 48): host_hook=%d (entries=%d) regen_hook=%d fix_rule_hook=%d yug_hooks=%d/%d eur_mne_hooks=%d/%d day_tick=1 active_era=%s",
-                     g_orig_et_add_host_year ? 1 : 0, ET_HIST_HOST_COUNT,
+    log_newgame_diag("EraTimelineRules (Module 48): host_hook=%d (unified=%d entries=%d) regen_hook=%d fix_rule_hook=%d yug_hooks=%d/%d eur_mne_hooks=%d/%d day_tick=1 active_era=%s",
+                     (g_orig_mf_add_host_year || g_orig_et_add_host_year) ? 1 : 0,
+                     g_orig_mf_add_host_year ? 1 : 0, MF_VERIFIED_HOST_COUNT,
                      g_orig_et_regen_new_player ? 1 : 0,
                      g_orig_et_cup_setup_fix_rule ? 1 : 0,
                      g_orig_et_yug_d2_get_promo ? 1 : 0, g_orig_et_yug_d2_slot71 ? 1 : 0,

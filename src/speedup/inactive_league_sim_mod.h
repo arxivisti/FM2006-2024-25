@@ -143,7 +143,7 @@ enum IlsCompKind : uint8_t {
 static inline bool ils_is_abolished_or_excluded_comp(int32_t uid) {
     switch (uid) {
         // Abolished / historical European League Cups & Super Cups
-        case 109135:   // DFB-Ligapokal / German League Cup (abolished 2007)
+        // NOTE: 109135 is now active as 1-match DFL-Supercup from 2010 onward (year-gated in resolve_cup)!
         case 1301408:  // Coupe de la Ligue (abolished 2020)
         case 136545:   // Austrian Super Cup (abolished 2004)
         case 930953:   // Danish Super Cup (abolished 2004)
@@ -206,7 +206,7 @@ static const IlsUefaNationCups kIlsUefaCups[] = {
     { 765, 1301426, 1301427, 1301428 }, // England: FA Cup, Carabao Cup, Community Shield
     { 796, 1301422,       0, 1301423 }, // Spain: Copa del Rey, Supercopa
     { 776, 1301412,       0, 1301414 }, // Italy: Coppa Italia, Supercoppa Italiana
-    { 771, 1301410,       0,       0 }, // Germany: DFB-Pokal (DFB-Ligapokal 109135 abolished!)
+    { 771, 1301410,       0,  109135 }, // Germany: DFB-Pokal + DFL-Supercup (109135 active from 2010+)
     { 769, 1301407,       0,  109288 }, // France: Coupe de France, Trophee des Champions (Coupe de la Ligue 1301408 abolished!)
     { 784, 1301411,       0,  120861 }, // Netherlands: KNVB Beker, Johan Cruijff Schaal
     { 788, 1301421,       0,  115065 }, // Portugal: Taca de Portugal, Supertaca
@@ -1533,6 +1533,7 @@ static void __cdecl ils_run_season_inner(void* raw) {
         if (const IlsUefaNationCups* uc = ils_find_uefa_nation_cups(nuid)) {
             auto resolve_cup = [&](int32_t uid) -> void* {
                 if (uid <= 0 || ils_is_abolished_or_excluded_comp(uid)) return nullptr;
+                if (uid == 109135 && yr < 2010u) return nullptr; // DFL-Supercup starts 2010/11
                 void* cp = find_comp_by_uid(static_cast<uint32_t>(uid));
                 if (!is_plausible_ptr(cp) || !ils_comp_is_inactive(cp)) return nullptr;
                 return cp;

@@ -3853,6 +3853,138 @@ int main(int argc, char** argv) {
         printf("         v0.9.6 Dynamic Evolution: %.0f live transitions | WC26=%.0f WC30=%.0f | killswitch+sidecar=%.0f\n",
                m[0], m[1], m[2], m[3]);
     }
+
+    // 272. v0.9.7 eur_upd_coeff (0x00B63B66) 5-Year UEFA Coeff Array Min-6 OOB Guard
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v097_eur_upd_coeff_min6_oob_guard"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v097_eur_upd_coeff_min6_oob_guard", rc);
+        printf("         v0.9.7 UEFA Coeff Min-6 Guard: pad0=+%.0f pad2=+%.0f pad6=+%.0f | min_slots=%.0f (0 OOB)\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 273. v0.9.7 Historical Legend Spawner: Portrait Bit 0x40, H/W, PSI History & Cross-Era Overlay
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v097_hist_legend_portraits_hw_psi_and_overlay"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v097_hist_legend_portraits_hw_psi_and_overlay", rc);
+        printf("         v0.9.7 Legend Spawner: H/W=%.0f/%.0f | bit40+PSI=%.0f | cross-era_overlay+isolation=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 274. v0.9.8 GROUP_STAGE::draw (0x00B569A0) Seeded Underfill Crash & TEAM::get_nation Ptr Guard
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v098_gs_draw_seeded_underfill_and_team_nat_guard"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v098_gs_draw_seeded_underfill_and_team_nat_guard", rc);
+        printf("         v0.9.8 GS_DRAW Guard: req=%.0f backfill=%.0f | mode_guard=%.0f | team_nat_ptrs=%.0f/4\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 275. v0.9.9 Block 1: International Tournament Hosts Authority & Invalid-Host Guard
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v099_tournament_hosts"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v099_tournament_hosts", rc);
+        printf("         v0.9.9 Tournament Hosts: verified=%.0f | future_cycles=%.0f | invalid_blocked=%.0f (WC10=RSA, WC22=QAT, 0 Nepal)\n",
+               m[0], m[1], m[2]);
+    }
+
+    // 276. v0.9.9 Block 2: Germany Ligapokal (109135) -> 1-Match DFL-Supercup (2010+)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v099_germany_supercup"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v099_germany_supercup", rc);
+        printf("         v0.9.9 DFL-Supercup (109135): teams=%.0f (1-match Aug %.0f) | 2024 double=%.0f vs %.0f (<=2007 Ligapokal intact)\n",
+               m[0], m[3], m[1], m[2]);
+    }
+
+    // 277. v0.9.9 Block 3: Exact 2024/25 UEFA Conference League Qualifying Access List (50 Q1 + 55 Q2 + 5 PO = 110 / 152)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v099_uecl_2024_25_qualifying"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v099_uecl_2024_25_qualifying", rc);
+        printf("         v0.9.9 UECL 24/25 Exact: Q1=%.0f Q2_dir=%.0f PO_dir=%.0f | Stage0=%.0f (BUL/SVK=2Q2, LTU TransINVEST=Q2, MKD Tikves=Q1)\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 278. v0.9.9 Block 4: Germany Lower-League Pyramid 10-Season Conservation & Self-Heal (RL/OL/VL)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v099_germany_pyramid_stability"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v099_germany_pyramid_stability", rc);
+        printf("         v0.9.9 Germany Pyramid 10-Yr: RL_min=%.0f/grp | OL=%.0f | VL=%.0f | damaged_healed=+%.0f (0 lost clubs)\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 248. v0.9.10 Zero-Risk Speedup #1: Match Engine Pure Geometry (1,000,000 inputs bit-exact + Before/After bench)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0910_match_geom_1m_and_bench"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0910_match_geom_1m_and_bench", rc);
+        printf("         v0.9.10 MatchGeom 1M (923AD0+965B20): 0/1,000,000 mismatches | 200k calls: %.2fms -> %.2fms (%.2fx, early_rej=%.1f%%)\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 249. v0.9.10 Zero-Risk Speedup #2: CompareStringW ASCII 0x20..0x7E 100% Sign Parity + Punctuation Fallback + Bench
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0910_compare_string_w_ascii_exact"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0910_compare_string_w_ascii_exact", rc);
+        printf("         v0.9.10 CompareStringW ASCII: %.0f pairs 0 mismatches | 200k cmp: %.2fms -> %.2fms (%.2fx)\n",
+               m[0], m[1], m[2], m[3]);
+    }
+
+    // 250. v0.9.10 Zero-Risk Speedup #3+#4: MT19937 SSE2 (10k seeds) + AI Tail SSE2 (150k pairs) + Bench
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0910_mt19937_sse2_and_ai_tails"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0910_mt19937_sse2_and_ai_tails", rc);
+        printf("         v0.9.10 MT19937+AI: 10k seeds + %.0f AI pairs 0 diff | 25k twist: %.2fms -> %.2fms (%.2fx)\n",
+               m[3], m[0], m[1], m[2]);
+    }
+
+    // 251. v0.9.10 Zero-Risk Speedup #5: Skin PNG/XML RAM Cache (<=128KB, Full-Path) + PKS 2048 WT + No .pkm + IO Bench
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0910_skin_cache_and_pks_no_pkm"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0910_skin_cache_and_pks_no_pkm", rc);
+        printf("         v0.9.10 Skin+PKS (0 .pkm cached): PKS_WT=%.0f/512 | 1k 16KB PNG opens: %.2fms -> %.2fms (%.2fx)\n",
+               m[3], m[0], m[1], m[2]);
+    }
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

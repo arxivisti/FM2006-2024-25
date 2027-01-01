@@ -1973,12 +1973,14 @@ static inline UefaQualRoundSpec uefa_get_qual_round_spec_pure(int tier, int roun
         { 0x97u, 0x96u, 26u, 13u, 17u,  6u,  8u, 7u, 5u }, // Q3: Thu Aug  8/15 (6 CP [12 UCL Q2 CPl] + 7 MP -> 13w; 13l -> UECL PO)
         { 0x15u, 0x97u, 24u, 12u, 11u,  0u, 22u, 7u, 5u }, // PO: Thu Aug 22/29 (12 ties [+6 UCL Q3 CPl] -> 12w -> UEL LP; 12l -> UECL LP!)
     };
-    // UECL (tier 2): EXACT 100% Access List capacity (0 shortfalls!) -> 24 PO winners (5 CP + 19 MP), ALL Thu (dow=5)!
-    //   * suspend_rus=true  (54 active): 112 direct + 42 drop-downs = 154 slots (54 Q1 + 71 Q2 [18ph+53dir] + 11 Q3 [11ph] + 18 PO [5dir+13ph])
-    //   * suspend_rus=false (55 active): 114 direct + 42 drop-downs = 156 slots (58 Q1 + 69 Q2 [18ph+51dir] + 11 Q3 [11ph] + 18 PO [5dir+13ph])
+    // UECL (tier 2): EXACT 100% UEFA 2024/25+ Access List capacity (0 shortfalls!) -> 24 PO winners (5 CP + 19 MP), ALL Thu (dow=5)!
+    //   * suspend_rus=true  (54 active, exact Wikipedia 2024/25): 110 direct + 42 drop-downs = 152 slots
+    //       (50 Q1 [25 ties] + 73 Q2 [18ph + 55dir] + 11 Q3 [11ph] + 18 PO [5dir + 13ph])
+    //   * suspend_rus=false (55 active with Russia):              114 direct + 42 drop-downs = 156 slots
+    //       (58 Q1 [29 ties] + 69 Q2 [18ph + 51dir] + 11 Q3 [11ph] + 18 PO [5dir + 13ph])
     static const UefaQualRoundSpec kUecl54[4] = {
-        { 0x95u, 0x00u, 54u, 27u, 54u,  0u, 11u, 6u, 5u }, // Q1: Thu Jul 11/18 (27 MP ties -> 27w)
-        { 0x96u, 0x95u, 98u, 49u, 71u,  6u, 25u, 6u, 5u }, // Q2: Thu Jul 25/Aug 1 (6 CP [12 UCL Q1l] + 43 MP [+6 UEL Q1l + 53 dir] -> 49w)
+        { 0x95u, 0x00u, 50u, 25u, 50u,  0u, 11u, 6u, 5u }, // Q1: Thu Jul 11/18 (25 MP ties -> 25w)
+        { 0x96u, 0x95u, 98u, 49u, 73u,  6u, 25u, 6u, 5u }, // Q2: Thu Jul 25/Aug 1 (6 CP [12 UCL Q1l] + 43 MP [25 Q1w + 6 UEL Q1l + 55 dir] -> 49w)
         { 0x97u, 0x96u, 60u, 30u, 11u,  4u,  8u, 7u, 5u }, // Q3: Thu Aug  8/15 (4 CP [6 Q2w + 2 UCL Q1l byes] + 26 MP [+9 UEL Q2l] -> 30w)
         { 0x15u, 0x97u, 48u, 24u, 18u,  5u, 22u, 7u, 5u }, // PO: Thu Aug 22/29 (5 CP [4 Q3 CPw + 6 UEL Q3 CPl] + 19 MP [+5 Top-5 + 7 UEL Q3 MPl] -> 24w!)
     };
@@ -2292,71 +2294,68 @@ static inline bool uefa_is_s1_2024_uel_club_pure(int32_t cuid) {
            uefa_uid_in_arr_pure(cuid, kUel2024Q1_Dir, UEFA_S1_2024_UEL_Q1_CNT);
 }
 
+// Exact 2024/25 UEFA Conference League (1301398) 110 Direct Entrants (Russia Suspended):
+//   5 PO + 55 2QR (incl. BUL #27, SVK #28, LIE #34, LTU #38 D2 cup winner FK TransINVEST!) + 50 1QR (incl. MKD #52 GFK Tikves!)
+static constexpr int UEFA_S1_2024_UECL_PO_CNT = 5;
+static constexpr int UEFA_S1_2024_UECL_Q2_CNT = 55;
+static constexpr int UEFA_S1_2024_UECL_Q1_CNT = 50;
+
+static const int32_t kUecl2024PO[UEFA_S1_2024_UECL_PO_CNT] = {
+    630, 1733, 880295, 1129, 871 // ENG: Chelsea, ESP: Real Betis, GER: Heidenheim, ITA: Fiorentina, FRA: RC Lens
+};
+static const int32_t kUecl2024Q2[UEFA_S1_2024_UECL_Q2_CNT] = {
+    // #6..#12 (7)
+    1015, 1494, 168, 1597, 152, 120779, 130343,
+    // #13..#15 (6)
+    1854, 1853, 71100094, 71100066, 1300301, 136156,
+    // #16..#17 (4)
+    1378, 1410, 496, 505,
+    // #19..#29 (21: CRO x2, GRE x1 [AEK Athens], ISR..AZE x2 incl. BUL #27 & SVK #28!)
+    433, 440, 967, 1093, 1085, 448, 460, 1783, 1787,
+    1300885, 1456, 1838032696, 1062, 7540205, 1857111101,
+    138156, 1822070174, 1614, 1623, 1859130752, 1859008270,
+    // #30..#33 runners-up (4: KAZ, SVN, MDA, KOS)
+    1859041139, 1639, 1268, 8351583,
+    // #34 LIE + #35..#46 cup winners (13, incl. LTU #38 D2 cup winner FK TransINVEST 1900170241!)
+    5720002, 1847053664, 599, 510307, 1900170241, 1859136074,
+    307, 650047, 1227, 805, 1277, 1247, 1859071370
+};
+static const int32_t kUecl2024Q1[UEFA_S1_2024_UECL_Q1_CNT] = {
+    // #30..#33 3rd-place (4)
+    494162, 1864000753, 1859007641, 1830033341,
+    // #35..#46 2nd & 3rd place (24)
+    485686, 8404703, 591, 597, 818, 1300376, 1218, 1847073398,
+    1859127607, 1859145772, 485665, 7485067, 1300163, 1300153,
+    1224, 5340545, 1832000519, 1300342, 1284, 1279, 1241, 138209,
+    892, 1859025932,
+    // #47..#50 cup + 2nd + 3rd (12: EST, ISL, ALB, WAL)
+    1847081043, 7681958, 1831000336, 1080, 1078, 1069,
+    69, 72, 61, 1932, 358409, 1301344,
+    // #51..#55 cup + 2nd (10: GIB, MKD [GFK Tikves 130865!], AND, MNE, SMR)
+    1836500002, 1836510164, 130865, 138163, 107681, 145423,
+    1102443, 5744823, 1301129, 8800001
+};
+
+static inline bool uefa_is_s1_2024_uecl_club_pure(int32_t cuid) {
+    return uefa_uid_in_arr_pure(cuid, kUecl2024PO, UEFA_S1_2024_UECL_PO_CNT) ||
+           uefa_uid_in_arr_pure(cuid, kUecl2024Q2, UEFA_S1_2024_UECL_Q2_CNT) ||
+           uefa_uid_in_arr_pure(cuid, kUecl2024Q1, UEFA_S1_2024_UECL_Q1_CNT);
+}
+
+static inline int uefa_get_s1_2024_uecl_round_pure(int32_t cuid) {
+    if (uefa_uid_in_arr_pure(cuid, kUecl2024PO, UEFA_S1_2024_UECL_PO_CNT)) return 0; // PO
+    if (uefa_uid_in_arr_pure(cuid, kUecl2024Q2, UEFA_S1_2024_UECL_Q2_CNT)) return 2; // 2QR
+    if (uefa_uid_in_arr_pure(cuid, kUecl2024Q1, UEFA_S1_2024_UECL_Q1_CNT)) return 1; // 1QR
+    return -1;
+}
+
 // Authentic Season 1 (2024/25) UECL entrant override (yr == 2024 ONLY; 0 .dat edits!):
-//   +1 = confirmed real 2024/25 UECL club across all 55 UEFA associations
-//        (BUL, BLR, POL, SVN, MDA, CRO, ROU + smaller nations EST, LTU, LVA, ISL, FRO, MNE,
-//         FIN, IRL, BIH, KOS, LUX, MLT, MKD, NIR)
+//   +1 = confirmed real 2024/25 UECL club across all 54 active UEFA associations
 //   -1 = stale 2023/24 DB-tagged / stale-last_pos non-participant that must NOT enter 2024/25 UECL
-//    0 = neutral (normal DB tag / dynamic ranking; DB-tagged S1 clubs strictly beat untagged fallback)
+//    0 = neutral
 static inline int uefa_s1_2024_uecl_override_pure(int32_t cuid) {
+    if (uefa_is_s1_2024_uecl_club_pure(cuid)) return +1;
     switch (cuid) {
-        // +1: Real 2024/25 UEFA Conference League entrants
-        case 1822070174: // BUL: CSKA 1948 Sofia
-        case     138156: // BUL: Cherno More Varna
-        case    7485067: // BLR: FC Isloch Minsk Raion
-        case        307: // BLR: FC Neman Grodno
-        case     485665: // BLR: FC Torpedo-BelAZ Zhodino
-        case    1300885: // POL: Slask Wroclaw
-        case       1456: // POL: Legia Warszawa
-        case 1864000753: // SVN: NK Bravo Ljubljana
-        case       1639: // SVN: NK Olimpija Ljubljana
-        case       1268: // MDA: FC Zimbru Chisinau
-        case 1859007641: // MDA: FC Milsami Orhei
-        case        433: // CRO: HNK Hajduk Split
-        case        440: // CRO: NK Osijek
-        case    7540205: // ROU: CFR 1907 Cluj
-        case 1857111101: // ROU: Universitatea Craiova
-        case 1847081043: // EST: FCI Levadia Tallinn
-        case    7681958: // EST: JK Tallinna Kalev
-        case 1831000336: // EST: Paide Linnameeskond
-        case       1218: // LTU: FK Zalgiris
-        case 1847073398: // LTU: FA Siauliai
-        case 1847040647: // LTU: FK Kauno Zalgiris
-        case 1847053664: // LVA: Riga FC
-        case     485686: // LVA: FK Auda
-        case    8404703: // LVA: FK Liepaja
-        case       1080: // ISL: Valur
-        case       1069: // ISL: Breidablik
-        case       1078: // ISL: Stjarnan
-        case        805: // FRO: HB Torshavn
-        case 1832000519: // FRO: Vikingur Gota
-        case    1300342: // FRO: B36 Torshavn
-        case    5744823: // MNE: FK Mornar Bar
-        case    1102443: // MNE: FK Buducnost Podgorica
-        case        818: // FIN: KuPS
-        case    1300376: // FIN: VPS Vaasa
-        case     510307: // FIN: Ilves
-        case        591: // IRL: Derry City
-        case        599: // IRL: St Patrick's Athletic
-        case        597: // IRL: Shelbourne
-        case     650047: // BIH: HSK Zrinjski Mostar
-        case    1300153: // BIH: FK Sarajevo
-        case    1300163: // BIH: FK Velez Mostar
-        case    8351583: // KOS: FC Drita
-        case 1830033341: // KOS: FC Malisheva
-        case       1227: // LUX: FC Progres Niederkorn
-        case       1224: // LUX: F91 Dudelange
-        case    5340545: // LUX: FC UNA Strassen
-        case       1241: // MLT: Floriana FC
-        case       1247: // MLT: Sliema Wanderers FC
-        case     138209: // MLT: Marsaxlokk FC
-        case     138163: // MKD: KF Shkendija
-        case     130865: // MKD: GFK Tikves
-        case 1847045688: // MKD: FC Shkupi
-        case       1277: // NIR: Cliftonville
-        case       1284: // NIR: Linfield
-        case       1279: // NIR: Crusaders
-            return +1;
         // -1: Stale 2023/24 DB-tagged or stale-last_pos clubs that did NOT play 2024/25 UECL
         case 1822069955: // BUL: CSKA-Sofia
         case        349: // BUL: Levski Sofia
@@ -2370,6 +2369,7 @@ static inline int uefa_s1_2024_uecl_override_pure(int32_t cuid) {
         case    7681543: // EST: Nomme Kalju FC
         case        751: // EST: JK Narva Trans
         case     485305: // LTU: FK Suduva
+        case 1847040647: // LTU: FK Kauno Zalgiris (NOT in 2024/25; cup winner was FK TransINVEST!)
         case     483870: // LVA: Valmiera FC (denied 2024/25 UEFA license)
         case       1076: // ISL: KR Reykjavik
         case 1833007394: // FIN: SJK Seinajoki
@@ -2383,7 +2383,9 @@ static inline int uefa_s1_2024_uecl_override_pure(int32_t cuid) {
         case       1250: // MLT: Valletta FC
         case     128000: // MKD: FK Rabotnicki
         case     116192: // MKD: FK Makedonija GP
+        case 1847045688: // MKD: FC Shkupi (NOT in 2024/25; cup winner GFK Tikves + Shkendija!)
         case       1282: // NIR: Glentoran
+        case       1083: // ISR: Beitar Jerusalem
             return -1;
         default:
             return 0;

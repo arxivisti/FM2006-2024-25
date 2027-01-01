@@ -2508,8 +2508,71 @@ static constexpr uintptr_t VA_GS_DRAW = 0x00B5B970;
 using GsDrawFn = void* (__thiscall*)(void* gs);
 static GsDrawFn g_orig_gs_draw = nullptr;
 static uint32_t g_gs_compact_cnt = 0;
+static uint32_t g_gs_backfill_cnt = 0;
+static uint32_t g_gs_mode_guard_cnt = 0;
 
-struct GsDrawArg { void* gs; int changed; int before; int after; };
+// Pure unit-testable GROUP_STAGE::draw (0x00B5B970) slot & mode safety analyzer:
+//   - Mode 1 (0x00B569A0, cfg_flags & 0x0001) and Mode 2 (0x00B572D0, cfg_flags & 0x0002) allocate
+//     temporary Entry12[gs->count] but unconditionally iterate groups * first_group_cap (e.g. 8 * 5 = 40).
+//     If compaction lowers gs->count below required_total (e.g. 40 -> 39 after removing 1 duplicate in
+//     UEFA Europa League), 0x00B569A0 reads past Entry12[39] -> garbage ptr 0xFFFFFF00 -> 0xC0000005 crash
+//     in TEAM::get_nation (0x00A18CE0) or infinite loop at 0x00B56C80!
+//   - Fix (2-tier):
+//       1) Backfill missing unique real teams up to min(n_before, required_total) whenever strict seeded
+//          draw (cfg_flags & 0x0003) OR duplicates were removed (keeps 40/40 in UEL 8x5, 32/32 in UCL 8x4).
+//       2) If pool exhaustion still leaves w_final < required_total under flags & 0x0003, temporarily clear
+//          bits 0x0003 on cfg+0x0A across g_orig_gs_draw so 0x00B5BBB5 runs safely within the allocated buffer
+//          and gs_compact_groups_inner trims trailing NULLs.
+struct GsDrawSlotPlan {
+    int  required_total;
+    int  target_backfill_n;
+    bool strict_seeded_mode;
+};
+
+static inline GsDrawSlotPlan gs_draw_slot_plan_pure(uint16_t cfg_flags,
+                                                    int      n_before,
+                                                    int      w_after,
+                                                    int      dups,
+                                                    int      groups,
+                                                    const int* group_caps) {
+    GsDrawSlotPlan p{};
+    p.strict_seeded_mode = ((cfg_flags & 0x0003u) != 0u);
+    int sum_caps = 0;
+    int first_cap = 0;
+    if (groups > 0 && groups <= 64 && group_caps) {
+        first_cap = (group_caps[0] > 0) ? group_caps[0] : 0;
+        for (int g = 0; g < groups; ++g) {
+            if (group_caps[g] > 0) sum_caps += group_caps[g];
+        }
+    }
+    int uniform_tot = (groups > 0 && first_cap > 0) ? (groups * first_cap) : 0;
+    p.required_total = (uniform_tot > sum_caps) ? uniform_tot : sum_caps;
+    if ((p.strict_seeded_mode || dups > 0) && p.required_total > w_after && n_before > w_after) {
+        p.target_backfill_n = (p.required_total < n_before) ? p.required_total : n_before;
+    } else {
+        p.target_backfill_n = w_after;
+    }
+    return p;
+}
+
+static inline bool gs_draw_needs_mode_guard_pure(uint16_t cfg_flags, int w_final, int required_total) {
+    return ((cfg_flags & 0x0003u) != 0u) && (required_total > 0) && (w_final < required_total);
+}
+
+static inline uint16_t gs_draw_safe_flags_pure(uint16_t cfg_flags) {
+    return static_cast<uint16_t>(cfg_flags & ~0x0003u);
+}
+
+struct GsDrawArg {
+    void*    gs;
+    int      changed;
+    int      before;
+    int      after;
+    int      required_total;
+    uint8_t* cfg_ptr;
+    uint16_t orig_flags;
+    bool     need_mode_guard;
+};
 
 static void gs_comp_name(void* gs, uint32_t* out_uid, char* out_nm) {
     out_nm[0] = 0; *out_uid = 0;
@@ -2526,6 +2589,124 @@ static void gs_comp_name(void* gs, uint32_t* out_uid, char* out_nm) {
         LsOwnerNameArg na{ uid, out_nm };
         run_guarded_call(&ls_owner_name_inner, &na);
     }
+}
+
+// Safely backfills missing real unique teams into gs->entries[w .. target_n-1] from the same
+// nation (domestic cups) or continent (continental cups like UEFA Europa League / UCL),
+// strictly preferring unassigned senior clubs (cont_comp == nullptr) sorted by reputation!
+static int gs_backfill_missing_entries_live(void* gs, uint8_t* ent, int w, int target_n,
+                                            char* out_added_uids, size_t out_added_cap) {
+    if (out_added_uids && out_added_cap > 0u) out_added_uids[0] = '\0';
+    if (!is_plausible_ptr(gs) || !is_plausible_ptr(ent) || w <= 0 || target_n <= w) return 0;
+    const int need = target_n - w;
+    if (need <= 0 || need > 64) return 0;
+
+    void* sample_t = *reinterpret_cast<void**>(ent + 8);
+    if (!is_plausible_ptr(sample_t)) return 0;
+    const uint8_t* stb = reinterpret_cast<const uint8_t*>(sample_t);
+    const bool is_nat_comp = (stb[0x40] != 0u);
+    const int32_t want_ttype = *reinterpret_cast<const int32_t*>(stb + 0x3C);
+
+    void* comp = nullptr;
+    void** gvt = *reinterpret_cast<void***>(gs);
+    if (is_plausible_ptr(gvt) && is_plausible_ptr(gvt[0x44 / 4])) {
+        using GetCompFn = void* (__thiscall*)(void*);
+        comp = reinterpret_cast<GetCompFn>(gvt[0x44 / 4])(gs);
+    }
+    void* comp_cont = (is_plausible_ptr(comp)) ? *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(comp) + 0x54) : nullptr;
+    void* comp_nat  = (is_plausible_ptr(comp)) ? *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(comp) + 0x58) : nullptr;
+    if (!is_plausible_ptr(comp_cont)) comp_cont = nullptr;
+    if (!is_plausible_ptr(comp_nat))  comp_nat  = nullptr;
+
+    // Fallback continent derivation from sample_t if comp->continent is NULL on a continental cup
+    if (!comp_nat && !comp_cont) {
+        void* snat = nullptr;
+        if (is_nat_comp) {
+            snat = *reinterpret_cast<void* const*>(stb + 0x38);
+        } else {
+            void* scl = *reinterpret_cast<void* const*>(stb + 0x38);
+            if (is_plausible_ptr(scl)) snat = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(scl) + 0xDC);
+        }
+        if (is_plausible_ptr(snat)) {
+            void* c = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(snat) + 0xC8);
+            if (is_plausible_ptr(c)) comp_cont = c;
+        }
+    }
+
+    DbTable* team_db = *reinterpret_cast<DbTable**>(VA_TEAM_DB_PTR);
+    if (!is_plausible_ptr(team_db) || !is_plausible_ptr(team_db->arr) || !is_plausible_ptr(team_db->arr->data)) return 0;
+    StepArray* tarr = team_db->arr;
+    int32_t t_cnt = tarr->count;
+    if (t_cnt <= 0 || t_cnt > 500000) return 0;
+
+    auto already_in_ent = [&](void* cand, int cur_w) -> bool {
+        for (int k = 0; k < cur_w; ++k) {
+            if (*reinterpret_cast<void* const*>(ent + static_cast<uint32_t>(k) * 16u + 8) == cand) return true;
+        }
+        return false;
+    };
+
+    int cur_w = w;
+    int pos_str = 0;
+    const uint8_t* tmpl_e = ent + static_cast<uint32_t>(w - 1) * 16u;
+
+    for (int pick = 0; pick < need; ++pick) {
+        void*   best_t    = nullptr;
+        int32_t best_tier = -1; // 2 = unassigned cont_comp + active div, 1 = any unassigned, 0 = fallback
+        int16_t best_rep  = -32768;
+
+        for (int32_t i = 0; i < t_cnt; ++i) {
+            void* t = get_array_elem(tarr, i);
+            if (!is_plausible_ptr(t)) continue;
+            const uint8_t* tb = reinterpret_cast<const uint8_t*>(t);
+            if (is_nat_comp) {
+                if (tb[0x40] == 0u) continue;
+                if (*reinterpret_cast<const int32_t*>(tb + 0x3C) != want_ttype) continue;
+                void* nat = *reinterpret_cast<void* const*>(tb + 0x38);
+                if (!is_plausible_ptr(nat)) continue;
+                void* ncont = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(nat) + 0xC8);
+                if (!is_plausible_ptr(ncont)) continue; // skips dormant nations (MNE/GIB/KOS pre-activation)
+                if (comp_cont && ncont != comp_cont) continue;
+                if (!team_is_real(t) || already_in_ent(t, cur_w)) continue;
+                int16_t rep = *reinterpret_cast<const int16_t*>(tb + 0x6C);
+                if (!best_t || rep > best_rep) { best_t = t; best_tier = 2; best_rep = rep; }
+            } else {
+                if (tb[0x40] != 0u) continue;
+                if (*reinterpret_cast<const int32_t*>(tb + 0x3C) != 0) continue; // Senior first team only
+                void* cl = *reinterpret_cast<void* const*>(tb + 0x38);
+                if (!is_plausible_ptr(cl)) continue;
+                const uint8_t* cb = reinterpret_cast<const uint8_t*>(cl);
+                if ((cb[0xEC] & 0x20u) != 0u) continue; // Never extinct club!
+                void* nat = *reinterpret_cast<void* const*>(cb + 0xDC);
+                if (!is_plausible_ptr(nat)) continue;
+                if (comp_nat) {
+                    if (nat != comp_nat) continue;
+                } else if (comp_cont) {
+                    void* ncont = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(nat) + 0xC8);
+                    if (ncont != comp_cont) continue;
+                }
+                int16_t rep = *reinterpret_cast<const int16_t*>(tb + 0x6C);
+                void* cc1 = *reinterpret_cast<void* const*>(tb + 0xAC);
+                void* cc2 = *reinterpret_cast<void* const*>(tb + 0xB4);
+                void* div = *reinterpret_cast<void* const*>(tb + 0x54);
+                int32_t tier = (cc1 == nullptr && cc2 == nullptr && is_plausible_ptr(div)) ? 2
+                             : (cc1 == nullptr && cc2 == nullptr) ? 1 : 0;
+                if (tier < best_tier || (tier == best_tier && rep <= best_rep)) continue;
+                if (!team_is_real(t) || already_in_ent(t, cur_w)) continue;
+                best_t = t; best_tier = tier; best_rep = rep;
+            }
+        }
+        if (!best_t) break;
+        uint8_t* dst = ent + static_cast<uint32_t>(cur_w) * 16u;
+        for (int b = 0; b < 16; ++b) dst[b] = tmpl_e[b];
+        *reinterpret_cast<void**>(dst + 8) = best_t;
+        ++cur_w;
+        if (out_added_uids && pos_str + 16 < static_cast<int>(out_added_cap)) {
+            pos_str += snprintf(out_added_uids + pos_str, out_added_cap - static_cast<size_t>(pos_str),
+                                "%s%u", pick ? "," : "", static_cast<unsigned>(team_uid_guarded(best_t)));
+        }
+    }
+    return cur_w - w;
 }
 
 static void __cdecl gs_compact_entries_inner(void* raw) {
@@ -2562,41 +2743,80 @@ static void __cdecl gs_compact_entries_inner(void* raw) {
         }
         ++w;
     }
-    a->before = n; a->after = w;
-    if (w == n) return;
-    // clear the now-unused tail so nothing can read stale copies
-    for (int i = w; i < n; ++i) *reinterpret_cast<void**>(ent + static_cast<uint32_t>(i) * 16u + 8) = nullptr;
-    *reinterpret_cast<int16_t*>(gs + 0x24) = static_cast<int16_t>(w);
-    a->changed = 1;
-    if (++g_gs_compact_cnt > 60u) return;
 
-    uint32_t cuid = 0; char cname[48];
-    gs_comp_name(a->gs, &cuid, cname);
-    int groups = -1; char caps[96]; caps[0] = 0;
+    // Read GROUP_STAGE_CONFIG (groups, per-group caps, draw flags) BEFORE committing count!
+    int groups = -1;
+    int group_caps[64] = {};
+    char caps[96]; caps[0] = 0;
+    uint16_t cfg_flags = 0u;
     uint8_t* cfg = *reinterpret_cast<uint8_t**>(gs + 0x1C);
     if (is_plausible_ptr(cfg)) {
         groups = static_cast<int>(static_cast<int8_t>(cfg[8]));
+        cfg_flags = *reinterpret_cast<const uint16_t*>(cfg + 0x0A);
         void* carr = cfg + 0x0C;
         void** cvt = *reinterpret_cast<void***>(carr);
         int pos = 0;
-        if (is_plausible_ptr(cvt) && groups > 0 && groups <= 16) {
+        if (is_plausible_ptr(cvt) && groups > 0 && groups <= 64) {
             using GetAtFn = void* (__thiscall*)(void*, int32_t);
-            for (int g = 0; g < groups && pos < 80; ++g) {
+            for (int g = 0; g < groups; ++g) {
                 uint8_t* gc = reinterpret_cast<uint8_t*>(reinterpret_cast<GetAtFn>(cvt[0x28 / 4])(carr, g));
                 int cap = is_plausible_ptr(gc) ? static_cast<int>(static_cast<int8_t>(gc[0x0B])) : -1;
-                pos += snprintf(caps + pos, sizeof(caps) - pos, "%s%d", g ? "," : "", cap);
+                group_caps[g] = cap;
+                if (pos < 80) pos += snprintf(caps + pos, sizeof(caps) - pos, "%s%d", g ? "," : "", cap);
             }
         }
     }
-    char kept[200]; int pos = 0; kept[0] = 0;
-    for (int i = 0; i < w && i < 16 && pos < 180; ++i) {
-        void* t = *reinterpret_cast<void**>(ent + static_cast<uint32_t>(i) * 16u + 8);
-        pos += snprintf(kept + pos, sizeof(kept) - pos, "%s%u", i ? "," : "", static_cast<unsigned>(team_uid_guarded(t)));
+
+    GsDrawSlotPlan plan = gs_draw_slot_plan_pure(cfg_flags, n, w, dups, (groups > 0) ? groups : 0, group_caps);
+    a->before         = n;
+    a->required_total = plan.required_total;
+    a->cfg_ptr        = is_plausible_ptr(cfg) ? cfg : nullptr;
+    a->orig_flags     = cfg_flags;
+
+    if (w == n && !gs_draw_needs_mode_guard_pure(cfg_flags, w, plan.required_total)) {
+        a->after = w;
+        return;
     }
-    log_newgame_diag("GS_DRAW_COMPACT #%u: comp_uid=%u comp=\"%s\" places=%d real_clubs=%d (empty=%d unreadable=%d first=0x%08X dup=%d) groups=%d nominal_sizes=[%s] kept_uids=[%s]%s",
-                     static_cast<unsigned>(g_gs_compact_cnt), static_cast<unsigned>(cuid), cname,
-                     n, w, nulls, garbage, static_cast<unsigned>(first_garbage), dups, groups, caps, kept,
-                     (groups > 0 && w < 2 * groups) ? " WARNING: fewer than 2 clubs per group" : "");
+
+    // Tier 1 Fix: Backfill missing unique real teams up to plan.target_backfill_n (e.g. 39 -> 40 for UEL 8x5)
+    int w_pre_bf = w;
+    int added = 0;
+    char added_uids[128] = {};
+    if (plan.target_backfill_n > w) {
+        added = gs_backfill_missing_entries_live(a->gs, ent, w, plan.target_backfill_n, added_uids, sizeof(added_uids));
+        w += added;
+    }
+
+    // Clear the now-unused tail so nothing can read stale copies
+    for (int i = w; i < n; ++i) *reinterpret_cast<void**>(ent + static_cast<uint32_t>(i) * 16u + 8) = nullptr;
+    *reinterpret_cast<int16_t*>(gs + 0x24) = static_cast<int16_t>(w);
+    a->after = w;
+    a->changed = (w != n || added > 0) ? 1 : 0;
+    // Tier 2 Safety Shield: if w is STILL < required_total under seeded/potted draw (0x00B569A0/0x00B572D0),
+    // temporarily bypass bits 0x0003 across g_orig_gs_draw to prevent heap over-read / infinite loop!
+    a->need_mode_guard = gs_draw_needs_mode_guard_pure(cfg_flags, w, plan.required_total);
+
+    if (added > 0 && ++g_gs_backfill_cnt <= 60u) {
+        uint32_t cuid = 0; char cname[48];
+        gs_comp_name(a->gs, &cuid, cname);
+        log_newgame_diag("GS_DRAW_BACKFILL #%u: comp_uid=%u comp=\"%s\" flags=0x%04X filled=%d (%d->%d/%d, dup=%d empty=%d) added_uids=[%s]",
+                         static_cast<unsigned>(g_gs_backfill_cnt), static_cast<unsigned>(cuid), cname,
+                         static_cast<unsigned>(cfg_flags), added, w_pre_bf, w, plan.required_total,
+                         dups, nulls, added_uids);
+    }
+    if (a->changed && ++g_gs_compact_cnt <= 60u) {
+        uint32_t cuid = 0; char cname[48];
+        gs_comp_name(a->gs, &cuid, cname);
+        char kept[200]; int pos = 0; kept[0] = 0;
+        for (int i = 0; i < w && i < 16 && pos < 180; ++i) {
+            void* t = *reinterpret_cast<void**>(ent + static_cast<uint32_t>(i) * 16u + 8);
+            pos += snprintf(kept + pos, sizeof(kept) - pos, "%s%u", i ? "," : "", static_cast<unsigned>(team_uid_guarded(t)));
+        }
+        log_newgame_diag("GS_DRAW_COMPACT #%u: comp_uid=%u comp=\"%s\" places=%d real_clubs=%d (after_bf=%d empty=%d unreadable=%d first=0x%08X dup=%d) groups=%d nominal_sizes=[%s] kept_uids=[%s]%s",
+                         static_cast<unsigned>(g_gs_compact_cnt), static_cast<unsigned>(cuid), cname,
+                         n, w_pre_bf, w, nulls, garbage, static_cast<unsigned>(first_garbage), dups, groups, caps, kept,
+                         (groups > 0 && w < 2 * groups) ? " WARNING: fewer than 2 clubs per group" : "");
+    }
 }
 
 // v11: the draw's result is an array of TEAM_STEP_ARRAY (one per group: data +4 = TEAM*[], count word +8).
@@ -2710,10 +2930,26 @@ static void* __fastcall hook_ls_ctor(void* self, void* /*edx*/, int32_t idx, voi
 }
 
 static void* __fastcall hook_gs_draw(void* gs, void* /*edx*/) {
-    GsDrawArg arg{ gs, 0, 0, 0 };
+    GsDrawArg arg{ gs, 0, 0, 0, 0, nullptr, 0u, false };
     if (is_plausible_ptr(gs)) run_guarded_call(&gs_compact_entries_inner, &arg);
+    bool mode_guarded = false;
+    if (arg.need_mode_guard && is_plausible_ptr(arg.cfg_ptr)) {
+        uint16_t safe_f = gs_draw_safe_flags_pure(arg.orig_flags);
+        *reinterpret_cast<uint16_t*>(arg.cfg_ptr + 0x0A) = safe_f;
+        mode_guarded = true;
+        if (++g_gs_mode_guard_cnt <= 30u) {
+            uint32_t cuid = 0; char cname[48];
+            gs_comp_name(gs, &cuid, cname);
+            log_newgame_diag("GS_DRAW_MODE_GUARD #%u: comp_uid=%u comp=\"%s\" w=%d < required=%d -> bypassed seeded draw 0x%04X -> 0x%04X",
+                             static_cast<unsigned>(g_gs_mode_guard_cnt), static_cast<unsigned>(cuid), cname,
+                             arg.after, arg.required_total, static_cast<unsigned>(arg.orig_flags), static_cast<unsigned>(safe_f));
+        }
+    }
     void* res = g_orig_gs_draw(gs);
-    GsPostArg pa{ gs, res, arg.changed };
+    if (mode_guarded && is_plausible_ptr(arg.cfg_ptr)) {
+        *reinterpret_cast<uint16_t*>(arg.cfg_ptr + 0x0A) = arg.orig_flags;
+    }
+    GsPostArg pa{ gs, res, arg.changed || mode_guarded };
     run_guarded_call(&gs_compact_groups_inner, &pa);
     return res;
 }
@@ -5970,14 +6206,17 @@ static void* __fastcall hook_team_get_nation_slow(uint8_t* tb, uint8_t* club, vo
     return nullptr;
 }
 static void* __fastcall hook_team_get_nation(void* team) {
+    // v0.9.8 Pointer Guard: reject NULL / 0xFFFFFF00 / corrupt heap pointers before [team+0x38] deref!
+    if (__builtin_expect(!is_plausible_ptr(team), 0)) return nullptr;
     uint8_t* tb = reinterpret_cast<uint8_t*>(team);
     uint8_t* club = *reinterpret_cast<uint8_t**>(tb + 0x38);
-    if (tb[0x40] != 0) return club;                         // national team: +0x38 is the nation
-    if (__builtin_expect(club != nullptr, 1)) {
+    if (tb[0x40] != 0) return is_plausible_ptr(club) ? club : nullptr; // national team: +0x38 is the nation
+    if (__builtin_expect(is_plausible_ptr(club), 1)) {
         void* nat = *reinterpret_cast<void**>(club + 0xDC);
         if (__builtin_expect(nat != nullptr, 1)) return nat;
+        return hook_team_get_nation_slow(tb, club, __builtin_return_address(0));
     }
-    return hook_team_get_nation_slow(tb, club, __builtin_return_address(0));
+    return hook_team_get_nation_slow(tb, nullptr, __builtin_return_address(0));
 }
 
 // v16 audit + v0.8.4 active-league CLUB+0xDC heal:
@@ -8367,6 +8606,7 @@ struct SeasonAuditArg {
 static void ger_format_pyramid_audit(char* audit_out, size_t audit_cap, char* diag_out, size_t diag_cap);
 static void ita_format_pyramid_audit(char* audit_out, size_t audit_cap, char* diag_out, size_t diag_cap);
 static void ger_refresh_flags();
+static void ger_on_save_load();
 static void ita_on_save_load();
 static void ita_format_pyramid_audit(char* audit_out, size_t audit_cap, char* diag_out, size_t diag_cap);
 static void ukr_refresh_flags();
@@ -9006,8 +9246,8 @@ static void on_rgm_load_success() {
     }
     comp_integrity_on_db_ready("RGM_LOAD");
     youth_on_db_ready();
-    // v58/v60/v0.6.1: Re-sync Germany, Italy, Ukraine, Russia & France/Spain pyramid hooks immediately on Save Load!
-    ger_refresh_flags();
+    // v58/v60/v0.6.1/v0.9.9: Re-sync Germany, Italy, Ukraine, Russia & France/Spain pyramid hooks immediately on Save Load!
+    ger_on_save_load();
     ita_on_save_load();
     ukr_refresh_flags();
     rus_refresh_flags();

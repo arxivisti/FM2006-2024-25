@@ -40,15 +40,22 @@ static constexpr int32_t GER_D6_POOL   = 1970000039;  // D6 Parent ("Verbandslig
 static constexpr int32_t GER_D6_FIRST  = 1970000040;
 static constexpr int32_t GER_D6_LAST   = 1970000074;
 static constexpr int32_t GER_D7_POOL   = 1970000075;  // Inactive D7 pool (204 teams)
+static constexpr int32_t GER_DFB_POKAL = 1301410;     // 0x13DBA2 DFB-Pokal
+static constexpr int32_t GER_SUPERCUP  = 109135;      // 0x01AA4F DFB-Ligapokal (<=2007) -> DFL-Supercup (>=2010)
 
-static constexpr uintptr_t GER_FIRST_VT_SLOT72  = 0x0114BD94u + 72 * 4;
-static constexpr uintptr_t GER_SECOND_VT_SLOT72 = 0x0114C304u + 72 * 4;
-static constexpr uintptr_t GER_OLDIV_VT_SLOT69  = 0x0114C5BCu + 69 * 4;  // v38: setup_stages (was 0x007560A0 NO-OP!)
-static constexpr uintptr_t GER_OLDIV_VT_SLOT71  = 0x0114C5BCu + 71 * 4;  // get_stage_settings (was 0x00C11280)
-static constexpr uintptr_t GER_OLDIV_VT_SLOT80  = 0x0114C5BCu + 80 * 4;  // extra relegation delta (was 0x0084E950)
-static constexpr uintptr_t GER_OLPAR_VT_SLOT86  = 0x0114CDF4u + 86 * 4;  // v38: sort_promoted_teams (was 0x00AC8C70)
-static constexpr uintptr_t GER_OLPAR_VT_SLOT150 = 0x0114CDF4u + 150 * 4; // v38: check_children_finished (was 0x007560A0)
-static constexpr uintptr_t GER_OLPAR_VT_SLOT153 = 0x0114CDF4u + 153 * 4; // v38: is_playable_parent (was 0x0084E950)
+static constexpr uintptr_t GER_FIRST_VT_SLOT72   = 0x0114BD94u + 72 * 4;
+static constexpr uintptr_t GER_SECOND_VT_SLOT72  = 0x0114C304u + 72 * 4;
+static constexpr uintptr_t GER_LC_VT_SLOT69      = 0x0114C04Cu + 69 * 4;  // GER_LEAGUE_CUP setup_stages (orig 0x00BEE0F0)
+static constexpr uintptr_t GER_LC_VT_SLOT71      = 0x0114C04Cu + 71 * 4;  // GER_LEAGUE_CUP get_stage_settings (orig 0x00BEEA50)
+static constexpr uintptr_t GER_RLPAR_VT_SLOT152  = 0x0114CB2Cu + 152 * 4; // GER_RL_PARENT assign_teams_to_children (orig 0x00C4D360)
+static constexpr uintptr_t GER_RLPAR_VT_SLOT153  = 0x0114CB2Cu + 153 * 4; // GER_RL_PARENT skip_balanced_solver! (orig 0x0074EBE0 -> MUST be 0x0084E950!)
+static constexpr uintptr_t GER_OLDIV_VT_SLOT69   = 0x0114C5BCu + 69 * 4;  // v38: setup_stages (was 0x007560A0 NO-OP!)
+static constexpr uintptr_t GER_OLDIV_VT_SLOT71   = 0x0114C5BCu + 71 * 4;  // get_stage_settings (was 0x00C11280)
+static constexpr uintptr_t GER_OLDIV_VT_SLOT80   = 0x0114C5BCu + 80 * 4;  // extra relegation delta (was 0x0084E950)
+static constexpr uintptr_t GER_OLPAR_VT_SLOT86   = 0x0114CDF4u + 86 * 4;  // v38: sort_promoted_teams (was 0x00AC8C70)
+static constexpr uintptr_t GER_OLPAR_VT_SLOT150  = 0x0114CDF4u + 150 * 4; // v38: check_children_finished (was 0x007560A0)
+static constexpr uintptr_t GER_OLPAR_VT_SLOT152  = 0x0114CDF4u + 152 * 4; // v0.9.9: assign_teams_to_children balanced + self-heal (orig 0x00C4D360)
+static constexpr uintptr_t GER_OLPAR_VT_SLOT153  = 0x0114CDF4u + 153 * 4; // MUST stay 0x0084E950 (return 0 -> balanced 0x00C4CA10!)
 
 static volatile bool g_ger_d5_active       = false;
 static volatile bool g_ger_d6_active       = false;
@@ -290,8 +297,246 @@ static int g_ger_ctx = GER_CTX_NONE;
 static int32_t g_ger_ctx_uid = 0;
 static int g_ger_ctx_rl_releg = 0;
 static int g_ger_ctx_ol_releg = 2;
-static int8_t g_ger_ol_slot80_delta[GER_OL_COUNT] = {};
-static int8_t g_ger_d6_slot80_delta[GER_D6_COUNT] = {};
+static int8_t  g_ger_rl_slot80_delta[GER_RL_COUNT] = {};
+static int8_t  g_ger_ol_slot80_delta[GER_OL_COUNT] = {};
+static int8_t  g_ger_d6_slot80_delta[GER_D6_COUNT] = {};
+static uint8_t g_ger_rl_releg[GER_RL_COUNT]        = { 4, 2, 3, 3, 2 };
+static uint8_t g_ger_ol_releg[GER_OL_COUNT]        = { 3, 3, 3, 3, 2, 2, 3, 3, 2, 4, 1, 2, 2, 2 };
+static uint8_t g_ger_d6_releg[GER_D6_COUNT]        = {
+    2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2
+};
+
+// ============================================================================
+// Block 2 (v0.9.9): Germany DFL-Supercup (UID 109135, vtable 0x0114C04C)
+//   - comp_year <= 2007: Classic 6-team DFB-Ligapokal (mode 0)
+//   - comp_year 2008..2009: Historically dormant between Ligapokal & DFL-Supercup (mode 1)
+//   - comp_year >= 2010: Authentic 1-match 2-team DFL-Supercup in mid-August (mode 2)
+//       Participants: Bundesliga Champion vs DFB-Pokal Winner
+//       Domestic double rule -> Bundesliga Runner-Up! (e.g. 2024/25 Leverkusen vs Stuttgart!)
+// ============================================================================
+static inline int ger_supercup_mode_pure(uint16_t start_year, uint16_t comp_year) {
+    uint16_t eff_yr = (comp_year >= 1995u && comp_year <= 2200u) ? comp_year : start_year;
+    if (eff_yr <= 2007u) return 0; // Classic 6-team DFB-Ligapokal
+    if (eff_yr <= 2009u) return 1; // Historically dormant (2008, 2009)
+    return 2;                      // 1-match 2-team DFL-Supercup (2010/11+)
+}
+
+static inline bool ger_select_supercup_pair_pure(int32_t bl_winner,
+                                                 int32_t bl_runner_up,
+                                                 int32_t pokal_winner,
+                                                 int32_t pokal_runner_up,
+                                                 int32_t bl_third,
+                                                 int32_t* out_home,
+                                                 int32_t* out_away) {
+    if (out_home) *out_home = -1;
+    if (out_away) *out_away = -1;
+    if (bl_winner <= 0) return false;
+    int32_t away = -1;
+    if (pokal_winner > 0 && pokal_winner != bl_winner) {
+        away = pokal_winner;     // Standard: Bundesliga champion vs DFB-Pokal winner
+    } else if (bl_runner_up > 0 && bl_runner_up != bl_winner) {
+        away = bl_runner_up;     // Domestic double: Bundesliga runner-up!
+    } else if (pokal_runner_up > 0 && pokal_runner_up != bl_winner) {
+        away = pokal_runner_up;  // Secondary fallback
+    } else if (bl_third > 0 && bl_third != bl_winner) {
+        away = bl_third;
+    }
+    if (away <= 0 || away == bl_winner) return false;
+    if (out_home) *out_home = bl_winner;
+    if (out_away) *out_away = away;
+    return true;
+}
+
+static inline void ger_supercup_match_date_pure(uint16_t /*comp_year*/,
+                                                uint8_t* out_day,
+                                                uint8_t* out_mon0,
+                                                uint8_t* out_dow) {
+    if (out_day)  *out_day  = 16u; // Mid-August preseason Saturday
+    if (out_mon0) *out_mon0 = 7u;  // August (0-based)
+    if (out_dow)  *out_dow  = 7u;  // Saturday (FM 2006: 1=Sun..7=Sat)
+}
+
+static uintptr_t g_ger_lc_s69_orig = 0;
+static uintptr_t g_ger_lc_s71_orig = 0;
+
+struct GerSupercupSetupArg {
+    void*    comp;
+    uint16_t comp_year;
+    bool     created;
+};
+
+static void* ger_find_bl_top_team_by_rank(int want_rank, void* skip_team) {
+    void* bl = ger_comp_by_uid(GER_BL);
+    DbTable* team_db = *reinterpret_cast<DbTable**>(VA_TEAM_DB_PTR);
+    if (!is_plausible_ptr(bl) || !is_plausible_ptr(team_db) || !is_plausible_ptr(team_db->arr)) return nullptr;
+    StepArray* tarr = team_db->arr;
+    int32_t tcnt = tarr->count;
+    if (tcnt <= 0 || tcnt > 500000 || !is_plausible_ptr(tarr->data)) return nullptr;
+    void* best = nullptr;
+    int best_score = -1000000;
+    for (int32_t i = 0; i < tcnt; ++i) {
+        uint8_t* t = reinterpret_cast<uint8_t*>(get_array_elem(tarr, i));
+        if (!is_plausible_ptr(t) || t[0x40] != 0u || *reinterpret_cast<int32_t*>(t + 0x3C) != 0) continue;
+        if (*reinterpret_cast<void**>(t + 0x54) != bl) continue;
+        if (t == skip_team) continue;
+        int8_t lpos = static_cast<int8_t>(t[0x60]);
+        int16_t rep = *reinterpret_cast<int16_t*>(t + 0x6C);
+        int sc = rep;
+        if (lpos == want_rank) sc += 500000;
+        else if (lpos >= 1 && lpos <= 18) sc += (20 - lpos) * 5000;
+        if (sc > best_score) { best_score = sc; best = t; }
+    }
+    return best;
+}
+
+static void __cdecl ger_supercup_setup_stages_inner(void* raw) {
+    auto* a = reinterpret_cast<GerSupercupSetupArg*>(raw);
+    a->created = false;
+    if (!is_plausible_ptr(a->comp)) return;
+
+    auto read_hist_pair = [](int32_t cuid, void*& out_w, void*& out_ru) {
+        out_w = nullptr; out_ru = nullptr;
+        void* c = ger_comp_by_uid(cuid);
+        if (!is_plausible_ptr(c)) return;
+        uint8_t* hi = *reinterpret_cast<uint8_t**>(reinterpret_cast<uint8_t*>(c) + 0x1C);
+        if (!is_plausible_ptr(hi)) return;
+        void* w  = *reinterpret_cast<void**>(hi + 0x24);
+        void* ru = *reinterpret_cast<void**>(hi + 0x28);
+        if (is_plausible_ptr(w))  out_w  = w;
+        if (is_plausible_ptr(ru)) out_ru = ru;
+    };
+
+    void *bl_w = nullptr, *bl_ru = nullptr, *pk_w = nullptr, *pk_ru = nullptr;
+    read_hist_pair(GER_BL,        bl_w, bl_ru);
+    read_hist_pair(GER_DFB_POKAL, pk_w, pk_ru);
+    if (!is_plausible_ptr(bl_w))  bl_w  = ger_find_bl_top_team_by_rank(1, nullptr);
+    if (!is_plausible_ptr(bl_ru) || bl_ru == bl_w) bl_ru = ger_find_bl_top_team_by_rank(2, bl_w);
+    void* bl_3rd = ger_find_bl_top_team_by_rank(3, bl_w);
+
+    auto t_uid = [](void* tm) -> int32_t {
+        if (!is_plausible_ptr(tm)) return -1;
+        void* cl = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(tm) + 0x38);
+        return is_plausible_ptr(cl) ? call_get_uid(cl) : call_get_uid(tm);
+    };
+    int32_t uid_bl_w = t_uid(bl_w), uid_bl_ru = t_uid(bl_ru), uid_pk_w = t_uid(pk_w), uid_pk_ru = t_uid(pk_ru), uid_bl_3 = t_uid(bl_3rd);
+    int32_t sel_h = -1, sel_a = -1;
+    if (!ger_select_supercup_pair_pure(uid_bl_w, uid_bl_ru, uid_pk_w, uid_pk_ru, uid_bl_3, &sel_h, &sel_a)) return;
+
+    void* home_tm = bl_w;
+    void* away_tm = (sel_a == uid_pk_w && is_plausible_ptr(pk_w))  ? pk_w  :
+                    (sel_a == uid_bl_ru && is_plausible_ptr(bl_ru)) ? bl_ru :
+                    (sel_a == uid_pk_ru && is_plausible_ptr(pk_ru)) ? pk_ru : bl_3rd;
+    if (!is_plausible_ptr(home_tm) || !is_plausible_ptr(away_tm) || home_tm == away_tm) return;
+
+    // Set num_stages = 1 and attach a single 2-team native CUP_STAGE (Final)
+    reinterpret_cast<void (__thiscall*)(void*, int32_t)>(0x00AC24F0u)(a->comp, 1);
+    struct ScTeamList { uint32_t vtable; void* data; uint16_t count; uint16_t pad_hi; uint16_t cap; uint16_t pad2; };
+    ScTeamList list{ 0x00EB4ECCu, nullptr, 0, 0, 0, 0 };
+    using PushTeamFn = void (__thiscall*)(void*, void*);
+    auto push_fn = reinterpret_cast<PushTeamFn>(0x005583D0u);
+    push_fn(&list, home_tm);
+    push_fn(&list, away_tm);
+
+    if (list.count == 2u) {
+        void* mem = reinterpret_cast<void* (__cdecl*)(uint32_t)>(0x00C4E070u)(0x30u);
+        if (mem) {
+            void* cup = reinterpret_cast<void* (__thiscall*)(void*, int32_t, void*, int32_t, int32_t)>(0x00B44060u)(
+                mem, 0, &list, 0, 0);
+            if (cup) {
+                reinterpret_cast<void (__thiscall*)(void*, void*, int32_t)>(0x00AC5150u)(a->comp, cup, 1);
+                a->created = true;
+                log_newgame_diag("GER_DFL_SUPERCUP (109135): yr=%u scheduled 1-match Final home_uid=%d vs away_uid=%d (double=%d)",
+                                 static_cast<unsigned>(a->comp_year), sel_h, sel_a,
+                                 (uid_pk_w == uid_bl_w) ? 1 : 0);
+            }
+        }
+    }
+    reinterpret_cast<void (__thiscall*)(void*)>(0x00558550u)(&list);
+}
+
+static void* ger_build_supercup_stage0_settings(void* comp, uint16_t comp_year, void* a2) {
+    int16_t* cnt = reinterpret_cast<int16_t*>(a2);
+    if (is_plausible_ptr(cnt) && *cnt == -1) *cnt = 2;
+    if (!is_plausible_ptr(cnt) || *cnt != 2) return nullptr;
+
+    uint8_t* css = reinterpret_cast<uint8_t*>(reinterpret_cast<void* (__cdecl*)(uint32_t)>(0x00C4E070u)(0x48u));
+    if (!css) return nullptr;
+    reinterpret_cast<void* (__thiscall*)(void*)>(0x00B480D0u)(css);
+    *reinterpret_cast<uint32_t*>(css + 4) = 0u;
+    *reinterpret_cast<uint16_t*>(css + 8) = 2u;
+
+    uint8_t rb[0xA0] = {};
+    reinterpret_cast<void* (__thiscall*)(void*, int32_t, void*, void*)>(0x00B49AB0u)(rb, 2000, comp, css);
+
+    uint8_t day = 16u, mon0 = 7u, dow = 7u;
+    ger_supercup_match_date_pure(comp_year, &day, &mon0, &dow);
+
+    reinterpret_cast<void (__thiscall*)(void*, uint32_t)>(0x00B43720u)(rb, 0x14u); // Final (0x14)
+    reinterpret_cast<void (__thiscall*)(void*, int32_t, int32_t, int32_t, int32_t, int32_t)>(0x00B3B550u)(
+        rb, 1200, 1, 6 /*Jul*/, 2000, 6);
+    reinterpret_cast<void (__thiscall*)(void*, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t)>(0x00B3B760u)(
+        rb, 1930, static_cast<int32_t>(day), static_cast<int32_t>(mon0), 2000, static_cast<int32_t>(dow), 0);
+
+    *reinterpret_cast<uint16_t*>(rb + 0x20) = 0x0003u; // Fixed 1-match Final
+    *reinterpret_cast<uint16_t*>(rb + 0x22) = 0u;      // Played at home club's stadium (authentic DFL-Supercup!)
+    rb[0x25] = 7u;                                     // 7 subs on bench
+    *reinterpret_cast<uint16_t*>(rb + 0x26) = 2u;      // 2 teams
+    *reinterpret_cast<uint16_t*>(rb + 0x28) = 1u;      // 1 match
+    *reinterpret_cast<uint16_t*>(rb + 0x2A) = 2u;      // 2 entering teams
+    *reinterpret_cast<uint16_t*>(rb + 0x2E) = 3u;      // base subs (era-scaled to 5 in modern eras)
+    rb[0x33] = 0u;
+    rb[0x34] = 1u;                                     // Single leg (1 match!)
+    *reinterpret_cast<uint16_t*>(rb + 0x36) = 0u;
+    *reinterpret_cast<uint16_t*>(rb + 0x38) = 0u;
+    rb[0x3E] = 0u;
+    rb[0x4D] = 0xFEu;
+    rb[0x4E] = 0xFEu;
+
+    // Extra time + Penalties on draw (exact native pattern!)
+    reinterpret_cast<void (__thiscall*)(void*, int32_t, int32_t, int32_t, int32_t)>(0x00B40C80u)(rb, 0, 3, -1, -1);
+    reinterpret_cast<void (__thiscall*)(void*, int32_t, int32_t, int32_t, int32_t)>(0x00B3BAD0u)(rb, 0, 0x0C, -1, -1);
+    reinterpret_cast<void (__thiscall*)(void*)>(0x00B482E0u)(rb);
+
+    // Record Champion & Runner-Up into native COMP_HISTORY!
+    reinterpret_cast<void (__thiscall*)(void*, uint8_t, uint8_t)>(0x00B40280u)(css, 0u, 0u);
+    reinterpret_cast<void (__thiscall*)(void*, uint8_t, uint8_t, int32_t, int32_t)>(0x00B455E0u)(css, 0x14u, 1u, -1, -1);
+    reinterpret_cast<void (__thiscall*)(void*, uint8_t, uint8_t, int32_t, int32_t)>(0x00B455E0u)(css, 0x14u, 0u, -1, -1);
+
+    *reinterpret_cast<uint32_t*>(rb + 0x7C) = 0x00E31320u;
+    *reinterpret_cast<uint32_t*>(rb + 0x84) = 0x00E31320u;
+    reinterpret_cast<void (__thiscall*)(void*)>(0x00B48270u)(rb);
+    return css;
+}
+
+static void __fastcall hook_ger_lc_setup_stages(void* comp, void*, uint32_t a1) {
+    uint16_t cy = is_plausible_ptr(comp)
+        ? *reinterpret_cast<const uint16_t*>(reinterpret_cast<const uint8_t*>(comp) + 0x9Cu)
+        : 0u;
+    if (cy < 1995u || cy > 2200u) cy = *reinterpret_cast<const uint16_t*>(VA_GAME_YEAR_U16);
+    int mode = ger_supercup_mode_pure(era_start_year(), cy);
+    if (mode == 0) {
+        if (g_ger_lc_s69_orig) reinterpret_cast<void (__thiscall*)(void*, uint32_t)>(g_ger_lc_s69_orig)(comp, a1);
+        return;
+    }
+    if (mode == 1) return; // Historically dormant 2008..2009
+    GerSupercupSetupArg arg{ comp, cy, false };
+    run_guarded_call(&ger_supercup_setup_stages_inner, &arg);
+}
+
+static void* __fastcall hook_ger_lc_get_stage_settings(void* comp, void*, uint32_t a1, void* a2) {
+    uint16_t cy = is_plausible_ptr(comp)
+        ? *reinterpret_cast<const uint16_t*>(reinterpret_cast<const uint8_t*>(comp) + 0x9Cu)
+        : 0u;
+    if (cy < 1995u || cy > 2200u) cy = *reinterpret_cast<const uint16_t*>(VA_GAME_YEAR_U16);
+    int mode = ger_supercup_mode_pure(era_start_year(), cy);
+    if (mode == 0) {
+        return g_ger_lc_s71_orig
+            ? reinterpret_cast<void* (__thiscall*)(void*, uint32_t, void*)>(g_ger_lc_s71_orig)(comp, a1, a2)
+            : nullptr;
+    }
+    if (mode == 1 || (a1 & 0xFFu) != 0u) return nullptr;
+    return ger_build_supercup_stage0_settings(comp, cy, a2);
+}
 
 using LssSetTargetFn = void (__thiscall*)(void* lss, int32_t uid, int32_t places, int32_t a3);
 static LssSetTargetFn g_orig_lss_promo = nullptr, g_orig_lss_releg = nullptr;
@@ -597,7 +842,16 @@ static void* __fastcall hook_ger_rldiv_lss(void* comp, void*, uint32_t a1, void*
     int32_t uid = call_get_uid(comp);
     int my_idx = ger_rl_index(uid);
     int rl_releg = 0;
+    int8_t rl_s80 = 0;
     const bool ol_active = ger_ol_is_active();
+    int req_n = 18;
+    if (is_plausible_ptr(a2)) {
+        int16_t req = *reinterpret_cast<int16_t*>(a2);
+        if (req >= 10 && req <= 26) req_n = req;
+    } else if (my_idx >= 0) {
+        int n = srb_count_teams_in(comp);
+        if (n >= 10 && n <= 26) req_n = n;
+    }
     if (ol_active && my_idx >= 0) {
         int cur_n[GER_RL_COUNT];
         for (int k = 0; k < GER_RL_COUNT; ++k) {
@@ -605,13 +859,19 @@ static void* __fastcall hook_ger_rldiv_lss(void* comp, void*, uint32_t a1, void*
             int n = rc ? srb_count_teams_in(rc) : 18;
             cur_n[k] = (n >= 10 && n <= 26) ? n : 18;
         }
-        if (is_plausible_ptr(a2)) {
-            int16_t req = *reinterpret_cast<int16_t*>(a2);
-            if (req >= 10 && req <= 26) cur_n[my_idx] = req;
-        }
+        cur_n[my_idx] = req_n;
         int releg_tbl[GER_RL_COUNT];
         ger_compute_rl_releg_table(cur_n, releg_tbl);
         rl_releg = releg_tbl[my_idx];
+        rl_s80   = 0;
+    } else if (my_idx >= 0) {
+        // Inactive Oberliga mode: exact self-correcting snap-back to 18 teams per RL group
+        // (replaces broken vanilla 0x00BEE160 which only recognized RL Nord 0x1A and RL SW 0x1B!).
+        ger_ol_releg_and_delta(req_n, 18, &rl_releg, &rl_s80);
+    }
+    if (my_idx >= 0) {
+        g_ger_rl_releg[my_idx]        = static_cast<uint8_t>(rl_releg > 0 ? rl_releg : 2);
+        g_ger_rl_slot80_delta[my_idx] = rl_s80;
     }
     int prev = g_ger_ctx; int32_t prev_uid = g_ger_ctx_uid; int prev_rl_r = g_ger_ctx_rl_releg;
     g_ger_ctx = GER_CTX_RLDIV; g_ger_ctx_uid = uid; g_ger_ctx_rl_releg = rl_releg;
@@ -622,7 +882,7 @@ static void* __fastcall hook_ger_rldiv_lss(void* comp, void*, uint32_t a1, void*
     if (is_plausible_ptr(r)) {
         uint8_t* l = reinterpret_cast<uint8_t*>(r);
         l[0x11] = static_cast<uint8_t>(ger_rl_promotion_places(uid));
-        if (ol_active && rl_releg > 0) {
+        if (rl_releg > 0) {
             l[0x14] = static_cast<uint8_t>(rl_releg);
             reinterpret_cast<uint8_t*>(comp)[0x1A4] = static_cast<uint8_t>(rl_releg);
         }
@@ -635,23 +895,253 @@ static GerRelegCountFn g_orig_ger_rldiv_count = nullptr;
 static uint8_t __fastcall hook_ger_rldiv_count(void* comp, void*) {
     if (!g_ger_active) return g_orig_ger_rldiv_count(comp);
     if (ger_ol_is_active()) return 0;
-    int32_t prev = g_ger_slot80_uid;
-    g_ger_slot80_uid = call_get_uid(comp);
-    uint8_t r = g_orig_ger_rldiv_count(comp);
-    g_ger_slot80_uid = prev;
-    return r;
+    // Never call broken vanilla 0x00BEE160 when 5-group modern Regionalliga is active!
+    int idx = is_plausible_ptr(comp) ? ger_rl_index(call_get_uid(comp)) : -1;
+    return (idx >= 0) ? static_cast<uint8_t>(g_ger_rl_slot80_delta[idx]) : 0u;
 }
 
 // ---- GER_LOWER_DIV (shared by Oberliga x14 AND Verbandsliga x35) vtable slots 69, 71, 80
-//      + GER_LOWER_PARENT (OL_PARENT 8700660 & D6_PARENT 1970000039) vtable slots 86, 150, 153 ----
+//      + GER_RL_PARENT & GER_LOWER_PARENT vtable slots 86, 150, 152, 153 ----
+static uintptr_t g_ger_rlpar_s152_orig  = 0;
+static uintptr_t g_ger_rlpar_s153_orig  = 0;
 static uintptr_t g_ger_oldiv_s69_orig   = 0;
 static uintptr_t g_ger_oldiv_s71_orig   = 0;
 static uintptr_t g_ger_oldiv_s80_orig   = 0;
 static uintptr_t g_ger_olpar_s86_orig   = 0;
 static uintptr_t g_ger_olpar_s150_orig  = 0;
+static uintptr_t g_ger_olpar_s152_orig  = 0;
 static uintptr_t g_ger_olpar_s153_orig  = 0;
 static uint32_t  g_ger_d5_stages_setup  = 0;
 static uint32_t  g_ger_d6_stages_setup  = 0;
+
+// ============================================================================
+// Block 4 (v0.9.9): Germany Lower-League Conservation, Geo Boxes & Slot 152/153 Fix
+//   Fixes 3-4 club shrinkage in D4 Regionalliga, D5 Oberliga & D6 Verbandsliga:
+//   1. Slot 153 on BOTH GER_RL_PARENT (0x0114CB2C) and GER_OL_PARENT/D6_POOL (0x0114CDF4)
+//      MUST return 0 (0x0084E950) so 0x00C4D360 runs FM 2006's balanced regional exact-quota
+//      solver 0x00C4CA10 instead of uncapped regional dump 0x00C4C640!
+//   2. Slot 152 hook refreshes authentic German geographic boxes [+0x194..+0x1A0], detects
+//      any pool deficit (e.g. damaged save or B-team forced drop) and backfills exact deficit
+//      from the lower pool, synchronizes child lss[0x0B] quotas, and evenly assigns inactive parents!
+//   3. Tracks group relegations in static arrays (eliminating OOB c[0x1A4] read on GER_LOWER_DIV!).
+// ============================================================================
+struct GerGeoBox { float min_lat, max_lat, min_lon, max_lon; };
+static const GerGeoBox kGerRlGeoBoxes[GER_RL_COUNT] = {
+    { 52.0f, 55.0f,  6.7f, 11.4f }, // 0: RL Nord (SH, HH, HB, NI)
+    { 50.2f, 54.6f, 10.6f, 15.0f }, // 1: RL Nordost (MV, BB, BE, ST, TH, SN)
+    { 50.3f, 52.5f,  5.9f,  9.5f }, // 2: RL West (NRW)
+    { 47.5f, 51.6f,  6.1f, 10.5f }, // 3: RL Suedwest (HE, RP, SL, BW)
+    { 47.3f, 50.6f,  9.0f, 13.8f }, // 4: RL Bayern (BY)
+};
+static const GerGeoBox kGerOlGeoBoxes[GER_OL_COUNT] = {
+    { 49.0f, 50.6f,  9.0f, 13.0f }, // 0:  Bayernliga Nord
+    { 47.5f, 49.8f,  7.5f, 10.5f }, // 1:  Oberliga Baden-Wuerttemberg
+    { 49.4f, 51.6f,  7.8f, 10.2f }, // 2:  Hessenliga
+    { 49.1f, 50.9f,  6.1f,  8.5f }, // 3:  Oberliga Rheinland-Pfalz/Saar
+    { 50.7f, 52.5f,  7.0f,  9.5f }, // 4:  Oberliga Westfalen
+    { 51.0f, 51.9f,  5.9f,  7.3f }, // 5:  Oberliga Niederrhein
+    { 50.2f, 52.3f, 10.6f, 15.0f }, // 6:  NOFV-Oberliga Sued
+    { 51.8f, 54.6f, 11.0f, 14.8f }, // 7:  NOFV-Oberliga Nord
+    { 53.3f, 53.8f,  9.6f, 10.4f }, // 8:  Oberliga Hamburg
+    { 51.3f, 53.9f,  6.7f, 11.4f }, // 9:  Oberliga Niedersachsen
+    { 52.9f, 53.6f,  8.4f,  9.0f }, // 10: Bremen-Liga
+    { 53.4f, 55.0f,  8.3f, 11.4f }, // 11: Oberliga Schleswig-Holstein
+    { 50.3f, 51.2f,  6.0f,  7.8f }, // 12: Mittelrheinliga
+    { 47.3f, 49.1f,  9.5f, 13.8f }, // 13: Bayernliga Sued
+};
+static void ger_apply_child_geo_box(uint8_t* child, const GerGeoBox& box) {
+    if (!is_plausible_ptr(child)) return;
+    *reinterpret_cast<float*>(child + 0x194) = box.min_lat;
+    *reinterpret_cast<float*>(child + 0x198) = box.max_lat;
+    *reinterpret_cast<float*>(child + 0x19C) = box.min_lon;
+    *reinterpret_cast<float*>(child + 0x1A0) = box.max_lon;
+}
+static inline GerGeoBox ger_geo_box_for_d6_idx(int d6_idx) {
+    if (d6_idx < 0 || d6_idx >= GER_D6_COUNT) return { 47.3f, 55.0f, 5.9f, 15.0f };
+    int ol_i = ger_ol_index(kGerD6_35[d6_idx].ol_uid);
+    return (ol_i >= 0) ? kGerOlGeoBoxes[ol_i] : GerGeoBox{ 47.3f, 55.0f, 5.9f, 15.0f };
+}
+
+// Pure exact-quota balancer across nk groups with heterogeneous targets (e.g. OL 16..20, VL 15..20):
+// Guarantees SUM(out_quotas[0..nk-1]) == total_pool with minimum deviation from targets[k]!
+static inline void ger_rebalance_quotas_pure(int total_pool, const int* targets, int nk, int* out_quotas) {
+    if (!targets || !out_quotas || nk <= 0) return;
+    int sum = 0;
+    for (int k = 0; k < nk; ++k) {
+        out_quotas[k] = targets[k];
+        sum += out_quotas[k];
+    }
+    int guard = 0;
+    while (sum < total_pool && ++guard < 256) {
+        int best = 0;
+        for (int k = 1; k < nk; ++k) {
+            if ((out_quotas[k] - targets[k]) < (out_quotas[best] - targets[best]) ||
+                ((out_quotas[k] - targets[k]) == (out_quotas[best] - targets[best]) && out_quotas[k] < out_quotas[best])) {
+                best = k;
+            }
+        }
+        ++out_quotas[best];
+        ++sum;
+    }
+    guard = 0;
+    while (sum > total_pool && ++guard < 256) {
+        int best = -1;
+        for (int k = 0; k < nk; ++k) {
+            if (out_quotas[k] <= 8) continue;
+            if (best < 0 || (out_quotas[k] - targets[k]) > (out_quotas[best] - targets[best]) ||
+                ((out_quotas[k] - targets[k]) == (out_quotas[best] - targets[best]) && out_quotas[k] > out_quotas[best])) {
+                best = k;
+            }
+        }
+        if (best < 0) break;
+        --out_quotas[best];
+        --sum;
+    }
+}
+
+// Pure inactive-parent balanced child picker (prefers regional match when within +1 of minimum deficit)
+static inline int ger_inactive_child_pick_pure(const int* child_cnt, const int* targets, int nk, int pref_k) {
+    if (!child_cnt || !targets || nk <= 0) return -1;
+    int min_def = 999999, best = 0;
+    for (int k = 0; k < nk; ++k) {
+        int d = child_cnt[k] - targets[k];
+        if (d < min_def || (d == min_def && child_cnt[k] < child_cnt[best])) {
+            min_def = d;
+            best = k;
+        }
+    }
+    if (pref_k >= 0 && pref_k < nk && (child_cnt[pref_k] - targets[pref_k]) <= min_def + 1) {
+        return pref_k;
+    }
+    return best;
+}
+
+static inline uint8_t ger_get_group_releg(int32_t uid) {
+    int i = ger_rl_index(uid); if (i >= 0) return g_ger_rl_releg[i];
+    i = ger_ol_index(uid);     if (i >= 0) return g_ger_ol_releg[i];
+    i = ger_d6_index(uid);     if (i >= 0) return g_ger_d6_releg[i];
+    return 2u;
+}
+
+// Pure 10-season multi-tier Germany pyramid conservation simulator (unit-tested in fm2006_test_v099_germany_pyramid_stability!):
+// Verifies D1(18) + D2(18) + D3(20) + D4 RL(5x18=90) + D5 OL(14=245) + D6 VL(35=594) + D7 Pool
+// across regional skew, B-team forced drops, B-team promotion blocks, AND -4-club damaged-save self-heal!
+struct GerPyramidSimResult {
+    int seasons_run;
+    int min_rl_group;
+    int max_rl_group;
+    int min_ol_total;
+    int min_d6_total;
+    int total_lost_clubs;
+    int damaged_healed;
+};
+
+static inline GerPyramidSimResult ger_simulate_multi_season_conservation_pure(int seasons, bool inject_damaged_save) {
+    GerPyramidSimResult res{};
+    int rl[GER_RL_COUNT] = { 18, 18, 18, 18, 18 };
+    int ol[GER_OL_COUNT];
+    int ol_tgt[GER_OL_COUNT];
+    int ol_sum_tgt = 0;
+    for (int i = 0; i < GER_OL_COUNT; ++i) { ol[i] = kGerOl14[i].target_size; ol_tgt[i] = kGerOl14[i].target_size; ol_sum_tgt += ol_tgt[i]; }
+    int d6[GER_D6_COUNT];
+    int d6_tgt[GER_D6_COUNT];
+    int d6_sum_tgt = 0;
+    for (int i = 0; i < GER_D6_COUNT; ++i) { d6[i] = kGerD6_35[i].target_size; d6_tgt[i] = kGerD6_35[i].target_size; d6_sum_tgt += d6_tgt[i]; }
+    int d7_pool = 204;
+    const int rl_tgt[GER_RL_COUNT] = { 18, 18, 18, 18, 18 };
+
+    if (inject_damaged_save) {
+        // Simulate pre-v0.9.9 save that lost 4 clubs across RL/OL/D6!
+        rl[2] -= 2; rl[4] -= 2;
+        ol[0] -= 2; ol[5] -= 2;
+        d6[10] -= 2; d6[20] -= 2;
+    }
+
+    res.min_rl_group = 999; res.max_rl_group = 0;
+    res.min_ol_total = 9999; res.min_d6_total = 9999;
+
+    for (int s = 0; s < seasons; ++s) {
+        // 1. Pre-season slot152 self-heal (mirrors live ger_par_slot152_inner exact deficit backfill + balanced 0x00C4CA10!)
+        auto heal_tier = [&](int* cur, const int* tgt, int nk, int target_sum, int& lower_src) {
+            int tot = 0;
+            for (int k = 0; k < nk; ++k) tot += cur[k];
+            if (tot < target_sum) {
+                int def = target_sum - tot;
+                if (def > lower_src) def = lower_src;
+                lower_src -= def;
+                tot += def;
+                res.damaged_healed += def;
+            }
+            int q[64] = {};
+            ger_rebalance_quotas_pure(tot, tgt, nk, q);
+            for (int k = 0; k < nk; ++k) cur[k] = q[k];
+        };
+        // Bottom-up heal if damaged: D6 from D7, D5 from D6 (compensated by D7), D4 from D5 (compensated downward)
+        int d6_tot0 = 0; for (int i = 0; i < GER_D6_COUNT; ++i) d6_tot0 += d6[i];
+        int ol_tot0 = 0; for (int i = 0; i < GER_OL_COUNT; ++i) ol_tot0 += ol[i];
+        int rl_tot0 = 0; for (int i = 0; i < GER_RL_COUNT; ++i) rl_tot0 += rl[i];
+        if (rl_tot0 < 90) { int d = 90 - rl_tot0; d7_pool -= d; res.damaged_healed += d; rl_tot0 = 90; }
+        if (ol_tot0 < ol_sum_tgt) { int d = ol_sum_tgt - ol_tot0; d7_pool -= d; res.damaged_healed += d; ol_tot0 = ol_sum_tgt; }
+        if (d6_tot0 < d6_sum_tgt) { int d = d6_sum_tgt - d6_tot0; d7_pool -= d; res.damaged_healed += d; d6_tot0 = d6_sum_tgt; }
+        ger_rebalance_quotas_pure(rl_tot0, rl_tgt, GER_RL_COUNT, rl);
+        ger_rebalance_quotas_pure(ol_tot0, ol_tgt, GER_OL_COUNT, ol);
+        ger_rebalance_quotas_pure(d6_tot0, d6_tgt, GER_D6_COUNT, d6);
+
+        // 2. End-of-season promotions & relegations (with adversarial regional skew + B-team forced drops!)
+        // 3. Liga <-> RL: 4 down (all skewed to RL Bayern / RL West!), 4 up (1 each from 4 rotating RLs)
+        int rl_rel[GER_RL_COUNT] = {};
+        ger_compute_rl_releg_table(rl, rl_rel);
+        int rl_rel_sum = 0;
+        for (int k = 0; k < GER_RL_COUNT; ++k) rl_rel_sum += rl_rel[k];
+        // D4 pool after 3.Liga swap (-4 up + 4 down) and OL swap (-rl_rel_sum down + 14 OL champions up):
+        int next_rl_pool = 0;
+        for (int k = 0; k < GER_RL_COUNT; ++k) next_rl_pool += rl[k];
+        next_rl_pool = next_rl_pool - 4 + 4 - rl_rel_sum + GER_OL_COUNT;
+
+        // D5 Oberliga: exact 35==35 parity with D6 Verbandsliga!
+        int ol_rel[GER_OL_COUNT] = {};
+        ger_compute_ol_releg_table(ol, ol_rel);
+        int ol_rel_sum = 0;
+        for (int i = 0; i < GER_OL_COUNT; ++i) ol_rel_sum += ol_rel[i];
+        int next_ol_pool = 0;
+        for (int i = 0; i < GER_OL_COUNT; ++i) next_ol_pool += ol[i];
+        next_ol_pool = next_ol_pool - GER_OL_COUNT + rl_rel_sum - ol_rel_sum + GER_D6_COUNT;
+
+        // D6 Verbandsliga <-> D7 Pool: each of 35 groups relegates r_i to D7 and receives (r_i + s80_i == 2) from D7!
+        int d6_rel_sum = 0, d6_up_from_d7 = 0;
+        for (int i = 0; i < GER_D6_COUNT; ++i) {
+            int r = 2; int8_t s80 = 0;
+            ger_ol_releg_and_delta(d6[i], d6_tgt[i], &r, &s80);
+            d6_rel_sum += r;
+            d6_up_from_d7 += (r + static_cast<int>(s80)); // exact 2 per group = 70
+        }
+        int next_d6_pool = 0;
+        for (int i = 0; i < GER_D6_COUNT; ++i) next_d6_pool += d6[i];
+        next_d6_pool = next_d6_pool - GER_D6_COUNT + ol_rel_sum - d6_rel_sum + d6_up_from_d7;
+        d7_pool = d7_pool + d6_rel_sum - d6_up_from_d7;
+
+        // 3. Balanced regionalizer 0x00C4CA10 (via slot153 == 0!) distributes exact pools across all groups!
+        ger_rebalance_quotas_pure(next_rl_pool, rl_tgt, GER_RL_COUNT, rl);
+        ger_rebalance_quotas_pure(next_ol_pool, ol_tgt, GER_OL_COUNT, ol);
+        ger_rebalance_quotas_pure(next_d6_pool, d6_tgt, GER_D6_COUNT, d6);
+
+        int cur_rl_tot = 0, cur_ol_tot = 0, cur_d6_tot = 0;
+        for (int k = 0; k < GER_RL_COUNT; ++k) {
+            cur_rl_tot += rl[k];
+            if (rl[k] < res.min_rl_group) res.min_rl_group = rl[k];
+            if (rl[k] > res.max_rl_group) res.max_rl_group = rl[k];
+        }
+        for (int i = 0; i < GER_OL_COUNT; ++i) cur_ol_tot += ol[i];
+        for (int i = 0; i < GER_D6_COUNT; ++i) cur_d6_tot += d6[i];
+        if (cur_ol_tot < res.min_ol_total) res.min_ol_total = cur_ol_tot;
+        if (cur_d6_tot < res.min_d6_total) res.min_d6_total = cur_d6_tot;
+        if (cur_rl_tot != 90) res.total_lost_clubs += (90 - cur_rl_tot);
+        if (cur_ol_tot != ol_sum_tgt) res.total_lost_clubs += (ol_sum_tgt - cur_ol_tot);
+        if (cur_d6_tot != d6_sum_tgt) res.total_lost_clubs += (d6_sum_tgt - cur_d6_tot);
+        ++res.seasons_run;
+    }
+    return res;
+}
 
 // Pure decision helper (unit-tested in fm2006_test_v38_modules):
 // Returns 1 for Oberliga D5, 2 for Verbandsliga D6, 0 otherwise (strictly gated on comp_active so
@@ -688,12 +1178,176 @@ static uint8_t __fastcall hook_ger_olpar_slot150(void* parent, void*, uint32_t a
     return 0;
 }
 
-// v38: GER_LOWER_PARENT slot 153 (is_playable_parent -> 1 when user activated D5/D6, else 0 like vanilla)
-static uint8_t __fastcall hook_ger_olpar_is_playable(void* parent, void*) {
-    if (g_ger_d5_active && is_plausible_ptr(parent) && ger_comp_is_active(parent)) {
-        return 1;
+// v0.9.9: Unified COMP_PARENT slot 152 (assign_teams_to_children) for GER_RL_PARENT (146957),
+// GER_OL_PARENT (8700660), and GER_D6_POOL (1970000039):
+//   - Refreshes authentic German geo boxes on children so 0x00C4CA10 groups teams geographically.
+//   - Active parent: detects any pool deficit (damaged save / B-team forced drop), pulls exact
+//     deficit highest-rep eligible clubs from lower pool, syncs every child's Stage 0 lss[0x0B]
+//     quotas so sum == total_pool, then runs native balanced 0x00C4D360 (slot 153 == 0 -> 0x00C4CA10!).
+//   - Inactive parent: evenly assigns arriving teams across children via ger_inactive_child_pick_pure!
+static int ger_pull_deficit_from_lower_pool(void* dst_parent, int32_t puid, int deficit) {
+    if (deficit <= 0 || !is_plausible_ptr(dst_parent)) return 0;
+    DbTable* team_db = *reinterpret_cast<DbTable**>(VA_TEAM_DB_PTR);
+    if (!is_plausible_ptr(team_db) || !is_plausible_ptr(team_db->arr)) return 0;
+    StepArray* tarr = team_db->arr;
+    int32_t tcnt = tarr->count;
+    if (tcnt <= 0 || tcnt > 500000 || !is_plausible_ptr(tarr->data)) return 0;
+
+    // Select lower-tier source pool(s) strictly below puid (never pull from active higher leagues!)
+    void* src_pool = nullptr;
+    if (puid == GER_D6_POOL)        src_pool = ger_comp_by_uid(GER_D7_POOL);
+    else if (puid == GER_OL_PARENT) src_pool = ger_comp_by_uid(ger_d6_is_active() ? GER_D7_POOL : GER_D6_POOL);
+    else if (puid == GER_RL_PARENT) src_pool = ger_comp_by_uid(ger_ol_is_active() ? GER_D7_POOL : GER_OL_PARENT);
+    if (!is_plausible_ptr(src_pool)) return 0;
+
+    struct Cand { uint8_t* t; int16_t rep; };
+    static Cand cands[256];
+    int nc = 0;
+    for (int32_t i = 0; i < tcnt && nc < 256; ++i) {
+        uint8_t* t = reinterpret_cast<uint8_t*>(get_array_elem(tarr, i));
+        if (!is_plausible_ptr(t) || t[0x40] != 0u || *reinterpret_cast<int32_t*>(t + 0x3C) != 0) continue;
+        if (*reinterpret_cast<void**>(t + 0x54) != src_pool) continue;
+        void* cl = *reinterpret_cast<void**>(t + 0x38);
+        if (!is_plausible_ptr(cl)) continue;
+        if ((reinterpret_cast<const uint8_t*>(cl)[0xEC] & 0x20u) != 0u) continue; // skip extinct
+        cands[nc++] = { t, *reinterpret_cast<int16_t*>(t + 0x6C) };
     }
-    return 0;
+    // Sort descending by reputation so strongest lower-pool clubs fill deficit
+    for (int a = 0; a < nc - 1; ++a) {
+        for (int b = a + 1; b < nc; ++b) {
+            if (cands[b].rep > cands[a].rep) { Cand tmp = cands[a]; cands[a] = cands[b]; cands[b] = tmp; }
+        }
+    }
+    int moved = 0;
+    for (int i = 0; i < nc && moved < deficit; ++i) {
+        *reinterpret_cast<void**>(cands[i].t + 0x54) = dst_parent;
+        ++moved;
+    }
+    return moved;
+}
+
+static void __cdecl ger_par_slot152_inner(void* raw) {
+    uint8_t* parent = reinterpret_cast<uint8_t*>(raw);
+    if (!is_plausible_ptr(parent)) return;
+    int32_t puid = call_get_uid(parent);
+    uint8_t** kids = *reinterpret_cast<uint8_t***>(parent + 0x194);
+    int nk = static_cast<int>(parent[0x198]);
+    if (!is_plausible_ptr(kids) || nk <= 0 || nk > 64) {
+        reinterpret_cast<void (__thiscall*)(void*)>(0x00C4D360u)(parent);
+        return;
+    }
+
+    int targets[64] = {};
+    int target_sum = 0;
+    for (int k = 0; k < nk; ++k) {
+        int32_t cuid = is_plausible_ptr(kids[k]) ? call_get_uid(kids[k]) : -1;
+        int tgt = 18;
+        if (puid == GER_RL_PARENT) {
+            int ri = ger_rl_index(cuid);
+            if (ri >= 0 && is_plausible_ptr(kids[k])) ger_apply_child_geo_box(kids[k], kGerRlGeoBoxes[ri]);
+            tgt = 18;
+        } else if (puid == GER_OL_PARENT) {
+            int oi = ger_ol_index(cuid);
+            if (oi >= 0) {
+                tgt = kGerOl14[oi].target_size;
+                if (is_plausible_ptr(kids[k])) ger_apply_child_geo_box(kids[k], kGerOlGeoBoxes[oi]);
+            }
+        } else if (puid == GER_D6_POOL) {
+            int di = ger_d6_index(cuid);
+            if (di >= 0) {
+                tgt = kGerD6_35[di].target_size;
+                if (is_plausible_ptr(kids[k])) ger_apply_child_geo_box(kids[k], ger_geo_box_for_d6_idx(di));
+            }
+        }
+        targets[k] = tgt;
+        target_sum += tgt;
+    }
+
+    if (ger_comp_is_active(parent)) {
+        int total_pool = srb_count_teams_in(parent);
+        int sum_lss = 0;
+        uint8_t* child_lss[64] = {};
+        for (int k = 0; k < nk; ++k) {
+            if (!is_plausible_ptr(kids[k])) continue;
+            total_pool += srb_count_teams_in(kids[k]);
+            void* s0 = reinterpret_cast<void* (__thiscall*)(void*, int32_t, int32_t, int32_t)>(0x00AC7320u)(kids[k], 0, -1, 0);
+            if (is_plausible_ptr(s0)) {
+                uint8_t* lss = *reinterpret_cast<uint8_t**>(reinterpret_cast<uint8_t*>(s0) + 0x24);
+                if (is_plausible_ptr(lss)) {
+                    child_lss[k] = lss;
+                    sum_lss += static_cast<int>(static_cast<int8_t>(lss[0x0B]));
+                }
+            }
+        }
+        if (total_pool < target_sum) {
+            int pulled = ger_pull_deficit_from_lower_pool(parent, puid, target_sum - total_pool);
+            if (pulled > 0) {
+                total_pool += pulled;
+                log_newgame_diag("GER_PYRAMID slot152 deficit backfill: parent=%d pulled=+%d from lower pool (pool now %d / target %d)",
+                                 puid, pulled, total_pool, target_sum);
+            }
+        }
+        if (total_pool >= nk * 8 && sum_lss != total_pool) {
+            int quotas[64] = {};
+            ger_rebalance_quotas_pure(total_pool, targets, nk, quotas);
+            for (int k = 0; k < nk; ++k) {
+                if (child_lss[k]) child_lss[k][0x0B] = static_cast<uint8_t>(quotas[k]);
+            }
+            log_newgame_diag("GER_PYRAMID slot152 self-heal: parent=%d pool=%d (was sum_lss=%d, target=%d) -> rebalanced across %d groups",
+                             puid, total_pool, sum_lss, target_sum, nk);
+        }
+        reinterpret_cast<void (__thiscall*)(void*)>(0x00C4D360u)(parent);
+        return;
+    }
+
+    // Inactive parent: evenly assign arriving teams into children (preventing drift/starvation in unloaded D5/D6!)
+    DbTable* team_db = *reinterpret_cast<DbTable**>(VA_TEAM_DB_PTR);
+    if (!is_plausible_ptr(team_db) || !is_plausible_ptr(team_db->arr)) return;
+    StepArray* tarr = team_db->arr;
+    int32_t tcnt = tarr->count;
+    if (tcnt <= 0 || tcnt > 500000 || !is_plausible_ptr(tarr->data)) return;
+
+    int child_cnt[64] = {};
+    int32_t kid_uid[64] = {};
+    for (int k = 0; k < nk; ++k) {
+        child_cnt[k] = is_plausible_ptr(kids[k]) ? srb_count_teams_in(kids[k]) : 999;
+        kid_uid[k]   = is_plausible_ptr(kids[k]) ? call_get_uid(kids[k]) : -1;
+    }
+    int moved = 0;
+    for (int32_t i = 0; i < tcnt; ++i) {
+        uint8_t* t = reinterpret_cast<uint8_t*>(get_array_elem(tarr, i));
+        if (!is_plausible_ptr(t) || t[0x40] != 0u) continue;
+        if (*reinterpret_cast<void**>(t + 0x54) != parent) continue;
+        int pref_k = -1;
+        void* club = *reinterpret_cast<void**>(t + 0x38);
+        if (is_plausible_ptr(club)) {
+            void* rc = reinterpret_cast<void* (__thiscall*)(void*, void*)>(0x00AC8CB0u)(club, parent);
+            if (is_plausible_ptr(rc)) {
+                int32_t ru = call_get_uid(rc);
+                for (int k = 0; k < nk; ++k) if (kid_uid[k] == ru) { pref_k = k; break; }
+            }
+        }
+        int dst = ger_inactive_child_pick_pure(child_cnt, targets, nk, pref_k);
+        if (dst >= 0 && dst < nk && is_plausible_ptr(kids[dst])) {
+            *reinterpret_cast<void**>(t + 0x54) = kids[dst];
+            ++child_cnt[dst];
+            ++moved;
+        }
+    }
+    if (moved > 0) {
+        log_newgame_diag("GER_PYRAMID slot152 inactive-parent balanced assign: parent=%d moved=%d across %d groups",
+                         puid, moved, nk);
+    }
+}
+
+static void __fastcall hook_ger_par_slot152(void* parent, void*) {
+    if (!g_ger_active) {
+        int32_t uid = is_plausible_ptr(parent) ? call_get_uid(parent) : -1;
+        uintptr_t orig = (uid == GER_RL_PARENT) ? g_ger_rlpar_s152_orig : g_ger_olpar_s152_orig;
+        if (orig) reinterpret_cast<void (__thiscall*)(void*)>(orig)(parent);
+        return;
+    }
+    if (is_plausible_ptr(parent)) run_guarded_call(&ger_par_slot152_inner, parent);
 }
 
 // Forward declaration for slot 86 sync
@@ -734,9 +1388,11 @@ static void* __fastcall hook_ger_ol_lss(void* comp, void*, uint32_t a1, void* a2
             ger_ol_releg_and_delta(cur_n, target_n, &releg, &s80);
         }
         g_ger_ol_slot80_delta[ol_idx] = s80;
+        g_ger_ol_releg[ol_idx]        = static_cast<uint8_t>(releg);
     } else {
         ger_ol_releg_and_delta(cur_n, target_n, &releg, &s80);
         g_ger_d6_slot80_delta[d6_idx] = s80;
+        g_ger_d6_releg[d6_idx]        = static_cast<uint8_t>(releg);
     }
 
     int prev = g_ger_ctx; int32_t prev_uid = g_ger_ctx_uid; int prev_ol_r = g_ger_ctx_ol_releg;
@@ -773,6 +1429,14 @@ static uint8_t __fastcall hook_ger_ol_slot80(void* comp, void*) {
 }
 
 static void ger_sync_vtable_hooks() {
+    // Block 2: Always wire GER_LEAGUE_CUP (109135) year-gated DFL-Supercup / Ligapokal hooks!
+    ger_patch_vt_slot(GER_LC_VT_SLOT69,     g_ger_lc_s69_orig,     reinterpret_cast<uintptr_t>(&hook_ger_lc_setup_stages));
+    ger_patch_vt_slot(GER_LC_VT_SLOT71,     g_ger_lc_s71_orig,     reinterpret_cast<uintptr_t>(&hook_ger_lc_get_stage_settings));
+    // Block 4: Regionalliga + Oberliga + Verbandsliga balanced exact-quota solver (slot 153 == 0x0084E950 -> 0x00C4CA10!)
+    ger_patch_vt_slot(GER_RLPAR_VT_SLOT152, g_ger_rlpar_s152_orig,
+                      g_ger_active ? reinterpret_cast<uintptr_t>(&hook_ger_par_slot152) : g_ger_rlpar_s152_orig);
+    ger_patch_vt_slot(GER_RLPAR_VT_SLOT153, g_ger_rlpar_s153_orig,
+                      g_ger_active ? 0x0084E950u : g_ger_rlpar_s153_orig);
     ger_patch_vt_slot(GER_OLDIV_VT_SLOT69,  g_ger_oldiv_s69_orig,
                       g_ger_d5_active ? reinterpret_cast<uintptr_t>(&hook_ger_ol_setup_stages) : g_ger_oldiv_s69_orig);
     ger_patch_vt_slot(GER_OLDIV_VT_SLOT71,  g_ger_oldiv_s71_orig,
@@ -783,8 +1447,10 @@ static void ger_sync_vtable_hooks() {
                       g_ger_d5_active ? reinterpret_cast<uintptr_t>(&hook_ger_reg_sort) : g_ger_olpar_s86_orig);
     ger_patch_vt_slot(GER_OLPAR_VT_SLOT150, g_ger_olpar_s150_orig,
                       g_ger_d5_active ? reinterpret_cast<uintptr_t>(&hook_ger_olpar_slot150) : g_ger_olpar_s150_orig);
-    ger_patch_vt_slot(GER_OLPAR_VT_SLOT153, g_ger_olpar_s153_orig,
-                      g_ger_d5_active ? reinterpret_cast<uintptr_t>(&hook_ger_olpar_is_playable) : g_ger_olpar_s153_orig);
+    ger_patch_vt_slot(GER_OLPAR_VT_SLOT152, g_ger_olpar_s152_orig,
+                      g_ger_active ? reinterpret_cast<uintptr_t>(&hook_ger_par_slot152) : g_ger_olpar_s152_orig);
+    // CRITICAL: NEVER set slot 153 to 1! Keep vanilla 0x0084E950 (return 0) so 0x00C4CA10 balances all OL/VL groups!
+    ger_patch_vt_slot(GER_OLPAR_VT_SLOT153, g_ger_olpar_s153_orig, g_ger_olpar_s153_orig);
     ger_patch_vt_slot(GER_FIRST_VT_SLOT72,  g_ger_first_s72_orig,
                       g_ger_playoffs_active ? reinterpret_cast<uintptr_t>(&hook_ger_on_stage_finished) : g_ger_first_s72_orig);
     ger_patch_vt_slot(GER_SECOND_VT_SLOT72, g_ger_second_s72_orig,
@@ -880,6 +1546,33 @@ static void ger_refresh_flags() {
     ger_sync_vtable_hooks();
 }
 
+static void __cdecl ger_heal_live_geo_boxes_inner(void* /*unused*/) {
+    if (!g_ger_active) return;
+    for (int i = 0; i < GER_RL_COUNT; ++i) {
+        void* c = ger_comp_by_uid(kGerRlUids[i]);
+        if (is_plausible_ptr(c)) ger_apply_child_geo_box(reinterpret_cast<uint8_t*>(c), kGerRlGeoBoxes[i]);
+    }
+    if (g_ger_d5_active) {
+        for (int i = 0; i < GER_OL_COUNT; ++i) {
+            void* c = ger_comp_by_uid(kGerOl14[i].uid);
+            if (is_plausible_ptr(c)) ger_apply_child_geo_box(reinterpret_cast<uint8_t*>(c), kGerOlGeoBoxes[i]);
+        }
+    }
+    if (g_ger_d6_active) {
+        for (int i = 0; i < GER_D6_COUNT; ++i) {
+            void* c = ger_comp_by_uid(kGerD6_35[i].uid);
+            if (is_plausible_ptr(c)) ger_apply_child_geo_box(reinterpret_cast<uint8_t*>(c), ger_geo_box_for_d6_idx(i));
+        }
+    }
+}
+
+static void ger_on_save_load() {
+    ger_refresh_flags();
+    if (g_ger_active) {
+        run_guarded_call(&ger_heal_live_geo_boxes_inner, nullptr);
+    }
+}
+
 // v43: Pure testable predicates for deep-pyramid II (B-team) regional sorting & promotion wait flags.
 //   Bug 1 (vanilla FM 2006 3-tier assumption in 0x00B0A160 / 0x00AC7C40 / 0x00AC7D90 / 0x00B192C0):
 //     LEAGUE_STAGE::init_b_team_flags sets wait-bit 0x08 on ALL II teams with gap != 1, but FM 2006
@@ -890,7 +1583,8 @@ static void ger_refresh_flags() {
 //     unsorted and overflowing RL Suedwest when II teams promoted from Oberliga / relegated from 3. Liga.
 
 static inline bool ger_should_regional_sort_team(int32_t team_type, uint8_t is_national) {
-    return (team_type == 0 || team_type == 1) && (is_national == 0u);
+    return (team_type == 0 || team_type == 1 || team_type == 2 || team_type == 3 || team_type == 9) &&
+           (is_national == 0u);
 }
 
 static inline bool ger_bteam_should_clear_wait_flag(int32_t b_lvl, int32_t parent_lvl, uint16_t lss_flags) {
@@ -991,7 +1685,8 @@ static void __cdecl ger_reg_sort_inner(void* raw) {
         if (is_plausible_ptr(c)) {
             void** vt = *reinterpret_cast<void***>(c);
             uint8_t q = reinterpret_cast<uint8_t (__thiscall*)(void*)>(vt[0x140 / 4])(c);
-            quota[k] = static_cast<int8_t>(static_cast<uint8_t>(q + c[0x1A4]));
+            // v0.9.9: Read group relegation safely from static arrays (NEVER read OOB c[0x1A4] on 0x1A4-byte GER_LOWER_DIV!)
+            quota[k] = static_cast<int8_t>(static_cast<uint8_t>(q + ger_get_group_releg(kid_uid[k])));
         }
     }
     void** data = *reinterpret_cast<void***>(a->list + 4);
@@ -1137,8 +1832,13 @@ static void __cdecl hook_ger_setup_comps(void* rg) {
         }
         uint8_t** kids = *reinterpret_cast<uint8_t***>(reg + 0x194);
         int nk = reg[0x198];
-        for (int k = 0; is_plausible_ptr(kids) && k < nk && k < 8; ++k)
-            if (is_plausible_ptr(kids[k])) kids[k][0xB8] = 3;
+        for (int k = 0; is_plausible_ptr(kids) && k < nk && k < 8; ++k) {
+            if (is_plausible_ptr(kids[k])) {
+                kids[k][0xB8] = 3;
+                int ri = ger_rl_index(call_get_uid(kids[k]));
+                if (ri >= 0) ger_apply_child_geo_box(kids[k], kGerRlGeoBoxes[ri]);
+            }
+        }
     }
     add(reg);
     uint8_t* low = make(0x19C, 0x00BED990u);             // Oberliga parent (14 playable groups)
@@ -1158,8 +1858,13 @@ static void __cdecl hook_ger_setup_comps(void* rg) {
             reinterpret_cast<void (__thiscall*)(void*, int32_t)>(0x00C4C5E0u)(low, -1);
             uint8_t** kids = *reinterpret_cast<uint8_t***>(low + 0x194);
             int nk = low[0x198];
-            for (int k = 0; is_plausible_ptr(kids) && k < nk && k < 16; ++k)
-                if (is_plausible_ptr(kids[k])) kids[k][0xB8] = 4;
+            for (int k = 0; is_plausible_ptr(kids) && k < nk && k < 16; ++k) {
+                if (is_plausible_ptr(kids[k])) {
+                    kids[k][0xB8] = 4;
+                    int oi = ger_ol_index(call_get_uid(kids[k]));
+                    if (oi >= 0) ger_apply_child_geo_box(kids[k], kGerOlGeoBoxes[oi]);
+                }
+            }
             log_newgame_diag("GER_PYRAMID setup_comps: Oberliga D5 active (detached=%d, groups=%d)", rem, nk);
         }
     }
@@ -1189,8 +1894,13 @@ static void __cdecl hook_ger_setup_comps(void* rg) {
             d6[0xB8] = 5;
             uint8_t** kids = *reinterpret_cast<uint8_t***>(d6 + 0x194);
             int nk = d6[0x198];
-            for (int k = 0; is_plausible_ptr(kids) && k < nk && k < 64; ++k)
-                if (is_plausible_ptr(kids[k])) kids[k][0xB8] = 5;
+            for (int k = 0; is_plausible_ptr(kids) && k < nk && k < 64; ++k) {
+                if (is_plausible_ptr(kids[k])) {
+                    kids[k][0xB8] = 5;
+                    int di = ger_d6_index(call_get_uid(kids[k]));
+                    if (di >= 0) ger_apply_child_geo_box(kids[k], ger_geo_box_for_d6_idx(di));
+                }
+            }
             add(d6);
             log_newgame_diag("GER_PYRAMID setup_comps: Verbandsliga D6 active (parent=%d, groups=%d, D7 pool=%d)",
                              GER_D6_POOL, nk, GER_D7_POOL);
@@ -1304,15 +2014,24 @@ static void install_germany_pyramid() {
           (g_orig_ger_reg_sort != nullptr) + (g_orig_comp_teams_to_list != nullptr);
 
     int vt_ok = 0;
+    if (*reinterpret_cast<uintptr_t*>(GER_LC_VT_SLOT69)     == 0x00BEE0F0u) { g_ger_lc_s69_orig     = 0x00BEE0F0u; ++vt_ok; }
+    if (*reinterpret_cast<uintptr_t*>(GER_LC_VT_SLOT71)     == 0x00BEEA50u) { g_ger_lc_s71_orig     = 0x00BEEA50u; ++vt_ok; }
+    if (*reinterpret_cast<uintptr_t*>(GER_RLPAR_VT_SLOT152) == 0x00C4D360u) { g_ger_rlpar_s152_orig = 0x00C4D360u; ++vt_ok; }
+    if (*reinterpret_cast<uintptr_t*>(GER_RLPAR_VT_SLOT153) == 0x0074EBE0u) { g_ger_rlpar_s153_orig = 0x0074EBE0u; ++vt_ok; }
     if (*reinterpret_cast<uintptr_t*>(GER_OLDIV_VT_SLOT69)  == 0x007560A0u) { g_ger_oldiv_s69_orig  = 0x007560A0u; ++vt_ok; }
     if (*reinterpret_cast<uintptr_t*>(GER_OLDIV_VT_SLOT71)  == 0x00C11280u) { g_ger_oldiv_s71_orig  = 0x00C11280u; ++vt_ok; }
     if (*reinterpret_cast<uintptr_t*>(GER_OLDIV_VT_SLOT80)  == 0x0084E950u) { g_ger_oldiv_s80_orig  = 0x0084E950u; ++vt_ok; }
     if (*reinterpret_cast<uintptr_t*>(GER_OLPAR_VT_SLOT86)  == 0x00AC8C70u) { g_ger_olpar_s86_orig  = 0x00AC8C70u; ++vt_ok; }
     if (*reinterpret_cast<uintptr_t*>(GER_OLPAR_VT_SLOT150) == 0x007560A0u) { g_ger_olpar_s150_orig = 0x007560A0u; ++vt_ok; }
+    if (*reinterpret_cast<uintptr_t*>(GER_OLPAR_VT_SLOT152) == 0x00C4D360u) { g_ger_olpar_s152_orig = 0x00C4D360u; ++vt_ok; }
     if (*reinterpret_cast<uintptr_t*>(GER_OLPAR_VT_SLOT153) == 0x0084E950u) { g_ger_olpar_s153_orig = 0x0084E950u; ++vt_ok; }
     if (*reinterpret_cast<uintptr_t*>(GER_FIRST_VT_SLOT72)  == 0x007560A0u) { g_ger_first_s72_orig  = 0x007560A0u; ++vt_ok; }
     if (*reinterpret_cast<uintptr_t*>(GER_SECOND_VT_SLOT72) == 0x007560A0u) { g_ger_second_s72_orig = 0x007560A0u; ++vt_ok; }
 
-    log_newgame_diag("Germany pyramid v43 hooks installed: %d/12 inline + %d/2 bteam_promo + %d/8 vtable (D1-D6 OLx14 + VLx35 + II-team regional sort & gap>=3 fix)",
+    // Wire DFL-Supercup vtable hooks immediately at startup (active on all eras >= 2010!)
+    ger_patch_vt_slot(GER_LC_VT_SLOT69, g_ger_lc_s69_orig, reinterpret_cast<uintptr_t>(&hook_ger_lc_setup_stages));
+    ger_patch_vt_slot(GER_LC_VT_SLOT71, g_ger_lc_s71_orig, reinterpret_cast<uintptr_t>(&hook_ger_lc_get_stage_settings));
+
+    log_newgame_diag("Germany pyramid v0.9.9 hooks installed: %d/12 inline + %d/2 bteam_promo + %d/13 vtable (DFL-Supercup 109135 + D1-D6 OLx14 + VLx35 + slot152/153 balanced conservation)",
                      ok, bt_ok, vt_ok);
 }

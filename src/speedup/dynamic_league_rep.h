@@ -1170,7 +1170,87 @@ static void __cdecl dynrep_on_eur_save_inner(void* eur_seed) {
 // Detours & REGENERATION_MANAGER Guard Callback
 // ============================================================================
 
+// Binary-verified FM 2006 6.0.2f72973 layout:
+//   - EUR_SEEDING + 0x48 : ARRAY<EUR_COEFF_ENTRY*, int16_t> (count at +0x50, vt[+0x28] = operator[])
+//   - EUR_COEFF_ENTRY+0x00 : NATION*
+//   - NATION + 0x148     : ARRAY<float, uint8_t> (vtable 0x010F1544, data at +0x04, count at +0x08,
+//                          vt[+0x00] = 0x00A4BAB0 add(float), vt[+0x28] = 0x00A4BD90 operator[])
+//   - EUR_SEEDING::update_coefficients (0x00B63B50..0x00B63B74) unconditionally indexes [0..4] (5 slots);
+//     any UEFA nation whose DB/runtime coeff array has count < 5 (e.g. newly activated GIB/KOS/MNE) triggers
+//     5x "Warning: array access out of bounds" at 0x00B63B66 -> 0x00A4BDB3 on init & annual rollover!
+static constexpr uintptr_t VA_DYNREP_FLOAT_ARR_VTBL = 0x010F1544u;
+static constexpr uint8_t   DYNREP_MIN_COEFF_SLOTS   = 6u;
+
+static inline int dynrep_pad_coeff_array_pure(uint8_t* arr_bytes,
+                                              uint8_t  min_slots,
+                                              bool (*push_zero_fn)(void*)) {
+    if (!arr_bytes || !push_zero_fn || min_slots == 0u || min_slots > 16u) return 0;
+    int added = 0;
+    for (int guard = 0; guard < 16; ++guard) {
+        uint8_t cnt = arr_bytes[8];
+        if (cnt >= min_slots) break;
+        if (!push_zero_fn(arr_bytes)) break;
+        if (arr_bytes[8] <= cnt) break; // safety against non-advancing mock/callback
+        ++added;
+    }
+    return added;
+}
+
+static bool dynrep_native_float_arr_push_zero(void* arr) {
+    if (!is_plausible_ptr(arr)) return false;
+    void** vt = *reinterpret_cast<void***>(arr);
+    if (!is_plausible_ptr(vt)) return false;
+    uintptr_t fn_add = reinterpret_cast<uintptr_t>(vt[0]);
+    if (fn_add < 0x00401000u || fn_add > 0x01000000u) return false;
+    using ArrFloatAddFn = uint8_t (__thiscall*)(void*, float);
+    reinterpret_cast<ArrFloatAddFn>(fn_add)(arr, 0.0f);
+    return true;
+}
+
+static int dynrep_ensure_nation_coeff_array_min6_live(void* nat) {
+    if (!is_plausible_ptr(nat)) return 0;
+    uint8_t* arr = reinterpret_cast<uint8_t*>(nat) + 0x148u;
+    void** vt = *reinterpret_cast<void***>(arr);
+    if (!is_plausible_ptr(vt)) return 0;
+    uintptr_t fn_add = reinterpret_cast<uintptr_t>(vt[0]);
+    if (fn_add < 0x00401000u || fn_add > 0x01000000u) return 0;
+    if (arr[8] >= DYNREP_MIN_COEFF_SLOTS) return 0;
+    return dynrep_pad_coeff_array_pure(arr, DYNREP_MIN_COEFF_SLOTS, &dynrep_native_float_arr_push_zero);
+}
+
+static void __cdecl dynrep_pad_eur_seeding_coeff_arrays_inner(void* eur_seed) {
+    if (!is_plausible_ptr(eur_seed)) return;
+    uint8_t* eb = reinterpret_cast<uint8_t*>(eur_seed);
+    int16_t cnt = *reinterpret_cast<const int16_t*>(eb + 0x50u);
+    if (cnt <= 0 || cnt > 128) return;
+    void* arr_obj = eb + 0x48u;
+    void** vt = *reinterpret_cast<void***>(arr_obj);
+    if (!is_plausible_ptr(vt)) return;
+    uintptr_t fn_get = reinterpret_cast<uintptr_t>(vt[0x28 / 4]);
+    if (fn_get < 0x00401000u || fn_get > 0x01000000u) return;
+    using GetEntryFn = void* (__thiscall*)(void*, int32_t);
+    auto get_entry = reinterpret_cast<GetEntryFn>(fn_get);
+
+    int padded_nations = 0;
+    int padded_slots   = 0;
+    for (int16_t i = 0; i < cnt; ++i) {
+        void* entry = get_entry(arr_obj, static_cast<int32_t>(i));
+        if (!is_plausible_ptr(entry)) continue;
+        void* nat = *reinterpret_cast<void* const*>(entry);
+        int added = dynrep_ensure_nation_coeff_array_min6_live(nat);
+        if (added > 0) {
+            ++padded_nations;
+            padded_slots += added;
+        }
+    }
+    if (padded_nations > 0) {
+        log_newgame_diag("DYNREP_COEFF_ARRAY_PAD: padded %d UEFA nation(s) (+%d float slots -> >=6) before eur_upd_coeff (0 OOB)",
+                         padded_nations, padded_slots);
+    }
+}
+
 static void __fastcall hook_dynrep_eur_upd_ng(void* eur_seed, void* /*edx*/, uint8_t flag) {
+    run_guarded_call(&dynrep_pad_eur_seeding_coeff_arrays_inner, eur_seed);
     reinterpret_cast<EurUpdCoeffFn>(VA_EUR_UPD_COEFF)(eur_seed, flag);
     inactive_sim_reset_session_state();
     if (g_dynrep_cfg.enabled) {
@@ -1179,6 +1259,7 @@ static void __fastcall hook_dynrep_eur_upd_ng(void* eur_seed, void* /*edx*/, uin
 }
 
 static void __fastcall hook_dynrep_eur_upd_ann(void* eur_seed, void* /*edx*/, uint8_t flag) {
+    run_guarded_call(&dynrep_pad_eur_seeding_coeff_arrays_inner, eur_seed);
     reinterpret_cast<EurUpdCoeffFn>(VA_EUR_UPD_COEFF)(eur_seed, flag);
     if (flag == 0u) {
         // Module 32 (v0.3.0): Simulate inactive leagues & cups strictly BEFORE EUR_SEEDING::alloc_ucl!

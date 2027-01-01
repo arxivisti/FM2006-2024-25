@@ -1428,8 +1428,22 @@ static bool era_try_redirect_db_dir_scan_w(const wchar_t* pat, wchar_t* out, siz
 static constexpr wchar_t kEraGfxVirtualSubdirW[] = L"_era_overlay";
 static constexpr size_t  kEraGfxVirtualSubdirLen  = 12u;
 
-static bool era_extract_gfx_rel_w(const wchar_t* full_path, wchar_t* out_rel, size_t rel_cap, bool* out_is_virtual) {
+static inline bool era_is_known_overlay_pid_w(const wchar_t* seg, size_t len) {
+    if (!seg || len < 4u || len > 24u) return false;
+    static const wchar_t* const kKnownPids[6] = {
+        L"1999_00", L"2005_06", L"2008_09", L"2013_14", L"2024_25", L"2026_27"
+    };
+    for (const wchar_t* kp : kKnownPids) {
+        if (wcslen(kp) == len && _wcsnicmp(seg, kp, len) == 0) return true;
+    }
+    return false;
+}
+
+static bool era_extract_gfx_rel_w(const wchar_t* full_path, wchar_t* out_rel, size_t rel_cap,
+                                  bool* out_is_virtual, wchar_t* out_explicit_pid = nullptr,
+                                  size_t pid_cap = 0u) {
     if (out_is_virtual) *out_is_virtual = false;
+    if (out_explicit_pid && pid_cap > 0u) out_explicit_pid[0] = L'\0';
     if (!full_path || !full_path[0] || !out_rel || rel_cap < 8u) return false;
     wchar_t norm[512] = {};
     era_norm_wpath_lower(full_path, norm, 512);
@@ -1452,13 +1466,19 @@ static bool era_extract_gfx_rel_w(const wchar_t* full_path, wchar_t* out_rel, si
     }
     if (!rel_start) return false;
 
-    // Check virtual "_era_overlay" prefix (plus optional "<active_profile_id>\" scope segment
-    // so FM 2006's resource tree keeps distinct '.img' cache keys per era!)
+    // Check virtual "_era_overlay" prefix (plus optional "<profile_id>\" scope segment
+    // so FM 2006's resource tree keeps distinct '.img' cache keys per era AND supports
+    // cross-era legend portrait lookup e.g. "_era_overlay/2005_06/faces/part_015/735216"!)
     if (_wcsnicmp(rel_start, kEraGfxVirtualSubdirW, kEraGfxVirtualSubdirLen) == 0 &&
         (rel_start[kEraGfxVirtualSubdirLen] == L'\\' || rel_start[kEraGfxVirtualSubdirLen] == L'\0')) {
         if (out_is_virtual) *out_is_virtual = true;
         rel_start += kEraGfxVirtualSubdirLen;
         if (*rel_start == L'\\') ++rel_start;
+
+        // First check active profile_id, then any known era profile folder (for cross-era legend portraits)
+        const wchar_t* slash = wcschr(rel_start, L'\\');
+        size_t seg_len = slash ? static_cast<size_t>(slash - rel_start) : wcslen(rel_start);
+        bool matched_pid = false;
         if (g_era.profile_id[0]) {
             wchar_t pid_w[32] = {};
             size_t pid_len = 0u;
@@ -1467,11 +1487,20 @@ static bool era_extract_gfx_rel_w(const wchar_t* full_path, wchar_t* out_rel, si
                 pid_w[pid_len] = static_cast<wchar_t>((ch >= 'A' && ch <= 'Z') ? (ch + ('a' - 'A')) : ch);
                 ++pid_len;
             }
-            if (pid_len > 0u && _wcsnicmp(rel_start, pid_w, pid_len) == 0 &&
-                (rel_start[pid_len] == L'\\' || rel_start[pid_len] == L'\0')) {
-                rel_start += pid_len;
-                if (*rel_start == L'\\') ++rel_start;
+            if (pid_len > 0u && seg_len == pid_len && _wcsnicmp(rel_start, pid_w, pid_len) == 0) {
+                matched_pid = true;
             }
+        }
+        if (!matched_pid && era_is_known_overlay_pid_w(rel_start, seg_len)) {
+            matched_pid = true;
+            if (out_explicit_pid && seg_len + 1u <= pid_cap) {
+                memcpy(out_explicit_pid, rel_start, seg_len * sizeof(wchar_t));
+                out_explicit_pid[seg_len] = L'\0';
+            }
+        }
+        if (matched_pid) {
+            rel_start += seg_len;
+            if (*rel_start == L'\\') ++rel_start;
         }
     }
 
@@ -1481,21 +1510,49 @@ static bool era_extract_gfx_rel_w(const wchar_t* full_path, wchar_t* out_rel, si
     return true;
 }
 
+// Pure unit-testable cross-era virtual overlay disk path builder
+static inline bool era_build_explicit_overlay_disk_path_pure(const wchar_t* exe_dir_w,
+                                                             const wchar_t* explicit_pid_w,
+                                                             const wchar_t* active_ov_dir_w,
+                                                             const wchar_t* rel_w,
+                                                             wchar_t* out_path,
+                                                             size_t out_cap) {
+    if (!out_path || out_cap < 32u) return false;
+    if (explicit_pid_w && explicit_pid_w[0] && exe_dir_w && exe_dir_w[0]) {
+        if (rel_w && rel_w[0]) {
+            _snwprintf(out_path, out_cap - 1u, L"%ls\\data\\graphics_eras\\%ls\\%ls",
+                       exe_dir_w, explicit_pid_w, rel_w);
+        } else {
+            _snwprintf(out_path, out_cap - 1u, L"%ls\\data\\graphics_eras\\%ls",
+                       exe_dir_w, explicit_pid_w);
+        }
+        out_path[out_cap - 1u] = L'\0';
+        return true;
+    }
+    if (!active_ov_dir_w || !active_ov_dir_w[0]) return false;
+    if (rel_w && rel_w[0]) _snwprintf(out_path, out_cap - 1u, L"%ls\\%ls", active_ov_dir_w, rel_w);
+    else                   wcsncpy(out_path, active_ov_dir_w, out_cap - 1u);
+    out_path[out_cap - 1u] = L'\0';
+    return true;
+}
+
 static bool era_try_redirect_gfx_read_w(const wchar_t* full_path, wchar_t* out_path, size_t out_cap) {
-    if (!g_era.gfx_overlay_present || !full_path || !full_path[0] || !out_path || out_cap < 32u) return false;
+    if (!full_path || !full_path[0] || !out_path || out_cap < 32u) return false;
     wchar_t rel[384] = {};
+    wchar_t explicit_pid[32] = {};
     bool is_virt = false;
-    if (!era_extract_gfx_rel_w(full_path, rel, 384, &is_virt)) return false;
+    if (!era_extract_gfx_rel_w(full_path, rel, 384, &is_virt, explicit_pid, 32)) return false;
+
+    if (!is_virt && !g_era.gfx_overlay_present) return false;
 
     AcquireSRWLockShared(&g_era_srw);
-    if (!g_era.gfx_overlay_present || !g_era.gfx_overlay_dir_w[0]) {
-        ReleaseSRWLockShared(&g_era_srw);
-        return false;
-    }
-    if (rel[0]) _snwprintf(out_path, out_cap - 1, L"%ls\\%ls", g_era.gfx_overlay_dir_w, rel);
-    else        wcsncpy(out_path, g_era.gfx_overlay_dir_w, out_cap - 1);
-    out_path[out_cap - 1] = L'\0';
+    bool ok_path = era_build_explicit_overlay_disk_path_pure(
+        g_era_exe_dir_w,
+        is_virt ? explicit_pid : nullptr,
+        g_era.gfx_overlay_present ? g_era.gfx_overlay_dir_w : nullptr,
+        rel, out_path, out_cap);
     ReleaseSRWLockShared(&g_era_srw);
+    if (!ok_path) return false;
 
     if (is_virt) {
         g_era_gfx_redirects.fetch_add(1u, std::memory_order_relaxed);
@@ -1901,6 +1958,7 @@ static void era_face_index_free_locked() {
 }
 
 static void era_gfx_ov_free_locked();
+static void era_legend_face_shutdown();
 
 static void era_face_index_invalidate() {
     AcquireSRWLockExclusive(&g_era_face_srw);
@@ -1911,6 +1969,7 @@ static void era_face_index_invalidate() {
 
 static void era_face_index_shutdown() {
     era_face_index_invalidate();
+    era_legend_face_shutdown();
 }
 
 static inline bool era_face_table_grow_locked(uint32_t min_cap) {
@@ -2338,8 +2397,192 @@ static inline bool era_build_modern_portrait_fallback_pure(int32_t face_uid, int
     return true;
 }
 
+// Cross-era Legend Face Fallback Index (STRICTLY for dynamically spawned historical legends
+// where remapped_face_uid > 0! Never used for start-DB 1999/00 players, preserving 100%
+// face isolation on 1999/00 start squads). Searches in strict chronological earliest-portrait
+// order: 2005_06 -> 2008_09 -> 2013_14 (with modern 2024_25 fallback handled by caller).
+struct EraLegendFaceSlot {
+    int32_t  uid;       // 0 = empty
+    uint16_t part_num;  // 0 = faces\<uid>.png, 1..9999 = faces\part_XXX\<uid>.png
+    uint8_t  era_idx;   // 0 = 2005_06, 1 = 2008_09, 2 = 2013_14
+    uint8_t  pad;
+};
+
+static const char* const    kEraLegendFacePids[3]    = { "2005_06", "2008_09", "2013_14" };
+static const wchar_t* const kEraLegendFacePidsW[3]   = { L"2005_06", L"2008_09", L"2013_14" };
+static EraLegendFaceSlot*   g_era_leg_face_table     = nullptr;
+static uint32_t             g_era_leg_face_cap       = 0u;
+static uint32_t             g_era_leg_face_count     = 0u;
+static bool                 g_era_leg_face_built     = false;
+static SRWLOCK              g_era_leg_face_srw       = SRWLOCK_INIT;
+
+static void era_legend_face_free_locked() {
+    if (g_era_leg_face_table) {
+        VirtualFree(g_era_leg_face_table, 0, MEM_RELEASE);
+        g_era_leg_face_table = nullptr;
+    }
+    g_era_leg_face_cap   = 0u;
+    g_era_leg_face_count = 0u;
+    g_era_leg_face_built = false;
+}
+
+static void era_legend_face_shutdown() {
+    AcquireSRWLockExclusive(&g_era_leg_face_srw);
+    era_legend_face_free_locked();
+    ReleaseSRWLockExclusive(&g_era_leg_face_srw);
+}
+
+static inline bool era_legend_face_grow_locked(uint32_t min_cap) {
+    uint32_t new_cap = g_era_leg_face_cap ? (g_era_leg_face_cap * 2u) : 131072u;
+    while (new_cap < min_cap) new_cap *= 2u;
+    EraLegendFaceSlot* nt = reinterpret_cast<EraLegendFaceSlot*>(
+        VirtualAlloc(nullptr, static_cast<SIZE_T>(new_cap) * sizeof(EraLegendFaceSlot),
+                     MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!nt) return false;
+    const uint32_t mask = new_cap - 1u;
+    if (g_era_leg_face_table) {
+        for (uint32_t i = 0u; i < g_era_leg_face_cap; ++i) {
+            int32_t u = g_era_leg_face_table[i].uid;
+            if (u <= 0) continue;
+            uint32_t idx = era_face_hash_u32(static_cast<uint32_t>(u)) & mask;
+            while (nt[idx].uid != 0) idx = (idx + 1u) & mask;
+            nt[idx] = g_era_leg_face_table[i];
+        }
+        VirtualFree(g_era_leg_face_table, 0, MEM_RELEASE);
+    }
+    g_era_leg_face_table = nt;
+    g_era_leg_face_cap   = new_cap;
+    return true;
+}
+
+static inline void era_legend_face_insert_locked(int32_t uid, uint16_t part_num, uint8_t era_idx) {
+    if (uid <= 0) return;
+    if (!g_era_leg_face_table || (g_era_leg_face_count + 1u) * 10u >= g_era_leg_face_cap * 7u) {
+        if (!era_legend_face_grow_locked(g_era_leg_face_cap ? g_era_leg_face_cap * 2u : 131072u)) return;
+    }
+    const uint32_t mask = g_era_leg_face_cap - 1u;
+    uint32_t idx = era_face_hash_u32(static_cast<uint32_t>(uid)) & mask;
+    while (g_era_leg_face_table[idx].uid != 0) {
+        if (g_era_leg_face_table[idx].uid == uid) return; // Earliest era wins!
+        idx = (idx + 1u) & mask;
+    }
+    g_era_leg_face_table[idx].uid      = uid;
+    g_era_leg_face_table[idx].part_num = part_num;
+    g_era_leg_face_table[idx].era_idx  = era_idx;
+    ++g_era_leg_face_count;
+}
+
+static void era_legend_face_scan_dir_locked(const wchar_t* dir_w, uint16_t part_num, uint8_t era_idx) {
+    wchar_t pat[MAX_PATH * 2] = {};
+    _snwprintf(pat, MAX_PATH * 2 - 1u, L"%ls\\*.png", dir_w);
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileExW(pat, FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+    if (h == INVALID_HANDLE_VALUE) h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) continue;
+        int32_t uid = 0;
+        if (era_face_parse_png_uid_w(fd.cFileName, &uid)) {
+            era_legend_face_insert_locked(uid, part_num, era_idx);
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+static void era_legend_face_ensure_built() {
+    AcquireSRWLockShared(&g_era_leg_face_srw);
+    if (g_era_leg_face_built) {
+        ReleaseSRWLockShared(&g_era_leg_face_srw);
+        return;
+    }
+    ReleaseSRWLockShared(&g_era_leg_face_srw);
+
+    AcquireSRWLockExclusive(&g_era_leg_face_srw);
+    if (!g_era_leg_face_built) {
+        g_era_leg_face_built = true;
+        if (g_era_exe_dir_w[0]) {
+            DWORD t0 = GetTickCount();
+            for (uint8_t ei = 0u; ei < 3u; ++ei) {
+                wchar_t faces_root[MAX_PATH * 2] = {};
+                _snwprintf(faces_root, MAX_PATH * 2 - 1u, L"%ls\\data\\graphics_eras\\%ls\\faces",
+                           g_era_exe_dir_w, kEraLegendFacePidsW[ei]);
+                DWORD fa = GetFileAttributesW(faces_root);
+                if (fa == INVALID_FILE_ATTRIBUTES || (fa & FILE_ATTRIBUTE_DIRECTORY) == 0u) continue;
+                era_legend_face_scan_dir_locked(faces_root, 0u, ei);
+                wchar_t sub_pat[MAX_PATH * 2] = {};
+                _snwprintf(sub_pat, MAX_PATH * 2 - 1u, L"%ls\\part_*", faces_root);
+                WIN32_FIND_DATAW fd{};
+                HANDLE hs = FindFirstFileExW(sub_pat, FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+                if (hs == INVALID_HANDLE_VALUE) hs = FindFirstFileW(sub_pat, &fd);
+                if (hs != INVALID_HANDLE_VALUE) {
+                    do {
+                        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u) continue;
+                        if (_wcsnicmp(fd.cFileName, L"part_", 5u) != 0) continue;
+                        unsigned long pnum = wcstoul(fd.cFileName + 5u, nullptr, 10);
+                        if (pnum >= 1ul && pnum <= 9999ul) {
+                            wchar_t part_dir[MAX_PATH * 2] = {};
+                            _snwprintf(part_dir, MAX_PATH * 2 - 1u, L"%ls\\%ls", faces_root, fd.cFileName);
+                            era_legend_face_scan_dir_locked(part_dir, static_cast<uint16_t>(pnum), ei);
+                        }
+                    } while (FindNextFileW(hs, &fd));
+                    FindClose(hs);
+                }
+            }
+            if (g_era_leg_face_count > 0u) {
+                log_newgame_diag("ERA_LEGEND_FACE_INDEX: indexed=%u earliest cross-era portraits (2005_06->2008_09->2013_14) in %ums",
+                                 static_cast<unsigned>(g_era_leg_face_count),
+                                 static_cast<unsigned>(GetTickCount() - t0));
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&g_era_leg_face_srw);
+}
+
+static bool era_legend_face_lookup_uid_live(int32_t uid, uint16_t* out_part, int32_t* out_resolved_uid,
+                                            char* out_pid, size_t pid_cap) {
+    if (uid <= 0) return false;
+    era_legend_face_ensure_built();
+    bool hit = false;
+    uint16_t part = 0u;
+    uint8_t era_idx = 0u;
+    int32_t ruid = uid;
+    AcquireSRWLockShared(&g_era_leg_face_srw);
+    if (g_era_leg_face_table && g_era_leg_face_cap > 0u && g_era_leg_face_count > 0u) {
+        const uint32_t mask = g_era_leg_face_cap - 1u;
+        auto probe = [&](int32_t q) -> bool {
+            uint32_t idx = era_face_hash_u32(static_cast<uint32_t>(q)) & mask;
+            while (g_era_leg_face_table[idx].uid != 0) {
+                if (g_era_leg_face_table[idx].uid == q) {
+                    part    = g_era_leg_face_table[idx].part_num;
+                    era_idx = g_era_leg_face_table[idx].era_idx;
+                    ruid    = q;
+                    return true;
+                }
+                idx = (idx + 1u) & mask;
+            }
+            return false;
+        };
+        hit = probe(uid);
+        if (!hit && uid >= 1800000000 && uid < 1900000000) {
+            hit = probe(uid - 1800000000);
+        }
+    }
+    ReleaseSRWLockShared(&g_era_leg_face_srw);
+    if (hit) {
+        if (out_part) *out_part = part;
+        if (out_resolved_uid) *out_resolved_uid = ruid;
+        if (out_pid && pid_cap > 1u) {
+            const char* p = (era_idx < 3u) ? kEraLegendFacePids[era_idx] : "2005_06";
+            strncpy(out_pid, p, pid_cap - 1u);
+            out_pid[pid_cap - 1u] = '\0';
+        }
+    }
+    return hit;
+}
+
 // Called from hook_bt_has_picture / hook_bt_load_picture BEFORE modern 2024/25 portrait lookup.
-// Also resolves persistent donor_live_puid -> historical_face_uid remappings for ALL waves (2006-2025+).
+// Also resolves persistent donor_live_puid -> historical_face_uid remappings for ALL waves (1985-2025+)
+// using earliest available cross-era portrait (active_era -> 2005_06 -> 2008_09 -> 2013_14 -> 2024_25)!
 static bool era_face_prepare_override_rel_live(const wchar_t* in_path, size_t in_len,
                                                wchar_t* out_rel, size_t out_cap,
                                                int32_t* out_remapped_face_uid = nullptr) {
@@ -2353,13 +2596,21 @@ static bool era_face_prepare_override_rel_live(const wchar_t* in_path, size_t in
         if (out_remapped_face_uid) *out_remapped_face_uid = remapped;
         g_era_face_remap_hits.fetch_add(1u, std::memory_order_relaxed);
     }
-    if (!g_era.gfx_overlay_present) return false;
 
-    int32_t query_uid = (remapped > 0) ? remapped : uid;
     uint16_t part_num = 0u;
-    int32_t resolved_uid = query_uid;
+    int32_t resolved_uid = (remapped > 0) ? remapped : uid;
     char pid[32] = {};
-    if (!era_face_lookup_uid_live(query_uid, &part_num, &resolved_uid, pid, sizeof(pid))) return false;
+    bool found = false;
+
+    if (g_era.gfx_overlay_present) {
+        found = era_face_lookup_uid_live(resolved_uid, &part_num, &resolved_uid, pid, sizeof(pid));
+    }
+    // For dynamically spawned historical legends ONLY (remapped > 0), also search earliest
+    // cross-era packs (2005_06 -> 2008_09 -> 2013_14) before falling back to 2024_25!
+    if (!found && remapped > 0) {
+        found = era_legend_face_lookup_uid_live(remapped, &part_num, &resolved_uid, pid, sizeof(pid));
+    }
+    if (!found) return false;
     if (!era_build_retro_face_res_path_pure(pid, part_num, resolved_uid, out_rel, out_cap)) return false;
 
     if (g_in_fm2006_host) {
