@@ -115,7 +115,6 @@ struct HugeDbPerfStats {
     std::atomic<uint64_t> isqrt_sse2_calls{ 0 };
 };
 static HugeDbPerfStats g_hdb_stats;
-static uint64_t        g_hdb_isqrt_calls_fast = 0;
 
 static CRITICAL_SECTION g_hdb_cs;
 static volatile LONG    g_hdb_cs_init = 0;
@@ -3256,8 +3255,8 @@ static inline uint32_t hdb_match_isqrt_sse2_core(int32_t dx, int32_t dy) {
 using HdbMatchIsqrtFn = uint32_t (__stdcall*)(int32_t dx, int32_t dy);
 static HdbMatchIsqrtFn g_orig_hdb_match_isqrt = nullptr;
 
+// No call counter here: this runs on every match thread, and a shared counter cost 22% of the time on 8 threads.
 static uint32_t __stdcall hook_hdb_match_isqrt_sse2(int32_t dx, int32_t dy) {
-    ++g_hdb_isqrt_calls_fast;
     return hdb_match_isqrt_sse2_core(dx, dy);
 }
 

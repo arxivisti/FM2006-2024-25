@@ -637,8 +637,17 @@ static const ItaGeoBox kItaDEccGeoBoxes[ITA_D_COUNT] = {
     { 39.7f, 42.0f, 13.7f, 18.6f }, // Gr.H / Campania-Puglia-Basilicata
     { 36.6f, 40.2f, 12.4f, 17.2f }, // Gr.I / Calabria-Sicilia
 };
+static inline bool ita_is_regional_div_vtable_pure(uint32_t vt) {
+    // Only active 0x1A4-byte Italian regional division subclasses own geo-box floats at +0x194..+0x1A0.
+    // Never write into inactive 0x80-byte base COMP (0x010E19A4) in DB_POOL(0x80)!
+    return vt == 0x011562C4u /* ITA_C1_DIVISION */ ||
+           vt == 0x0115552Cu /* ITA_C2_DIVISION */ ||
+           vt == 0x0115600Cu /* ITA_D_DIVISION  */;
+}
 static void ita_apply_child_geo_box(uint8_t* child, const ItaGeoBox& box) {
     if (!is_plausible_ptr(child)) return;
+    uint32_t vt = *reinterpret_cast<const uint32_t*>(child);
+    if (!ita_is_regional_div_vtable_pure(vt)) return;
     *reinterpret_cast<float*>(child + 0x194) = box.min_lat;
     *reinterpret_cast<float*>(child + 0x198) = box.max_lat;
     *reinterpret_cast<float*>(child + 0x19C) = box.min_lon;
@@ -654,6 +663,7 @@ static void ita_apply_child_geo_box(uint8_t* child, const ItaGeoBox& box) {
 static void __cdecl ita_par_slot152_inner(void* raw) {
     uint8_t* parent = reinterpret_cast<uint8_t*>(raw);
     if (!is_plausible_ptr(parent)) return;
+    if (*reinterpret_cast<const uint32_t*>(parent) == 0x010E19A4u) return; // Inactive 0x80B base COMP!
     int32_t puid = call_get_uid(parent);
     uint8_t** kids = *reinterpret_cast<uint8_t***>(parent + 0x194);
     int nk = static_cast<int>(parent[0x198]);

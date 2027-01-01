@@ -1218,11 +1218,190 @@ static void __cdecl tm_club_wants_post_inner(void* raw) {
     }
 }
 
+// --- Prepared squad profile for 6B ([Speedup] season_squad_cache, Module 50) ---
+// The AI asks the question above for some millions of (club, player) pairs per game day, and every time the squad is
+// walked and resolved again. Inside one pass of the main loop abilities and positions stay as they are, so the same
+// answer comes from a profile sorted by position bucket. A profile counts only while the squad's list of people is
+// still, pointer by pointer, the list it was made from.
+static constexpr int TM_POS_COUNT     = 6;  // TM_POS_GK .. TM_POS_ST
+static constexpr int TM_PROFILE_SQUAD = 40; // the walk above looks at the first 40 as well
+static constexpr int TM_PROFILE_BITS  = 13; // 8192 clubs, 3.5 MB, allocated on first use
+
+struct TmSquadProfile {
+    const void*    club;
+    const void*    list;                       // StepArray::data of the squad
+    uint32_t       step;
+    int16_t        sq_n;
+    uint8_t        first[TM_POS_COUNT + 1];    // pl/ca of bucket b: first[b] .. first[b + 1]
+    int16_t        ca[TM_PROFILE_SQUAD];
+    const uint8_t* pl[TM_PROFILE_SQUAD];
+    void*          people[TM_PROFILE_SQUAD];
+};
+static TmSquadProfile* g_tm_profiles = nullptr;
+
+// Same bucket as tm_read_player_primary_bucket_raw: the first of the 15 ratings that has the highest value.
+static inline TmPosBucket tm_primary_bucket_sse2(const uint8_t* player) {
+    static const uint8_t bucket_of[16] = { TM_POS_GK, TM_POS_DC, TM_POS_FB, TM_POS_DC, TM_POS_FB, TM_POS_CM, TM_POS_W, TM_POS_CM,
+                                           TM_POS_W,  TM_POS_W,  TM_POS_CM, TM_POS_W,  TM_POS_ST, TM_POS_FB, TM_POS_FB, TM_POS_CM };
+    const uint8_t* pd = *reinterpret_cast<const uint8_t* const*>(player + 0xACu);
+    if (!is_plausible_ptr(pd)) return TM_POS_CM;
+    const __m128i v = _mm_and_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(pd + 0x1Cu)),
+                                    _mm_set_epi32(0x00FFFFFF, -1, -1, -1)); // the 16th byte is not a rating
+    __m128i m = _mm_max_epu8(v, _mm_srli_si128(v, 8));
+    m = _mm_max_epu8(m, _mm_srli_si128(m, 4));
+    m = _mm_max_epu8(m, _mm_srli_si128(m, 2));
+    m = _mm_max_epu8(m, _mm_srli_si128(m, 1));
+    const uint8_t top = static_cast<uint8_t>(_mm_cvtsi128_si32(m));
+    if (top == 0u) return TM_POS_CM;
+    const int hits = _mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8(static_cast<char>(top))));
+    return static_cast<TmPosBucket>(bucket_of[__builtin_ctz(static_cast<unsigned>(hits))]);
+}
+
+static const TmSquadProfile* tm_squad_profile(const void* club, const uint8_t* tm0, int16_t sq_n) {
+    if (!g_tm_profiles) {
+        g_tm_profiles = reinterpret_cast<TmSquadProfile*>(
+            VirtualAlloc(nullptr, sizeof(TmSquadProfile) << TM_PROFILE_BITS, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!g_tm_profiles) return nullptr;
+    }
+    StepArray* sarr = reinterpret_cast<StepArray*>(const_cast<uint8_t*>(tm0 + 0x80u));
+    const int seen = sq_n < TM_PROFILE_SQUAD ? sq_n : TM_PROFILE_SQUAD;
+    TmSquadProfile& p = g_tm_profiles[(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(club)) * 2654435761u) >> (32 - TM_PROFILE_BITS)];
+    if (p.club == club && p.step == g_season_step && p.sq_n == sq_n && p.list == sarr->data &&
+        memcmp(p.people, sarr->data, static_cast<size_t>(seen) * sizeof(void*)) == 0) {
+        return &p;
+    }
+    p.club = nullptr; // stays invalid if the walk below faults
+    memcpy(p.people, sarr->data, static_cast<size_t>(seen) * sizeof(void*));
+    const uint8_t* who[TM_PROFILE_SQUAD];
+    uint8_t bkt[TM_PROFILE_SQUAD];
+    int n = 0;
+    for (int i = 0; i < seen; ++i) {
+        const uint8_t* other = nullptr;
+        if (!tm_resolve_player_and_person(get_array_elem(sarr, i), &other, nullptr)) continue;
+        who[n] = other;
+        bkt[n++] = tm_primary_bucket_sse2(other);
+    }
+    int out = 0;
+    for (int b = 0; b < TM_POS_COUNT; ++b) {
+        p.first[b] = static_cast<uint8_t>(out);
+        for (int i = 0; i < n; ++i) {
+            if (bkt[i] != b) continue;
+            p.pl[out] = who[i];
+            p.ca[out++] = *reinterpret_cast<const int16_t*>(who[i] + 0x14u);
+        }
+    }
+    p.first[TM_POS_COUNT] = static_cast<uint8_t>(out);
+    p.list = sarr->data;
+    p.sq_n = sq_n;
+    p.step = g_season_step;
+    p.club = club;
+    return &p;
+}
+
+// Same decision as tm_club_wants_post_inner, in two parts. The club's part stays true as long as nothing changes the club,
+// for example while one position is searched for it. Checks that only lead to "no change" come first and the age last.
+struct TmHoardClub {
+    const void*           club;
+    const TmSquadProfile* squad;  // nullptr = no squad to compare with
+    int                   rep;
+    bool                  asks;   // false = the answer for this club never changes (not a club, or a human manager)
+    bool                  walk;   // no memory for profiles: ask the walk
+};
+
+static void tm_hoard_prepare_club(const void* club, TmHoardClub* h) {
+    *h = {};
+    if (!is_plausible_ptr(club) || *reinterpret_cast<const uintptr_t*>(club) != VA_TM_VT_CLUB) return;
+    if (tm_is_club_human_raw(club)) return;
+    h->club = club;
+    h->asks = true;
+    h->rep  = tm_read_club_rep_raw(club);
+
+    const uint8_t* cb = reinterpret_cast<const uint8_t*>(club);
+    const int8_t nt = static_cast<int8_t>(cb[0x6Cu]);
+    if (nt <= 0 || nt > 16) return;
+    StepArray* tarr = reinterpret_cast<StepArray*>(const_cast<uint8_t*>(cb + 0x64u));
+    if (!is_plausible_ptr(tarr->data)) return;
+    const uint8_t* tm0 = reinterpret_cast<const uint8_t*>(get_array_elem(tarr, 0));
+    if (!is_plausible_ptr(tm0)) return;
+    const int16_t sq_n = *reinterpret_cast<const int16_t*>(tm0 + 0x88u);
+    if (sq_n < 14 || sq_n > 128) return;
+    if (!is_plausible_ptr(reinterpret_cast<const StepArray*>(tm0 + 0x80u)->data)) return;
+    h->squad = tm_squad_profile(club, tm0, sq_n);
+    h->walk  = h->squad == nullptr;
+}
+
+// Can the check change this answer at all? 6A needs eff_pa >= 168 and ca >= 100, 6B needs a "yes".
+static inline bool tm_hoard_may_change(const void* player, uint8_t orig_rc, int* ca, int* eff_pa) {
+    if (!is_plausible_ptr(player) || !tm_is_actual_player_vt(*reinterpret_cast<const uintptr_t*>(player))) return false;
+    const uint8_t* plb = reinterpret_cast<const uint8_t*>(player);
+    *ca     = static_cast<int>(*reinterpret_cast<const int16_t*>(plb + 0x14u));
+    *eff_pa = tm_effective_pa_pure(static_cast<int>(*reinterpret_cast<const int16_t*>(plb + 0x16u)), *ca);
+    return orig_rc != 0u ? g_tm_cfg.anti_hoarding : (g_tm_cfg.youth_loans && *eff_pa >= 168 && *ca >= 100);
+}
+
+static uint8_t tm_hoard_decide(const TmHoardClub& h, const void* player, uint8_t orig_rc, int ca, int eff_pa) {
+    if (!h.asks) return orig_rc;
+    if (h.walk) {
+        TmClubWantsCtx c{ h.club, player, orig_rc, orig_rc };
+        tm_club_wants_post_inner(&c);
+        return c.out_rc;
+    }
+    const uint8_t* plb = reinterpret_cast<const uint8_t*>(player);
+    int max_ca = 0, strong_cnt = 0;
+    TmPosBucket want_bkt = TM_POS_CM;
+    if (orig_rc != 0u) {
+        if (!h.squad) return orig_rc;
+        want_bkt = tm_primary_bucket_sse2(plb);
+        const int ca_floor = (ca > 8) ? (ca - 8) : 0;
+        for (int i = h.squad->first[want_bkt]; i < h.squad->first[want_bkt + 1]; ++i) {
+            if (h.squad->pl[i] == plb) continue;
+            const int oca = h.squad->ca[i];
+            if (oca > max_ca) max_ca = oca;
+            if (oca >= ca_floor) ++strong_cnt;
+        }
+        // Not blocked even for somebody who is too old for the youth exemption: no need to know the age.
+        if (!tm_anti_hoarding_should_block_pure(want_bkt, strong_cnt, max_ca, 99, ca, eff_pa)) return orig_rc;
+    } else if (h.rep < 7200) {
+        return orig_rc;
+    }
+
+    const uint8_t* pbase = tm_resolve_person_base_from_player(player);
+    if (!pbase) return orig_rc;
+    uint16_t cur_yr = 2024u, cur_doy = 180u;
+    uint8_t cur_mon = 7u, cur_day = 1u;
+    tm_get_live_ymd(&cur_yr, &cur_mon, &cur_day);
+    if (g_in_fm2006_host) cur_doy = *reinterpret_cast<const volatile uint16_t*>(0x014EAB38u);
+    const int age = tm_read_player_age_raw(pbase, cur_yr, cur_doy);
+    if (orig_rc == 0u) return age <= 21 ? 1u : 0u;
+    return tm_anti_hoarding_should_block_pure(want_bkt, strong_cnt, max_ca, age, ca, eff_pa) ? 0u : orig_rc;
+}
+
+static void __cdecl tm_club_wants_post_profile_inner(void* raw) {
+    auto* c = reinterpret_cast<TmClubWantsCtx*>(raw);
+    c->out_rc = c->orig_rc;
+    int ca = 0, eff_pa = 0;
+    if (!tm_hoard_may_change(c->player, c->orig_rc, &ca, &eff_pa)) return;
+    TmHoardClub h;
+    tm_hoard_prepare_club(c->club, &h);
+    c->out_rc = tm_hoard_decide(h, c->player, c->orig_rc, ca, eff_pa);
+}
+
 static inline uint8_t transfer_market_post_club_wants_player(const void* club, const void* player, uint8_t orig_rc) {
     if (!g_tm_cfg.enabled || (!g_tm_cfg.anti_hoarding && !g_tm_cfg.youth_loans)) return orig_rc;
     TmClubWantsCtx ctx{ club, player, orig_rc, orig_rc };
-    if (run_guarded_call(&tm_club_wants_post_inner, &ctx)) return ctx.out_rc;
-    return orig_rc;
+    if (g_season_cfg.squad_cache == 1) {
+        return run_guarded_call(&tm_club_wants_post_profile_inner, &ctx) ? ctx.out_rc : orig_rc;
+    }
+    const uint8_t rc = run_guarded_call(&tm_club_wants_post_inner, &ctx) ? ctx.out_rc : orig_rc;
+    if (g_season_cfg.squad_cache == 2) {
+        TmClubWantsCtx prof{ club, player, orig_rc, orig_rc };
+        const uint8_t rc2 = run_guarded_call(&tm_club_wants_post_profile_inner, &prof) ? prof.out_rc : orig_rc;
+        if (!season_compare(g_season_cmp_squad, rc == rc2)) {
+            log_newgame_diag("SEASON_COMPARE squad_cache: club=%p player=%p orig=%u walk=%u profile=%u", club, player,
+                             static_cast<unsigned>(orig_rc), static_cast<unsigned>(rc), static_cast<unsigned>(rc2));
+        }
+    }
+    return rc;
 }
 
 // --- Callback 7 (invoked from balance_hooks_mod.h 0x0089AA70): Modern Transfer Flows (year >= 2023) ---

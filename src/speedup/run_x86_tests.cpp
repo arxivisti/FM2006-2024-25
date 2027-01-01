@@ -30,10 +30,210 @@ static int run_void_test(HMODULE dll, const char* name, int& pass_cnt, int& tota
     return rc;
 }
 
+// =============================================================================
+// Module 49 gates: real matches, played by the game's own engine in a child process (see mt_match_harness_mod.h)
+// =============================================================================
+// Needs the game folder (FM2006_TEST_GAME_DIR, or the folder of the tested DLL) and saves with archived matches
+// (FM2006_TEST_SAVES_DIR, or the usual Documents folder). Saves are only read. Without them the gates are skipped.
+struct MtJob {
+    const char* tag;
+    const char* args;
+    int         limit_s;
+    HANDLE      process;
+    char*       text; // the job's result file
+    DWORD       code;
+};
+
+static void mt_start(MtJob& j, const wchar_t* stage) {
+    wchar_t exe[MAX_PATH], cmd[MAX_PATH + 4];
+    _snwprintf(exe, MAX_PATH - 1, L"%ls\\fm2006_2024.exe", stage);
+    _snwprintf(cmd, MAX_PATH + 3, L"\"%ls\"", exe);
+    char env[512];
+    _snprintf(env, sizeof(env) - 1, "%s;out=r_%s.txt", j.args, j.tag);
+    SetEnvironmentVariableA("FM2006_MT_HARNESS", env);
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    j.process = CreateProcessW(exe, cmd, nullptr, nullptr, FALSE, 0, nullptr, stage, &si, &pi) ? pi.hProcess : nullptr;
+    if (pi.hThread) CloseHandle(pi.hThread);
+    SetEnvironmentVariableA("FM2006_MT_HARNESS", nullptr);
+}
+
+static void mt_finish(MtJob* jobs, int n, const wchar_t* stage) {
+    const ULONGLONG t0 = GetTickCount64();
+    for (int i = 0; i < n; ++i) {
+        MtJob& j = jobs[i];
+        j.code = 0xFFFFFFFFu;
+        if (j.process) {
+            const ULONGLONG used = GetTickCount64() - t0, limit = static_cast<ULONGLONG>(j.limit_s) * 1000u;
+            if (WaitForSingleObject(j.process, used < limit ? static_cast<DWORD>(limit - used) : 0) == WAIT_OBJECT_0) GetExitCodeProcess(j.process, &j.code);
+            else { TerminateProcess(j.process, 99); WaitForSingleObject(j.process, 5000); j.code = 99; } // our own child, by handle
+            CloseHandle(j.process);
+        }
+        wchar_t path[MAX_PATH];
+        _snwprintf(path, MAX_PATH - 1, L"%ls\\r_%hs.txt", stage, j.tag);
+        j.text = static_cast<char*>(calloc(1, 1 << 20));
+        HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        DWORD got = 0;
+        if (f != INVALID_HANDLE_VALUE) { ReadFile(f, j.text, (1 << 20) - 1, &got, nullptr); CloseHandle(f); }
+    }
+}
+
+static void mt_result(bool ok, const char* text, int len, int& pass, int& total) {
+    ++total;
+    if (ok) ++pass;
+    printf("  [%s] mt: %.*s\n", ok ? "PASS" : "FAIL", len, text);
+}
+
+// Counts every PASS/FAIL line of a job; a job that did not end properly is a failure of its own.
+static void mt_report(MtJob& j, int& pass, int& total) {
+    for (const char* p = j.text; *p; ) {
+        const char* e = strchr(p, '\n');
+        const int len = e ? static_cast<int>(e - p) : static_cast<int>(strlen(p));
+        if (len > 5 && (!memcmp(p, "PASS ", 5) || !memcmp(p, "FAIL ", 5))) mt_result(*p == 'P', p + 5, len - 5, pass, total);
+        else if (len > 5 && !memcmp(p, "INFO ", 5) && strstr(j.args, "verbose")) printf("         %.*s\n", len - 5, p + 5);
+        p += len + (e ? 1 : 0);
+    }
+    if (!strstr(j.text, "\nDONE failures=0") || j.code) {
+        char b[160];
+        const int n = _snprintf(b, sizeof(b) - 1, "job '%s' did not end cleanly (exit code 0x%lX%s)", j.tag, static_cast<unsigned long>(j.code), j.code == 99 ? ", time limit" : "");
+        mt_result(false, b, n, pass, total);
+    }
+}
+
+// Copies the lines that must be identical in two runs ("MATCH ..." and "TOTAL ...").
+static int mt_checksums(const char* text, char* out) {
+    int lines = 0;
+    for (const char* p = text; *p; ) {
+        const char* e = strchr(p, '\n');
+        const size_t len = e ? static_cast<size_t>(e - p) + 1 : strlen(p);
+        if (!memcmp(p, "MATCH ", 6) || !memcmp(p, "TOTAL ", 6)) { memcpy(out, p, len); out += len; ++lines; }
+        p += len;
+    }
+    *out = 0;
+    return lines;
+}
+static void mt_compare(MtJob& a, MtJob& b, const char* what, int& pass, int& total) {
+    auto* x = static_cast<char*>(malloc(1 << 20));
+    auto* y = static_cast<char*>(malloc(1 << 20));
+    const int nx = mt_checksums(a.text, x), ny = mt_checksums(b.text, y);
+    char t[200];
+    const int n = _snprintf(t, sizeof(t) - 1, "%s: %d checksum lines, %s", what, nx, nx > 0 && nx == ny && !strcmp(x, y) ? "identical" : "DIFFERENT");
+    mt_result(nx > 0 && nx == ny && !strcmp(x, y), t, n, pass, total);
+    free(x);
+    free(y);
+}
+
+static double mt_wall(const char* text) { const char* p = strstr(text, "wall="); return p ? atof(p + 5) : 0.0; }
+
+static void mt_delete_tree(const wchar_t* dir) { // only ever called for the folder created below
+    wchar_t p[MAX_PATH];
+    _snwprintf(p, MAX_PATH - 1, L"%ls\\*", dir);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(p, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        _snwprintf(p, MAX_PATH - 1, L"%ls\\%ls", dir, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) mt_delete_tree(p); else DeleteFileW(p);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    RemoveDirectoryW(dir);
+}
+
+static void run_mt_gates(HMODULE dll, bool bench_only, bool long_run, int& pass, int& total) {
+    printf("=== Module 49: deterministic match pool, real engine ===\n");
+    using StageFn = int (__cdecl*)(const wchar_t*, const wchar_t*, const wchar_t*, const wchar_t*, int);
+    auto stage_fn = reinterpret_cast<StageFn>(GetProcAddress(dll, "fm2006_mth_stage"));
+    wchar_t dll_file[MAX_PATH] = {}, game[MAX_PATH] = {}, saves[MAX_PATH] = {}, stage[MAX_PATH] = {}, tmp[MAX_PATH] = {};
+    GetModuleFileNameW(dll, dll_file, MAX_PATH);
+    if (!GetEnvironmentVariableW(L"FM2006_TEST_GAME_DIR", game, MAX_PATH)) {
+        wcscpy(game, dll_file);
+        if (wchar_t* slash = wcsrchr(game, L'\\')) *slash = 0;
+    }
+    if (!GetEnvironmentVariableW(L"FM2006_TEST_SAVES_DIR", saves, MAX_PATH)) {
+        wchar_t home[MAX_PATH] = {};
+        GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH);
+        _snwprintf(saves, MAX_PATH - 1, L"%ls\\Documents\\Sports Interactive\\Football Manager 2006\\games", home);
+    }
+    GetTempPathW(MAX_PATH, tmp);
+    _snwprintf(stage, MAX_PATH - 1, L"%lsfm2006_mt_gate_%lu", tmp, static_cast<unsigned long>(GetCurrentProcessId()));
+    const int matches = stage_fn ? stage_fn(game, dll_file, saves, stage, 160) : -99;
+    if (matches <= 0) {
+        printf("  [SKIP] mt gates: %s (code %d)\n", matches == 0 ? "no saves with archived matches" : "the game folder is not available", matches);
+        mt_delete_tree(stage);
+        return;
+    }
+    const ULONGLONG t0 = GetTickCount64();
+    auto run = [&](MtJob* jobs, int n) {
+        for (int i = 0; i < n; ++i) mt_start(jobs[i], stage);
+        mt_finish(jobs, n, stage);
+    };
+    if (!bench_only) {
+        // Gate 1: one reference run on one thread, 10 runs with random pauses on 4 and 8 threads, three separate processes.
+        MtJob g1[] = {
+            { "one",   long_run ? "job=golden;threads=1;matches=40" : "job=golden;threads=1;matches=40;quick=14", 400 },
+            { "four",  long_run ? "job=golden;threads=4;matches=40;rounds=10" : "job=golden;threads=4;matches=40;quick=14;rounds=5", 400 },
+            { "eight", long_run ? "job=golden;threads=8;matches=40;rounds=10" : "job=golden;threads=8;matches=40;quick=14;rounds=5", 400 },
+        };
+        run(g1, 3);
+        for (MtJob& j : g1) mt_report(j, pass, total);
+        mt_compare(g1[0], g1[1], "gate 1: 40 matches, 1 thread against 4 threads", pass, total);
+        mt_compare(g1[0], g1[2], "gate 1: 40 matches, 1 thread against 8 threads", pass, total);
+        // The two ini switches, read by DllMain in a fresh process.
+        char ini[MAX_PATH * 3] = {};
+        WideCharToMultiByte(CP_ACP, 0, stage, -1, ini, MAX_PATH * 2, nullptr, nullptr);
+        strcat(ini, "\\fm2006_speedup.ini");
+        WritePrivateProfileStringA("Speedup", "mt_match_sim", "1", ini);
+        WritePrivateProfileStringA("Speedup", "mt_match_threads", "3", ini);
+        MtJob on = { "cfg_on", "job=config;expect=3", 60 };
+        run(&on, 1);
+        mt_report(on, pass, total);
+        WritePrivateProfileStringA("Speedup", "mt_match_sim", "0", ini);
+        WritePrivateProfileStringA("Speedup", "mt_match_threads", "0", ini);
+        MtJob off = { "cfg_off", "job=config;expect=0", 60 };
+        run(&off, 1);
+        mt_report(off, pass, total);
+        free(on.text);
+        free(off.text);
+        // Gate 2, and proof that the tests themselves can fail.
+        MtJob g2[] = { { "rules", "job=rules", 200 }, { "slots", "job=slots", 200 }, { "shared", "job=shared_rng", 120 }, { "trap", "job=trapcheck;heap=guard", 120 } };
+        run(g2, 4);
+        for (MtJob& j : g2) mt_report(j, pass, total);
+        // Gate 3: 512 matches, guard pages around every block, the game's global data read-only during Compute. Under the
+        // guard heap every small block takes 8 KB of address space, about 25 MB per match that is set up, so its slots have
+        // 32 matches. "wide" plays slots of 128 (two batches each) on the normal heap, with the global data protected too.
+        MtJob g3[] = { { "plain", "job=stress;heap=normal;trap=0;slots=16;matches=32;full=6", 300 },
+                       { "guard", "job=stress;heap=guard;trap=1;slots=16;matches=32;full=6", 300 },
+                       { "wide", "job=stress;heap=normal;trap=1", 300 }, { "leak", "job=leak;cycles=150", 120 } };
+        run(g3, 4);
+        for (MtJob& j : g3) mt_report(j, pass, total);
+        mt_compare(g3[0], g3[1], "gate 3: normal heap against guard-page heap", pass, total);
+        for (MtJob& j : g1) free(j.text);
+        for (MtJob& j : g2) free(j.text);
+        for (MtJob& j : g3) free(j.text);
+    }
+    if (bench_only || long_run) {
+        double base = 0.0;
+        static const char* const runs[] = { "job=golden;matches=32;jitter=0;threads=1", "job=golden;matches=32;jitter=0;threads=4",
+                                            "job=golden;matches=32;jitter=0;threads=8", "job=golden;matches=32;jitter=0;threads=16" };
+        for (const char* args : runs) {
+            MtJob j = { "bench", args, 200 };
+            run(&j, 1);
+            const double ms = mt_wall(j.text);
+            if (base == 0.0) base = ms;
+            printf("         bench: 32 full matches, %-10s %7.0f ms  %.2fx\n", strstr(args, "threads"), ms, ms > 0 ? base / ms : 0.0);
+            free(j.text);
+        }
+    }
+    printf("         %d archived matches, %.0f s\n", matches, static_cast<double>(GetTickCount64() - t0) / 1000.0);
+    mt_delete_tree(stage);
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     const char* dll_path = ".\\fm2006_speedup.dll";
-    bool v0415_only = false;
+    bool v0415_only = false, mt_only = false, mt_bench = false, mt_long = false;
     if (argc >= 3 && strcmp(argv[1], "--balance60y") == 0) {
         const char* out_json_a = argv[2];
         const char* bal_dll = (argc >= 4) ? argv[3] : dll_path;
@@ -52,6 +252,9 @@ int main(int argc, char** argv) {
     }
     for (int ai = 1; ai < argc; ++ai) {
         if (strcmp(argv[ai], "--v0415-only") == 0) v0415_only = true;
+        else if (strcmp(argv[ai], "--mt-gates") == 0) mt_only = true;             // only the Module 49 gates
+        else if (strcmp(argv[ai], "--mt-long") == 0) mt_only = mt_long = true;    // longer version with a benchmark
+        else if (strcmp(argv[ai], "--mt-bench") == 0) mt_only = mt_bench = true;  // only the benchmark
         else if (argv[ai][0] != '-' && ai == 1) dll_path = argv[ai];
     }
 
@@ -136,6 +339,11 @@ int main(int argc, char** argv) {
     }
 
     int pass = 0, total = 0;
+    if (mt_only) {
+        run_mt_gates(dll, mt_bench, mt_long, pass, total);
+        printf("=== RESULT: %d/%d PASS ===\n", pass, total);
+        return pass == total ? 0 : 1;
+    }
     if (!v0415_only) {
     printf("=== FM 2006 Speedup DLL v0.3.0 (Living World + 3DViewer) x86 Test Suite ===\n");
     const char* void_tests[] = {
@@ -3985,6 +4193,69 @@ int main(int argc, char** argv) {
         printf("         v0.9.10 Skin+PKS (0 .pkm cached): PKS_WT=%.0f/512 | 1k 16KB PNG opens: %.2fms -> %.2fms (%.2fx)\n",
                m[3], m[0], m[1], m[2]);
     }
+
+    // 252. Module 49: seeds, conflict rules, thread limits; then Gates 1-3 with the real match engine
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_mt_match_pure"));
+        double m[2] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_mt_match_pure", rc);
+        printf("         Module 49 seeds: 100k pairs < 100000, worst chi2=%.1f (99 df), equal pairs=%.0f\n", m[0], m[1]);
+    }
+
+    // 253-256. Module 50: season speed-up, every prepared answer against the plain walk it replaces
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_season_squad_profile"));
+        double m[5] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_season_squad_profile", rc);
+        printf("         Module 50 squad profile: %.0f pairs, %.0f different | blocked %.0f, promoted %.0f | 200k buckets, %.0f different\n",
+               m[0], m[1], m[2], m[3], m[4]);
+    }
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_season_comment_index"));
+        double m[5] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_season_comment_index", rc);
+        printf("         Module 50 comment index: %.0f questions, %.0f different | found %.0f | %.0f rebuilds, last list %.0f entries\n",
+               m[0], m[1], m[2], m[3], m[4]);
+    }
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_season_wait_and_scan"));
+        double m[2] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_season_wait_and_scan", rc);
+    }
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_season_club_wants_lazy"));
+        double m[5] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_season_club_wants_lazy", rc);
+        printf("         Module 50 club wants: %.0f players, %.0f different | wanted %.0f | transfer list looked up %.0f -> %.0f times\n",
+               m[0], m[1], m[2], m[3], m[4]);
+    }
+    // 257. v0.7.5.5 Crash #1 (CUP_STAGE int16 + bounds + PRD save), Crash #2 (geo-box vtable + COMP save), UEFA Super Cup No-ET
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0755_crashes_and_super_cup"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0755_crashes_and_super_cup", rc);
+        printf("         v0.7.5.5 Crash1+Crash2+Crash3+SuperCup: prd_healed=%.0f comp_heals=%.0f sc_tb=0x%04X asserts=%.0f/40\n",
+               m[0], m[1], static_cast<unsigned>(m[2]), m[3]);
+    }
+    run_mt_gates(dll, false, false, pass, total);
     }
 
     if (created_temp_pl_hist) { DeleteFileW(pl_hist_buf); RemoveDirectoryW(pl_hist_dir); }

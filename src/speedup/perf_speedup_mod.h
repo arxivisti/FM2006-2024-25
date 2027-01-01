@@ -78,8 +78,8 @@ static bool g_speedup_fast_staff_bucket_index = true;
 static bool g_speedup_startup_profile        = true;
 
 // ---- Telemetry counters (v50: non-volatile on hot single-thread paths to eliminate billions of forced RMW flushes) ----
-static uint64_t g_stat_direct_new            = 0;
-static uint64_t g_stat_direct_free           = 0;
+static uint64_t g_stat_direct_new            = 0; // main thread only (match threads allocate too: a shared counter would be contended)
+static uint64_t g_stat_direct_free           = 0; // main thread only
 static uint64_t g_stat_rtti_calls            = 0;
 static uint64_t g_stat_rtti_hits             = 0;
 static uint64_t g_stat_rtti_misses           = 0;
@@ -272,7 +272,7 @@ static void* __cdecl hook_fast_op_new(size_t n) {
     if (g_mem_mimalloc && g_mem_crt_heap) {
         void* p = mi_malloc(n ? n : 1u);
         if (p) {
-            ++g_stat_direct_new;
+            if (perf_fast_tid() == g_main_tid) ++g_stat_direct_new;
             return p;
         }
     }
@@ -282,7 +282,7 @@ static void* __cdecl hook_fast_op_new(size_t n) {
 static void __cdecl hook_fast_crt_free(void* p) {
     if (!p) return;
     if (g_mem_mimalloc && g_mem_crt_heap && mi_is_in_heap_region(p)) {
-        ++g_stat_direct_free;
+        if (perf_fast_tid() == g_main_tid) ++g_stat_direct_free;
         mi_free(p);
         return;
     }
@@ -4003,7 +4003,8 @@ static void __fastcall hook_fast_sym_map_find_ins(void* map, void* /*edx*/, void
         perf_shadow_sym_find_ins_core_v54(
             &g_shadow_sym_map, buckets, out_node_ptr, reinterpret_cast<const uint8_t*>(key_fm_str),
             [](void* kstr, uint32_t h) -> void* {
-                void* mem = hook_fast_op_new(0x18u);
+                // allocator=windows: 0x00C4E070 is not hooked, so there is no g_orig_op_new; call the engine's operator new
+                void* mem = g_orig_op_new ? hook_fast_op_new(0x18u) : reinterpret_cast<OpNewFn>(0x00C4E070u)(0x18u);
                 return mem ? reinterpret_cast<SymNodeCtorFn>(0x00C58B30u)(mem, kstr, h) : nullptr;
             });
         perf_spin_unlock(&g_shadow_sym_spin);
@@ -5138,6 +5139,10 @@ static inline uint8_t perf_club_wants_player_core_v53(
 
 static uint8_t __fastcall hook_fast_club_wants_player(void* club, void* /*edx*/, void* player) {
     ++g_stat_fast_cwants_hits;
+    if (g_season_wanted.player == player && g_season_wanted.club == club && player) { // Module 50: answered a moment ago
+        g_season_wanted.player = nullptr;
+        return g_season_wanted.answer;
+    }
     using PlayerIsListedFn = uint8_t (__thiscall*)(void*);
     uint8_t rc = perf_club_wants_player_core_v53(
         reinterpret_cast<const uint8_t*>(club),
@@ -5147,7 +5152,9 @@ static uint8_t __fastcall hook_fast_club_wants_player(void* club, void* /*edx*/,
         [](void* tm) -> void* { return hook_team_get_nation(tm); },
         [](void* pl) -> bool { return reinterpret_cast<PlayerIsListedFn>(0x00A447F0u)(pl) != 0u; },
         [](void* c, void* pl) -> uint8_t { return g_orig_club_wants_player ? g_orig_club_wants_player(c, pl) : 0u; });
-    return transfer_market_post_club_wants_player(club, player, rc);
+    rc = transfer_market_post_club_wants_player(club, player, rc);
+    if (g_season_cfg.shortlist_filter == 2) g_season_asked = { club, player, rc };
+    return rc;
 }
 
 // ============================================================================
@@ -5435,6 +5442,91 @@ static inline uint8_t perf_club_wants_player_hoisted_v54(
     if (age > 0x17 && age < 0x1E) rhs *= 1.25;
     else if (age >= 0x1E)         rhs *= 1.15;
     return (rhs >= static_cast<double>(rep_sum)) ? 1u : 0u;
+}
+
+// Module 50: same answer as perf_club_wants_player_hoisted_v54. Whether he is transfer-listed means a walk over his
+// contracts and can only turn a "no" into a "yes", so it is looked up only when the answer depends on it.
+template <typename GetTeamNatFn, typename IsListedFn>
+static inline uint8_t perf_club_wants_player_lazy_v60(
+    const HoistedClubInterestV54& hc, const uint8_t* p, const uint8_t* player, const uint8_t* cur_date,
+    GetTeamNatFn get_team_nat, IsListedFn is_listed_fn)
+{
+    const uint8_t* pnat       = *reinterpret_cast<const uint8_t* const*>(p - 0xAC);
+    const uint8_t* owner_team = *reinterpret_cast<const uint8_t* const*>(p - 0x8C);
+    const void* owner_club    = (owner_team && owner_team[0x40] == 0u) ? *reinterpret_cast<void* const*>(owner_team + 0x38) : nullptr;
+    const int8_t age          = perf_person_get_age_fast_v53(p, cur_date);
+    const int16_t rep_home    = *reinterpret_cast<const int16_t*>(player + 0x10);
+
+    if (pnat && perf_nation_is_foreign_core_v52(hc.club_nat, pnat, 1u) == 0u) {
+        const double factor = (age > 0x17 && age < 0x1E) ? 1.5 : 1.35;
+        const auto wanted = [&](int bonus) {
+            return static_cast<double>(static_cast<int16_t>(hc.dom_adj_rep + bonus)) * factor >= static_cast<double>(rep_home);
+        };
+        if (!owner_club) return wanted(0xBB8) ? 1u : 0u;
+        if (wanted(0)) return 1u;
+        return wanted(0x5DC) && is_listed_fn(const_cast<uint8_t*>(player)) ? 1u : 0u;
+    }
+
+    double scale = 0.9;
+    if (pnat) {
+        const int16_t club_std = static_cast<int16_t>(static_cast<int8_t>(hc.club_nat[0xE7]));
+        const uint8_t* src_nat = owner_team ? reinterpret_cast<const uint8_t*>(get_team_nat(const_cast<uint8_t*>(owner_team))) : nullptr;
+        if (!src_nat) src_nat = pnat;
+        int16_t src_std = static_cast<int16_t>(static_cast<int8_t>(src_nat[0xE7]));
+        if (src_std == 0) src_std = 10;
+        scale = static_cast<double>(club_std) / static_cast<double>(src_std);
+        if (scale < 0.75) scale = 0.75;
+        else if (scale > 1.0) scale = 1.0;
+    }
+    int16_t rep = static_cast<int16_t>(static_cast<int32_t>(static_cast<double>(hc.t0_rep) * scale));
+    if (hc.club[0xEA] != 1u)     rep = static_cast<int16_t>(static_cast<int32_t>(static_cast<double>(rep) * 0.65));
+    if (hc.club_nat[0xE4] != 1u) rep = static_cast<int16_t>(static_cast<int32_t>(static_cast<double>(rep) * 0.5));
+    const int32_t rep_sum = static_cast<int32_t>(rep_home) + static_cast<int32_t>(*reinterpret_cast<const int16_t*>(player + 0x12));
+    const auto wanted = [&](int bonus) {
+        const int16_t r = static_cast<int16_t>(rep + bonus);
+        if (r < 0xABE)  return false;
+        if (r > 0x1770) return true;
+        double rhs = static_cast<double>(static_cast<int32_t>(r) * 2);
+        if (age > 0x17 && age < 0x1E) rhs *= 1.25;
+        else if (age >= 0x1E)         rhs *= 1.15;
+        return rhs >= static_cast<double>(rep_sum);
+    };
+    if (!owner_club) return wanted(0xBB8) ? 1u : 0u;
+    if (wanted(0)) return 1u;
+    return wanted(0x5DC) && is_listed_fn(const_cast<uint8_t*>(player)) ? 1u : 0u;
+}
+
+template <typename GetTeamNatFn, typename IsListedFn>
+static inline uint8_t perf_club_wants_player_by_switch_v60(
+    const HoistedClubInterestV54& hc, const uint8_t* p, const uint8_t* player, const uint8_t* cur_date,
+    GetTeamNatFn get_team_nat, IsListedFn is_listed_fn)
+{
+    if (g_season_cfg.shortlist_filter == 1) return perf_club_wants_player_lazy_v60(hc, p, player, cur_date, get_team_nat, is_listed_fn);
+    const uint8_t full = perf_club_wants_player_hoisted_v54(hc, p, player, cur_date, get_team_nat, is_listed_fn);
+    if (g_season_cfg.shortlist_filter == 2 &&
+        !season_compare(g_season_cmp_listed, full == perf_club_wants_player_lazy_v60(hc, p, player, cur_date, get_team_nat, is_listed_fn))) {
+        log_newgame_diag("SEASON_COMPARE shortlist_listed: player=%p club=%p full=%u", player, hc.club, static_cast<unsigned>(full));
+    }
+    return full;
+}
+
+// Module 50: the loops over candidates wait for memory most of the time. Ask for the records of the next ones early.
+static constexpr int32_t PERF_AHEAD_V60 = 12;
+static inline void perf_fetch_ahead_v60(const uint32_t* masks, uint32_t pos_q, const int32_t* rids, int32_t off, int32_t left,
+                                        void* const* people, int32_t people_cnt, int32_t* fetched) {
+    if (*fetched <= off) *fetched = off + 1;
+    const int32_t end = off + (left < PERF_AHEAD_V60 ? left : PERF_AHEAD_V60);
+    for (int32_t i = *fetched; i < end; ++i) {
+        if ((masks[i] & pos_q) == 0u) continue;
+        const int32_t rid = rids[i - off];
+        if (rid < 0 || rid >= people_cnt) continue;
+        const char* person = reinterpret_cast<const char*>(people[rid]); // a wrong address does not fault here
+        _mm_prefetch(person - 0xC0, _MM_HINT_T0); // PLAYER: table, reputations, ability
+        _mm_prefetch(person, _MM_HINT_T0);
+        _mm_prefetch(person + 0x48, _MM_HINT_T0); // PERSON: birthday, nation, team, date of joining
+        _mm_prefetch(person + 0x78, _MM_HINT_T0);
+    }
+    if (end > *fetched) *fetched = end;
 }
 
 // v54 Hoisted Loop #2: runs search_club invariants ONCE outside the loop, filtering ~98% of candidates in C++!
@@ -6139,6 +6231,7 @@ static inline void perf_bkt_invalidate_obj(AiBucketFlatIndexV56* idx, bool free_
 }
 
 static void perf_ai_bucket_index_invalidate(bool free_slab) {
+    season_on_game_replaced(); // Module 50 keeps nothing across a loaded or cleared game either
     if (free_slab) g_in_new_game_preseason = false;
     perf_bkt_invalidate_obj(&g_ai_bucket_idx, free_slab);
     perf_staff_bucket_index_invalidate(free_slab);
@@ -6667,6 +6760,7 @@ static inline void* perf_ai_loop1_find_next_core_v56(
         : static_cast<uint8_t>(BPF_FLAG_UNAVAILABLE);
 
     uint32_t local_skips = 0u, local_bkt_skips = 0u;
+    int32_t fetched = 0;
     using VoidNoArgFn = void*   (__thiscall*)(const void*);
     using ByteNoArgFn = uint8_t (__thiscall*)(const void*);
 
@@ -6740,6 +6834,7 @@ static inline void* perf_ai_loop1_find_next_core_v56(
         }
 
         // Surviving candidate -> exact full live check (bit-exact with v52/vanilla!)
+        if (g_season_judge && arr_direct) perf_fetch_ahead_v60(b_masks, pos_q, cur_ptr, off, rem, arr_data, arr_cnt, &fetched);
         const int32_t idx = *cur_ptr;
         if (idx >= arr_cnt) { ++off; ++cur_ptr; --rem; ++local_skips; continue; }
         const uint8_t* person = nullptr;
@@ -6780,6 +6875,7 @@ static inline void* perf_ai_loop1_find_next_core_v56(
                 const uint8_t* pnat = *reinterpret_cast<const uint8_t* const*>(p - 0xAC);
                 if (!perf_can_sign_hoisted_flag1_v52(person, pnat, q.sc, get_age, get_rep)) { ++off; ++cur_ptr; --rem; ++local_skips; continue; }
             }
+            if (g_season_judge && g_season_judge({ frame, person, p, player, &e, bkt_idx, &q })) { ++off; ++cur_ptr; --rem; ++local_skips; continue; }
             void* club_team = perf_person_get_club_team_core_v50(p, fast_tiny_at_va);
             if (club_team == search_tm) { ++off; ++cur_ptr; --rem; ++local_skips; continue; }
             const uint8_t* ctb = reinterpret_cast<const uint8_t*>(club_team);
@@ -6892,6 +6988,7 @@ static inline void* perf_ai_loop2_find_next_core_v56(
     const bool can_skip_pdata = ((pos_mask & 0x0002u) == 0u || (pos_mask & 0x0F80u) == 0u);
 
     uint32_t local_skips = 0u, local_cskips = 0u, local_bkt_skips = 0u;
+    int32_t fetched = 0;
     using VoidNoArgFn = void*   (__thiscall*)(const void*);
     using ByteNoArgFn = uint8_t (__thiscall*)(const void*);
 
@@ -7000,6 +7097,7 @@ static inline void* perf_ai_loop2_find_next_core_v56(
         }
 
         // Surviving ~0.5%-1.5% candidate -> exact full live check (bit-exact with v54/vanilla!)
+        if (g_season_judge && arr_direct) perf_fetch_ahead_v60(b_masks, pos_q, cur_ptr, off, remaining, arr_data, arr_cnt, &fetched);
         const int32_t idx = *cur_ptr;
         if (idx >= arr_cnt) { ++off; ++cur_ptr; --remaining; ++local_skips; continue; }
         const uint8_t* person = nullptr;
@@ -7049,7 +7147,7 @@ static inline void* perf_ai_loop2_find_next_core_v56(
 
             const uint8_t* verified_cct = nullptr;
             if (__builtin_expect(q.hc.valid, 1)) {
-                if (perf_club_wants_player_hoisted_v54(q.hc, p, player, cur_date, get_team_nat, is_listed_fn) == 0u) {
+                if (perf_club_wants_player_by_switch_v60(q.hc, p, player, cur_date, get_team_nat, is_listed_fn) == 0u) {
                     ++off; ++cur_ptr; --remaining; ++local_cskips; continue;
                 }
                 uint8_t is_forgn = 0u;
@@ -7184,6 +7282,7 @@ static void __fastcall hook_tm_init_new_game(void* tm, void* /*edx*/, uint32_t f
 }
 
 static void* __cdecl perf_ai_loop1_find_next_live_v56(uint8_t* frame) {
+    if (g_season_enter) g_season_enter(frame);
     if (!g_speedup_fast_ai_bucket_index) {
         return perf_ai_loop1_find_next_live(frame);
     }

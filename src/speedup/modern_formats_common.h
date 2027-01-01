@@ -2278,22 +2278,57 @@ static void __fastcall hook_mf_comp_rec_season_hist(void* comp, void* /*edx*/) {
     if (g_orig_comp_rec_season_hist) g_orig_comp_rec_season_hist(comp);
 }
 
-struct CupCreateChkCtx { void* cs; void* rnd; int32_t m_idx; bool bad; };
+// Pure unit-testable Crash #1 helpers for CUP_STAGE::create_single_fixture (0x00B44BF0):
+// Vanilla caller 0x00B48DB3 pushes 16-bit DX (`mov dx, word ptr [ebx]; push edx`), leaving garbage
+// in upper 16 bits while 0x00B44C47 executes `movsx ecx, word ptr [esp + 0xB0]`.
+static inline int16_t mf_cup_create_fix_decode_idx_pure(uint32_t m_idx_raw) {
+    return static_cast<int16_t>(m_idx_raw & 0xFFFFu);
+}
+static inline bool mf_cup_create_fix_bounds_ok_pure(
+    int8_t r_idx, int8_t n_rounds, int16_t m_idx, int16_t rnd_matches,
+    int16_t team_idx, int16_t num_teams)
+{
+    if (r_idx < 0 || (n_rounds > 0 && r_idx >= n_rounds)) return false;
+    if (m_idx < 0 || m_idx >= 2048 || (rnd_matches > 0 && m_idx >= rnd_matches)) return false;
+    if (team_idx < 0) return true; // -1 means bye / unassigned slot (not dereferenced)
+    if (num_teams <= 0 || team_idx >= num_teams) return false;
+    return true;
+}
+
+struct CupCreateChkCtx { void* cs; void* rnd; uint32_t m_idx_raw; bool bad; };
 static void __cdecl cup_create_fix_chk_inner(void* raw) {
     auto* c = reinterpret_cast<CupCreateChkCtx*>(raw);
     c->bad = false;
-    if (!is_plausible_ptr(c->cs) || !is_plausible_ptr(c->rnd) || c->m_idx < 0) return;
+    const int16_t m_idx = mf_cup_create_fix_decode_idx_pure(c->m_idx_raw);
+    if (!is_plausible_ptr(c->cs) || !is_plausible_ptr(c->rnd) || m_idx < 0 || m_idx >= 2048) return;
     const uint8_t* csb = reinterpret_cast<const uint8_t*>(c->cs);
-    int8_t r_idx = *reinterpret_cast<const int8_t*>(c->rnd);
+    const int8_t r_idx = *reinterpret_cast<const int8_t*>(c->rnd);
+    const void* css = *reinterpret_cast<void* const*>(csb + 0x1C);
+    const int8_t n_rounds = is_plausible_ptr(css)
+        ? *reinterpret_cast<const int8_t*>(reinterpret_cast<const uint8_t*>(css) + 0x14) : 0;
+    const int16_t num_teams = *reinterpret_cast<const int16_t*>(csb + 0x24);
+    const int16_t rnd_matches = *reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(c->rnd) + 0x28);
+    if (r_idx < 0 || (n_rounds > 0 && r_idx >= n_rounds)) return;
+    if (rnd_matches > 0 && m_idx >= rnd_matches) return;
+
     void* const* rnd_arr = *reinterpret_cast<void* const* const*>(csb + 0x28);
     uint8_t* team_entries = *reinterpret_cast<uint8_t* const*>(csb + 0x20);
-    if (r_idx < 0 || !is_plausible_ptr(rnd_arr) || !is_plausible_ptr(team_entries)) return;
+    if (!is_plausible_ptr(rnd_arr) || !is_plausible_ptr(team_entries)) return;
     const uint8_t* r_matches = reinterpret_cast<const uint8_t*>(rnd_arr[r_idx]);
     if (!is_plausible_ptr(r_matches)) return;
-    const uint8_t* mrec = r_matches + static_cast<size_t>(c->m_idx) * 70u;
-    int16_t h_idx = *reinterpret_cast<const int16_t*>(mrec + 0);
-    int16_t a_idx = *reinterpret_cast<const int16_t*>(mrec + 8);
+    const uint8_t* mrec = r_matches + static_cast<size_t>(m_idx) * 70u;
+    const int16_t h_idx = *reinterpret_cast<const int16_t*>(mrec + 0);
+    const int16_t a_idx = *reinterpret_cast<const int16_t*>(mrec + 8);
     if (h_idx >= 0) {
+        if (!mf_cup_create_fix_bounds_ok_pure(r_idx, n_rounds, m_idx, rnd_matches, h_idx, num_teams)) {
+            c->bad = true;
+            if (++g_cup_bad_team_cnt <= 30u) {
+                log_newgame_diag("CUP_BAD_TEAM_GUARD #%u (0x00B44BF0): cs=%p r=%d m=%d OOB home_idx=%d (n_teams=%d) -> skipped without write",
+                                 static_cast<unsigned>(g_cup_bad_team_cnt), c->cs, static_cast<int>(r_idx),
+                                 static_cast<int>(m_idx), static_cast<int>(h_idx), static_cast<int>(num_teams));
+            }
+            return;
+        }
         void** slot = reinterpret_cast<void**>(team_entries + static_cast<size_t>(h_idx) * 8u);
         if (*slot != nullptr && !mf_team_ptr_valid_for_fixture(*slot)) {
             void* badp = *slot;
@@ -2301,11 +2336,20 @@ static void __cdecl cup_create_fix_chk_inner(void* raw) {
             c->bad = true;
             if (++g_cup_bad_team_cnt <= 30u) {
                 log_newgame_diag("CUP_BAD_TEAM_GUARD #%u (0x00B44BF0): cs=%p r=%d m=%d bad home=%p -> nulled & skipped",
-                                 static_cast<unsigned>(g_cup_bad_team_cnt), c->cs, static_cast<int>(r_idx), c->m_idx, badp);
+                                 static_cast<unsigned>(g_cup_bad_team_cnt), c->cs, static_cast<int>(r_idx), static_cast<int>(m_idx), badp);
             }
         }
     }
     if (a_idx >= 0) {
+        if (!mf_cup_create_fix_bounds_ok_pure(r_idx, n_rounds, m_idx, rnd_matches, a_idx, num_teams)) {
+            c->bad = true;
+            if (++g_cup_bad_team_cnt <= 30u) {
+                log_newgame_diag("CUP_BAD_TEAM_GUARD #%u (0x00B44BF0): cs=%p r=%d m=%d OOB away_idx=%d (n_teams=%d) -> skipped without write",
+                                 static_cast<unsigned>(g_cup_bad_team_cnt), c->cs, static_cast<int>(r_idx),
+                                 static_cast<int>(m_idx), static_cast<int>(a_idx), static_cast<int>(num_teams));
+            }
+            return;
+        }
         void** slot = reinterpret_cast<void**>(team_entries + static_cast<size_t>(a_idx) * 8u);
         if (*slot != nullptr && !mf_team_ptr_valid_for_fixture(*slot)) {
             void* badp = *slot;
@@ -2313,20 +2357,85 @@ static void __cdecl cup_create_fix_chk_inner(void* raw) {
             c->bad = true;
             if (++g_cup_bad_team_cnt <= 30u) {
                 log_newgame_diag("CUP_BAD_TEAM_GUARD #%u (0x00B44BF0): cs=%p r=%d m=%d bad away=%p -> nulled & skipped",
-                                 static_cast<unsigned>(g_cup_bad_team_cnt), c->cs, static_cast<int>(r_idx), c->m_idx, badp);
+                                 static_cast<unsigned>(g_cup_bad_team_cnt), c->cs, static_cast<int>(r_idx), static_cast<int>(m_idx), badp);
             }
         }
     }
 }
 
-static uint8_t __fastcall hook_cup_create_single_fixture(void* cs, void* /*edx*/, void* rnd, int32_t m_idx) {
+static uint8_t __fastcall hook_cup_create_single_fixture(void* cs, void* /*edx*/, void* rnd, int32_t m_idx_raw) {
     if (is_plausible_ptr(cs) && is_plausible_ptr(rnd)) {
-        CupCreateChkCtx ctx{ cs, rnd, m_idx, false };
+        CupCreateChkCtx ctx{ cs, rnd, static_cast<uint32_t>(m_idx_raw), false };
         if (run_guarded_call(&cup_create_fix_chk_inner, &ctx) && ctx.bad) {
             return 0u;
         }
     }
-    return g_orig_cup_create_fix ? g_orig_cup_create_fix(cs, rnd, m_idx) : 0u;
+    return g_orig_cup_create_fix ? g_orig_cup_create_fix(cs, rnd, m_idx_raw) : 0u;
+}
+
+// =============================================================================
+// UEFA Super Cup (1301397, EUR_SUPER_CUP): Straight to Penalties (NO Extra Time) from 2023+
+// Verified in fm2006_2024.exe:
+//   * EUR_SUPER_CUP::get_stage_settings (vtable 0x01123004 slot 71 = 0x00B678C0) sets
+//     CUP_ROUND_SETTINGS+0x22 = 0x0003 (bit 0 = Extra Time | bit 1 = Penalties).
+//   * FRA_TDC (0x00BD6D40), UKR_SUPER_CUP (0x00B89360), BEL_SUPER_CUP (0x00BFDE20) set
+//     CUP_ROUND_SETTINGS+0x22 = 0x0002 (Penalties directly after 90 min, NO Extra Time).
+// =============================================================================
+static constexpr uintptr_t VA_MF_EUR_SUPER_CUP_VT_SLOT71 = 0x01123120u; // 0x01123004 + 71*4
+static constexpr uintptr_t VA_MF_EUR_SUPER_CUP_GET_SS    = 0x00B678C0u;
+static constexpr uint16_t  MF_TIEBREAK_PENALTIES_ONLY    = 0x0002u;
+static constexpr uint16_t  MF_TIEBREAK_ET_AND_PENALTIES  = 0x0003u;
+
+using EurSuperCupGetSsFn = void* (__thiscall*)(void* comp, uint32_t stage_idx, int16_t* out_teams);
+static EurSuperCupGetSsFn g_orig_eur_super_cup_get_ss = nullptr;
+static std::atomic<uint32_t> g_eur_super_cup_no_et_applied{ 0u };
+
+static inline uint16_t mf_super_cup_tiebreak_for_year_pure(int year) {
+    return (year >= 2023) ? MF_TIEBREAK_PENALTIES_ONLY : MF_TIEBREAK_ET_AND_PENALTIES;
+}
+
+static inline bool mf_is_inactive_base_comp_vt_pure(uint32_t vt) {
+    return vt == 0x010E19A4u; // Base COMP (0x80B in DB_POOL, no stage array / no regional fields)
+}
+
+struct SuperCupPatchCtx { void* css; int year; bool patched; };
+static void __cdecl mf_super_cup_patch_ss_inner(void* raw) {
+    auto* c = reinterpret_cast<SuperCupPatchCtx*>(raw);
+    c->patched = false;
+    if (!is_plausible_ptr(c->css)) return;
+    const uint8_t* cb = reinterpret_cast<const uint8_t*>(c->css);
+    const uint8_t n_rounds = cb[0x14]; // Verified via CUP_STAGE_SETTINGS::ctor (0x00B480E0): 1-byte count!
+    uint8_t* const* rounds = *reinterpret_cast<uint8_t* const* const*>(cb + 0x10);
+    if (n_rounds == 0u || n_rounds > 8u || !is_plausible_ptr(rounds)) return;
+    uint8_t* r0 = rounds[0];
+    if (!is_plausible_ptr(r0)) return;
+    const uint16_t want = mf_super_cup_tiebreak_for_year_pure(c->year);
+    uint16_t* tb_ptr = reinterpret_cast<uint16_t*>(r0 + 0x22);
+    if (*tb_ptr == MF_TIEBREAK_ET_AND_PENALTIES && want == MF_TIEBREAK_PENALTIES_ONLY) {
+        *tb_ptr = MF_TIEBREAK_PENALTIES_ONLY;
+        c->patched = true;
+    }
+}
+
+static void* __fastcall hook_mf_eur_super_cup_get_stage_settings(
+    void* comp, void* /*edx*/, uint32_t stage_idx, int16_t* out_teams)
+{
+    void* css = g_orig_eur_super_cup_get_ss ? g_orig_eur_super_cup_get_ss(comp, stage_idx, out_teams) : nullptr;
+    if (css && (stage_idx & 0xFFu) == 0u) {
+        int yr = g_in_fm2006_host ? static_cast<int>(*reinterpret_cast<const volatile uint16_t*>(0x014EAB3Au)) : 2024;
+        if (yr < 1900) yr = 2024;
+        if (mf_super_cup_tiebreak_for_year_pure(yr) == MF_TIEBREAK_PENALTIES_ONLY) {
+            SuperCupPatchCtx ctx{ css, yr, false };
+            if (run_guarded_call(&mf_super_cup_patch_ss_inner, &ctx) && ctx.patched) {
+                uint32_t n = g_eur_super_cup_no_et_applied.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                if (n <= 8u) {
+                    log_newgame_diag("UEFA_SUPER_CUP_RULE #%u: year=%d -> tiebreak 0x0003 (ET+Pens) -> 0x0002 (Penalties only, NO Extra Time)",
+                                     n, yr);
+                }
+            }
+        }
+    }
+    return css;
 }
 
 struct FxWatchChkCtx { void* fx; void* a2; bool bad; };
@@ -2680,6 +2789,8 @@ static std::atomic<uint32_t> g_mf_bp_healed_cnt{ 0u };
 static std::atomic<uint32_t> g_mf_sios_warn_log_cnt{ 0u };
 static std::atomic<uint32_t> g_mf_sios_fmstr_log_cnt{ 0u };
 static thread_local int      g_mf_in_sios_char_warn = 0;
+// Module 49 sets this: keeps warnings raised inside a pool match until the main thread can report them. true = taken.
+static bool (__cdecl* g_mf_sios_match_filter)(int32_t sev, const char* msg, const void* fm_str, int32_t flag, uintptr_t ra) = nullptr;
 
 static inline bool mf_bp_ptr_seen(void* gs) {
     for (int i = 0; i < MF_BP_DONE_CAP; ++i) {
@@ -2828,6 +2939,8 @@ static void __cdecl mf_heal_corrupted_group_stages_on_load_inner(void* /*unused*
     for (int32_t i = 0; i < cnt; ++i) {
         void* comp = data[i];
         if (!is_plausible_ptr(comp)) continue;
+        // Skip inactive 0x80B base COMP objects (vtable 0x010E19A4) — prevents spurious VEH_GUARDED at 0x00AC7308!
+        if (mf_is_inactive_base_comp_vt_pure(*reinterpret_cast<const uint32_t*>(comp))) continue;
         for (uint8_t s = 0u; s < 6u; ++s) {
             void* stg = mf_comp_get_stage_safe(comp, s);
             if (!is_plausible_ptr(stg)) continue;
@@ -3077,6 +3190,7 @@ extern "C" void __cdecl mf_sios_warn_cdecl_entry(uintptr_t entry_ecx, uintptr_t 
     int32_t     sev  = entry_esp ? static_cast<int32_t>(entry_esp[1]) : 0;
     const char* msg  = entry_esp ? reinterpret_cast<const char*>(entry_esp[2]) : nullptr;
     int32_t     flag = entry_esp ? static_cast<int32_t>(entry_esp[3]) : 0;
+    if (g_mf_sios_match_filter && g_mf_sios_match_filter(sev, msg, nullptr, flag, entry_esp ? entry_esp[0] : 0u)) return;
     uint32_t n = g_mf_sios_warn_log_cnt.fetch_add(1u, std::memory_order_relaxed) + 1u;
     if (n <= 16u && entry_esp) {
         uintptr_t ra = entry_esp[0];
@@ -3106,6 +3220,8 @@ __attribute__((naked)) static void hook_mf_sios_warning() {
 }
 
 static void __cdecl hook_mf_sios_warning_fmstr(int32_t sev, const void* fm_str, int32_t flag) {
+    if (g_mf_sios_match_filter &&
+        g_mf_sios_match_filter(sev, nullptr, fm_str, flag, reinterpret_cast<uintptr_t>(__builtin_return_address(0)))) return;
     if (g_mf_in_sios_char_warn == 0) {
         uint32_t n = g_mf_sios_fmstr_log_cnt.fetch_add(1u, std::memory_order_relaxed) + 1u;
         if (n <= 16u) {
@@ -3291,6 +3407,23 @@ static void install_modern_formats_common_hooks() {
         install_hook(VA_MF_POPUP_BTN_LAYOUT, exp_pbl, sizeof(exp_pbl),
                      reinterpret_cast<void*>(&hook_popup_btn_layout_guard), true));
     const bool cf_nulldiv_ok = install_cf_null_div_guard_008ABFA2();
+    // Install UEFA Super Cup (1301397) no-Extra-Time (straight to penalties from 2023+) vtable slot 71 hook
+    bool super_cup_hook_ok = false;
+    {
+        auto* slot71 = reinterpret_cast<uintptr_t*>(VA_MF_EUR_SUPER_CUP_VT_SLOT71);
+        if (*slot71 == VA_MF_EUR_SUPER_CUP_GET_SS) {
+            DWORD oldp = 0;
+            if (VirtualProtect(slot71, sizeof(uintptr_t), PAGE_READWRITE, &oldp)) {
+                g_orig_eur_super_cup_get_ss = reinterpret_cast<EurSuperCupGetSsFn>(*slot71);
+                *slot71 = reinterpret_cast<uintptr_t>(&hook_mf_eur_super_cup_get_stage_settings);
+                VirtualProtect(slot71, sizeof(uintptr_t), oldp, &oldp);
+                super_cup_hook_ok = true;
+            }
+        }
+    }
+    log_newgame_diag("UEFA_SUPER_CUP_NO_ET_HOOK: slot71_installed=%d (year>=2023 -> 0x0002 penalties only)",
+                     super_cup_hook_ok ? 1 : 0);
+
 
     if (!g_mf_cfg.enabled || !g_mf_cfg.multihost ||
         (!era_is_modern_formats() && !era_dynamic_format_evolution_enabled())) {

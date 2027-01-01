@@ -769,7 +769,8 @@ static inline bool mr_is_friendly_match_live(const void* fx, const void* tb, con
             friendly = true;
         }
     }
-    if (!friendly && mkey != 0ull && mkey == g_mr_last_match_key &&
+    // State of the live session. Background matches run on other threads and must not look at it.
+    if (!friendly && mkey != 0ull && GetCurrentThreadId() == g_main_tid && mkey == g_mr_last_match_key &&
         g_mr_live_is_friendly.load(std::memory_order_acquire)) {
         friendly = true;
     }

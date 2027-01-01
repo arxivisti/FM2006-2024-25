@@ -61,6 +61,16 @@ static constexpr uintptr_t VA_PSI_SET_STAT           = 0x00AB3750u; // 6B: 8A 44
 static constexpr uintptr_t VA_PSI_ADD_STAT           = 0x00AB37D0u; // 6B: 8A 44 24 08 84 C0
 static constexpr uint32_t  VA_VT_PLAYER_STATS        = 0x0110E644u;
 static constexpr uint32_t  VA_VT_STREAMABLE          = 0x00E312FCu;
+static constexpr uintptr_t VA_PRD_SAVE               = 0x0075ADC0u; // 6B: 56 57 8B 7C 24 0C (PERSON_RECORD_DATA::save, ret 4)
+static constexpr uintptr_t VA_COMP_SAVE              = 0x00A8B2E0u; // 6B: 55 8B 6C 24 08 56 (COMP::save, ret 0xC)
+static constexpr uintptr_t VA_TEAM_COUNT_REAL_PL     = 0x00A1EDF0u; // 8B: 53 66 8B 99 88 00 00 00 (TEAM::count_real_players, ret)
+static constexpr uint32_t  VA_VT_SI_DATE             = 0x00E32604u;
+static constexpr uint32_t  VA_VT_COMP_HISTORY        = 0x010E1BC4u;
+static constexpr uint32_t  VA_SA_VT_ACTUAL_PLAYER    = 0x010F12F4u;
+static constexpr uint32_t  VA_SA_VT_ACTUAL_PL_AND_NP = 0x0110AFECu;
+static constexpr uint32_t  VA_SA_VT_VIRTUAL_PLAYER   = 0x010F77E4u;
+static constexpr uint32_t  VA_SA_VT_YOUTH_PLAYER     = 0x010E5528u;
+static constexpr uint32_t  VA_SA_VT_BASE_PLAYER      = 0x010DF8D4u;
 
 static constexpr uint32_t FM_SAVE_MAGIC_U32 = 0x075BCD15u; // Verified push 0x75bcd15 at 0x00C856EE & 0x00C8576C!
 
@@ -918,6 +928,245 @@ static uint8_t __fastcall hook_psi_add_stat(void* psi, void* /*edx*/, uint32_t s
     return g_orig_psi_add_stat ? g_orig_psi_add_stat(psi, stat_id, slot_id, val) : 0u;
 }
 
+// =============================================================================
+// 4. Defense-in-Depth Save-Time Integrity Shields (Crash #1 & Crash #2 Backup)
+//   * PERSON_RECORD_DATA::save (0x0075ADC0): validates/restores all 12 embedded
+//     SI_DATE vtables (0x00E32604) before virtual call [vt+0x10].
+//   * COMP::save (0x00A8B2E0): validates COMP::latest_hist (+0x1C) points to a
+//     readable COMP_HISTORY (vtable 0x010E1BC4); nulls corrupted non-pointer data.
+// =============================================================================
+static constexpr size_t kPrdSiDateOffsets[12] = {
+    0x04u, 0x24u, 0x44u, 0x50u, 0x60u, 0x6Cu, 0x7Cu, 0x88u, 0x98u, 0xA4u, 0x184u, 0x1A4u
+};
+
+static inline int prd_sanitize_date_vtables_pure(uint8_t* prd) {
+    if (!prd) return 0;
+    int healed = 0;
+    for (int i = 0; i < 12; ++i) {
+        uint32_t* vt_slot = reinterpret_cast<uint32_t*>(prd + kPrdSiDateOffsets[i]);
+        if (*vt_slot != VA_VT_SI_DATE) {
+            *vt_slot = VA_VT_SI_DATE;
+            ++healed;
+        }
+    }
+    return healed;
+}
+
+static inline bool comp_sanitize_latest_hist_pure(uintptr_t* lh_slot, PsiReadVtFn read_vt) {
+    if (!lh_slot || !read_vt) return false;
+    uintptr_t p = *lh_slot;
+    if (p == 0u) return false;
+    bool ok = false;
+    uint32_t vt = read_vt(p, &ok);
+    if (!ok || vt != VA_VT_COMP_HISTORY) {
+        *lh_slot = 0u;
+        return true;
+    }
+    return false;
+}
+
+using FnPrdSave_t  = uint8_t (__thiscall*)(void* prd, void* stream);
+using FnCompSave_t = uint8_t (__thiscall*)(void* comp, void* stream, uint32_t a2, uint32_t a3);
+static FnPrdSave_t  g_orig_prd_save  = nullptr;
+static FnCompSave_t g_orig_comp_save = nullptr;
+static std::atomic<uint32_t> g_prd_save_heals{ 0u };
+static std::atomic<uint32_t> g_comp_save_heals{ 0u };
+
+struct PrdSanCtx { void* prd; int healed; };
+static void __cdecl prd_sanitize_live_inner(void* raw) {
+    auto* c = reinterpret_cast<PrdSanCtx*>(raw);
+    c->healed = 0;
+    if (!is_plausible_ptr(c->prd)) return;
+    c->healed = prd_sanitize_date_vtables_pure(reinterpret_cast<uint8_t*>(c->prd));
+}
+
+static uint8_t __fastcall hook_prd_save(void* prd, void* /*edx*/, void* stream) {
+    if (is_plausible_ptr(prd)) {
+        PrdSanCtx ctx{ prd, 0 };
+        if (run_guarded_call(&prd_sanitize_live_inner, &ctx) && ctx.healed > 0) {
+            uint32_t n = g_prd_save_heals.fetch_add(1u, std::memory_order_relaxed) + 1u;
+            if (n <= 32u) {
+                log_newgame_diag("PRD_SAVE_DATE_VT_HEAL #%u (0x0075ADC0): prd=%p restored %d SI_DATE vtable(s) -> 0x%08X",
+                                 n, prd, ctx.healed, VA_VT_SI_DATE);
+            }
+        }
+    }
+    return g_orig_prd_save ? g_orig_prd_save(prd, stream) : 0u;
+}
+
+struct CompHistSanCtx { void* comp; uintptr_t bad_val; bool healed; };
+static void __cdecl comp_hist_sanitize_live_inner(void* raw) {
+    auto* c = reinterpret_cast<CompHistSanCtx*>(raw);
+    c->healed = false;
+    c->bad_val = 0u;
+    if (!is_plausible_ptr(c->comp)) return;
+    uintptr_t* lh_slot = reinterpret_cast<uintptr_t*>(reinterpret_cast<uint8_t*>(c->comp) + 0x1Cu);
+    uintptr_t prev = *lh_slot;
+    if (prev != 0u && comp_sanitize_latest_hist_pure(lh_slot, &psi_live_read_vt)) {
+        c->bad_val = prev;
+        c->healed = true;
+    }
+}
+
+static uint8_t __fastcall hook_comp_save(void* comp, void* /*edx*/, void* stream, uint32_t a2, uint32_t a3) {
+    if (is_plausible_ptr(comp)) {
+        CompHistSanCtx ctx{ comp, 0u, false };
+        if (run_guarded_call(&comp_hist_sanitize_live_inner, &ctx) && ctx.healed) {
+            uint32_t n = g_comp_save_heals.fetch_add(1u, std::memory_order_relaxed) + 1u;
+            if (n <= 32u) {
+                log_newgame_diag("COMP_SAVE_HIST_HEAL #%u (0x00A8B2E0): comp=%p bad latest_hist=0x%08X -> nulled",
+                                 n, comp, static_cast<unsigned>(ctx.bad_val));
+            }
+        }
+    }
+    return g_orig_comp_save ? g_orig_comp_save(comp, stream, a2, a3) : 0u;
+}
+
+// =============================================================================
+// 5. Crash #3 Shield: TEAM::count_real_players (0x00A1EDF0) Squad UAF / Dangling
+//    Buffer Self-Heal (Prevents EIP=0x00A1EE22 AV on freed TEAM+0x80 buffer or
+//    dangling PLAYER* pointers like UTF-16LE "ng" 0x0067006E after rollover!)
+// =============================================================================
+static inline bool team_squad_is_valid_player_vt_pure(uint32_t vt) {
+    return vt == VA_SA_VT_ACTUAL_PLAYER    ||
+           vt == VA_SA_VT_ACTUAL_PL_AND_NP ||
+           vt == VA_SA_VT_VIRTUAL_PLAYER   ||
+           vt == VA_SA_VT_YOUTH_PLAYER     ||
+           vt == VA_SA_VT_BASE_PLAYER;
+}
+
+static inline bool team_squad_entry_valid_pure(
+    uintptr_t p, uint32_t primary_vt, uintptr_t vb_ptr, int32_t vb_off, uint32_t person_vt)
+{
+    // Heap PLAYER* objects cannot live inside the EXE image (< 0x01500000) or be unaligned (like 0x0067006E L"ng"!)
+    if (p < 0x01500000u || p >= 0x7FFF0000u || (p & 3u) != 0u) return false;
+    if (!team_squad_is_valid_player_vt_pure(primary_vt)) return false;
+    if (vb_ptr < 0x00E00000u || vb_ptr >= 0x01380000u) return false;
+    if (vb_off <= 0 || vb_off > 0x400) return false;
+    if (person_vt < 0x00E00000u || person_vt >= 0x01380000u) return false;
+    return true;
+}
+
+struct TeamSquadSanResult {
+    int       valid_count;
+    int       bad_count;
+    bool      detached_dangling_buf; // true if backing buffer itself was freed/reused (DO NOT WRITE into it!)
+    uintptr_t first_bad_val;
+};
+
+using TeamSquadProbeEntryFn = bool (*)(uintptr_t p);
+
+static inline TeamSquadSanResult team_squad_sanitize_array_pure(
+    uintptr_t* slots, int16_t* io_cnt, TeamSquadProbeEntryFn probe_valid)
+{
+    TeamSquadSanResult r{};
+    if (!slots || !io_cnt || !probe_valid) return r;
+    int cnt = static_cast<int>(*io_cnt);
+    if (cnt <= 0) return r;
+    if (cnt > 256) {
+        r.bad_count = cnt;
+        r.detached_dangling_buf = true;
+        *io_cnt = 0;
+        return r;
+    }
+    for (int i = 0; i < cnt; ++i) {
+        if (probe_valid(slots[i])) {
+            ++r.valid_count;
+        } else {
+            if (r.bad_count == 0) r.first_bad_val = slots[i];
+            ++r.bad_count;
+        }
+    }
+    if (r.bad_count == 0) return r;
+    // If ZERO entries are valid (or >= half of a >=4-entry array are corrupt, e.g. freed buffer reused as FM_STRING),
+    // NEVER write into `slots` (which now belongs to another live object!) — caller detaches data=nullptr, count=0!
+    if (r.valid_count == 0 || (cnt >= 4 && r.bad_count * 2 >= cnt)) {
+        r.detached_dangling_buf = true;
+        *io_cnt = 0;
+        return r;
+    }
+    // Otherwise compact isolated dangling PLAYER* slots out of the valid array in-place!
+    int w = 0;
+    for (int i = 0; i < cnt; ++i) {
+        if (probe_valid(slots[i])) slots[w++] = slots[i];
+    }
+    *io_cnt = static_cast<int16_t>(w);
+    return r;
+}
+
+using FnTeamCountRealPl_t = uint16_t (__thiscall*)(void* team);
+static FnTeamCountRealPl_t   g_orig_team_count_real_pl = nullptr;
+static std::atomic<uint32_t> g_team_squad_uaf_heals{ 0u };
+
+static bool team_squad_probe_live_entry(uintptr_t p) {
+    if (p < 0x01500000u || p >= 0x7FFF0000u || (p & 3u) != 0u) return false;
+    const uint32_t primary_vt = *reinterpret_cast<const uint32_t*>(p);
+    if (!team_squad_is_valid_player_vt_pure(primary_vt)) return false;
+    const uintptr_t vb_ptr = *reinterpret_cast<const uintptr_t*>(p + 4u);
+    if (vb_ptr < 0x00E00000u || vb_ptr >= 0x01380000u) return false;
+    const int32_t vb_off = *reinterpret_cast<const int32_t*>(vb_ptr + 4u);
+    if (vb_off <= 0 || vb_off > 0x400) return false;
+    const uint32_t person_vt = *reinterpret_cast<const uint32_t*>(p + 4u + static_cast<uintptr_t>(vb_off));
+    return team_squad_entry_valid_pure(p, primary_vt, vb_ptr, vb_off, person_vt);
+}
+
+struct TeamSqLiveCtx {
+    void*              team;
+    int16_t            old_cnt;
+    TeamSquadSanResult res;
+    bool               skip_orig;
+};
+
+static void __cdecl team_squad_sanitize_live_inner(void* raw) {
+    auto* c = reinterpret_cast<TeamSqLiveCtx*>(raw);
+    c->skip_orig = false;
+    if (!is_plausible_ptr(c->team)) { c->skip_orig = true; return; }
+    uint8_t* tb = reinterpret_cast<uint8_t*>(c->team);
+    int16_t* cnt_ptr = reinterpret_cast<int16_t*>(tb + 0x88u);
+    c->old_cnt = *cnt_ptr;
+    if (c->old_cnt <= 0) return;
+    uintptr_t** data_ptr = reinterpret_cast<uintptr_t**>(tb + 0x84u);
+    uintptr_t* slots = *data_ptr;
+    if (!is_plausible_ptr(slots)) {
+        *data_ptr = nullptr;
+        *cnt_ptr  = 0;
+        c->res.bad_count = c->old_cnt;
+        c->res.detached_dangling_buf = true;
+        c->skip_orig = true;
+        return;
+    }
+    c->res = team_squad_sanitize_array_pure(slots, cnt_ptr, &team_squad_probe_live_entry);
+    if (c->res.detached_dangling_buf) {
+        *data_ptr = nullptr;
+        *cnt_ptr  = 0;
+        c->skip_orig = true;
+    }
+}
+
+static uint16_t __fastcall hook_team_count_real_players(void* team, void* /*edx*/) {
+    if (!is_plausible_ptr(team)) return 0u;
+    TeamSqLiveCtx ctx{ team, 0, {}, false };
+    if (!run_guarded_call(&team_squad_sanitize_live_inner, &ctx)) {
+        // VEH caught an unreadable TEAM or TEAM+0x84 buffer -> safely return 0 without crashing!
+        uint32_t n = g_team_squad_uaf_heals.fetch_add(1u, std::memory_order_relaxed) + 1u;
+        if (n <= 32u) {
+            log_newgame_diag("TEAM_SQUAD_UAF_HEAL #%u (0x00A1EDF0): VEH fault probing team=%p -> returning 0", n, team);
+        }
+        return 0u;
+    }
+    if (ctx.res.bad_count > 0) {
+        uint32_t n = g_team_squad_uaf_heals.fetch_add(1u, std::memory_order_relaxed) + 1u;
+        if (n <= 32u) {
+            log_newgame_diag("TEAM_SQUAD_UAF_HEAL #%u (0x00A1EDF0): team=%p old_cnt=%d valid=%d bad=%d first_bad=0x%08X mode=%s",
+                             n, team, static_cast<int>(ctx.old_cnt), ctx.res.valid_count, ctx.res.bad_count,
+                             static_cast<unsigned>(ctx.res.first_bad_val),
+                             ctx.res.detached_dangling_buf ? "DETACH_DANGLING_BUF" : "COMPACT_SLOTS");
+        }
+    }
+    if (ctx.skip_orig) return 0u;
+    return g_orig_team_count_real_pl ? g_orig_team_count_real_pl(team) : 0u;
+}
+
 static void install_psi_r6025_shield_hooks() {
     if (!g_in_fm2006_host) return;
     char env_buf[16] = {};
@@ -929,14 +1178,22 @@ static void install_psi_r6025_shield_hooks() {
     static const uint8_t exp_dtor[7]  = { 0x6A, 0xFF, 0x68, 0x4F, 0x7B, 0xDE, 0x00 };
     static const uint8_t exp_clear[5] = { 0x53, 0x56, 0x8B, 0xD9, 0x57 };
     static const uint8_t exp_stat[6]  = { 0x8A, 0x44, 0x24, 0x08, 0x84, 0xC0 };
+    static const uint8_t exp_prd[6]   = { 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x0C };
+    static const uint8_t exp_comp[6]  = { 0x55, 0x8B, 0x6C, 0x24, 0x08, 0x56 };
+    static const uint8_t exp_tcrp[8]  = { 0x53, 0x66, 0x8B, 0x99, 0x88, 0x00, 0x00, 0x00 };
 
-    g_orig_psi_save     = reinterpret_cast<FnPsiSave_t>(install_hook(VA_PSI_SAVE,     exp_save,  sizeof(exp_save),  reinterpret_cast<void*>(&hook_psi_save),     true));
-    g_orig_psi_dtor     = reinterpret_cast<FnPsiDtor_t>(install_hook(VA_PSI_DTOR,     exp_dtor,  sizeof(exp_dtor),  reinterpret_cast<void*>(&hook_psi_dtor),     true));
-    g_orig_psi_clear    = reinterpret_cast<FnPsiClear_t>(install_hook(VA_PSI_CLEAR,   exp_clear, sizeof(exp_clear), reinterpret_cast<void*>(&hook_psi_clear),    true));
-    g_orig_psi_set_stat = reinterpret_cast<FnPsiSetStat_t>(install_hook(VA_PSI_SET_STAT, exp_stat, sizeof(exp_stat), reinterpret_cast<void*>(&hook_psi_set_stat), true));
-    g_orig_psi_add_stat = reinterpret_cast<FnPsiAddStat_t>(install_hook(VA_PSI_ADD_STAT, exp_stat, sizeof(exp_stat), reinterpret_cast<void*>(&hook_psi_add_stat), true));
+    g_orig_psi_save           = reinterpret_cast<FnPsiSave_t>(install_hook(VA_PSI_SAVE,     exp_save,  sizeof(exp_save),  reinterpret_cast<void*>(&hook_psi_save),     true));
+    g_orig_psi_dtor           = reinterpret_cast<FnPsiDtor_t>(install_hook(VA_PSI_DTOR,     exp_dtor,  sizeof(exp_dtor),  reinterpret_cast<void*>(&hook_psi_dtor),     true));
+    g_orig_psi_clear          = reinterpret_cast<FnPsiClear_t>(install_hook(VA_PSI_CLEAR,   exp_clear, sizeof(exp_clear), reinterpret_cast<void*>(&hook_psi_clear),    true));
+    g_orig_psi_set_stat       = reinterpret_cast<FnPsiSetStat_t>(install_hook(VA_PSI_SET_STAT, exp_stat, sizeof(exp_stat), reinterpret_cast<void*>(&hook_psi_set_stat), true));
+    g_orig_psi_add_stat       = reinterpret_cast<FnPsiAddStat_t>(install_hook(VA_PSI_ADD_STAT, exp_stat, sizeof(exp_stat), reinterpret_cast<void*>(&hook_psi_add_stat), true));
+    g_orig_prd_save           = reinterpret_cast<FnPrdSave_t>(install_hook(VA_PRD_SAVE,     exp_prd,   sizeof(exp_prd),   reinterpret_cast<void*>(&hook_prd_save),     true));
+    g_orig_comp_save          = reinterpret_cast<FnCompSave_t>(install_hook(VA_COMP_SAVE,   exp_comp,  sizeof(exp_comp),  reinterpret_cast<void*>(&hook_comp_save),    true));
+    g_orig_team_count_real_pl = reinterpret_cast<FnTeamCountRealPl_t>(install_hook(VA_TEAM_COUNT_REAL_PL, exp_tcrp, sizeof(exp_tcrp), reinterpret_cast<void*>(&hook_team_count_real_players), true));
 
-    log_newgame_diag("PSI_R6025_SHIELD: installed (save=%d dtor=%d clear=%d set=%d add=%d | target_vt=0x%08X)",
+    log_newgame_diag("PSI_R6025_SHIELD: installed (save=%d dtor=%d clear=%d set=%d add=%d prd_save=%d comp_save=%d team_sq_uaf=%d | target_vt=0x%08X)",
                      g_orig_psi_save ? 1 : 0, g_orig_psi_dtor ? 1 : 0, g_orig_psi_clear ? 1 : 0,
-                     g_orig_psi_set_stat ? 1 : 0, g_orig_psi_add_stat ? 1 : 0, VA_VT_PLAYER_STATS);
+                     g_orig_psi_set_stat ? 1 : 0, g_orig_psi_add_stat ? 1 : 0,
+                     g_orig_prd_save ? 1 : 0, g_orig_comp_save ? 1 : 0,
+                     g_orig_team_count_real_pl ? 1 : 0, VA_VT_PLAYER_STATS);
 }
