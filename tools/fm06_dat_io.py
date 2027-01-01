@@ -398,6 +398,15 @@ def extract_fm06_team_type(raw_bytes):
     return r.raw(3)[0]
 
 
+def w_fm06_str(out, s, fl=0):
+    if not s:
+        out.extend(struct.pack("<i", 0))
+        return
+    out.extend(struct.pack("<i", len(s)))
+    out.extend(s.encode("utf-16-le"))
+    out.extend(struct.pack("<h", 0 if fl is None else int(fl)))
+
+
 def w_fm06_str_tup(out, tup):
     w_fm06_str(out, tup[0], tup[1])
 
