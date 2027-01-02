@@ -612,7 +612,22 @@ static uint8_t __cdecl hook_bt_has_picture(const void* const* node_handle) {
         if (bt_extract_node_path_view(node_handle, &wbuf, &wlen)) {
             wchar_t era_rel[256] = {};
             int32_t remapped_face_uid = 0;
-            if (era_face_prepare_override_rel_live(wbuf, wlen, era_rel, 256, &remapped_face_uid)) {
+            // Module 54: Dynamic Era Portraits (Tier 1 era_graphics.ini -> Tier 2 era_YYYY/players/)
+            bool deg_person_force_modern = false;
+            int32_t deg_person_remapped = 0;
+            if (deg_prepare_person_override_rel_live(wbuf, wlen, era_rel, 256,
+                                                     &deg_person_force_modern, &deg_person_remapped)) {
+                BtSiStringData dsd{ 0xFFFFu, 0u, static_cast<uint16_t>(wcslen(era_rel)), 256u, era_rel };
+                BtFakePathNode dfn{ 0u, 0u, &dsd };
+                const void* dfn_ptr = &dfn;
+                t_in_has = true;
+                uint8_t dres = g_orig_bt_has_picture(&dfn_ptr);
+                t_in_has = false;
+                if (dres != 0u) return dres;
+            }
+            if (deg_person_force_modern) {
+                remapped_face_uid = deg_person_remapped;
+            } else if (era_face_prepare_override_rel_live(wbuf, wlen, era_rel, 256, &remapped_face_uid)) {
                 BtSiStringData esd{ 0xFFFFu, 0u, static_cast<uint16_t>(wcslen(era_rel)), 256u, era_rel };
                 BtFakePathNode efn{ 0u, 0u, &esd };
                 const void* efn_ptr = &efn;
@@ -636,13 +651,33 @@ static uint8_t __cdecl hook_bt_has_picture(const void* const* node_handle) {
                 return 0u; // Never display the replaced random donor's face on a historical regen!
             }
             // Block unvalidated bare-UID leakage into modern data/graphics/pictures/faces/ for 1999/00!
+            // (Explicit Tier 1 MODERN rules in era_graphics.ini override this guard cleanly.)
             int32_t q_person_uid = 0;
-            if (era_parse_person_portrait_uid_pure(wbuf, wlen, &q_person_uid) &&
+            if (!deg_person_force_modern &&
+                era_parse_person_portrait_uid_pure(wbuf, wlen, &q_person_uid) &&
                 era_should_block_modern_face_fallback_pure(g_era.start_year, g_era.gfx_overlay_present, remapped_face_uid)) {
                 return 0u;
             }
+            // Module 54: Dynamic Era Graphics (Tier 1 exact year transitions -> Tier 2 era_YYYY packs)
+            bool deg_force_modern = false;
+            if (deg_prepare_override_rel_live(wbuf, wlen, era_rel, 256, &deg_force_modern)) {
+                BtSiStringData dsd{ 0xFFFFu, 0u, static_cast<uint16_t>(wcslen(era_rel)), 256u, era_rel };
+                BtFakePathNode dfn{ 0u, 0u, &dsd };
+                const void* dfn_ptr = &dfn;
+                t_in_has = true;
+                uint8_t dres = g_orig_bt_has_picture(&dfn_ptr);
+                t_in_has = false;
+                if (dres != 0u) return dres;
+            }
             // Strict highest-priority retro club/comp/nation logo & kit overlay (overlay_map.tsv)!
-            if (era_gfx_overlay_prepare_rel_live(wbuf, wlen, era_rel, 256)) {
+            // Respects Tier 1 MODERN sentinels and year-gates 1999_00 static logos so they evolve cleanly!
+            DegCategory deg_q_cat = DEG_CAT_NONE;
+            int32_t     deg_q_uid = 0;
+            DegSlot     deg_q_slot = DEG_SLOT_ANY;
+            deg_parse_gfx_path_pure(wbuf, wlen, &deg_q_cat, &deg_q_uid, &deg_q_slot);
+            if (!deg_force_modern &&
+                deg_allow_static_overlay_pure(deg_is_enabled(), deg_get_live_effective_year(), deg_q_cat) &&
+                era_gfx_overlay_prepare_rel_live(wbuf, wlen, era_rel, 256)) {
                 BtSiStringData osd{ 0xFFFFu, 0u, static_cast<uint16_t>(wcslen(era_rel)), 256u, era_rel };
                 BtFakePathNode ofn{ 0u, 0u, &osd };
                 const void* ofn_ptr = &ofn;
@@ -705,7 +740,25 @@ static BtSiImageHandle* __cdecl hook_bt_load_picture(BtSiImageHandle* out_ret, c
         if (bt_extract_node_path_view(node_handle, &wbuf, &wlen)) {
             wchar_t era_rel[256] = {};
             int32_t remapped_face_uid = 0;
-            if (era_face_prepare_override_rel_live(wbuf, wlen, era_rel, 256, &remapped_face_uid)) {
+            // Module 54: Dynamic Era Portraits (Tier 1 era_graphics.ini -> Tier 2 era_YYYY/players/)
+            bool deg_person_force_modern = false;
+            int32_t deg_person_remapped = 0;
+            if (deg_prepare_person_override_rel_live(wbuf, wlen, era_rel, 256,
+                                                     &deg_person_force_modern, &deg_person_remapped)) {
+                BtSiStringData dsd{ 0xFFFFu, 0u, static_cast<uint16_t>(wcslen(era_rel)), 256u, era_rel };
+                BtFakePathNode dfn{ 0u, 0u, &dsd };
+                const void* dfn_ptr = &dfn;
+                t_in_load = true;
+                BtSiImageHandle* dres = g_orig_bt_load_picture(out_ret, &dfn_ptr, a3, a4, a5);
+                t_in_load = false;
+                if (dres && dres->img != nullptr) {
+                    g_era_face_overrides.fetch_add(1u, std::memory_order_relaxed);
+                    return dres;
+                }
+            }
+            if (deg_person_force_modern) {
+                remapped_face_uid = deg_person_remapped;
+            } else if (era_face_prepare_override_rel_live(wbuf, wlen, era_rel, 256, &remapped_face_uid)) {
                 BtSiStringData esd{ 0xFFFFu, 0u, static_cast<uint16_t>(wcslen(era_rel)), 256u, era_rel };
                 BtFakePathNode efn{ 0u, 0u, &esd };
                 const void* efn_ptr = &efn;
@@ -736,14 +789,47 @@ static BtSiImageHandle* __cdecl hook_bt_load_picture(BtSiImageHandle* out_ret, c
                 return out_ret; // Never fall back to replaced donor's face!
             }
             // Block unvalidated bare-UID leakage into modern data/graphics/pictures/faces/ for 1999/00!
+            // (Explicit Tier 1 MODERN rules in era_graphics.ini override this guard cleanly.)
             int32_t q_person_uid = 0;
-            if (era_parse_person_portrait_uid_pure(wbuf, wlen, &q_person_uid) &&
+            if (!deg_person_force_modern &&
+                era_parse_person_portrait_uid_pure(wbuf, wlen, &q_person_uid) &&
                 era_should_block_modern_face_fallback_pure(g_era.start_year, g_era.gfx_overlay_present, remapped_face_uid)) {
                 if (out_ret) { out_ret->vt = 0u; out_ret->img = nullptr; }
                 return out_ret;
             }
+            // Module 54: Dynamic Era Graphics (Tier 1 exact year transitions -> Tier 2 era_YYYY packs)
+            bool deg_force_modern = false;
+            if (deg_prepare_override_rel_live(wbuf, wlen, era_rel, 256, &deg_force_modern)) {
+                BtSiStringData dsd{ 0xFFFFu, 0u, static_cast<uint16_t>(wcslen(era_rel)), 256u, era_rel };
+                BtFakePathNode dfn{ 0u, 0u, &dsd };
+                const void* dfn_ptr = &dfn;
+                t_in_load = true;
+                BtSiImageHandle* dres = g_orig_bt_load_picture(out_ret, &dfn_ptr, a3, a4, a5);
+                t_in_load = false;
+                if (dres && dres->img != nullptr) {
+                    return dres;
+                }
+                static std::atomic<uint32_t> s_deg_load_fails{ 0u };
+                uint32_t fn = s_deg_load_fails.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                if (fn <= 24u) {
+                    char req8[160] = {}, rel8[160] = {};
+                    WideCharToMultiByte(CP_UTF8, 0, wbuf, static_cast<int>(wlen), req8, 159, nullptr, nullptr);
+                    WideCharToMultiByte(CP_UTF8, 0, era_rel, -1, rel8, 159, nullptr, nullptr);
+                    log_newgame_diag("DEG_LOAD_FAIL #%u: req='%s' -> rel='%s' eff_yr=%u row_yr=%d",
+                                     static_cast<unsigned>(fn), req8, rel8,
+                                     static_cast<unsigned>(deg_get_live_effective_year()),
+                                     g_era_gfx_row_year_override);
+                }
+            }
             // Strict highest-priority retro club/comp/nation logo & kit overlay (overlay_map.tsv)!
-            if (era_gfx_overlay_prepare_rel_live(wbuf, wlen, era_rel, 256)) {
+            // Respects Tier 1 MODERN sentinels and year-gates 1999_00 static logos so they evolve cleanly!
+            DegCategory deg_q_cat = DEG_CAT_NONE;
+            int32_t     deg_q_uid = 0;
+            DegSlot     deg_q_slot = DEG_SLOT_ANY;
+            deg_parse_gfx_path_pure(wbuf, wlen, &deg_q_cat, &deg_q_uid, &deg_q_slot);
+            if (!deg_force_modern &&
+                deg_allow_static_overlay_pure(deg_is_enabled(), deg_get_live_effective_year(), deg_q_cat) &&
+                era_gfx_overlay_prepare_rel_live(wbuf, wlen, era_rel, 256)) {
                 BtSiStringData osd{ 0xFFFFu, 0u, static_cast<uint16_t>(wcslen(era_rel)), 256u, era_rel };
                 BtFakePathNode ofn{ 0u, 0u, &osd };
                 const void* ofn_ptr = &ofn;

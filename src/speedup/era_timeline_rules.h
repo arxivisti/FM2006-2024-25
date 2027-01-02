@@ -1138,6 +1138,32 @@ static inline bool era_is_protected_emerging_uefa_nat_pure(int32_t nat_uid) {
     return (nat_uid == ET_NAT_MONTENEGRO || nat_uid == ET_NAT_GIBRALTAR || nat_uid == ET_NAT_KOSOVO);
 }
 
+enum EraEmergingUefaMode : uint8_t {
+    ERA_EMERGING_CLASSIC = 0u, // <2021 (or DynamicFormatEvolution=0): UCL 1QR + UEFA Cup/UEL 1QR
+    ERA_EMERGING_UECL32  = 1u, // 2021..2023 pre-Swiss UECL-32: UCL 1QR + UECL (1301398)
+    ERA_EMERGING_SWISS36 = 2u  // 2024+ Swiss-36: yield cleanly to 55-nation Access List
+};
+
+static inline EraEmergingUefaMode era_emerging_uefa_mode_pure(uint16_t cur_year,
+                                                              bool     uecl32_active,
+                                                              bool     swiss36_active) {
+    if (swiss36_active && cur_year >= 2024u) return ERA_EMERGING_SWISS36;
+    if (uecl32_active && cur_year >= 2021u && cur_year <= 2023u) return ERA_EMERGING_UECL32;
+    return ERA_EMERGING_CLASSIC;
+}
+
+// Pure predicate: should a newly woken emerging UEFA nation be registered inside EUR_SEEDING+0x48
+// so EUR_SEEDING::update_coefficients (0x00B63AA0) & Access List track its live 5-year UEFA coeff?
+static inline bool era_should_register_eur_coeff_nation_pure(int32_t  nat_uid,
+                                                             uint16_t start_year,
+                                                             uint16_t cur_year) {
+    if (start_year >= 2024u) return false;
+    if (nat_uid == ET_NAT_MONTENEGRO) return (cur_year >= 2006u);
+    if (nat_uid == ET_NAT_GIBRALTAR)  return (cur_year >= 2013u);
+    if (nat_uid == ET_NAT_KOSOVO)     return (cur_year >= 2016u);
+    return false;
+}
+
 struct EraEmergingUefaResult {
     int32_t mne_ucl_uid;
     int32_t mne_uefa_uids[2];
@@ -1145,6 +1171,9 @@ struct EraEmergingUefaResult {
     int32_t gib_uefa_uid;
     int32_t kos_ucl_uid;
     int32_t kos_uefa_uid;
+    int32_t mne_uecl_uids[2];
+    int32_t gib_uecl_uid;
+    int32_t kos_uecl_uid;
     int     ucl_q1_total_before;
     int     ucl_q1_total_after;
     int     uefa_q1_total_before;
@@ -1153,20 +1182,25 @@ struct EraEmergingUefaResult {
 };
 
 // Unified emerging-UEFA-nation Q1 slot allocator (MNE >= 2007, GIB >= 2014, KOS >= 2017):
-//   * Strictly no-op when start_year >= 2024 or modern_formats_cfg == true!
-//   * Preserves EXACT UCL 1QR & UEFA Cup 1QR bracket counts (0 array-access OOB).
+//   * Strictly no-op when start_year >= 2024, modern_formats_cfg == true, or Swiss-36 (2024+) is active!
+//   * In Classic mode (<2021): preserves EXACT UCL 1QR & UEFA Cup 1QR bracket counts (0 array-access OOB).
+//   * In UECL-32 mode (2021..2023): preserves exact UCL 1QR count & assigns emerging runners-up directly
+//     to UECL (1301398, round=1) matching real 2021-2023 UEFA Access List (ranks 34-55 -> UCL 1QR + UECL).
 //   * Never evicts human-managed clubs OR any already-admitted MNE / GIB / KOS club
 //     (zero slot duplication or cross-nation eviction conflicts when all 3 coexist!).
 static inline EraEmergingUefaResult era_assign_emerging_uefa_nations_pure(
-    EraEuroSlotCand* pool,
-    int              n,
-    uint16_t         start_year,
-    uint16_t         cur_year,
-    bool             modern_formats_cfg) {
+    EraEuroSlotCand*    pool,
+    int                 n,
+    uint16_t            start_year,
+    uint16_t            cur_year,
+    bool                modern_formats_cfg,
+    EraEmergingUefaMode mode = ERA_EMERGING_CLASSIC) {
     EraEmergingUefaResult res{};
     res.mne_ucl_uid = res.mne_uefa_uids[0] = res.mne_uefa_uids[1] = -1;
     res.gib_ucl_uid = res.gib_uefa_uid = -1;
     res.kos_ucl_uid = res.kos_uefa_uid = -1;
+    res.mne_uecl_uids[0] = res.mne_uecl_uids[1] = -1;
+    res.gib_uecl_uid = res.kos_uecl_uid = -1;
     if (!pool || n <= 0) return res;
 
     for (int i = 0; i < n; ++i) {
@@ -1174,7 +1208,7 @@ static inline EraEmergingUefaResult era_assign_emerging_uefa_nations_pure(
         if (pool[i].cont_comp_uid == ET_COMP_UEFA_CUP_UEL && pool[i].cont_round == 2u) ++res.uefa_q1_total_before;
     }
 
-    if (start_year >= 2024u || modern_formats_cfg) {
+    if (start_year >= 2024u || modern_formats_cfg || mode == ERA_EMERGING_SWISS36) {
         res.ucl_q1_total_after  = res.ucl_q1_total_before;
         res.uefa_q1_total_after = res.uefa_q1_total_before;
         return res;
@@ -1190,9 +1224,9 @@ static inline EraEmergingUefaResult era_assign_emerging_uefa_nations_pure(
         return vic;
     };
 
-    auto admit_nation = [&](int32_t nat_uid, uint32_t pref_div, int want_ucl, int want_uefa,
-                            int32_t* out_ucl, int32_t* out_uefa, int out_uefa_cap) {
-        int need_total = want_ucl + want_uefa;
+    auto admit_nation = [&](int32_t nat_uid, uint32_t pref_div, int want_ucl, int want_sec,
+                            int32_t* out_ucl, int32_t* out_uefa, int32_t* out_uecl, int out_sec_cap) {
+        int need_total = want_ucl + want_sec;
         if (need_total <= 0) return;
 
         int picked[4] = { -1, -1, -1, -1 };
@@ -1215,11 +1249,12 @@ static inline EraEmergingUefaResult era_assign_emerging_uefa_nations_pure(
         }
         if (picked_n <= 0) return;
 
-        int cur_ucl = 0, cur_uefa = 0;
+        int cur_ucl = 0, cur_sec = 0;
+        const uint32_t sec_comp = (mode == ERA_EMERGING_UECL32) ? ET_COMP_INTERTOTO : ET_COMP_UEFA_CUP_UEL;
         for (int i = 0; i < n; ++i) {
             if (pool[i].nation_uid != nat_uid) continue;
-            if (pool[i].cont_comp_uid == ET_COMP_UCL)          ++cur_ucl;
-            if (pool[i].cont_comp_uid == ET_COMP_UEFA_CUP_UEL) ++cur_uefa;
+            if (pool[i].cont_comp_uid == ET_COMP_UCL) ++cur_ucl;
+            if (pool[i].cont_comp_uid == sec_comp)    ++cur_sec;
         }
 
         int cursor = 0;
@@ -1236,28 +1271,38 @@ static inline EraEmergingUefaResult era_assign_emerging_uefa_nations_pure(
             ++res.swapped_out_count;
         }
         int u_out = 0;
-        while (cur_uefa < want_uefa && cursor < picked_n) {
-            int vic = find_lowest_victim(ET_COMP_UEFA_CUP_UEL, 2u);
-            if (vic < 0) break;
-            pool[vic].cont_comp_uid = 0u;
-            pool[vic].cont_round    = 0u;
-            pool[picked[cursor]].cont_comp_uid = ET_COMP_UEFA_CUP_UEL;
-            pool[picked[cursor]].cont_round    = 2u;
-            if (out_uefa && u_out < out_uefa_cap) out_uefa[u_out++] = pool[picked[cursor]].club_uid;
-            ++cur_uefa;
-            ++cursor;
-            ++res.swapped_out_count;
+        while (cur_sec < want_sec && cursor < picked_n) {
+            if (mode == ERA_EMERGING_UECL32) {
+                // Direct UECL (1301398) tag without shrinking UEL bracket; uecl32_launch_stage0_qual prioritizes tagged clubs!
+                pool[picked[cursor]].cont_comp_uid = ET_COMP_INTERTOTO;
+                pool[picked[cursor]].cont_round    = 1u;
+                if (out_uecl && u_out < out_sec_cap) out_uecl[u_out++] = pool[picked[cursor]].club_uid;
+                ++cur_sec;
+                ++cursor;
+                ++res.swapped_out_count;
+            } else {
+                int vic = find_lowest_victim(ET_COMP_UEFA_CUP_UEL, 2u);
+                if (vic < 0) break;
+                pool[vic].cont_comp_uid = 0u;
+                pool[vic].cont_round    = 0u;
+                pool[picked[cursor]].cont_comp_uid = ET_COMP_UEFA_CUP_UEL;
+                pool[picked[cursor]].cont_round    = 2u;
+                if (out_uefa && u_out < out_sec_cap) out_uefa[u_out++] = pool[picked[cursor]].club_uid;
+                ++cur_sec;
+                ++cursor;
+                ++res.swapped_out_count;
+            }
         }
     };
 
     if (era_should_assign_mne_uefa_pure(start_year, cur_year, modern_formats_cfg)) {
-        admit_nation(ET_NAT_MONTENEGRO, ET_COMP_YUG_MNE_D1, 1, 2, &res.mne_ucl_uid, res.mne_uefa_uids, 2);
+        admit_nation(ET_NAT_MONTENEGRO, ET_COMP_YUG_MNE_D1, 1, 2, &res.mne_ucl_uid, res.mne_uefa_uids, res.mne_uecl_uids, 2);
     }
     if (era_should_assign_gib_uefa_pure(start_year, cur_year, modern_formats_cfg)) {
-        admit_nation(ET_NAT_GIBRALTAR, 36532636u, 1, 1, &res.gib_ucl_uid, &res.gib_uefa_uid, 1);
+        admit_nation(ET_NAT_GIBRALTAR, 36532636u, 1, 1, &res.gib_ucl_uid, &res.gib_uefa_uid, &res.gib_uecl_uid, 1);
     }
     if (era_should_assign_kos_uefa_pure(start_year, cur_year, modern_formats_cfg)) {
-        admit_nation(ET_NAT_KOSOVO, ET_COMP_KOS_SUPERLIGA, 1, 1, &res.kos_ucl_uid, &res.kos_uefa_uid, 1);
+        admit_nation(ET_NAT_KOSOVO, ET_COMP_KOS_SUPERLIGA, 1, 1, &res.kos_ucl_uid, &res.kos_uefa_uid, &res.kos_uecl_uid, 1);
     }
 
     for (int i = 0; i < n; ++i) {
@@ -2702,12 +2747,87 @@ static void __cdecl era_activate_kos_clubs_and_league_inner(void* raw) {
     }
 }
 
-static void __cdecl era_assign_emerging_uefa_live_inner(void* /*arg*/) {
+// Binary-verified registration of newly woken UEFA nations (MNE >= 2006, GIB >= 2013, KOS >= 2016)
+// into EUR_SEEDING+0x48 (DEL_ARRAY<UEFA_NATION_COEFF*, int16_t>, sizeof(UEFA_NATION_COEFF) == 0x2C @ 0x00B648E8):
+// Prevents -1.000 / missing coeff records in EUR_SEEDING::update_coefficients (0x00B63AA0) and enables
+// real seasonal 5-year UEFA coefficient accumulation & Access List ranking across Dynamic Format Evolution!
+static void __cdecl era_ensure_emerging_nations_in_eur_seeding_inner(void* eur_seed) {
+    if (!is_plausible_ptr(eur_seed) || g_era.start_year >= 2024u) return;
+    uint16_t yr = *reinterpret_cast<const volatile uint16_t*>(0x014EAB3Au);
+    if (yr < 2006u || yr > 2150u) return;
+
+    void* nat_db = *reinterpret_cast<void**>(0x014EAA4Cu);
+    if (!is_plausible_ptr(nat_db)) return;
+    using FindUidFn = void* (__thiscall*)(void*, int32_t);
+    auto find_nat = reinterpret_cast<FindUidFn>(VA_ET_FIND_NATION_UID);
+
+    void* ref_eu = find_nat(nat_db, 765 /*England*/);
+    void* europe_cont = is_plausible_ptr(ref_eu)
+        ? *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(ref_eu) + 0xB8u) : nullptr;
+    if (!is_plausible_ptr(europe_cont)) return;
+
+    uint8_t* es = reinterpret_cast<uint8_t*>(eur_seed);
+    void*    vec = es + 0x48u;
+    void**   vt  = *reinterpret_cast<void***>(vec);
+    if (!is_plausible_ptr(vt)) return;
+
+    static const int32_t kEmgNats[3] = { ET_NAT_MONTENEGRO, ET_NAT_GIBRALTAR, ET_NAT_KOSOVO };
+    using GameNewFn  = void* (__cdecl*)(uint32_t);
+    using VecAddFn   = void  (__thiscall*)(void*, void*);
+
+    for (int k = 0; k < 3; ++k) {
+        int32_t nuid = kEmgNats[k];
+        if (!era_should_register_eur_coeff_nation_pure(nuid, g_era.start_year, yr)) continue;
+        void* nat = find_nat(nat_db, nuid);
+        if (!is_plausible_ptr(nat)) continue;
+        if (*reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(nat) + 0xB8u) != europe_cont) continue;
+
+        // Guarantee 5-year UEFA coefficient array (NATION+0x148) has >= 6 float slots before EUR_SEEDING reads 0..4!
+        dynrep_ensure_nation_coeff_array_min6_live(nat);
+
+        void**  data = *reinterpret_cast<void***>(es + 0x4Cu);
+        int16_t cnt  = *reinterpret_cast<const int16_t*>(es + 0x50u);
+        if (cnt < 0 || cnt >= 58) continue;
+
+        bool found = false;
+        if (is_plausible_ptr(data)) {
+            for (int16_t i = 0; i < cnt; ++i) {
+                uint8_t* ent = reinterpret_cast<uint8_t*>(data[i]);
+                if (is_plausible_ptr(ent) && *reinterpret_cast<void* const*>(ent) == nat) {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (found) continue;
+
+        uint8_t* rec = reinterpret_cast<uint8_t*>(reinterpret_cast<GameNewFn>(0x00C4E070u)(0x2Cu));
+        if (!rec) continue;
+        memset(rec, 0, 0x2Cu);
+        *reinterpret_cast<void**>(rec + 0x00u) = nat;
+        reinterpret_cast<VecAddFn>(vt[0])(vec, rec);
+        int16_t new_cnt = *reinterpret_cast<const int16_t*>(es + 0x50u);
+        log_newgame_diag("ERA_EUR_COEFF_REGISTER: added nat_uid=%d into EUR_SEEDING+0x48 (cnt=%d->%d, year=%u)",
+                         nuid, static_cast<int>(cnt), static_cast<int>(new_cnt), static_cast<unsigned>(yr));
+    }
+}
+
+static void era_ensure_emerging_nations_in_eur_seeding_live(void* eur_seed) {
+    if (g_in_fm2006_host && g_era.start_year < 2024u && is_plausible_ptr(eur_seed)) {
+        run_guarded_call(&era_ensure_emerging_nations_in_eur_seeding_inner, eur_seed);
+    }
+}
+
+static void __cdecl era_assign_emerging_uefa_live_inner(void* eur_seed) {
     uint16_t yr = *reinterpret_cast<const volatile uint16_t*>(0x014EAB3Au);
     bool want_mne = era_should_assign_mne_uefa_pure(g_era.start_year, yr, g_era.modern_formats);
     bool want_gib = era_should_assign_gib_uefa_pure(g_era.start_year, yr, g_era.modern_formats);
     bool want_kos = era_should_assign_kos_uefa_pure(g_era.start_year, yr, g_era.modern_formats);
     if (!want_mne && !want_gib && !want_kos) return;
+
+    const EraEmergingUefaMode mode = era_emerging_uefa_mode_pure(
+        yr, mf_uecl_pre_swiss32_active_for_season(yr), mf_uecl_swiss36_active_for_season(yr));
+    if (mode == ERA_EMERGING_SWISS36) return; // 55-nation Swiss-36 Access List handles MNE/GIB/KOS natively!
 
     void* nat_db  = *reinterpret_cast<void**>(0x014EAA4Cu);
     void* club_db = *reinterpret_cast<void**>(VA_ET_CLUB_DB_PTR);
@@ -2716,6 +2836,7 @@ static void __cdecl era_assign_emerging_uefa_live_inner(void* /*arg*/) {
 
     void* ucl_comp  = hook_find_by_uid(comp_db, nullptr, static_cast<int32_t>(ET_COMP_UCL));
     void* uefa_comp = hook_find_by_uid(comp_db, nullptr, static_cast<int32_t>(ET_COMP_UEFA_CUP_UEL));
+    void* uecl_comp = hook_find_by_uid(comp_db, nullptr, static_cast<int32_t>(ET_COMP_INTERTOTO));
     if (!is_plausible_ptr(ucl_comp) || !is_plausible_ptr(uefa_comp)) return;
 
     using FindUidFn = void* (__thiscall*)(void*, int32_t);
@@ -2727,6 +2848,7 @@ static void __cdecl era_assign_emerging_uefa_live_inner(void* /*arg*/) {
     static constexpr int MAX_EURO_POOL = 640;
     static EraEuroSlotCand s_pool[MAX_EURO_POOL];
     static void*           s_teams[MAX_EURO_POOL];
+    static void*           s_nats[MAX_EURO_POOL];
     static uint32_t        s_orig_comp[MAX_EURO_POOL];
     int pool_n = 0;
 
@@ -2748,7 +2870,8 @@ static void __cdecl era_assign_emerging_uefa_live_inner(void* /*arg*/) {
                       (want_kos && cnat == kos_nat);
         bool is_q1_ucl  = (cc == ucl_comp  && cr == 3u);
         bool is_q1_uefa = (cc == uefa_comp && cr == 2u);
-        if (!is_emg && !is_q1_ucl && !is_q1_uefa) continue;
+        bool is_uecl    = (mode == ERA_EMERGING_UECL32 && is_plausible_ptr(uecl_comp) && cc == uecl_comp);
+        if (!is_emg && !is_q1_ucl && !is_q1_uefa && !is_uecl) continue;
 
         void* dp = *reinterpret_cast<void**>(tb + 0x54);
         if (!is_plausible_ptr(dp)) dp = *reinterpret_cast<void**>(tb + 0x5C);
@@ -2760,16 +2883,18 @@ static void __cdecl era_assign_emerging_uefa_live_inner(void* /*arg*/) {
         s_pool[pool_n].div_uid       = duid;
         s_pool[pool_n].last_pos      = (rp >= 1 && rp <= 24) ? static_cast<uint8_t>(rp) : 0u;
         s_pool[pool_n].rep           = *reinterpret_cast<const int16_t*>(tb + 0x6C);
-        s_pool[pool_n].cont_comp_uid = is_q1_ucl ? ET_COMP_UCL : (is_q1_uefa ? ET_COMP_UEFA_CUP_UEL : 0u);
-        s_pool[pool_n].cont_round    = is_q1_ucl ? 3u : (is_q1_uefa ? 2u : 0u);
+        s_pool[pool_n].cont_comp_uid = is_q1_ucl ? ET_COMP_UCL
+                                     : (is_q1_uefa ? ET_COMP_UEFA_CUP_UEL : (is_uecl ? ET_COMP_INTERTOTO : 0u));
+        s_pool[pool_n].cont_round    = is_q1_ucl ? 3u : (is_q1_uefa ? 2u : (is_uecl ? 1u : 0u));
         s_pool[pool_n].is_human      = ((tb[0x52] & 1u) != 0u);
         s_teams[pool_n]              = tm;
+        s_nats[pool_n]               = cnat;
         s_orig_comp[pool_n]          = s_pool[pool_n].cont_comp_uid;
         ++pool_n;
     }
 
     EraEmergingUefaResult res = era_assign_emerging_uefa_nations_pure(
-        s_pool, pool_n, g_era.start_year, yr, g_era.modern_formats);
+        s_pool, pool_n, g_era.start_year, yr, g_era.modern_formats, mode);
     if (res.swapped_out_count <= 0) return;
 
     using SetCompFn = void (__thiscall*)(void*, void*);
@@ -2777,32 +2902,63 @@ static void __cdecl era_assign_emerging_uefa_live_inner(void* /*arg*/) {
     auto set_comp = reinterpret_cast<SetCompFn>(VA_ET_TEAM_SET_CONT_COMP);
     auto set_rnd  = reinterpret_cast<SetRndFn>(VA_ET_TEAM_SET_CONT_RND);
 
+    auto bump_coeff_denom = [&](void* nat_ptr, int delta) {
+        if (!is_plausible_ptr(eur_seed) || !is_plausible_ptr(nat_ptr) || delta == 0) return;
+        uint8_t* es = reinterpret_cast<uint8_t*>(eur_seed);
+        void**  data = *reinterpret_cast<void***>(es + 0x4Cu);
+        int16_t cnt  = *reinterpret_cast<const int16_t*>(es + 0x50u);
+        if (!is_plausible_ptr(data) || cnt <= 0 || cnt > 64) return;
+        for (int16_t j = 0; j < cnt; ++j) {
+            uint8_t* ent = reinterpret_cast<uint8_t*>(data[j]);
+            if (is_plausible_ptr(ent) && *reinterpret_cast<void* const*>(ent) == nat_ptr) {
+                int v = static_cast<int>(ent[0x16]) + delta;
+                if (v < 0) v = 0;
+                if (v > 12) v = 12;
+                ent[0x16] = static_cast<uint8_t>(v);
+                return;
+            }
+        }
+    };
+
     for (int i = 0; i < pool_n; ++i) {
         if (s_pool[i].cont_comp_uid == s_orig_comp[i]) continue;
         void* dst_comp = (s_pool[i].cont_comp_uid == ET_COMP_UCL) ? ucl_comp
-                       : (s_pool[i].cont_comp_uid == ET_COMP_UEFA_CUP_UEL ? uefa_comp : nullptr);
+                       : (s_pool[i].cont_comp_uid == ET_COMP_UEFA_CUP_UEL ? uefa_comp
+                       : (s_pool[i].cont_comp_uid == ET_COMP_INTERTOTO ? uecl_comp : nullptr));
         set_comp(s_teams[i], dst_comp);
         set_rnd(s_teams[i], s_pool[i].cont_round);
+        // Keep UEFA coefficient denominator (UEFA_NATION_COEFF+0x16) accurate so newly admitted
+        // emerging nations' points are NOT zeroed out by EUR_SEEDING::update_coefficients (0x00B63AE8)!
+        if (s_orig_comp[i] == 0u && s_pool[i].cont_comp_uid != 0u) {
+            bump_coeff_denom(s_nats[i], +1);
+        } else if (s_orig_comp[i] != 0u && s_pool[i].cont_comp_uid == 0u) {
+            bump_coeff_denom(s_nats[i], -1);
+        }
     }
 
     g_et_mne_uefa_assigned.fetch_add(static_cast<uint32_t>(res.swapped_out_count), std::memory_order_relaxed);
     g_et_emerging_uefa_assigned.fetch_add(static_cast<uint32_t>(res.swapped_out_count), std::memory_order_relaxed);
     log_newgame_diag(
-        "ERA_EMERGING_UEFA_%04u: MNE(UCL=%d UC=%d,%d) GIB(UCL=%d UC=%d) KOS(UCL=%d UC=%d) | "
+        "ERA_EMERGING_UEFA_%04u (mode=%u): MNE(UCL=%d UC=%d,%d UECL=%d,%d) GIB(UCL=%d UC=%d UECL=%d) KOS(UCL=%d UC=%d UECL=%d) | "
         "totals: UCL_Q1=%d->%d UEFA_Q1=%d->%d (0 overflow)",
-        static_cast<unsigned>(yr),
-        res.mne_ucl_uid, res.mne_uefa_uids[0], res.mne_uefa_uids[1],
-        res.gib_ucl_uid, res.gib_uefa_uid,
-        res.kos_ucl_uid, res.kos_uefa_uid,
+        static_cast<unsigned>(yr), static_cast<unsigned>(mode),
+        res.mne_ucl_uid, res.mne_uefa_uids[0], res.mne_uefa_uids[1], res.mne_uecl_uids[0], res.mne_uecl_uids[1],
+        res.gib_ucl_uid, res.gib_uefa_uid, res.gib_uecl_uid,
+        res.kos_ucl_uid, res.kos_uefa_uid, res.kos_uecl_uid,
         res.ucl_q1_total_before, res.ucl_q1_total_after,
         res.uefa_q1_total_before, res.uefa_q1_total_after);
 }
 
-static void __fastcall hook_et_eur_setup_yr(void* seeding, void* /*edx*/) {
-    if (g_orig_et_eur_setup_yr) g_orig_et_eur_setup_yr(seeding);
-    if (g_in_fm2006_host && g_era.start_year < 2017u && !g_era.modern_formats) {
-        run_guarded_call(&era_assign_emerging_uefa_live_inner, nullptr);
+static void era_on_eur_seed_all_post_live(void* seeding) {
+    if (g_in_fm2006_host && g_era.start_year < 2024u && !g_era.modern_formats) {
+        run_guarded_call(&era_assign_emerging_uefa_live_inner, seeding);
     }
+}
+
+static void __fastcall hook_et_eur_setup_yr(void* seeding, void* /*edx*/) {
+    era_ensure_emerging_nations_in_eur_seeding_live(seeding);
+    if (g_orig_et_eur_setup_yr) g_orig_et_eur_setup_yr(seeding);
+    era_on_eur_seed_all_post_live(seeding);
 }
 
 // =============================================================================
@@ -3578,7 +3734,9 @@ static void era_timeline_on_date_tick_live(uint16_t cur_year, uint8_t cur_month,
 
 // Lightweight O(1) daily tick invoked via g_hook_era_day_tick_cb (never skips July 1 / June 20 on holiday!)
 static void era_timeline_on_day_tick_live() {
-    if (!g_in_fm2006_host || g_era.start_year >= 2024u) return;
+    if (!g_in_fm2006_host) return;
+    deg_check_year_rollover_live(); // Runs across ALL 6 eras (incl. 2024/25 & 2026/27) on July 1!
+    if (g_era.start_year >= 2024u) return;
     uint16_t yr  = *reinterpret_cast<const volatile uint16_t*>(0x014EAB3Au);
     uint16_t doy = *reinterpret_cast<const volatile uint16_t*>(0x014EAB38u);
     if (yr < g_era.start_year || yr > 2150u || doy > 366u) return;
@@ -3739,10 +3897,19 @@ static void install_era_timeline_rules_hooks() {
         install_hook(VA_ET_YUG_D2_SLOT71, exp_yug_s71, sizeof(exp_yug_s71),
                      reinterpret_cast<void*>(&hook_et_yug_d2_slot71), true));
 
-    static const uint8_t exp_eur_sy[7] = { 0x6A, 0xFF, 0x68, 0xEB, 0x09, 0xDF, 0x00 };
-    g_orig_et_eur_setup_yr = reinterpret_cast<EtEurSetupYrFn>(
-        install_hook(VA_ET_EUR_SEED_SETUP_YR, exp_eur_sy, sizeof(exp_eur_sy),
-                     reinterpret_cast<void*>(&hook_et_eur_setup_yr), true));
+    // Share 0x00B662D0 (EUR_SEEDING::setup_year) & 0x00B63AA0 (EUR_UPD_COEFF) cleanly with Module 13
+    // via post/pre callbacks whenever Module 13 already owns 0x00B662D0 (eliminates eur_mne_hooks=0/1!).
+    g_hook_eur_upd_coeff_pre_cb = &era_ensure_emerging_nations_in_eur_seeding_live;
+    bool eur_seed_shared = false;
+    if (g_orig_eur_seed_all != nullptr) {
+        g_hook_eur_seed_post_cb = &era_on_eur_seed_all_post_live;
+        eur_seed_shared = true;
+    } else {
+        static const uint8_t exp_eur_sy[7] = { 0x6A, 0xFF, 0x68, 0xEB, 0x09, 0xDF, 0x00 };
+        g_orig_et_eur_setup_yr = reinterpret_cast<EtEurSetupYrFn>(
+            install_hook(VA_ET_EUR_SEED_SETUP_YR, exp_eur_sy, sizeof(exp_eur_sy),
+                         reinterpret_cast<void*>(&hook_et_eur_setup_yr), true));
+    }
 
     static const uint8_t exp_eur_fn[5] = { 0x53, 0x66, 0x8B, 0x59, 0x50 };
     g_orig_et_eur_find_nat = reinterpret_cast<EtEurFindNatFn>(
@@ -3755,12 +3922,13 @@ static void install_era_timeline_rules_hooks() {
     // 5. Synchronize in-memory scalar match rules for currently active era immediately
     era_timeline_sync_match_rules_live("boot");
 
-    log_newgame_diag("EraTimelineRules (Module 48): host_hook=%d (unified=%d entries=%d) regen_hook=%d fix_rule_hook=%d yug_hooks=%d/%d eur_mne_hooks=%d/%d day_tick=1 active_era=%s",
+    log_newgame_diag("EraTimelineRules (Module 48): host_hook=%d (unified=%d entries=%d) regen_hook=%d fix_rule_hook=%d yug_hooks=%d/%d eur_mne_hooks=%d/%d (shared=%d) day_tick=1 active_era=%s",
                      (g_orig_mf_add_host_year || g_orig_et_add_host_year) ? 1 : 0,
                      g_orig_mf_add_host_year ? 1 : 0, MF_VERIFIED_HOST_COUNT,
                      g_orig_et_regen_new_player ? 1 : 0,
                      g_orig_et_cup_setup_fix_rule ? 1 : 0,
                      g_orig_et_yug_d2_get_promo ? 1 : 0, g_orig_et_yug_d2_slot71 ? 1 : 0,
-                     g_orig_et_eur_setup_yr ? 1 : 0, g_orig_et_eur_find_nat ? 1 : 0,
+                     (g_orig_et_eur_setup_yr || eur_seed_shared) ? 1 : 0, g_orig_et_eur_find_nat ? 1 : 0,
+                     eur_seed_shared ? 1 : 0,
                      g_era.profile_id);
 }

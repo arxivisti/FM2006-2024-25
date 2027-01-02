@@ -1122,7 +1122,7 @@ static inline bool uecl32_launch_stage0_qual(void* comp) {
     const bool sus_rus = mf_suspend_russia_for_year(yr);
 
     // Collect top 96 valid European D1 clubs strictly disjoint from live UCL (1301394) & UEL (1301396)
-    struct Cand32 { void* tm; int32_t nat_uid; float score; };
+    struct Cand32 { void* tm; int32_t nat_uid; float score; bool tagged_uecl; };
     static Cand32 s_c32[1024];
     int nc = 0;
 
@@ -1146,7 +1146,7 @@ static inline bool uecl32_launch_stage0_qual(void* comp) {
         float sc = uefa36_get_club_coeff(tm) + static_cast<float>(elig.team_rep) * 0.004f;
         int lp = uefa_read_d1_last_pos_live(tb);
         if (lp >= 1 && lp <= 10) sc += static_cast<float>(12 - lp) * 2.5f;
-        s_c32[nc++] = { tm, elig.nat_uid, sc };
+        s_c32[nc++] = { tm, elig.nat_uid, sc, (cur_c == comp) };
     }
     if (nc < 96) return false;
 
@@ -1167,6 +1167,15 @@ static inline bool uecl32_launch_stage0_qual(void* comp) {
         if (n_nats < 64) { nat_ids[n_nats] = nu; nat_cnt[n_nats] = 0; return nat_cnt[n_nats++]; }
         return nat_cnt[0];
     };
+    // Pass 0: prioritize clubs explicitly tagged for UECL (1301398), incl. emerging nations (MNE/GIB/KOS)!
+    for (int i = 0; i < nc && n_pick < 96; ++i) {
+        if (!s_c32[i].tm || !s_c32[i].tagged_uecl) continue;
+        int& c = count_for_nat(s_c32[i].nat_uid);
+        if (c >= 2) continue;
+        ++c;
+        picked[n_pick++] = s_c32[i].tm;
+        s_c32[i].tm = nullptr;
+    }
     for (int pass = 0; pass < 2 && n_pick < 96; ++pass) {
         int cap = (pass == 0) ? 2 : 4;
         for (int i = 0; i < nc && n_pick < 96; ++i) {
@@ -1925,6 +1934,9 @@ static void __cdecl uecl36_post_set_nation_slots(void* raw) {
 }
 
 static void __fastcall hook_eur_set_nation_slots(void* es, void* /*edx*/, uint8_t flag) {
+    if (is_plausible_ptr(es) && g_hook_eur_upd_coeff_pre_cb) {
+        g_hook_eur_upd_coeff_pre_cb(es);
+    }
     if (g_orig_eur_set_slots) g_orig_eur_set_slots(es, flag);
     if (is_plausible_ptr(es) && mf_uecl_swiss36_active_for_season(mf_live_euro_season_year())) {
         EurSlotsCtx ctx{ es };
@@ -1992,15 +2004,58 @@ static void __cdecl uecl36_post_alloc_itc(void* raw) {
     }
 }
 
+// Pre-Swiss UECL-32 (2021..2023) UEFA coefficient denominator sync: vanilla alloc_itc did NOT
+// increment rec[+0x16] for Intertoto clubs, yet hook_eur_match_pts awards UECL match points!
+static void __cdecl uecl32_post_alloc_itc_denom_inner(void* raw) {
+    auto* c = reinterpret_cast<EurSlotsCtx*>(raw);
+    if (!is_plausible_ptr(c->es)) return;
+    uint8_t* es = reinterpret_cast<uint8_t*>(c->es);
+    void* uecl_comp = *reinterpret_cast<void* const*>(es + 0x70);
+    if (!is_plausible_ptr(uecl_comp)) return;
+
+    void* team_mgr = *reinterpret_cast<void* const*>(0x014EAA84u);
+    void* arr = is_plausible_ptr(team_mgr) ? *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(team_mgr) + 4) : nullptr;
+    int total = is_plausible_ptr(arr) ? *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(arr) + 8) : 0;
+
+    using GetTeamByIdxFn = void* (__thiscall*)(void*, int32_t);
+    using GetNatFn       = void* (__thiscall*)(void*);
+    using FindNatFn      = void* (__thiscall*)(void*, void*);
+    auto get_tm   = reinterpret_cast<GetTeamByIdxFn>(0x009E8CF0u);
+    auto get_nat  = reinterpret_cast<GetNatFn>(0x00A18CE0u);
+    auto find_nat = reinterpret_cast<FindNatFn>(VA_EUR_SEED_FIND_NAT);
+
+    int bumped = 0;
+    for (int idx = 0; idx < total; ++idx) {
+        void* tm = get_tm(reinterpret_cast<void*>(0x014EAA20u), idx);
+        if (!is_plausible_ptr(tm)) continue;
+        void* cur_c = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(tm) + 0xAC);
+        if (cur_c != uecl_comp) continue;
+        void* nat = get_nat(tm);
+        void* rec = is_plausible_ptr(nat) ? find_nat(c->es, nat) : nullptr;
+        if (is_plausible_ptr(rec)) {
+            uint8_t* p_den = reinterpret_cast<uint8_t*>(rec) + 0x16;
+            if (*p_den < 12u) { (*p_den)++; ++bumped; }
+        }
+    }
+    if (g_mf_cfg.log_events && bumped > 0) {
+        log_newgame_diag("UECL32_COEFF_DENOM: incremented UEFA denominator for %d UECL-32 clubs", bumped);
+    }
+}
+
 static void __fastcall hook_eur_alloc_itc(void* es, void* /*edx*/) {
     if (g_orig_eur_alloc_itc) g_orig_eur_alloc_itc(es);
-    if (is_plausible_ptr(es) && mf_uecl_swiss36_active_for_season(mf_live_euro_season_year())) {
+    if (!is_plausible_ptr(es)) return;
+    const uint16_t syr = mf_live_euro_season_year();
+    if (mf_uecl_swiss36_active_for_season(syr)) {
         EurSlotsCtx ctx{ es };
         // v0.6.3 Fix: Vanilla alloc_ucl/alloc_uel/alloc_itc decrement rec[+0x04..+0x0D] in-place when
         // modern 3-tier sums exceed 2005/06 caps (e.g. Intertoto 8/11/42); immediately restore exact
         // 2024/25+ UEFA Access List slots so UI table & league places stay 100% accurate after rollover!
         run_guarded_call(&uecl36_post_set_nation_slots, &ctx);
         run_guarded_call(&uecl36_post_alloc_itc, &ctx);
+    } else if (mf_uecl_pre_swiss32_active_for_season(syr)) {
+        EurSlotsCtx ctx{ es };
+        run_guarded_call(&uecl32_post_alloc_itc_denom_inner, &ctx);
     }
 }
 

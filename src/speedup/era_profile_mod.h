@@ -147,6 +147,8 @@ static wchar_t            g_era_exe_dir_w[MAX_PATH]        = {};
 static size_t             g_era_exe_dir_len                = 0u;
 static wchar_t            g_era_base_db_norm_w[MAX_PATH]   = {};
 static size_t             g_era_base_db_norm_len           = 0u;
+static wchar_t            g_era_base_data_norm_w[MAX_PATH] = {};
+static size_t             g_era_base_data_norm_len         = 0u;
 static wchar_t            g_era_base_gfx_norm_w[MAX_PATH]  = {};
 static size_t             g_era_base_gfx_norm_len          = 0u;
 static EraUefaS1Table     g_era_uefa_s1                    = {};
@@ -908,6 +910,10 @@ static void era_scan_profiles_in_dir(const wchar_t* exe_dir_w) {
         g_era_exe_dir_len = wcslen(g_era_exe_dir_w);
 
         wchar_t tmp[MAX_PATH] = {};
+        _snwprintf(tmp, MAX_PATH - 1, L"%ls\\data", g_era_exe_dir_w);
+        era_norm_wpath_lower(tmp, g_era_base_data_norm_w, MAX_PATH);
+        g_era_base_data_norm_len = wcslen(g_era_base_data_norm_w);
+
         _snwprintf(tmp, MAX_PATH - 1, L"%ls\\data\\db", g_era_exe_dir_w);
         era_norm_wpath_lower(tmp, g_era_base_db_norm_w, MAX_PATH);
         g_era_base_db_norm_len = wcslen(g_era_base_db_norm_w);
@@ -1602,23 +1608,71 @@ static EraFindFirstWFn g_orig_era_find_first_w = nullptr;
 static EraFindNextWFn  g_orig_era_find_next_w  = nullptr;
 static EraFindCloseFn  g_orig_era_find_close   = nullptr;
 
-// Tiny fixed pool (no heap allocations, 0 handle leaks) for root "data\graphics\*" scans
-// that inject the virtual "_era_overlay" directory entry after real entries finish.
+// Tiny fixed pool (no heap allocations, 0 handle leaks) for root "data\*" & "data\graphics\*" scans
+// that inject the virtual "_era_overlay" directory entry after real entries finish AND
+// hide "era_overrides" / "graphics_eras" from FM 2006's startup config.xml walker
+// (prevents 187k retro 1999_00 entries polluting modern 'maps' and skin cache .dat!).
 static constexpr int ERA_FIND_POOL_CAP = 32;
 struct EraFindSlot {
     HANDLE real_h;
     bool   pending_virtual_dir;
+    bool   hide_era_overrides;
+    bool   hide_graphics_eras;
 };
 static EraFindSlot g_era_find_pool[ERA_FIND_POOL_CAP] = {};
 static SRWLOCK     g_era_find_srw = SRWLOCK_INIT;
 
-static bool era_is_base_gfx_root_wildcard_w(const wchar_t* pat) {
-    if (!pat || !g_era.gfx_overlay_present || g_era_base_gfx_norm_len == 0u) return false;
+static inline bool era_should_hide_gfx_root_entry_w(const wchar_t* fname) {
+    return (fname && _wcsicmp(fname, L"era_overrides") == 0);
+}
+
+static inline bool era_should_hide_data_root_entry_w(const wchar_t* fname) {
+    return (fname && _wcsicmp(fname, L"graphics_eras") == 0);
+}
+
+static bool era_is_base_data_root_wildcard_w(const wchar_t* pat) {
+    if (!pat || g_era_base_data_norm_len == 0u) return false;
+    wchar_t norm[512] = {};
+    era_norm_wpath_lower(pat, norm, 512);
+    if (_wcsnicmp(norm, g_era_base_data_norm_w, g_era_base_data_norm_len) != 0) return false;
+    const wchar_t* tail = norm + g_era_base_data_norm_len;
+    return (wcscmp(tail, L"\\*") == 0 || wcscmp(tail, L"\\*.*") == 0);
+}
+
+static bool era_is_graphics_eras_wildcard_w(const wchar_t* pat) {
+    if (!pat || g_era_base_data_norm_len == 0u) return false;
+    wchar_t norm[512] = {};
+    era_norm_wpath_lower(pat, norm, 512);
+    if (_wcsnicmp(norm, g_era_base_data_norm_w, g_era_base_data_norm_len) != 0) return false;
+    if (norm[g_era_base_data_norm_len] != L'\\') return false;
+    const wchar_t* tail = norm + g_era_base_data_norm_len + 1u;
+    if (_wcsnicmp(tail, L"graphics_eras", 13u) != 0) return false;
+    return (tail[13] == L'\\' || tail[13] == L'\0');
+}
+
+static bool era_is_base_gfx_root_wildcard_any_w(const wchar_t* pat) {
+    if (!pat || g_era_base_gfx_norm_len == 0u) return false;
     wchar_t norm[512] = {};
     era_norm_wpath_lower(pat, norm, 512);
     if (_wcsnicmp(norm, g_era_base_gfx_norm_w, g_era_base_gfx_norm_len) != 0) return false;
     const wchar_t* tail = norm + g_era_base_gfx_norm_len;
     return (wcscmp(tail, L"\\*") == 0 || wcscmp(tail, L"\\*.*") == 0);
+}
+
+static bool era_is_era_overrides_wildcard_w(const wchar_t* pat) {
+    if (!pat || g_era_base_gfx_norm_len == 0u) return false;
+    wchar_t norm[512] = {};
+    era_norm_wpath_lower(pat, norm, 512);
+    if (_wcsnicmp(norm, g_era_base_gfx_norm_w, g_era_base_gfx_norm_len) != 0) return false;
+    if (norm[g_era_base_gfx_norm_len] != L'\\') return false;
+    const wchar_t* tail = norm + g_era_base_gfx_norm_len + 1u;
+    if (_wcsnicmp(tail, L"era_overrides", 13u) != 0) return false;
+    return (tail[13] == L'\\' || tail[13] == L'\0');
+}
+
+static bool era_is_base_gfx_root_wildcard_w(const wchar_t* pat) {
+    if (!g_era.gfx_overlay_present) return false;
+    return era_is_base_gfx_root_wildcard_any_w(pat);
 }
 
 // Pure helper: strip optional "<active_profile_id>\" scope segment right after "_era_overlay\"
@@ -1666,17 +1720,23 @@ static bool era_remap_virtual_wildcard_w(const wchar_t* pat, wchar_t* out, size_
     return true;
 }
 
-static void era_track_gfx_root_find_handle(HANDLE h) {
+static void era_track_gfx_root_find_handle_ex(HANDLE h, bool pending_virt, bool hide_overrides, bool hide_gfx_eras = false) {
     if (!h || h == INVALID_HANDLE_VALUE) return;
     AcquireSRWLockExclusive(&g_era_find_srw);
     for (int i = 0; i < ERA_FIND_POOL_CAP; ++i) {
         if (g_era_find_pool[i].real_h == nullptr) {
             g_era_find_pool[i].real_h = h;
-            g_era_find_pool[i].pending_virtual_dir = true;
+            g_era_find_pool[i].pending_virtual_dir = pending_virt;
+            g_era_find_pool[i].hide_era_overrides  = hide_overrides;
+            g_era_find_pool[i].hide_graphics_eras  = hide_gfx_eras;
             break;
         }
     }
     ReleaseSRWLockExclusive(&g_era_find_srw);
+}
+
+static void era_track_gfx_root_find_handle(HANDLE h) {
+    era_track_gfx_root_find_handle_ex(h, true, true, false);
 }
 
 static HANDLE WINAPI hook_era_FindFirstFileW(LPCWSTR lpFileName, LPWIN32_FIND_DATAW lpFindFileData) {
@@ -1687,26 +1747,75 @@ static HANDLE WINAPI hook_era_FindFirstFileW(LPCWSTR lpFileName, LPWIN32_FIND_DA
             return orig(db_dir_redir, lpFindFileData);
         }
     }
+    // Never let FM 2006's startup config.xml scanner walk data\graphics\era_overrides\*
+    // or data\graphics_eras\* directly (prevents 1999_00 retro logos polluting modern 2024/25 'maps'!).
+    if (lpFileName && (era_is_era_overrides_wildcard_w(lpFileName) || era_is_graphics_eras_wildcard_w(lpFileName))) {
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return INVALID_HANDLE_VALUE;
+    }
     if (g_era.gfx_overlay_present && lpFileName) {
         wchar_t remapped[MAX_PATH] = {};
         if (era_remap_virtual_wildcard_w(lpFileName, remapped, MAX_PATH)) {
             g_era_gfx_virtual_scans.fetch_add(1u, std::memory_order_relaxed);
             return orig(remapped, lpFindFileData);
         }
-        if (era_is_base_gfx_root_wildcard_w(lpFileName)) {
-            HANDLE h = orig(lpFileName, lpFindFileData);
-            if (h != INVALID_HANDLE_VALUE) {
-                era_track_gfx_root_find_handle(h);
+    }
+    if (lpFileName && era_is_base_data_root_wildcard_w(lpFileName)) {
+        HANDLE h = orig(lpFileName, lpFindFileData);
+        if (h != INVALID_HANDLE_VALUE) {
+            EraFindNextWFn orig_next = g_orig_era_find_next_w ? g_orig_era_find_next_w : &FindNextFileW;
+            while (lpFindFileData && era_should_hide_data_root_entry_w(lpFindFileData->cFileName)) {
+                if (!orig_next(h, lpFindFileData)) {
+                    EraFindCloseFn orig_close = g_orig_era_find_close ? g_orig_era_find_close : &FindClose;
+                    orig_close(h);
+                    SetLastError(ERROR_NO_MORE_FILES);
+                    return INVALID_HANDLE_VALUE;
+                }
             }
-            return h;
+            era_track_gfx_root_find_handle_ex(h, false, false, true);
         }
+        return h;
+    }
+    if (lpFileName && era_is_base_gfx_root_wildcard_any_w(lpFileName)) {
+        HANDLE h = orig(lpFileName, lpFindFileData);
+        if (h != INVALID_HANDLE_VALUE) {
+            EraFindNextWFn orig_next = g_orig_era_find_next_w ? g_orig_era_find_next_w : &FindNextFileW;
+            while (lpFindFileData && era_should_hide_gfx_root_entry_w(lpFindFileData->cFileName)) {
+                if (!orig_next(h, lpFindFileData)) {
+                    EraFindCloseFn orig_close = g_orig_era_find_close ? g_orig_era_find_close : &FindClose;
+                    orig_close(h);
+                    SetLastError(ERROR_NO_MORE_FILES);
+                    return INVALID_HANDLE_VALUE;
+                }
+            }
+            era_track_gfx_root_find_handle_ex(h, g_era.gfx_overlay_present, true, false);
+        }
+        return h;
     }
     return orig(lpFileName, lpFindFileData);
 }
 
 static BOOL WINAPI hook_era_FindNextFileW(HANDLE hFindFile, LPWIN32_FIND_DATAW lpFindFileData) {
     EraFindNextWFn orig = g_orig_era_find_next_w ? g_orig_era_find_next_w : &FindNextFileW;
+    bool hide_ov = false;
+    bool hide_ge = false;
+    if (hFindFile && hFindFile != INVALID_HANDLE_VALUE) {
+        AcquireSRWLockShared(&g_era_find_srw);
+        for (int i = 0; i < ERA_FIND_POOL_CAP; ++i) {
+            if (g_era_find_pool[i].real_h == hFindFile) {
+                hide_ov = g_era_find_pool[i].hide_era_overrides;
+                hide_ge = g_era_find_pool[i].hide_graphics_eras;
+                break;
+            }
+        }
+        ReleaseSRWLockShared(&g_era_find_srw);
+    }
     BOOL ok = orig(hFindFile, lpFindFileData);
+    while (ok && lpFindFileData &&
+           ((hide_ov && era_should_hide_gfx_root_entry_w(lpFindFileData->cFileName)) ||
+            (hide_ge && era_should_hide_data_root_entry_w(lpFindFileData->cFileName)))) {
+        ok = orig(hFindFile, lpFindFileData);
+    }
     if (ok) return TRUE;
     if (g_era.gfx_overlay_present && lpFindFileData && hFindFile && hFindFile != INVALID_HANDLE_VALUE) {
         bool inject = false;
@@ -1738,6 +1847,8 @@ static BOOL WINAPI hook_era_FindClose(HANDLE hFindFile) {
             if (g_era_find_pool[i].real_h == hFindFile) {
                 g_era_find_pool[i].real_h = nullptr;
                 g_era_find_pool[i].pending_virtual_dir = false;
+                g_era_find_pool[i].hide_era_overrides  = false;
+                g_era_find_pool[i].hide_graphics_eras  = false;
                 break;
             }
         }
@@ -2261,7 +2372,7 @@ static void __cdecl era_register_retro_face_node_inner(void* raw) {
 
     uint32_t res_sym = intern_w(ctx->full_key_w);
     if (!res_sym) return;
-    if (fn_has(&res_sym, kIMFL)) {
+    if (fn_has(&res_sym, kIMFL) && fn_has(&res_sym, kIMSC)) {
         ctx->ok = true;
         return;
     }

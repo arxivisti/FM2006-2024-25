@@ -396,9 +396,40 @@ static bool menu_skin_cache_is_foreign(const wchar_t* dat, const wchar_t* exe_di
     return CompareStringOrdinal(got, -1, exe_dir, -1, TRUE) != CSTR_EQUAL && !menu_skin_same_folder(got, exe_dir);
 }
 
-// Bug 7 Fix: Automatic stale skin cache invalidator (strictly touches ONLY
-// Documents\Sports Interactive\Football Manager 2006\cache\<lang>\fm2006_modern_wide.dat;
-// NEVER touches user saves in games\!). Guarantees updated flat buttons & intro.xml load immediately!
+// Fast 256 KB header scan for polluted skin caches containing leaked "graphics_eras/"
+// or "era_overrides/" entries (e.g. 1999_00 config.xml scanned into modern 2024/25 cache).
+static bool menu_skin_cache_has_era_pollution(const wchar_t* dat_path) {
+    HANDLE hf = CreateFileW(dat_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return false;
+    static const wchar_t kPat1[] = L"graphics_eras/";
+    static const wchar_t kPat2[] = L"era_overrides/";
+    constexpr size_t kChunk = 262144u; // 256 KB (1999_00 leaks appear at +0x3800!)
+    uint8_t* buf = reinterpret_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), 0, kChunk));
+    bool found = false;
+    if (buf) {
+        DWORD rd = 0;
+        if (ReadFile(hf, buf, static_cast<DWORD>(kChunk), &rd, nullptr) && rd >= 32u) {
+            auto has_u16 = [&](const wchar_t* needle, size_t nchars) -> bool {
+                const uint8_t* nb = reinterpret_cast<const uint8_t*>(needle);
+                size_t nbytes = nchars * 2u;
+                if (rd < nbytes) return false;
+                for (DWORD i = 0; i + nbytes <= rd; i += 2u) {
+                    if (memcmp(buf + i, nb, nbytes) == 0) return true;
+                }
+                return false;
+            };
+            found = has_u16(kPat1, 14u) || has_u16(kPat2, 14u);
+        }
+        HeapFree(GetProcessHeap(), 0, buf);
+    }
+    CloseHandle(hf);
+    return found;
+}
+
+// Bug 7 Fix + Module 54 Skin Cache Guard: Automatic stale/polluted skin cache invalidator
+// (strictly touches ONLY Documents\Sports Interactive\Football Manager 2006\cache\<lang>\*.dat;
+// NEVER touches user saves in games\!). Guarantees updated skin assets & zero leaked era entries!
 static void menu_skin_refresh_stale_cache() {
     wchar_t exe_dir[MAX_PATH] = {};
     if (GetModuleFileNameW(nullptr, exe_dir, MAX_PATH) == 0) return;
@@ -430,7 +461,6 @@ static void menu_skin_refresh_stale_cache() {
             if (ft > newest_skin) newest_skin = ft;
         }
     }
-    if (newest_skin == 0) return;
 
     wchar_t prof[MAX_PATH] = {};
     if (GetEnvironmentVariableW(L"USERPROFILE", prof, MAX_PATH) == 0) return;
@@ -445,21 +475,32 @@ static void menu_skin_refresh_stale_cache() {
     do {
         if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
         if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
-        wchar_t dat_p[MAX_PATH] = {};
-        _snwprintf(dat_p, MAX_PATH - 1, L"%ls\\%ls\\fm2006_modern_wide.dat", cache_root, fd.cFileName);
-        WIN32_FILE_ATTRIBUTE_DATA dfad{};
-        if (GetFileAttributesExW(dat_p, GetFileExInfoStandard, &dfad)) {
-            ULONGLONG dft = (static_cast<ULONGLONG>(dfad.ftLastWriteTime.dwHighDateTime) << 32) |
-                            static_cast<ULONGLONG>(dfad.ftLastWriteTime.dwLowDateTime);
-            if (dft < newest_skin || menu_skin_cache_is_foreign(dat_p, exe_dir)) {
+
+        wchar_t dpat[MAX_PATH] = {};
+        _snwprintf(dpat, MAX_PATH - 1, L"%ls\\%ls\\*.dat", cache_root, fd.cFileName);
+        WIN32_FIND_DATAW dfd{};
+        HANDLE hdf = FindFirstFileW(dpat, &dfd);
+        if (hdf == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (dfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            wchar_t dat_p[MAX_PATH] = {};
+            _snwprintf(dat_p, MAX_PATH - 1, L"%ls\\%ls\\%ls", cache_root, fd.cFileName, dfd.cFileName);
+            bool is_mw = (_wcsicmp(dfd.cFileName, L"fm2006_modern_wide.dat") == 0);
+            ULONGLONG dft = (static_cast<ULONGLONG>(dfd.ftLastWriteTime.dwHighDateTime) << 32) |
+                            static_cast<ULONGLONG>(dfd.ftLastWriteTime.dwLowDateTime);
+            bool polluted = menu_skin_cache_has_era_pollution(dat_p);
+            bool stale_mw = is_mw && newest_skin != 0 && (dft < newest_skin || menu_skin_cache_is_foreign(dat_p, exe_dir));
+            if (polluted || stale_mw) {
                 if (DeleteFileW(dat_p)) {
-                    char lang_a[64] = {};
+                    char lang_a[64] = {}, fn_a[96] = {};
                     WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, lang_a, sizeof(lang_a), nullptr, nullptr);
-                    log_newgame_diag("SKIN_CACHE_REFRESH: invalidated stale '%s\\fm2006_modern_wide.dat' so flat menu buttons & intro.xml reload cleanly",
-                                     lang_a);
+                    WideCharToMultiByte(CP_UTF8, 0, dfd.cFileName, -1, fn_a, sizeof(fn_a), nullptr, nullptr);
+                    log_newgame_diag("SKIN_CACHE_REFRESH: invalidated %s '%s\\%s' so graphics & skin reload cleanly",
+                                     polluted ? "era-polluted" : "stale", lang_a, fn_a);
                 }
             }
-        }
+        } while (FindNextFileW(hdf, &dfd));
+        FindClose(hdf);
     } while (FindNextFileW(hf, &fd));
     FindClose(hf);
 }
