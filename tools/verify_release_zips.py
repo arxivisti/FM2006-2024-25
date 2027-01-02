@@ -218,9 +218,9 @@ def main():
     args = ap.parse_args()
 
     specs = [
-        ("Full (v0.7.5.5)",      "full",     "OSFM_v0.7.5.5_Full_AllInOne_CC0.zip"),
-        ("Base (v0.5.5)",        "base",     "OSFM_v0.5.5_Base_AllInOne_CC0.zip"),
-        ("Multi-Era (era-0.2.5.5)", "multiera", "OSFM_MultiEra_era-0.2.5.5_AllInOne_CC0.zip"),
+        ("Full (v0.7.5.6)",         "full",     "OSFM_v0.7.5.6_Full_AllInOne_CC0.zip"),
+        ("Base (base-0.5.6)",       "base",     "OSFM_base-0.5.6_Base_AllInOne_CC0.zip"),
+        ("Multi-Era (era-0.2.5.6)", "multiera", "OSFM_MultiEra_era-0.2.5.6_AllInOne_CC0.zip"),
     ]
 
     print("=== verify_release_zips.py: Extracting & Verifying All 3 All-in-One ZIPs ===")
