@@ -36618,6 +36618,63 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0755_crashes_and_super
     return 0;
 }
 
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0757_group_stage_and_rgl_shields(double* out_m) {
+    int asserts = 0;
+    // 1. GROUP_STAGE::record_result (0x00B58850 -> 0x00B588EF NULL crash) pure resolver
+    {
+        bool ok4[4] = { true, true, true, true };
+        if (group_stage_resolve_group_idx_pure(0, 4, ok4, -1) != 0) return -1;
+        ++asserts;
+        if (group_stage_resolve_group_idx_pure(3, 4, ok4, -1) != 3) return -2;
+        ++asserts;
+        if (group_stage_resolve_group_idx_pure(4, 4, ok4, -1) != -2) return -3;
+        ++asserts;
+        if (group_stage_resolve_group_idx_pure(7, 4, ok4, -1) != -2) return -4;
+        ++asserts;
+        if (group_stage_resolve_group_idx_pure(5, 4, ok4, 2) != 2) return -5;
+        ++asserts;
+        if (group_stage_resolve_group_idx_pure(-5, 4, ok4, 1) != 1) return -6;
+        ++asserts;
+        if (group_stage_resolve_group_idx_pure(-5, 4, ok4, -1) != -2) return -7;
+        ++asserts;
+        bool ok_hole[4] = { true, true, false, true };
+        if (group_stage_resolve_group_idx_pure(2, 4, ok_hole, 1) != 1) return -8;
+        ++asserts;
+        if (group_stage_resolve_group_idx_pure(2, 4, ok_hole, 2) != -2) return -9;
+        ++asserts;
+        if (group_stage_resolve_group_idx_pure(2, 4, ok_hole, -1) != -2) return -10;
+        ++asserts;
+        if (group_stage_resolve_group_idx_pure(-1, 4, ok_hole, -1) != -1) return -11;
+        ++asserts;
+        if (group_stage_resolve_group_idx_pure(0, 0, ok4, 0) != -2) return -12;
+        ++asserts;
+    }
+    // 2. RULE_GROUP_LIST::get_at (0x01113988 -> 0x0049A540) OOB & uint8_t guard
+    {
+        if (!rgl_index_is_valid_pure(0u, 88u)) return -20;
+        ++asserts;
+        if (!rgl_index_is_valid_pure(87u, 88u)) return -21;
+        ++asserts;
+        if (rgl_index_is_valid_pure(88u, 88u)) return -22;
+        ++asserts;
+        if (rgl_index_is_valid_pure(0xFFu, 88u)) return -23;
+        ++asserts;
+        if (rgl_index_is_valid_pure(0u, 0u)) return -24;
+        ++asserts;
+        if (!rgl_index_is_valid_pure(140u, 160u)) return -25;
+        ++asserts;
+        if (rgl_index_is_valid_pure(0xFFu, 255u)) return -26;
+        ++asserts;
+    }
+    if (out_m) {
+        out_m[0] = static_cast<double>(asserts);
+        out_m[1] = 2.0; // GROUP_STAGE + RULE_GROUP_LIST
+        out_m[2] = 0.0;
+        out_m[3] = 0.0;
+    }
+    return 0;
+}
+
 extern "C" BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinst);

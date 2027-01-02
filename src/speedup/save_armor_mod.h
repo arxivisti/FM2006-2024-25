@@ -58,6 +58,11 @@ static constexpr uint32_t  VA_VT_STREAMABLE          = 0x00E312FCu;
 static constexpr uintptr_t VA_PRD_SAVE               = 0x0075ADC0u; // 6B: 56 57 8B 7C 24 0C (PERSON_RECORD_DATA::save, ret 4)
 static constexpr uintptr_t VA_COMP_SAVE              = 0x00A8B2E0u; // 6B: 55 8B 6C 24 08 56 (COMP::save, ret 0xC)
 static constexpr uintptr_t VA_TEAM_COUNT_REAL_PL     = 0x00A1EDF0u; // 8B: 53 66 8B 99 88 00 00 00 (TEAM::count_real_players, ret)
+static constexpr uintptr_t VA_GROUP_STAGE_REC_RES    = 0x00B58850u; // 6B: 53 55 8B 6C 24 0C (GROUP_STAGE::record_result, ret 0x1C)
+static constexpr uintptr_t VA_SA_RGL_VT_GET_AT       = 0x01113988u; // RULE_GROUP_LIST vtable + 0x28 (orig 0x0049A540, ret 4)
+static constexpr uintptr_t VA_SA_RGL_ORIG_GET_AT     = 0x0049A540u;
+static constexpr uintptr_t VA_SA_FIXTURE_GET_TEAM    = 0x00AD6240u; // __thiscall(fx, u8 side 0=H 1=A)
+static constexpr uintptr_t VA_SA_COMP_NOTIFY_RES     = 0x00AC7F40u; // __thiscall(comp, fix)
 static constexpr uint32_t  VA_VT_SI_DATE             = 0x00E32604u;
 static constexpr uint32_t  VA_VT_COMP_HISTORY        = 0x010E1BC4u;
 static constexpr uint32_t  VA_SA_VT_ACTUAL_PLAYER    = 0x010F12F4u;
@@ -1153,6 +1158,243 @@ static uint16_t __fastcall hook_team_count_real_players(void* team, void* /*edx*
     return g_orig_team_count_real_pl ? g_orig_team_count_real_pl(team) : 0u;
 }
 
+// =============================================================================
+// 6. RULE_GROUP_LIST::get_at (vtable 0x01113960 + 0x28 -> 0x0049A540) OOB Shield
+//    Prevents "Warning: array access out of bounds" popups during .fm save load
+//    (0x00ACB1DE) when a saved rule-group index is out-of-range (e.g. -1/0xFF or
+//    >= count); caller 0x00ACB1E6 natively handles NULL. Also supports uint8_t
+//    indices 0..254 cleanly when >127 world-league rule groups are active.
+// =============================================================================
+static inline bool rgl_index_is_valid_pure(uint8_t idx, uint8_t cnt) {
+    return (idx != 0xFFu && cnt > 0u && idx < cnt);
+}
+
+using FnRglGetAt_t = void* (__thiscall*)(void* self, int32_t idx_raw);
+static FnRglGetAt_t          g_orig_rgl_get_at = nullptr;
+static std::atomic<uint32_t> g_rgl_oob_guarded{ 0u };
+
+static void* __fastcall hook_rgl_get_at(void* self, void* /*edx*/, int32_t idx_raw) {
+    if (!is_plausible_ptr(self)) return nullptr;
+    const uint8_t* sb  = reinterpret_cast<const uint8_t*>(self);
+    const uint8_t  idx = static_cast<uint8_t>(idx_raw & 0xFF);
+    const uint8_t  cnt = sb[8u];
+    void* const*   arr = *reinterpret_cast<void* const* const*>(sb + 4u);
+    if (!rgl_index_is_valid_pure(idx, cnt) || !is_plausible_ptr(const_cast<void**>(arr))) {
+        uint32_t n = g_rgl_oob_guarded.fetch_add(1u, std::memory_order_relaxed) + 1u;
+        if (n <= 16u) {
+            log_newgame_diag("RGL_OOB_GUARD #%u (0x01113988): idx=%u (i8=%d) cnt=%u -> returning nullptr cleanly (0 OOB dialog)",
+                             n, static_cast<unsigned>(idx), static_cast<int>(static_cast<int8_t>(idx)),
+                             static_cast<unsigned>(cnt));
+        }
+        return nullptr;
+    }
+    return arr[idx];
+}
+
+// =============================================================================
+// 7. GROUP_STAGE::record_result (0x00B58850) OOB & NULL-Group Crash Shield
+//    Fixes BoldFatCat crash @ EIP=0x00B588EF (0xC0000005 READ at 0x00000000)
+//    immediately following DEL_ARRAY<LEAGUE_STAGE*, int8_t> OOB warning @ 0x00B588E6
+//    when fixture->group_index (+0x69) is out-of-range or points to a NULL group slot!
+//    Attempts safe team-membership self-heal across valid LEAGUE_STAGE* groups before
+//    skipping cleanly, and also NULL-guards the gidx == -1 broadcast loop (0x00B588A3).
+// =============================================================================
+static inline int8_t group_stage_resolve_group_idx_pure(
+    int8_t raw_gidx, int8_t ngrp, const bool* slot_valid, int8_t team_match_idx)
+{
+    if (raw_gidx == -1) return -1;
+    if (ngrp <= 0 || ngrp > 64 || !slot_valid) return -2;
+    if (raw_gidx >= 0 && raw_gidx < ngrp && slot_valid[raw_gidx]) return raw_gidx;
+    if (team_match_idx >= 0 && team_match_idx < ngrp && slot_valid[team_match_idx]) return team_match_idx;
+    return -2;
+}
+
+using FnGroupStageRecRes_t = void (__thiscall*)(void* gs, void* fix,
+                                                uint32_t a2, uint32_t a3, uint32_t a4,
+                                                uint32_t a5, uint32_t a6, uint32_t a7);
+static FnGroupStageRecRes_t  g_orig_group_stage_rec_res = nullptr;
+static std::atomic<uint32_t> g_gs_rec_healed{ 0u };
+static std::atomic<uint32_t> g_gs_rec_skipped{ 0u };
+
+struct GsProbeCtx {
+    void*  gs;
+    void*  fix;
+    int8_t raw_gidx;
+    int8_t ngrp;
+    int8_t resolved_idx;
+    bool   any_null_in_broadcast;
+    void*  valid_groups[64];
+    int    valid_count;
+};
+
+static bool gs_league_stage_contains_team(void* grp, void* home_tm, void* away_tm) {
+    if (!is_plausible_ptr(grp)) return false;
+    const uint8_t* gb   = reinterpret_cast<const uint8_t*>(grp);
+    const uint8_t* lss  = *reinterpret_cast<const uint8_t* const*>(gb + 0x24u);
+    const uint8_t* rows = *reinterpret_cast<const uint8_t* const*>(gb + 0x1Cu);
+    if (!is_plausible_ptr(const_cast<uint8_t*>(lss)) || !is_plausible_ptr(const_cast<uint8_t*>(rows))) return false;
+    int nt = static_cast<int>(static_cast<int8_t>(lss[0x0Bu]));
+    if (nt <= 0 || nt > 64) return false;
+    for (int r = 0; r < nt; ++r) {
+        void* rtm = *reinterpret_cast<void* const*>(rows + static_cast<size_t>(r) * 0x4Cu);
+        if (rtm && (rtm == home_tm || rtm == away_tm)) return true;
+    }
+    return false;
+}
+
+static void __cdecl gs_rec_probe_inner(void* raw) {
+    auto* c = reinterpret_cast<GsProbeCtx*>(raw);
+    c->resolved_idx = -2;
+    c->any_null_in_broadcast = false;
+    c->valid_count = 0;
+    if (!is_plausible_ptr(c->gs) || !is_plausible_ptr(c->fix)) return;
+
+    uint8_t* gb = reinterpret_cast<uint8_t*>(c->gs);
+    uint8_t* fb = reinterpret_cast<uint8_t*>(c->fix);
+    c->raw_gidx = static_cast<int8_t>(fb[0x69u]);
+    c->ngrp     = static_cast<int8_t>(gb[0x30u]);
+
+    void* const* arr = *reinterpret_cast<void* const* const*>(gb + 0x2Cu);
+    if (c->ngrp <= 0 || c->ngrp > 64 || !is_plausible_ptr(const_cast<void**>(arr))) {
+        c->resolved_idx = (c->raw_gidx == -1) ? -1 : -2;
+        return;
+    }
+
+    bool slot_ok[64] = {};
+    for (int i = 0; i < c->ngrp; ++i) {
+        if (is_plausible_ptr(arr[i])) {
+            slot_ok[i] = true;
+            c->valid_groups[c->valid_count++] = arr[i];
+        } else {
+            c->any_null_in_broadcast = true;
+        }
+    }
+
+    if (c->raw_gidx == -1) {
+        c->resolved_idx = -1;
+        return;
+    }
+    if (c->raw_gidx >= 0 && c->raw_gidx < c->ngrp && slot_ok[c->raw_gidx]) {
+        c->resolved_idx = c->raw_gidx;
+        return;
+    }
+
+    using GetFxTmFn = void* (__thiscall*)(void*, uint8_t);
+    auto get_tm = reinterpret_cast<GetFxTmFn>(VA_SA_FIXTURE_GET_TEAM);
+    void* home_tm = get_tm(c->fix, 0u);
+    void* away_tm = get_tm(c->fix, 1u);
+    int8_t match_idx = -1;
+    if (is_plausible_ptr(home_tm) || is_plausible_ptr(away_tm)) {
+        for (int i = 0; i < c->ngrp; ++i) {
+            if (slot_ok[i] && gs_league_stage_contains_team(arr[i], home_tm, away_tm)) {
+                match_idx = static_cast<int8_t>(i);
+                break;
+            }
+        }
+    }
+    c->resolved_idx = group_stage_resolve_group_idx_pure(c->raw_gidx, c->ngrp, slot_ok, match_idx);
+    if (c->resolved_idx >= 0 && c->resolved_idx != c->raw_gidx) {
+        fb[0x69u] = static_cast<uint8_t>(c->resolved_idx);
+    }
+}
+
+struct GsManualDispatchCtx {
+    void*    gs;
+    void*    fix;
+    void**   groups;
+    int      count;
+    uint32_t a2, a3, a4, a5, a6, a7;
+};
+
+static void __cdecl gs_manual_broadcast_inner(void* raw) {
+    auto* d = reinterpret_cast<GsManualDispatchCtx*>(raw);
+    if (!is_plausible_ptr(d->gs) || !is_plausible_ptr(d->fix)) return;
+    uint8_t* gb = reinterpret_cast<uint8_t*>(d->gs);
+    gb[0x0Au] = 1u;
+    for (int i = 0; i < d->count; ++i) {
+        void* grp = d->groups[i];
+        if (!is_plausible_ptr(grp)) continue;
+        void* const* vt = *reinterpret_cast<void* const* const*>(grp);
+        if (!is_plausible_ptr(const_cast<void**>(vt))) continue;
+        auto fn_rec = reinterpret_cast<FnGroupStageRecRes_t>(vt[1]);
+        if (fn_rec) fn_rec(grp, d->fix, d->a2, d->a3, d->a4, d->a5, d->a6, d->a7);
+    }
+    uint8_t* stg_set = *reinterpret_cast<uint8_t**>(gb + 0x1Cu);
+    if (is_plausible_ptr(stg_set) && stg_set[0x18u] != 0u) {
+        void* const* gvt = *reinterpret_cast<void* const* const*>(gb);
+        if (is_plausible_ptr(const_cast<void**>(gvt))) {
+            using GetCompFn = void* (__thiscall*)(void*);
+            using NotifyFn  = void  (__thiscall*)(void*, void*);
+            void* comp = reinterpret_cast<GetCompFn>(gvt[0x44u / 4u])(d->gs);
+            if (is_plausible_ptr(comp)) {
+                reinterpret_cast<NotifyFn>(VA_SA_COMP_NOTIFY_RES)(comp, d->fix);
+            }
+        }
+    }
+}
+
+static void __fastcall hook_group_stage_record_result(void* gs, void* /*edx*/, void* fix,
+                                                      uint32_t a2, uint32_t a3, uint32_t a4,
+                                                      uint32_t a5, uint32_t a6, uint32_t a7) {
+    if (!g_orig_group_stage_rec_res) return;
+    if (!is_plausible_ptr(gs) || !is_plausible_ptr(fix)) return;
+
+    const uint8_t* gb   = reinterpret_cast<const uint8_t*>(gs);
+    const uint8_t* fb   = reinterpret_cast<const uint8_t*>(fix);
+    const int8_t   gidx = static_cast<int8_t>(fb[0x69u]);
+    const int8_t   ngrp = static_cast<int8_t>(gb[0x30u]);
+    void* const*   arr  = *reinterpret_cast<void* const* const*>(gb + 0x2Cu);
+    if (gidx >= 0 && gidx < ngrp && ngrp <= 64 &&
+        is_plausible_ptr(const_cast<void**>(arr)) && is_plausible_ptr(arr[gidx])) {
+        g_orig_group_stage_rec_res(gs, fix, a2, a3, a4, a5, a6, a7);
+        return;
+    }
+
+    GsProbeCtx ctx{ gs, fix, gidx, ngrp, -2, false, {}, 0 };
+    if (!run_guarded_call(&gs_rec_probe_inner, &ctx)) {
+        uint32_t n = g_gs_rec_skipped.fetch_add(1u, std::memory_order_relaxed) + 1u;
+        if (n <= 32u) {
+            log_newgame_diag("GROUP_STAGE_OOB_GUARD #%u (0x00B58850): VEH fault probing gs=%p fix=%p -> skipped cleanly",
+                             n, gs, fix);
+        }
+        return;
+    }
+
+    if (ctx.resolved_idx == -1) {
+        if (!ctx.any_null_in_broadcast) {
+            g_orig_group_stage_rec_res(gs, fix, a2, a3, a4, a5, a6, a7);
+        } else {
+            uint32_t n = g_gs_rec_healed.fetch_add(1u, std::memory_order_relaxed) + 1u;
+            if (n <= 32u) {
+                log_newgame_diag("GROUP_STAGE_NULL_SLOT_GUARD #%u (0x00B58850): broadcast gidx=-1 had NULL group(s) (valid=%d/%d) -> safe dispatch",
+                                 n, ctx.valid_count, static_cast<int>(ctx.ngrp));
+            }
+            GsManualDispatchCtx d{ gs, fix, ctx.valid_groups, ctx.valid_count, a2, a3, a4, a5, a6, a7 };
+            run_guarded_call(&gs_manual_broadcast_inner, &d);
+        }
+        return;
+    }
+
+    if (ctx.resolved_idx >= 0) {
+        if (ctx.resolved_idx != ctx.raw_gidx) {
+            uint32_t n = g_gs_rec_healed.fetch_add(1u, std::memory_order_relaxed) + 1u;
+            if (n <= 32u) {
+                log_newgame_diag("GROUP_STAGE_OOB_HEAL #%u (0x00B58850): gs=%p fix=%p gidx=%d -> %d (ngrp=%d, 0x00B588EF averted!)",
+                                 n, gs, fix, static_cast<int>(ctx.raw_gidx), static_cast<int>(ctx.resolved_idx),
+                                 static_cast<int>(ctx.ngrp));
+            }
+        }
+        g_orig_group_stage_rec_res(gs, fix, a2, a3, a4, a5, a6, a7);
+        return;
+    }
+
+    uint32_t n = g_gs_rec_skipped.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    if (n <= 32u) {
+        log_newgame_diag("GROUP_STAGE_OOB_GUARD #%u (0x00B58850): gs=%p fix=%p bad gidx=%d (ngrp=%d, valid=%d) -> skipped (0x00B588EF crash averted!)",
+                         n, gs, fix, static_cast<int>(ctx.raw_gidx), static_cast<int>(ctx.ngrp), ctx.valid_count);
+    }
+}
+
 static void install_psi_r6025_shield_hooks() {
     if (!g_in_fm2006_host) return;
     char env_buf[16] = {};
@@ -1167,19 +1409,36 @@ static void install_psi_r6025_shield_hooks() {
     static const uint8_t exp_prd[6]   = { 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x0C };
     static const uint8_t exp_comp[6]  = { 0x55, 0x8B, 0x6C, 0x24, 0x08, 0x56 };
     static const uint8_t exp_tcrp[8]  = { 0x53, 0x66, 0x8B, 0x99, 0x88, 0x00, 0x00, 0x00 };
+    static const uint8_t exp_gsrr[6]  = { 0x53, 0x55, 0x8B, 0x6C, 0x24, 0x0C };
 
-    g_orig_psi_save           = reinterpret_cast<FnPsiSave_t>(install_hook(VA_PSI_SAVE,     exp_save,  sizeof(exp_save),  reinterpret_cast<void*>(&hook_psi_save),     true));
-    g_orig_psi_dtor           = reinterpret_cast<FnPsiDtor_t>(install_hook(VA_PSI_DTOR,     exp_dtor,  sizeof(exp_dtor),  reinterpret_cast<void*>(&hook_psi_dtor),     true));
-    g_orig_psi_clear          = reinterpret_cast<FnPsiClear_t>(install_hook(VA_PSI_CLEAR,   exp_clear, sizeof(exp_clear), reinterpret_cast<void*>(&hook_psi_clear),    true));
-    g_orig_psi_set_stat       = reinterpret_cast<FnPsiSetStat_t>(install_hook(VA_PSI_SET_STAT, exp_stat, sizeof(exp_stat), reinterpret_cast<void*>(&hook_psi_set_stat), true));
-    g_orig_psi_add_stat       = reinterpret_cast<FnPsiAddStat_t>(install_hook(VA_PSI_ADD_STAT, exp_stat, sizeof(exp_stat), reinterpret_cast<void*>(&hook_psi_add_stat), true));
-    g_orig_prd_save           = reinterpret_cast<FnPrdSave_t>(install_hook(VA_PRD_SAVE,     exp_prd,   sizeof(exp_prd),   reinterpret_cast<void*>(&hook_prd_save),     true));
-    g_orig_comp_save          = reinterpret_cast<FnCompSave_t>(install_hook(VA_COMP_SAVE,   exp_comp,  sizeof(exp_comp),  reinterpret_cast<void*>(&hook_comp_save),    true));
-    g_orig_team_count_real_pl = reinterpret_cast<FnTeamCountRealPl_t>(install_hook(VA_TEAM_COUNT_REAL_PL, exp_tcrp, sizeof(exp_tcrp), reinterpret_cast<void*>(&hook_team_count_real_players), true));
+    g_orig_psi_save            = reinterpret_cast<FnPsiSave_t>(install_hook(VA_PSI_SAVE,     exp_save,  sizeof(exp_save),  reinterpret_cast<void*>(&hook_psi_save),     true));
+    g_orig_psi_dtor            = reinterpret_cast<FnPsiDtor_t>(install_hook(VA_PSI_DTOR,     exp_dtor,  sizeof(exp_dtor),  reinterpret_cast<void*>(&hook_psi_dtor),     true));
+    g_orig_psi_clear           = reinterpret_cast<FnPsiClear_t>(install_hook(VA_PSI_CLEAR,   exp_clear, sizeof(exp_clear), reinterpret_cast<void*>(&hook_psi_clear),    true));
+    g_orig_psi_set_stat        = reinterpret_cast<FnPsiSetStat_t>(install_hook(VA_PSI_SET_STAT, exp_stat, sizeof(exp_stat), reinterpret_cast<void*>(&hook_psi_set_stat), true));
+    g_orig_psi_add_stat        = reinterpret_cast<FnPsiAddStat_t>(install_hook(VA_PSI_ADD_STAT, exp_stat, sizeof(exp_stat), reinterpret_cast<void*>(&hook_psi_add_stat), true));
+    g_orig_prd_save            = reinterpret_cast<FnPrdSave_t>(install_hook(VA_PRD_SAVE,     exp_prd,   sizeof(exp_prd),   reinterpret_cast<void*>(&hook_prd_save),     true));
+    g_orig_comp_save           = reinterpret_cast<FnCompSave_t>(install_hook(VA_COMP_SAVE,   exp_comp,  sizeof(exp_comp),  reinterpret_cast<void*>(&hook_comp_save),    true));
+    g_orig_team_count_real_pl  = reinterpret_cast<FnTeamCountRealPl_t>(install_hook(VA_TEAM_COUNT_REAL_PL, exp_tcrp, sizeof(exp_tcrp), reinterpret_cast<void*>(&hook_team_count_real_players), true));
+    g_orig_group_stage_rec_res = reinterpret_cast<FnGroupStageRecRes_t>(install_hook(VA_GROUP_STAGE_REC_RES, exp_gsrr, sizeof(exp_gsrr), reinterpret_cast<void*>(&hook_group_stage_record_result), true));
 
-    log_newgame_diag("PSI_R6025_SHIELD: installed (save=%d dtor=%d clear=%d set=%d add=%d prd_save=%d comp_save=%d team_sq_uaf=%d | target_vt=0x%08X)",
+    int rgl_ok = 0;
+    {
+        DWORD old_prot = 0;
+        if (VirtualProtect(reinterpret_cast<void*>(VA_SA_RGL_VT_GET_AT), 4u, PAGE_READWRITE, &old_prot)) {
+            uintptr_t cur = *reinterpret_cast<const uintptr_t*>(VA_SA_RGL_VT_GET_AT);
+            if (cur == VA_SA_RGL_ORIG_GET_AT) {
+                g_orig_rgl_get_at = reinterpret_cast<FnRglGetAt_t>(cur);
+                *reinterpret_cast<uintptr_t*>(VA_SA_RGL_VT_GET_AT) = reinterpret_cast<uintptr_t>(&hook_rgl_get_at);
+                rgl_ok = 1;
+            }
+            VirtualProtect(reinterpret_cast<void*>(VA_SA_RGL_VT_GET_AT), 4u, old_prot, &old_prot);
+        }
+    }
+
+    log_newgame_diag("PSI_R6025_SHIELD: installed (save=%d dtor=%d clear=%d set=%d add=%d prd_save=%d comp_save=%d team_sq_uaf=%d grp_rec=%d rgl_oob=%d | target_vt=0x%08X)",
                      g_orig_psi_save ? 1 : 0, g_orig_psi_dtor ? 1 : 0, g_orig_psi_clear ? 1 : 0,
                      g_orig_psi_set_stat ? 1 : 0, g_orig_psi_add_stat ? 1 : 0,
                      g_orig_prd_save ? 1 : 0, g_orig_comp_save ? 1 : 0,
-                     g_orig_team_count_real_pl ? 1 : 0, VA_VT_PLAYER_STATS);
+                     g_orig_team_count_real_pl ? 1 : 0, g_orig_group_stage_rec_res ? 1 : 0, rgl_ok,
+                     VA_VT_PLAYER_STATS);
 }

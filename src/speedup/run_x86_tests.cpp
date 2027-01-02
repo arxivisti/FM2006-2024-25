@@ -3847,6 +3847,17 @@ int main(int argc, char** argv) {
         printf("         v0.7.5.6 Crash1-3+SuperCup+ReserveFallback+LAA: prd_healed=%.0f comp_heals=%.0f sc_tb=0x%04X asserts=%.0f/56\n",
                m[0], m[1], static_cast<unsigned>(m[2]), m[3]);
     }
+    // 258. v0.7.5.7 Crash Shields: GROUP_STAGE::record_result (0x00B588EF) + RULE_GROUP_LIST::get_at (0x0049A540)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0757_group_stage_and_rgl_shields"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0757_group_stage_and_rgl_shields", rc);
+        printf("         v0.7.5.7 GROUP_STAGE(0x00B588EF)+RGL(0x0049A540): asserts=%.0f/19 | shields=%.0f\n",
+               m[0], m[1]);
+    }
     run_mt_gates(dll, false, false, pass, total);
     }
 
