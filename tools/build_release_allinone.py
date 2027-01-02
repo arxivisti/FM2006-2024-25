@@ -4,10 +4,10 @@
 build_release_allinone.py -- Build 3 Self-Contained All-in-One OSFM Release ZIPs
 ================================================================================
 Packages OldSchool FM (OSFM) into 3 single-archive "extract & play" editions:
-  1. OSFM_v0.7.5.6_Full_AllInOne_CC0.zip        (main: DLL + INI pixel25d=1 + Pixel 2.5D v2.4 + 2024/25 DB + patcher)
-  2. OSFM_base-0.5.6_Base_AllInOne_CC0.zip      (main: DLL + INI pixel25d=0 + 2024/25 DB + patcher, NO viewer)
-  3. OSFM_MultiEra_era-0.2.5.6_AllInOne_CC0.zip (exp/multi-era: DLL + INI pixel25d=1/DynamicFormatEvolution=1 +
-                                                 Pixel 2.5D v2.4 + ALL 6 DBs + 6 pixel25d .bin + 6 era .bin + patcher)
+  1. OSFM_v0.7.5.7_Full_AllInOne_CC0.zip        (main: DLL + INI pixel25d=1 + Pixel 2.5D v2.4 + 2024/25 DB + patcher)
+  2. OSFM_base-0.5.7_Base_AllInOne_CC0.zip      (main: DLL + INI pixel25d=0 + 2024/25 DB + patcher, NO viewer)
+  3. OSFM_MultiEra_era-0.2.5.7_AllInOne_CC0.zip (exp/multi-era: DLL + INI pixel25d=1/DynamicFormatEvolution=1/dynamic_era_graphics=1 +
+                                                 Pixel 2.5D v2.4 + Dynamic Era Graphics pack + ALL 6 DBs + 6 pixel25d .bin + 6 era .bin + patcher)
 
 Outputs all 3 ZIPs + SHA256SUMS.txt into --out-dir (outside git!).
 100% CC0 1.0 Universal (stdlib only, zero hardcoded user paths).
@@ -44,7 +44,7 @@ DB_EXTRA_ALLOW_EXTS = (".edt", ".ddt", ".ini", ".bin", ".lnc")
 DB_JSON_ALLOW_PREFIX = ("regens_",)
 FORBIDDEN_FRAGMENTS = (".bak", ".log", ".dmp", ".pdb", ".tmp", "__pycache__", ".git", "uid_face_map", "uid_remap")
 
-README_FULL = """OldSchool FM (OSFM) v0.7.5.6 Full - All-in-One Edition (2024/25)
+README_FULL = """OldSchool FM (OSFM) v0.7.5.7 Full - All-in-One Edition (2024/25)
 =================================================================
 Everything is inside this single archive: engine DLL, Pixel 2.5D v2.4 viewer,
 HD 2D++ renderer, full 2024/25 database, modern skin, and executable patcher.
@@ -70,7 +70,7 @@ HOTKEYS & TIPS
 - Optional Graphics Megapack (faces/logos/kits): see the GitHub README link.
 """
 
-README_BASE = """OldSchool FM (OSFM) base-0.5.6 Base - All-in-One Edition (2024/25)
+README_BASE = """OldSchool FM (OSFM) base-0.5.7 Base - All-in-One Edition (2024/25)
 ===================================================================
 Lightweight single-archive edition: modern engine DLL, Zero-Risk Speedup Suite,
 HD 2D++ renderer, full 2024/25 database, modern skin, and executable patcher.
@@ -94,12 +94,14 @@ HOTKEYS & TIPS
 - Want the Pixel 2.5D v2.4 match viewer? Download the Full or Multi-Era archive.
 """
 
-README_MULTIEARA = """OldSchool FM (OSFM) Multi-Era Beta (era-0.2.5.6) - All-in-One Edition
+README_MULTIEARA = """OldSchool FM (OSFM) Multi-Era Beta (era-0.2.5.7) - All-in-One Edition
 =====================================================================
 Single-archive Multi-Era edition with ALL 6 playable start eras built in:
   1999/00 | 2005/06 | 2008/09 | 2013/14 | 2024/25 | 2026/27
 Includes engine DLL, Pixel 2.5D v2.4 viewer with era-accurate aesthetics,
-dynamic tournament format evolution (DynamicFormatEvolution=1), historical
+Dynamic Era Graphics pack (data/graphics/era_overrides/ + era_graphics.ini),
+dynamic tournament format evolution (DynamicFormatEvolution=1), emerging UEFA
+nations (Montenegro/Gibraltar/Kosovo slots & live UEFA coefficients), historical
 regens & events, full 6 databases, and executable patcher.
 
 3-STEP INSTALLATION
@@ -115,7 +117,10 @@ NOTES & TIPS
 ------------
 - Recommended setup: 5-10 nations, Top 1-2 divisions for fast multi-decade saves.
 - Beta notice: Multi-Era (especially long 1999->2030+ dynamic format transitions)
-  is actively tested; for the rock-solid 2024/25 experience, use v0.7.5.6 Full.
+  is actively tested; for the rock-solid 2024/25 experience, use v0.7.5.7 Full.
+- Dynamic Era Graphics (dynamic_era_graphics=1) switches club/league crests,
+  flags, and history-table badges automatically by era/year (edit [EraCutoffs]
+  in data/graphics/era_overrides/era_graphics.ini, or set =0 to roll back).
 - Season Speedup Suite (5 season_* switches) is enabled by default (set any
   switch to =0 under [Speedup] in fm2006_speedup.ini to disable).
 - In-match: F9 toggles HD 2D++; F10 launches Pixel 2.5D v2.4; F6 / Alt+F6 Analytics.
@@ -248,6 +253,26 @@ def collect_pixel25d_entries(game_dir: str):
     return entries
 
 
+def collect_era_overrides_entries(game_dir: str):
+    """Collect the complete Dynamic Era Graphics pack (data/graphics/era_overrides/*)."""
+    ov_dir = os.path.join(game_dir, "data", "graphics", "era_overrides")
+    ini_fp = os.path.join(ov_dir, "era_graphics.ini")
+    assert os.path.isdir(ov_dir) and os.path.isfile(ini_fp), f"Missing Dynamic Era Graphics pack: {ini_fp}"
+    entries = {}
+    for root, dirs, files in os.walk(ov_dir):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d.lower() != "__pycache__")
+        for fn in sorted(files):
+            fp = os.path.join(root, fn)
+            rel = os.path.relpath(fp, ov_dir).replace("\\", "/")
+            if _is_forbidden(rel):
+                continue
+            low = fn.lower()
+            if low.endswith((".png", ".ini", ".xml", ".txt")):
+                entries[f"data/graphics/era_overrides/{rel}"] = fp
+    assert len(entries) >= 700, f"Expected full Dynamic Era Graphics pack (>=700 files), got {len(entries)}"
+    return entries
+
+
 def build_zip(out_zip: str, items: dict):
     """Write zip deterministically with MANIFEST_SHA256.txt; items maps arc_name -> filepath or bytes."""
     manifest_lines = []
@@ -274,12 +299,12 @@ def build_zip(out_zip: str, items: dict):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Build 3 OSFM v0.7.5.6 / base-0.5.6 / era-0.2.5.6 All-in-One ZIPs.")
+    ap = argparse.ArgumentParser(description="Build 3 OSFM v0.7.5.7 / base-0.5.7 / era-0.2.5.7 All-in-One ZIPs.")
     ap.add_argument("--repo", default=os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
     ap.add_argument("--downloads", default=os.path.expanduser("~/Downloads/FM2006sg"))
     ap.add_argument("--music", default=os.path.expanduser("~/Music/Football Manager 2006/FM2006sg"))
-    ap.add_argument("--ref-zip", required=True, help="Path to previous OSFM_v0.7.5.3_Full_CC0.zip (for patcher & clean skin baseline)")
-    ap.add_argument("--out-dir", required=True, help="Output directory (outside git, e.g. release_out/v0.7.5.4)")
+    ap.add_argument("--ref-zip", required=True, help="Path to previous OSFM_v0.7.5.6_Full_AllInOne_CC0.zip (for patcher & clean skin baseline)")
+    ap.add_argument("--out-dir", required=True, help="Output directory (outside git, e.g. release_out/v0.7.5.7)")
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -298,6 +323,7 @@ def main():
     ini_era = git_read_file(args.repo, "exp/multi-era", "fm2006_speedup.ini").decode("utf-8")
     ini_era = set_ini_key(ini_era, "Match3D", "pixel25d", "1")
     ini_era = set_ini_key(ini_era, "MultiEra", "DynamicFormatEvolution", "1")
+    ini_era = set_ini_key(ini_era, "MultiEra", "dynamic_era_graphics", "1")
 
     dl_dll = os.path.join(args.downloads, "fm2006_speedup.dll")
     mu_dll = os.path.join(args.music, "fm2006_speedup.dll")
@@ -307,7 +333,7 @@ def main():
 
     print("=== Building 3 OSFM All-in-One Release Archives ===")
 
-    # 1. FULL (v0.7.5.4) from main + Downloads
+    # 1. FULL (v0.7.5.7) from main + Downloads
     full_items = collect_common_ui_entries(args.downloads, args.ref_zip, include_events=True)
     full_items.update(collect_pixel25d_entries(args.downloads))
     for arc, fp in collect_db_entries(os.path.join(args.downloads, "data", "db"), "data/db"):
@@ -317,11 +343,11 @@ def main():
     full_items["create_fm2006_2024_exe.exe"] = patcher_bytes
     full_items["LICENSE.md"] = license_bytes
     full_items["README_INSTALL.txt"] = README_FULL.encode("utf-8")
-    full_name = "OSFM_v0.7.5.6_Full_AllInOne_CC0.zip"
+    full_name = "OSFM_v0.7.5.7_Full_AllInOne_CC0.zip"
     _, full_sha = build_zip(os.path.join(args.out_dir, full_name), full_items)
     sums.append((full_sha, full_name))
 
-    # 2. BASE (v0.5.4) from main + Downloads (NO pixel25d viewer, pixel25d=0)
+    # 2. BASE (base-0.5.7) from main + Downloads (NO pixel25d viewer, pixel25d=0)
     base_items = collect_common_ui_entries(args.downloads, args.ref_zip, include_events=False)
     for arc, fp in collect_db_entries(os.path.join(args.downloads, "data", "db"), "data/db"):
         base_items[arc] = fp
@@ -330,13 +356,14 @@ def main():
     base_items["create_fm2006_2024_exe.exe"] = patcher_bytes
     base_items["LICENSE.md"] = license_bytes
     base_items["README_INSTALL.txt"] = README_BASE.encode("utf-8")
-    base_name = "OSFM_base-0.5.6_Base_AllInOne_CC0.zip"
+    base_name = "OSFM_base-0.5.7_Base_AllInOne_CC0.zip"
     _, base_sha = build_zip(os.path.join(args.out_dir, base_name), base_items)
     sums.append((base_sha, base_name))
 
-    # 3. MULTI-ERA BETA (era-0.2.5.4) from exp/multi-era + Music (ALL 6 DBs + 6 pixel25d .bin + 6 era .bin)
+    # 3. MULTI-ERA BETA (era-0.2.5.7) from exp/multi-era + Music (ALL 6 DBs + 6 pixel25d .bin + 6 era .bin + Dynamic Era Graphics)
     era_items = collect_common_ui_entries(args.music, args.ref_zip, include_events=True)
     era_items.update(collect_pixel25d_entries(args.music))
+    era_items.update(collect_era_overrides_entries(args.music))
     for arc, fp in collect_db_entries(os.path.join(args.music, "data", "db"), "data/db"):
         era_items[arc] = fp
     for prof in ("1999_00", "2005_06", "2008_09", "2013_14", "2026_27"):
@@ -348,7 +375,7 @@ def main():
     era_items["create_fm2006_2024_exe.exe"] = patcher_bytes
     era_items["LICENSE.md"] = license_bytes
     era_items["README_INSTALL.txt"] = README_MULTIEARA.encode("utf-8")
-    era_name = "OSFM_MultiEra_era-0.2.5.6_AllInOne_CC0.zip"
+    era_name = "OSFM_MultiEra_era-0.2.5.7_AllInOne_CC0.zip"
     _, era_sha = build_zip(os.path.join(args.out_dir, era_name), era_items)
     sums.append((era_sha, era_name))
 

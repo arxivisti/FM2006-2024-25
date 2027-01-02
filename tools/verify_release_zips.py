@@ -87,7 +87,7 @@ def read_ini_val(ini_path: str, section: str, key: str):
     return None
 
 
-def verify_one_zip(zip_path: str, mode: str):
+def verify_one_zip(zip_path: str, mode: str, expected_dll_sha: str = ""):
     """mode: 'full' | 'base' | 'multiera'"""
     errors = []
     if not os.path.isfile(zip_path):
@@ -126,7 +126,11 @@ def verify_one_zip(zip_path: str, mode: str):
             return fp
 
         # Core required files
-        req_file("fm2006_speedup.dll", 1_000_000)
+        dll_fp = req_file("fm2006_speedup.dll", 1_000_000)
+        if dll_fp and expected_dll_sha:
+            got_dll_sha = sha256_file(dll_fp)
+            if got_dll_sha != expected_dll_sha.upper():
+                errors.append(f"DLL SHA-256 mismatch: got={got_dll_sha} exp={expected_dll_sha.upper()}")
         ini_fp = req_file("fm2006_speedup.ini", 1_000)
         req_file("create_fm2006_2024_exe.exe", 20_000)
         req_file("README_INSTALL.txt", 200)
@@ -190,8 +194,17 @@ def verify_one_zip(zip_path: str, mode: str):
             dfe = read_ini_val(ini_fp, "MultiEra", "DynamicFormatEvolution") if ini_fp else None
             if dfe != "1":
                 errors.append(f"Expected [MultiEra] DynamicFormatEvolution=1, got {dfe!r}")
+            deg = read_ini_val(ini_fp, "MultiEra", "dynamic_era_graphics") if ini_fp else None
+            if deg != "1":
+                errors.append(f"Expected [MultiEra] dynamic_era_graphics=1, got {deg!r}")
             for eb in ERA_PROFILE_BINS:
                 req_file(eb, 1_000)
+            req_file("data/graphics/era_overrides/era_graphics.ini", 1_000)
+            req_file("data/graphics/era_overrides/custom/clubs/small/1139_pre2017.png", 100)
+            req_file("data/graphics/era_overrides/custom/clubs/small/1135_pre2021.png", 100)
+            ov_count = sum(1 for n in names if n.startswith("data/graphics/era_overrides/"))
+            if ov_count < 700:
+                errors.append(f"Expected >=700 Dynamic Era Graphics files, got {ov_count}")
 
         # Verify Zero-Risk Speedup + Season Speedup Suite flags present in INI
         if ini_fp:
@@ -215,20 +228,22 @@ def verify_one_zip(zip_path: str, mode: str):
 def main():
     ap = argparse.ArgumentParser(description="Verify all 3 OSFM All-in-One release ZIPs by extracting to temp dirs.")
     ap.add_argument("--release-dir", required=True, help="Directory containing the 3 All-in-One ZIPs")
+    ap.add_argument("--main-dll-sha", default="", help="Optional expected SHA-256 of main fm2006_speedup.dll")
+    ap.add_argument("--era-dll-sha", default="", help="Optional expected SHA-256 of exp/multi-era fm2006_speedup.dll")
     args = ap.parse_args()
 
     specs = [
-        ("Full (v0.7.5.6)",         "full",     "OSFM_v0.7.5.6_Full_AllInOne_CC0.zip"),
-        ("Base (base-0.5.6)",       "base",     "OSFM_base-0.5.6_Base_AllInOne_CC0.zip"),
-        ("Multi-Era (era-0.2.5.6)", "multiera", "OSFM_MultiEra_era-0.2.5.6_AllInOne_CC0.zip"),
+        ("Full (v0.7.5.7)",         "full",     "OSFM_v0.7.5.7_Full_AllInOne_CC0.zip",      args.main_dll_sha),
+        ("Base (base-0.5.7)",       "base",     "OSFM_base-0.5.7_Base_AllInOne_CC0.zip",    args.main_dll_sha),
+        ("Multi-Era (era-0.2.5.7)", "multiera", "OSFM_MultiEra_era-0.2.5.7_AllInOne_CC0.zip", args.era_dll_sha),
     ]
 
     print("=== verify_release_zips.py: Extracting & Verifying All 3 All-in-One ZIPs ===")
     all_ok = True
     rows = []
-    for label, mode, zname in specs:
+    for label, mode, zname, dll_sha in specs:
         zp = os.path.join(args.release_dir, zname)
-        ok, sz, sha, errs = verify_one_zip(zp, mode)
+        ok, sz, sha, errs = verify_one_zip(zp, mode, dll_sha)
         rows.append((label, zname, sz, sha, ok))
         st = "PASS" if ok else "FAIL"
         print(f"  [{st}] {zname:48s} {sz/(1024*1024):7.2f} MB  SHA256={sha}")
