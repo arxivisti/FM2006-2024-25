@@ -239,22 +239,22 @@ def load_mod29_bteam_links():
 
 
 def choose_native_ttype(b_name, nat_uid, existing_tts):
-    """Choose an authentic non-colliding FM 2006 B-team ttype (0 is senior first team)."""
+    """Choose an authentic competitive FM 2006 B-team ttype (0=senior, 11=U21 youth EXCLUDED)."""
     nl = (b_name or "").lower()
-    if any(k in nl for k in ("u23", "u-23", "u21", "u-21", "next gen", "futuro", "futures", "nxt", "jong ", "next pro")):
-        pref = [11, 3, 9, 13, 16, 14]
-    elif re.search(r"\b(iii|c)\b", nl) or nl.endswith(" c"):
-        pref = [13, 3, 9, 11, 16, 14]
+    if re.search(r"\b(iii|c)\b", nl) or nl.endswith(" c"):
+        pref = [13, 3, 9, 16, 14]
     elif "amateur" in nl:
-        pref = [14, 9, 3, 11, 13, 16]
+        pref = [14, 9, 3, 16, 13]
+    elif "jong " in nl or nat_uid == 784:
+        pref = [16, 3, 9, 13, 14]
     elif re.search(r"-\s*2\b", nl) or nat_uid in (800, 791):
-        pref = [16, 3, 9, 11, 13, 14]
+        pref = [16, 3, 9, 13, 14]
     elif re.search(r"\bii\b", nl) or nat_uid in (771, 755):
-        pref = [9, 3, 13, 14, 11, 16]
-    elif nat_uid in (776, 757, 784):
-        pref = [11, 3, 9, 13, 16, 14]
+        pref = [9, 3, 16, 13, 14]
+    elif any(k in nl for k in ("u23", "u-23", "next gen", "futuro", "futures", "nxt", "next pro")) or nat_uid in (776, 757):
+        pref = [3, 9, 16, 13, 14]
     else:
-        pref = [3, 9, 11, 13, 16, 14]
+        pref = [3, 9, 16, 13, 14]
     for tt in pref:
         if tt not in existing_tts:
             return tt
@@ -729,6 +729,36 @@ def _patch_team_rep_in_place(traw, new_rep):
     return bytes(buf), True
 
 
+def _locate_nation_rep_off(srec):
+    """Locate offset of NATION.reputation (first int16 of shared 22B block) in server_db NATION record."""
+    r = io.Reader(srec)
+    r.u8()  # record tag
+    r.raw(65)
+    for sz, fn in [(2, r.i8), (4, r.i8), (4, r.i8), (4, r.i16)]:
+        n = fn()
+        if n > 0:
+            r.raw(n * sz)
+    for _ in range(12):
+        r.i16()
+        nc = r.i8()
+        if nc > 0:
+            r.raw(nc * 4)
+    n13c = r.i16()
+    for _ in range(max(0, n13c)):
+        io._skip_kit(r, r.u8())
+    n17c = r.i16()
+    if n17c > 0:
+        r.raw(n17c * 4)
+    for _ in range(2):
+        nb = r.i16()
+        for _ in range(max(0, nb)):
+            r.string(); r.string(); r.string(); r.raw(8)
+    n2b0 = r.i16()
+    if n2b0 > 0:
+        r.raw(n2b0 * 12)
+    return r.p
+
+
 # =============================================================================
 # 5. SYSTEMIC CLUB STATUS NORMALIZATION (srv25[0]: 1=Pro, 2=Semi-Pro, 3=Amateur)
 # =============================================================================
@@ -1068,6 +1098,8 @@ def patch_one_modern_db(label, db_dir, mod29_links, fm24_job_map, extra_uid_job_
             team_coaches_cleaned += 1
 
     # --- STEP 4: SYSTEMIC FIFA-CALIBRATED NATIONAL TEAM REPUTATIONS ---
+    # Update TEAM_NAT.reputation AND keep NATION.reputation in BOTH server_db.dat & client_db.dat
+    # 100% synchronized (FM 2006 Editor and NATION loader read NATION.reputation!).
     nt_reps_changed = 0
     nat_uid_to_rep = {}
     for tr, tu, raw in s_team:
@@ -1084,6 +1116,29 @@ def patch_one_modern_db(label, db_dir, mod29_links, fm24_job_map, extra_uid_job_
                 nat_uid_to_rep[nu] = want_rep
             elif nu > 0:
                 nat_uid_to_rep[nu] = rep
+
+    nation_rep_synced = 0
+    s_nats = s_tbls["nation"]
+    c_nats = c_tbls["nation"]
+    for i, (nrid, nuid, srec) in enumerate(s_nats):
+        crec = c_nats[i][2]
+        off = _locate_nation_rep_off(srec)
+        assert srec[off:off + 22] == crec[1:23], (
+            f"NATION shared 22B parity failed for rid={nrid} uid={nuid}"
+        )
+        target_rep = nat_uid_to_rep.get(nuid)
+        if target_rep is None:
+            continue
+        cur_rep = struct.unpack_from("<h", srec, off)[0]
+        if cur_rep != target_rep:
+            sb = bytearray(srec)
+            cb = bytearray(crec)
+            struct.pack_into("<h", sb, off, target_rep)
+            struct.pack_into("<h", cb, 1, target_rep)
+            assert bytes(sb[off:off + 22]) == bytes(cb[1:23])
+            s_nats[i] = (nrid, nuid, bytes(sb))
+            c_nats[i] = (nrid, nuid, bytes(cb))
+            nation_rep_synced += 1
 
     # --- STEP 5: SYSTEMIC CLUB STATUS NORMALIZATION (srv25[0]) ---
     # Map each club_rid -> first team (div_lvl_1based, club_rep)
@@ -1197,7 +1252,7 @@ def patch_one_modern_db(label, db_dir, mod29_links, fm24_job_map, extra_uid_job_
         f"  Item 3 UKR Latin: lang_db={dict(lang_changes)} emb_cities={emb_city_chg} emb_clubs={emb_club_chg}\n"
         f"  Item 4 DoF Roles: moved={staff_moved_cnt} roles={dict(role_counts)} "
         f"teams_cleaned={team_coaches_cleaned} clubs_board_synced={board_synced}\n"
-        f"  Item 5 NT Reps  : updated={nt_reps_changed} nations\n"
+        f"  Item 5 NT Reps  : team_updated={nt_reps_changed} nation_srv_cli_synced={nation_rep_synced} nations\n"
         f"  Item 6 Club Stat: changed={status_changed} | before={dict(sorted(status_before.items()))} "
         f"-> after={dict(sorted(status_after.items()))} (dry_run={dry_run})"
     )

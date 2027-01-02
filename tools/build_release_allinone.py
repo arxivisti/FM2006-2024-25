@@ -4,9 +4,9 @@
 build_release_allinone.py -- Build 3 Self-Contained All-in-One OSFM Release ZIPs
 ================================================================================
 Packages OldSchool FM (OSFM) into 3 single-archive "extract & play" editions:
-  1. OSFM_v0.7.5.5_Full_AllInOne_CC0.zip        (main: DLL + INI pixel25d=1 + Pixel 2.5D v2.4 + 2024/25 DB + patcher)
-  2. OSFM_v0.5.5_Base_AllInOne_CC0.zip          (main: DLL + INI pixel25d=0 + 2024/25 DB + patcher, NO viewer)
-  3. OSFM_MultiEra_era-0.2.5.5_AllInOne_CC0.zip (exp/multi-era: DLL + INI pixel25d=1/DynamicFormatEvolution=1 +
+  1. OSFM_v0.7.5.6_Full_AllInOne_CC0.zip        (main: DLL + INI pixel25d=1 + Pixel 2.5D v2.4 + 2024/25 DB + patcher)
+  2. OSFM_base-0.5.6_Base_AllInOne_CC0.zip      (main: DLL + INI pixel25d=0 + 2024/25 DB + patcher, NO viewer)
+  3. OSFM_MultiEra_era-0.2.5.6_AllInOne_CC0.zip (exp/multi-era: DLL + INI pixel25d=1/DynamicFormatEvolution=1 +
                                                  Pixel 2.5D v2.4 + ALL 6 DBs + 6 pixel25d .bin + 6 era .bin + patcher)
 
 Outputs all 3 ZIPs + SHA256SUMS.txt into --out-dir (outside git!).
@@ -44,7 +44,7 @@ DB_EXTRA_ALLOW_EXTS = (".edt", ".ddt", ".ini", ".bin", ".lnc")
 DB_JSON_ALLOW_PREFIX = ("regens_",)
 FORBIDDEN_FRAGMENTS = (".bak", ".log", ".dmp", ".pdb", ".tmp", "__pycache__", ".git", "uid_face_map", "uid_remap")
 
-README_FULL = """OldSchool FM (OSFM) v0.7.5.5 Full -- All-in-One Edition (2024/25)
+README_FULL = """OldSchool FM (OSFM) v0.7.5.6 Full - All-in-One Edition (2024/25)
 =================================================================
 Everything is inside this single archive: engine DLL, Pixel 2.5D v2.4 viewer,
 HD 2D++ renderer, full 2024/25 database, modern skin, and executable patcher.
@@ -70,8 +70,8 @@ HOTKEYS & TIPS
 - Optional Graphics Megapack (faces/logos/kits): see the GitHub README link.
 """
 
-README_BASE = """OldSchool FM (OSFM) v0.5.5 Base -- All-in-One Edition (2024/25)
-===============================================================
+README_BASE = """OldSchool FM (OSFM) base-0.5.6 Base - All-in-One Edition (2024/25)
+===================================================================
 Lightweight single-archive edition: modern engine DLL, Zero-Risk Speedup Suite,
 HD 2D++ renderer, full 2024/25 database, modern skin, and executable patcher.
 Does NOT include the Pixel 2.5D viewer (pixel25d=0 by default).
@@ -94,8 +94,8 @@ HOTKEYS & TIPS
 - Want the Pixel 2.5D v2.4 match viewer? Download the Full or Multi-Era archive.
 """
 
-README_MULTIEARA = """OldSchool FM (OSFM) Multi-Era Beta (era-0.2.5.5) -- All-in-One Edition
-======================================================================
+README_MULTIEARA = """OldSchool FM (OSFM) Multi-Era Beta (era-0.2.5.6) - All-in-One Edition
+=====================================================================
 Single-archive Multi-Era edition with ALL 6 playable start eras built in:
   1999/00 | 2005/06 | 2008/09 | 2013/14 | 2024/25 | 2026/27
 Includes engine DLL, Pixel 2.5D v2.4 viewer with era-accurate aesthetics,
@@ -115,7 +115,7 @@ NOTES & TIPS
 ------------
 - Recommended setup: 5-10 nations, Top 1-2 divisions for fast multi-decade saves.
 - Beta notice: Multi-Era (especially long 1999->2030+ dynamic format transitions)
-  is actively tested; for the rock-solid 2024/25 experience, use v0.7.5.5 Full.
+  is actively tested; for the rock-solid 2024/25 experience, use v0.7.5.6 Full.
 - Season Speedup Suite (5 season_* switches) is enabled by default (set any
   switch to =0 under [Speedup] in fm2006_speedup.ini to disable).
 - In-match: F9 toggles HD 2D++; F10 launches Pixel 2.5D v2.4; F6 / Alt+F6 Analytics.
@@ -274,7 +274,7 @@ def build_zip(out_zip: str, items: dict):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Build 3 OSFM v0.7.5.5 / v0.5.5 / era-0.2.5.5 All-in-One ZIPs.")
+    ap = argparse.ArgumentParser(description="Build 3 OSFM v0.7.5.6 / base-0.5.6 / era-0.2.5.6 All-in-One ZIPs.")
     ap.add_argument("--repo", default=os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
     ap.add_argument("--downloads", default=os.path.expanduser("~/Downloads/FM2006sg"))
     ap.add_argument("--music", default=os.path.expanduser("~/Music/Football Manager 2006/FM2006sg"))
@@ -317,7 +317,7 @@ def main():
     full_items["create_fm2006_2024_exe.exe"] = patcher_bytes
     full_items["LICENSE.md"] = license_bytes
     full_items["README_INSTALL.txt"] = README_FULL.encode("utf-8")
-    full_name = "OSFM_v0.7.5.5_Full_AllInOne_CC0.zip"
+    full_name = "OSFM_v0.7.5.6_Full_AllInOne_CC0.zip"
     _, full_sha = build_zip(os.path.join(args.out_dir, full_name), full_items)
     sums.append((full_sha, full_name))
 
@@ -330,7 +330,7 @@ def main():
     base_items["create_fm2006_2024_exe.exe"] = patcher_bytes
     base_items["LICENSE.md"] = license_bytes
     base_items["README_INSTALL.txt"] = README_BASE.encode("utf-8")
-    base_name = "OSFM_v0.5.5_Base_AllInOne_CC0.zip"
+    base_name = "OSFM_base-0.5.6_Base_AllInOne_CC0.zip"
     _, base_sha = build_zip(os.path.join(args.out_dir, base_name), base_items)
     sums.append((base_sha, base_name))
 
@@ -348,7 +348,7 @@ def main():
     era_items["create_fm2006_2024_exe.exe"] = patcher_bytes
     era_items["LICENSE.md"] = license_bytes
     era_items["README_INSTALL.txt"] = README_MULTIEARA.encode("utf-8")
-    era_name = "OSFM_MultiEra_era-0.2.5.5_AllInOne_CC0.zip"
+    era_name = "OSFM_MultiEra_era-0.2.5.6_AllInOne_CC0.zip"
     _, era_sha = build_zip(os.path.join(args.out_dir, era_name), era_items)
     sums.append((era_sha, era_name))
 

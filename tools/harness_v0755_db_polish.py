@@ -38,6 +38,35 @@ def sha256_file(path):
     return h.hexdigest().upper()
 
 
+def _locate_nation_rep_off(srec):
+    r = io.Reader(srec)
+    r.u8()
+    r.raw(65)
+    for sz, fn in [(2, r.i8), (4, r.i8), (4, r.i8), (4, r.i16)]:
+        n = fn()
+        if n > 0:
+            r.raw(n * sz)
+    for _ in range(12):
+        r.i16()
+        nc = r.i8()
+        if nc > 0:
+            r.raw(nc * 4)
+    n13c = r.i16()
+    for _ in range(max(0, n13c)):
+        io._skip_kit(r, r.u8())
+    n17c = r.i16()
+    if n17c > 0:
+        r.raw(n17c * 4)
+    for _ in range(2):
+        nb = r.i16()
+        for _ in range(max(0, nb)):
+            r.string(); r.string(); r.string(); r.raw(8)
+    n2b0 = r.i16()
+    if n2b0 > 0:
+        r.raw(n2b0 * 12)
+    return r.p
+
+
 def _parse_person_cl_job(r):
     r.i32(); r.i32(); r.i32()
     r.string(); r.date(); r.u8(); r.i32(); r.i32(); r.raw(4)
@@ -134,8 +163,8 @@ def verify_one_db(label, db_dir):
             errors.append(f"[{label}] B-team NOT native: {desc} (b_ts={b_ts} b_nat={b_nat_s}/{b_nat_c} in_p={tr_match})")
         else:
             tt = io.extract_fm06_team_type(s_team[tr_match[0]][2])
-            if tt == 0:
-                errors.append(f"[{label}] B-team has ttype=0: {desc}")
+            if tt in (0, 11) or tt not in (3, 9, 13, 14, 16):
+                errors.append(f"[{label}] B-team invalid/youth ttype={tt}: {desc} (expected competitive B-team in {{3,9,13,14,16}})")
             else:
                 native_ok += 1
 
@@ -232,7 +261,7 @@ def verify_one_db(label, db_dir):
         if uid == 705257 and "2024" in label and ca < 175:
             errors.append(f"[{label}] Marotta CA artificially capped: got {ca}, expected 179")
 
-    # --- CHECK 5: FIFA-Calibrated National Team Reputations ---
+    # --- CHECK 5: FIFA-Calibrated National Team Reputations (TEAM_NAT + NATION srv/cli parity!) ---
     nt_reps = {}
     for tr, tu, raw in s_team:
         ttag, rep, div_r, ldiv_r, stad_r, mgr_r, owner_r = io.extract_fm06_team_fields(raw)
@@ -240,6 +269,27 @@ def verify_one_db(label, db_dir):
             nu = nat_r2u.get(owner_r, -1)
             if nu > 0:
                 nt_reps[nu] = rep
+
+    nat_srv_reps = {}
+    nat_cli_reps = {}
+    nat_22b_mism = 0
+    nat_sync_mism = 0
+    for rid, nu, srec in s_tbls["nation"]:
+        off = _locate_nation_rep_off(srec)
+        crec = c_tbls["nation"][rid][2]
+        if srec[off:off + 22] != crec[1:23]:
+            nat_22b_mism += 1
+        sr = struct.unpack_from("<h", srec, off)[0]
+        cr = struct.unpack_from("<h", crec, 1)[0]
+        nat_srv_reps[nu] = sr
+        nat_cli_reps[nu] = cr
+        if nu in nt_reps and (sr != nt_reps[nu] or cr != nt_reps[nu]):
+            nat_sync_mism += 1
+    if nat_22b_mism > 0:
+        errors.append(f"[{label}] NATION server_db vs client_db 22B mismatch on {nat_22b_mism} nations!")
+    if nat_sync_mism > 0:
+        errors.append(f"[{label}] NATION.reputation != TEAM_NAT.reputation on {nat_sync_mism} nations!")
+
     NT_BOUNDS = [
         (106,      "Afghanistan", 900,  1300),
         (112,      "India",       1400, 1800),
@@ -254,8 +304,29 @@ def verify_one_db(label, db_dir):
     ]
     for nu, nm, lo, hi in NT_BOUNDS:
         rep = nt_reps.get(nu, -1)
-        if not (lo <= rep <= hi):
-            errors.append(f"[{label}] NT rep {nm} ({nu}): got {rep}, expected [{lo}..{hi}]")
+        nsr = nat_srv_reps.get(nu, -1)
+        ncr = nat_cli_reps.get(nu, -1)
+        if not (lo <= rep <= hi) or nsr != rep or ncr != rep:
+            errors.append(f"[{label}] NT rep {nm} ({nu}): team={rep} nat_srv={nsr} nat_cli={ncr}, expected [{lo}..{hi}]")
+
+    # --- CHECK 5B: Spot-check preserved Club Reputations (0 regressions!) ---
+    club_reps = {}
+    for tr, tu, raw in s_team:
+        ttag, rep, _, _, _, _, owner_r = io.extract_fm06_team_fields(raw)
+        if ttag == 10 and io.extract_fm06_team_type(raw) == 0 and 0 <= owner_r < len(s_tbls["club"]):
+            club_reps[s_tbls["club"][owner_r][1]] = rep
+    for cu, nm, min_r in [
+        (679,      "Man City",    8800),
+        (1736,     "Real Madrid", 8800),
+        (1139,     "Juventus",    7800),
+        (1135,     "Inter",       7800),
+        (186,      "Club Brugge", 6500),
+        (1895,     "Shakhtar",    6000),
+        (1885,     "Dynamo Kyiv", 5800),
+    ]:
+        got_r = club_reps.get(cu, -1)
+        if got_r < min_r:
+            errors.append(f"[{label}] Club rep regression {nm} ({cu}): got {got_r} < {min_r}")
 
     # --- CHECK 6: Club Status Normalization ---
     club_div = {}
@@ -302,8 +373,8 @@ def verify_one_db(label, db_dir):
 
     print(
         f"  [{'PASS' if not errors else 'FAIL'}] {label:11s} | native_key_bteams={native_ok}/{len(MUST_BE_NATIVE)} "
-        f"| dofs_checked={len(found_dofs)} | AFG={nt_reps.get(106)} MLT={nt_reps.get(782)} "
-        f"| statuses={dict(sorted(g_st.items()))} | errors={len(errors)}"
+        f"| dofs_checked={len(found_dofs)} | AFG(t/s/c)={nt_reps.get(106)}/{nat_srv_reps.get(106)}/{nat_cli_reps.get(106)} "
+        f"nat_sync_mism={nat_sync_mism} | statuses={dict(sorted(g_st.items()))} | errors={len(errors)}"
     )
     for e in errors[:15]:
         print("    ERR:", e)
