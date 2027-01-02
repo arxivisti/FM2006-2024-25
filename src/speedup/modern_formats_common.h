@@ -2438,6 +2438,255 @@ static void* __fastcall hook_mf_eur_super_cup_get_stage_settings(
     return css;
 }
 
+// =============================================================================
+// RESERVE_CHILD_COMP Empty-Dates Fallback Shield (vtable 0x011257EC)
+// Root Cause of Italy (Serie C U20: 19 != 20) & Belgium (D2 Reserves: 12 != 16) New Game Crash:
+//   * RESERVE_CHILD_COMP::get_stage_settings (slot 71 = 0x00B704C0) mirrors its parent
+//     senior division's LEAGUE_DATE_ARRAY via 0x00B6FA20, which strictly requires
+//     reserve_teams == senior_teams (0x00B6FA5C: cmp ax, di; jne).
+//   * When native B-teams of D1 clubs play in D2/D3 (Juventus Next Gen, Milan Futuro,
+//     Atalanta U23 in Serie C; Club NXT, Jong Genk, RSCA Futures, SL16 FC in Belgium D2),
+//     the child reserve/youth league has fewer teams than the senior division.
+//   * 0x00B6FA20 skips every parent stage and 0x00B704C0 returns a LEAGUE_STAGE_SETTINGS
+//     with LEAGUE_DATE_ARRAY.count (ss+0x64) == 0 -> OOB at 0x00B196D2 -> NULL -> crash at 0x00C6653C!
+//   * Fix: if stage 0 returns date_count == 0 for a parent-linked reserve comp, re-invoke
+//     0x00B704C0 with cfg->parent_comp_uid = -1 (its own built-in independent schedule path
+//     at 0x00B7071D) & valid fallback schedule fields, restore cfg, and suppress mismatched
+//     fixture-mirroring (cfg[0x3B] = 0 during slot 69 0x00B701BD..0x00B701DC, restored on exit).
+// =============================================================================
+static constexpr uintptr_t VA_MF_RESERVE_CHILD_VT_SLOT69 = 0x01125900u; // 0x011257EC + 69*4
+static constexpr uintptr_t VA_MF_RESERVE_CHILD_SETUP_STG = 0x00B70130u;
+static constexpr uintptr_t VA_MF_RESERVE_CHILD_VT_SLOT71 = 0x01125908u; // 0x011257EC + 71*4
+static constexpr uintptr_t VA_MF_RESERVE_CHILD_GET_SS    = 0x00B704C0u;
+
+using ReserveChildSetupStgFn = void (__thiscall*)(void* self, uint32_t arg0);
+using ReserveChildGetSsFn    = void* (__thiscall*)(void* self, uint32_t stage_idx, int16_t* team_cnt_ptr);
+using LeagueStageSettingsDtorFn = void* (__thiscall*)(void* self, uint32_t flags);
+
+static ReserveChildSetupStgFn g_orig_reserve_child_setup_stg = nullptr;
+static ReserveChildGetSsFn    g_orig_reserve_child_get_ss    = nullptr;
+static std::atomic<uint32_t>  g_reserve_empty_dates_fb_cnt{ 0u };
+static thread_local int       g_reserve_setup_depth = 0;
+static thread_local bool      g_in_reserve_fallback = false;
+
+struct MfReserveFallbackCfg {
+    int8_t   num_games;
+    int8_t   dow;
+    uint16_t time_hhmm;
+    int8_t   start_day;
+    uint8_t  start_month;
+    int8_t   end_day;
+    uint8_t  end_month;
+    bool     patched_dates;
+};
+
+static inline bool mf_reserve_needs_fallback_pure(uint32_t stage_idx,
+                                                  uint8_t  date_count,
+                                                  int32_t  parent_comp_uid,
+                                                  int16_t  actual_teams) {
+    if ((stage_idx & 0xFFu) != 0u) return false;
+    if (date_count != 0u) return false;
+    if (parent_comp_uid == -1) return false;
+    if (actual_teams < 2) return false;
+    return true;
+}
+
+static inline MfReserveFallbackCfg mf_reserve_compute_fallback_cfg_pure(
+    int16_t  actual_teams,
+    int8_t   cur_dow,
+    uint16_t cur_time_hhmm,
+    int8_t   cur_sday,
+    uint8_t  cur_smon,
+    int8_t   cur_eday,
+    uint8_t  cur_emon)
+{
+    MfReserveFallbackCfg out{};
+    int games = 30;
+    if (actual_teams >= 2 && actual_teams <= 22) {
+        games = 2 * (static_cast<int>(actual_teams) - 1); // exact double round-robin (2..42)
+    } else if (actual_teams > 22) {
+        games = static_cast<int>(actual_teams) - 1;       // single round-robin for very large groups
+        if (games > 60) games = 60;
+    }
+    out.num_games = static_cast<int8_t>(games);
+    out.dow       = (cur_dow >= 1 && cur_dow <= 7) ? cur_dow : 7; // Saturday fallback
+    out.time_hhmm = (cur_time_hhmm >= 900u && cur_time_hhmm <= 2200u) ? cur_time_hhmm : 1500u;
+
+    const bool dates_valid = (cur_sday >= 1 && cur_sday <= 28 &&
+                              cur_eday >= 1 && cur_eday <= 28 &&
+                              cur_smon <= 11u && cur_emon <= 11u &&
+                              cur_smon != cur_emon);
+    if (dates_valid) {
+        out.start_day     = cur_sday;
+        out.start_month   = cur_smon;
+        out.end_day       = cur_eday;
+        out.end_month     = cur_emon;
+        out.patched_dates = false;
+    } else {
+        out.start_day     = 20;
+        out.start_month   = 7u; // August (0-based)
+        out.end_day       = 15;
+        out.end_month     = 4u; // May (0-based)
+        out.patched_dates = true;
+    }
+    return out;
+}
+
+struct ReserveProbeCtx {
+    void*    self;
+    void*    ss;
+    int16_t* team_cnt_ptr;
+    uint8_t* cfg;
+    uint8_t  date_cnt;
+    int32_t  parent_uid;
+    int16_t  actual_teams;
+    int32_t  comp_uid;
+    bool     ok;
+};
+
+static void __cdecl mf_reserve_probe_inner(void* raw) {
+    auto* c = reinterpret_cast<ReserveProbeCtx*>(raw);
+    c->ok = false;
+    if (!is_plausible_ptr(c->self) || !is_plausible_ptr(c->ss) || !is_plausible_ptr(c->team_cnt_ptr)) return;
+    uint8_t* cfg = *reinterpret_cast<uint8_t* const*>(reinterpret_cast<const uint8_t*>(c->self) + 0x1A4u);
+    if (!is_plausible_ptr(cfg)) return;
+    c->cfg          = cfg;
+    c->date_cnt     = *reinterpret_cast<const uint8_t*>(reinterpret_cast<const uint8_t*>(c->ss) + 0x64u);
+    c->parent_uid   = *reinterpret_cast<const int32_t*>(cfg + 0x1Cu);
+    c->actual_teams = *c->team_cnt_ptr;
+    c->comp_uid     = safe_get_uid(c->self);
+    c->ok = true;
+}
+
+static void __cdecl mf_reserve_free_lss_inner(void* raw) {
+    void* ss = raw;
+    if (!is_plausible_ptr(ss)) return;
+    auto* vt = *reinterpret_cast<uintptr_t* const*>(ss);
+    if (!is_plausible_ptr(vt) || !is_plausible_ptr(reinterpret_cast<void*>(vt[0]))) return;
+    auto dtor = reinterpret_cast<LeagueStageSettingsDtorFn>(vt[0]);
+    dtor(ss, 1u);
+}
+
+struct ReserveCfgSaveCtx {
+    void*    self;
+    uint8_t* cfg;
+    uint8_t  saved_3b;
+    bool     has_cfg;
+};
+
+static void __cdecl mf_reserve_read_cfg3b_inner(void* raw) {
+    auto* c = reinterpret_cast<ReserveCfgSaveCtx*>(raw);
+    c->has_cfg = false;
+    if (!is_plausible_ptr(c->self)) return;
+    uint8_t* cfg = *reinterpret_cast<uint8_t* const*>(reinterpret_cast<const uint8_t*>(c->self) + 0x1A4u);
+    if (!is_plausible_ptr(cfg)) return;
+    c->cfg = cfg;
+    c->saved_3b = cfg[0x3Bu];
+    c->has_cfg = true;
+}
+
+static void __fastcall hook_mf_reserve_child_setup_stages(void* self, void* /*edx*/, uint32_t arg0) {
+    ReserveCfgSaveCtx sctx{ self, nullptr, 0u, false };
+    run_guarded_call(&mf_reserve_read_cfg3b_inner, &sctx);
+    ++g_reserve_setup_depth;
+    if (g_orig_reserve_child_setup_stg) {
+        g_orig_reserve_child_setup_stg(self, arg0);
+    }
+    --g_reserve_setup_depth;
+    if (sctx.has_cfg && is_plausible_ptr(sctx.cfg)) {
+        sctx.cfg[0x3Bu] = sctx.saved_3b;
+    }
+}
+
+static void* __fastcall hook_mf_reserve_child_get_stage_settings(
+    void* self, void* /*edx*/, uint32_t stage_idx, int16_t* team_cnt_ptr)
+{
+    if (g_in_reserve_fallback) {
+        return g_orig_reserve_child_get_ss ? g_orig_reserve_child_get_ss(self, stage_idx, team_cnt_ptr) : nullptr;
+    }
+
+    void* ss = g_orig_reserve_child_get_ss ? g_orig_reserve_child_get_ss(self, stage_idx, team_cnt_ptr) : nullptr;
+    if (!ss) return nullptr;
+
+    ReserveProbeCtx pctx{ self, ss, team_cnt_ptr, nullptr, 1u, -1, 0, -1, false };
+    if (!run_guarded_call(&mf_reserve_probe_inner, &pctx) || !pctx.ok) return ss;
+
+    if (!mf_reserve_needs_fallback_pure(stage_idx, pctx.date_cnt, pctx.parent_uid, pctx.actual_teams)) {
+        return ss;
+    }
+
+    uint8_t* cfg = pctx.cfg;
+    const uint8_t  saved_01 = cfg[0x01u];
+    const uint8_t  saved_10 = cfg[0x10u];
+    const uint16_t saved_12 = *reinterpret_cast<const uint16_t*>(cfg + 0x12u);
+    const uint8_t  saved_15 = cfg[0x15u];
+    const uint8_t  saved_16 = cfg[0x16u];
+    const uint8_t  saved_17 = cfg[0x17u];
+    const uint8_t  saved_18 = cfg[0x18u];
+    const int32_t  saved_1c = *reinterpret_cast<const int32_t*>(cfg + 0x1Cu);
+    const uint8_t  saved_39 = cfg[0x39u];
+
+    const MfReserveFallbackCfg fb = mf_reserve_compute_fallback_cfg_pure(
+        pctx.actual_teams,
+        static_cast<int8_t>(saved_10),
+        saved_12,
+        static_cast<int8_t>(saved_15),
+        saved_16,
+        static_cast<int8_t>(saved_17),
+        saved_18);
+
+    cfg[0x01u] = static_cast<uint8_t>(fb.num_games);
+    cfg[0x10u] = static_cast<uint8_t>(fb.dow);
+    *reinterpret_cast<uint16_t*>(cfg + 0x12u) = fb.time_hhmm;
+    cfg[0x15u] = static_cast<uint8_t>(fb.start_day);
+    cfg[0x16u] = fb.start_month;
+    cfg[0x17u] = static_cast<uint8_t>(fb.end_day);
+    cfg[0x18u] = fb.end_month;
+    *reinterpret_cast<int32_t*>(cfg + 0x1Cu) = -1;
+    cfg[0x39u] = 0u;
+
+    g_in_reserve_fallback = true;
+    void* fb_ss = g_orig_reserve_child_get_ss ? g_orig_reserve_child_get_ss(self, stage_idx, team_cnt_ptr) : nullptr;
+    g_in_reserve_fallback = false;
+
+    // Restore original shared RESERVE_LEAGUE_CONFIG fields immediately
+    cfg[0x01u] = saved_01;
+    cfg[0x10u] = saved_10;
+    *reinterpret_cast<uint16_t*>(cfg + 0x12u) = saved_12;
+    cfg[0x15u] = saved_15;
+    cfg[0x16u] = saved_16;
+    cfg[0x17u] = saved_17;
+    cfg[0x18u] = saved_18;
+    *reinterpret_cast<int32_t*>(cfg + 0x1Cu) = saved_1c;
+    cfg[0x39u] = saved_39;
+
+    uint8_t fb_dates = 0u;
+    if (is_plausible_ptr(fb_ss)) {
+        fb_dates = *reinterpret_cast<const uint8_t*>(reinterpret_cast<const uint8_t*>(fb_ss) + 0x64u);
+    }
+
+    if (fb_ss && fb_dates > 0u) {
+        // Suppress mismatched parent fixture-mirroring at 0x00B701C9 (slot 69 restores cfg[0x3B] on exit)
+        if (g_reserve_setup_depth > 0) {
+            cfg[0x3Bu] = 0u;
+        }
+        run_guarded_call(&mf_reserve_free_lss_inner, ss);
+        uint32_t n = g_reserve_empty_dates_fb_cnt.fetch_add(1u, std::memory_order_relaxed) + 1u;
+        if (n <= 30u) {
+            log_newgame_diag(
+                "RESERVE_COMP_EMPTY_DATES_FALLBACK #%u: comp_uid=%d parent_uid=%d teams=%d -> generated %u independent matchdates (games=%d patched_dates=%d)",
+                n, pctx.comp_uid, pctx.parent_uid, static_cast<int>(pctx.actual_teams),
+                static_cast<unsigned>(fb_dates), static_cast<int>(fb.num_games), fb.patched_dates ? 1 : 0);
+        }
+        return fb_ss;
+    }
+
+    if (fb_ss) {
+        run_guarded_call(&mf_reserve_free_lss_inner, fb_ss);
+    }
+    return ss;
+}
+
 struct FxWatchChkCtx { void* fx; void* a2; bool bad; };
 static void __cdecl fx_watch_chk_inner(void* raw) {
     auto* c = reinterpret_cast<FxWatchChkCtx*>(raw);
@@ -3424,6 +3673,32 @@ static void install_modern_formats_common_hooks() {
     log_newgame_diag("UEFA_SUPER_CUP_NO_ET_HOOK: slot71_installed=%d (year>=2023 -> 0x0002 penalties only)",
                      super_cup_hook_ok ? 1 : 0);
 
+    // Install RESERVE_CHILD_COMP (0x011257EC) empty-dates fallback shield (slots 69 + 71)
+    bool res_s69_ok = false, res_s71_ok = false;
+    {
+        auto* slot69 = reinterpret_cast<uintptr_t*>(VA_MF_RESERVE_CHILD_VT_SLOT69);
+        if (*slot69 == VA_MF_RESERVE_CHILD_SETUP_STG) {
+            DWORD oldp = 0;
+            if (VirtualProtect(slot69, sizeof(uintptr_t), PAGE_READWRITE, &oldp)) {
+                g_orig_reserve_child_setup_stg = reinterpret_cast<ReserveChildSetupStgFn>(*slot69);
+                *slot69 = reinterpret_cast<uintptr_t>(&hook_mf_reserve_child_setup_stages);
+                VirtualProtect(slot69, sizeof(uintptr_t), oldp, &oldp);
+                res_s69_ok = true;
+            }
+        }
+        auto* slot71 = reinterpret_cast<uintptr_t*>(VA_MF_RESERVE_CHILD_VT_SLOT71);
+        if (*slot71 == VA_MF_RESERVE_CHILD_GET_SS) {
+            DWORD oldp = 0;
+            if (VirtualProtect(slot71, sizeof(uintptr_t), PAGE_READWRITE, &oldp)) {
+                g_orig_reserve_child_get_ss = reinterpret_cast<ReserveChildGetSsFn>(*slot71);
+                *slot71 = reinterpret_cast<uintptr_t>(&hook_mf_reserve_child_get_stage_settings);
+                VirtualProtect(slot71, sizeof(uintptr_t), oldp, &oldp);
+                res_s71_ok = true;
+            }
+        }
+    }
+    log_newgame_diag("RESERVE_COMP_EMPTY_DATES_HOOK: slot69=%d slot71=%d (prevents Italy/Belgium 0x00C6653C crash on B-team count mismatch)",
+                     res_s69_ok ? 1 : 0, res_s71_ok ? 1 : 0);
 
     if (!g_mf_cfg.enabled || !g_mf_cfg.multihost ||
         (!era_is_modern_formats() && !era_dynamic_format_evolution_enabled())) {
