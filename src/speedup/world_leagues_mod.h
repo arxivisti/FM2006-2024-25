@@ -3960,11 +3960,21 @@ static void __cdecl simulate_inactive_confed_inner(void* raw_cont) {
     }
 }
 
+// Shared callbacks for Module 48 (EraTimelineRules) & Module 25 (UECL) — eliminates 0x00B662D0 hook collision!
+static void (*g_hook_eur_seed_post_cb)(void* eur_seed) = nullptr;
+static void (*g_hook_eur_upd_coeff_pre_cb)(void* eur_seed) = nullptr;
+
 static void __fastcall hook_eur_seed_all(void* eur_seed, void* /*edx*/) {
+    if (g_hook_eur_upd_coeff_pre_cb) {
+        g_hook_eur_upd_coeff_pre_cb(eur_seed);
+    }
     if (!g_no_inactive_rot) {
         run_guarded_call(&simulate_inactive_confed_inner, reinterpret_cast<void*>(static_cast<intptr_t>(2)));
     }
     if (g_orig_eur_seed_all) g_orig_eur_seed_all(eur_seed);
+    if (g_hook_eur_seed_post_cb) {
+        g_hook_eur_seed_post_cb(eur_seed);
+    }
 }
 
 static void __fastcall hook_afr_seed_all(void* afr_seed, void* /*edx*/) {
@@ -4113,6 +4123,9 @@ static void __cdecl audit_eur_nation_coeffs_inner(void* eur_seed) {
 }
 
 static void __fastcall hook_eur_upd_coeff(void* eur_seed, void* /*edx*/, uint8_t flag) {
+    if (g_hook_eur_upd_coeff_pre_cb) {
+        g_hook_eur_upd_coeff_pre_cb(eur_seed);
+    }
     if (g_orig_eur_upd_coeff) g_orig_eur_upd_coeff(eur_seed, flag);
     if (!g_no_inactive_rot) {
         run_guarded_call(&audit_eur_nation_coeffs_inner, eur_seed);

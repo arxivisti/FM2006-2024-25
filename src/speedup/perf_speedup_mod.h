@@ -4644,24 +4644,48 @@ static HANDLE WINAPI hook_fast_find_first_file_w(LPCWSTR lpFileName, LPWIN32_FIN
     ++g_stat_fast_find_ex_calls;
     LPCWSTR eff_pat = lpFileName;
     wchar_t era_dir_redir[MAX_PATH * 2] = {};
+    bool track_data_root = false;
+    bool track_gfx_root = false;
     bool track_gfx_virt = false;
+    if (lpFileName && (era_is_era_overrides_wildcard_w(lpFileName) || era_is_graphics_eras_wildcard_w(lpFileName))) {
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return INVALID_HANDLE_VALUE;
+    }
     if (lpFileName && era_try_redirect_db_dir_scan_w(lpFileName, era_dir_redir, MAX_PATH * 2)) {
         eff_pat = era_dir_redir;
-    } else if (lpFileName && g_era.gfx_overlay_present) {
-        if (era_remap_virtual_wildcard_w(lpFileName, era_dir_redir, MAX_PATH * 2)) {
-            g_era_gfx_virtual_scans.fetch_add(1u, std::memory_order_relaxed);
-            eff_pat = era_dir_redir;
-        } else if (era_is_base_gfx_root_wildcard_w(lpFileName)) {
-            track_gfx_virt = true;
-        }
+    } else if (lpFileName && g_era.gfx_overlay_present &&
+               era_remap_virtual_wildcard_w(lpFileName, era_dir_redir, MAX_PATH * 2)) {
+        g_era_gfx_virtual_scans.fetch_add(1u, std::memory_order_relaxed);
+        eff_pat = era_dir_redir;
+    } else if (lpFileName && era_is_base_data_root_wildcard_w(lpFileName)) {
+        track_data_root = true;
+    } else if (lpFileName && era_is_base_gfx_root_wildcard_any_w(lpFileName)) {
+        track_gfx_root = true;
+        track_gfx_virt = g_era.gfx_overlay_present;
     }
     HANDLE h = FindFirstFileExW(eff_pat, FindExInfoBasic, lpFindFileData,
                                 FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
     if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_INVALID_PARAMETER) {
         h = FindFirstFileW(eff_pat, lpFindFileData);
     }
-    if (track_gfx_virt && h != INVALID_HANDLE_VALUE) {
-        era_track_gfx_root_find_handle(h);
+    if (track_data_root && h != INVALID_HANDLE_VALUE) {
+        while (lpFindFileData && era_should_hide_data_root_entry_w(lpFindFileData->cFileName)) {
+            if (!FindNextFileW(h, lpFindFileData)) {
+                FindClose(h);
+                SetLastError(ERROR_NO_MORE_FILES);
+                return INVALID_HANDLE_VALUE;
+            }
+        }
+        era_track_gfx_root_find_handle_ex(h, false, false, true);
+    } else if (track_gfx_root && h != INVALID_HANDLE_VALUE) {
+        while (lpFindFileData && era_should_hide_gfx_root_entry_w(lpFindFileData->cFileName)) {
+            if (!FindNextFileW(h, lpFindFileData)) {
+                FindClose(h);
+                SetLastError(ERROR_NO_MORE_FILES);
+                return INVALID_HANDLE_VALUE;
+            }
+        }
+        era_track_gfx_root_find_handle_ex(h, track_gfx_virt, true, false);
     }
     return h;
 }

@@ -4255,6 +4255,28 @@ int main(int argc, char** argv) {
         printf("         v0.7.5.6 Crash1-3+SuperCup+ReserveFallback+LAA: prd_healed=%.0f comp_heals=%.0f sc_tb=0x%04X asserts=%.0f/56\n",
                m[0], m[1], static_cast<unsigned>(m[2]), m[3]);
     }
+    // 258. Module 54: Dynamic Era Graphics (4-cat logos/flags/players/kits, multi-stage years, Tier1>Tier2, fallback, kill-switch)
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0912_dynamic_era_graphics"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0912_dynamic_era_graphics", rc);
+        printf("         Module 54 DynamicEraGraphics (4-cat + det-map + row-year + kits + EraCutoffs): tier1=%.0f packs=%.0f tier2=%.0f asserts=%.0f/128\n",
+               m[0], m[1], m[2], m[3]);
+    }
+    // 259. v0.9.13 Crash Shields (GROUP_STAGE 0x00B588EF + RULE_GROUP_LIST 0x0049A540) + Shared 0x00B662D0 + Emerging UEFA Coeffs/UECL-32/Swiss-36
+    {
+        ++total;
+        auto fn = reinterpret_cast<V55TestFn>(GetProcAddress(dll, "fm2006_test_v0913_crash_shields_and_uefa_emerging"));
+        double m[4] = {};
+        int rc = fn ? fn(m) : -99;
+        if (rc == 0) ++pass;
+        printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0913_crash_shields_and_uefa_emerging", rc);
+        printf("         v0.9.13 Shields+UEFA_Emerging: asserts=%.0f/38 | nations=%.0f (MNE/GIB/KOS) | shared_00B662D0=%.0f | shields=%.0f\n",
+               m[0], m[1], m[2], m[3]);
+    }
     run_mt_gates(dll, false, false, pass, total);
     }
 

@@ -2845,14 +2845,28 @@ static void __fastcall hook_team_info_update(void* panel, void* /*edx*/) {
 //   game_new(0x238) + APPEARANCE::ctor(0x00CEB690), with FM2006_NO_ICON_HOOK=1
 //   kill switch and VEH safety.
 // ============================================================================
+// Forward callback wired by Module 54 (dynamic_era_graphics_mod.h) to bake resolved
+// history-row era_overrides/... paths directly into GRAPHIC_APPEARANCE::ctor (0x00CEB690).
+static bool (*g_deg_resolve_hist_icon_path_cb)(const char* res_path, char* out_path, size_t out_cap) = nullptr;
+
 static bool attach_icon_to_button(void* btn, const char* res_path) {
     if (g_no_icon_hook || !is_plausible_ptr(btn) || !res_path || !res_path[0]) return false;
     if (*reinterpret_cast<void**>(reinterpret_cast<char*>(btn) + 0xE0) != nullptr) return false; // already set
-    if (!engine_resource_exists(res_path)) return false;
+
+    char deg_baked[260] = {};
+    const char* eff_path = res_path;
+    if (g_deg_resolve_hist_icon_path_cb &&
+        g_deg_resolve_hist_icon_path_cb(res_path, deg_baked, sizeof(deg_baked))) {
+        eff_path = deg_baked;
+    }
+    if (!engine_resource_exists(eff_path)) {
+        if (eff_path == res_path || !engine_resource_exists(res_path)) return false;
+        eff_path = res_path;
+    }
 
     uint8_t fm_str[16];
     memset(fm_str, 0, sizeof(fm_str));
-    reinterpret_cast<FmStrCtorCstrFn>(VA_FM_STR_CTOR_CSTR)(fm_str, res_path);
+    reinterpret_cast<FmStrCtorCstrFn>(VA_FM_STR_CTOR_CSTR)(fm_str, eff_path);
 
     void* ap = reinterpret_cast<GameNewFn>(VA_GAME_NEW)(0x238u);
     if (ap) {
@@ -2992,6 +3006,16 @@ static bool get_scale_bounds_for_path(const char* rel_path, int src_w, int src_h
     bool allow_upscale = false;
 
     if (strstr(rel_path, "/fed_icon")) {
+        if (src_w > 20 || src_h > 20) { max_w = 20; max_h = 20; }
+    } else if (strstr(rel_path, "/era_overrides/custom/clubs/") ||
+               strstr(rel_path, "/era_overrides/custom/comps/") ||
+               strstr(rel_path, "/era_overrides/custom/feds/")) {
+        if (strstr(rel_path, "/small/")) {
+            if (src_w > 20 || src_h > 20) { max_w = 20; max_h = 20; }
+        } else {
+            if (src_w > 54 || src_h > 54) { max_w = 54; max_h = 54; }
+        }
+    } else if (strstr(rel_path, "/era_overrides/flags/small/")) {
         if (src_w > 20 || src_h > 20) { max_w = 20; max_h = 20; }
     } else if (strstr(rel_path, "/logos/") || strstr(rel_path, "/logo")) {
         if (src_w > 54 || src_h > 54) { max_w = 54; max_h = 54; }
@@ -5170,6 +5194,7 @@ static inline uint8_t fm_read_comp_div_level_0based(const void* comp) {
 }
 
 #include "era_profile_mod.h"
+#include "dynamic_era_graphics_mod.h"
 #include "era_economy_mod.h"
 #include "season_speed_cfg.h"
 #include "huge_db_perf_mod.h"
@@ -5953,6 +5978,8 @@ static void install_all_hooks() {
     hdb_load_ini_config();
     zrs_load_ini_config();
     season_load_ini_config();
+    deg_load_ini_config();
+    install_deg_runtime_hooks();
     install_bteams_global_hooks();
     install_kit_loop_cap();
     install_perf_speedup_v32();
@@ -5982,6 +6009,7 @@ static void era_invalidate_all_db_caches(const char* reason) {
     era_reset_server_db_snapshot();
     m2_reset_lang_nick_cache();
     era_timeline_reset_runtime_state();
+    deg_on_era_or_save_reload_live();
     wl_reset_nonstock_3let_cache();
 }
 
@@ -39632,6 +39660,574 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0755_crashes_and_super
     return 0;
 }
 
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0912_dynamic_era_graphics(double* out_m) {
+    // 1. Path parser across ALL 4 categories: logos (club/comp/nation_fed), flags (nation_flag),
+    //    players (person/portrait), and kits (team/kits/home|away|third) + negative rejects
+    DegCategory cat = DEG_CAT_NONE;
+    int32_t     uid = 0;
+    DegSlot     sl  = DEG_SLOT_ANY;
+    if (!deg_parse_gfx_path_pure(L"pictures/club/679/logo", 22u, &cat, &uid, &sl) ||
+        cat != DEG_CAT_CLUB || uid != 679 || sl != DEG_SLOT_LOGO) return -1;
+    if (!deg_parse_gfx_path_pure(L"graphics\\PICTURES\\Club\\679\\Logo\\Huge", 36u, &cat, &uid, &sl) ||
+        cat != DEG_CAT_CLUB || uid != 679 || sl != DEG_SLOT_LOGO) return -2;
+    if (!deg_parse_gfx_path_pure(L"pictures/club/679/icon", 22u, &cat, &uid, &sl) ||
+        cat != DEG_CAT_CLUB || uid != 679 || sl != DEG_SLOT_ICON) return -3;
+    if (!deg_parse_gfx_path_pure(L"pictures/comp/11/logo", 21u, &cat, &uid, &sl) ||
+        cat != DEG_CAT_COMP || uid != 11 || sl != DEG_SLOT_LOGO) return -4;
+    if (!deg_parse_gfx_path_pure(L"pictures/comp/11/icon", 21u, &cat, &uid, &sl) ||
+        cat != DEG_CAT_COMP || uid != 11 || sl != DEG_SLOT_ICON) return -5;
+    if (!deg_parse_gfx_path_pure(L"pictures/nation/770/flag", 24u, &cat, &uid, &sl) ||
+        cat != DEG_CAT_NATION_FLAG || uid != 770 || sl != DEG_SLOT_FLAG) return -6;
+    if (!deg_parse_gfx_path_pure(L"pictures/nation/770/icon", 24u, &cat, &uid, &sl) ||
+        cat != DEG_CAT_NATION_FLAG || uid != 770 || sl != DEG_SLOT_ICON) return -7;
+    if (!deg_parse_gfx_path_pure(L"pictures/nation/802/logo", 24u, &cat, &uid, &sl) ||
+        cat != DEG_CAT_NATION_FED || uid != 802 || sl != DEG_SLOT_LOGO) return -8;
+    if (!deg_parse_gfx_path_pure(L"pictures/nation/802/fed_icon", 28u, &cat, &uid, &sl) ||
+        cat != DEG_CAT_NATION_FED || uid != 802 || sl != DEG_SLOT_FED_ICON) return -9;
+    if (!deg_parse_gfx_path_pure(L"pictures/person/7458500/portrait", 32u, &cat, &uid, &sl) ||
+        cat != DEG_CAT_PERSON || uid != 7458500 || sl != DEG_SLOT_PORTRAIT) return -10;
+    if (!deg_parse_gfx_path_pure(L"pictures/team/679/kits/home", 27u, &cat, &uid, &sl) ||
+        cat != DEG_CAT_KIT || uid != 679 || sl != DEG_SLOT_KIT_HOME) return -11;
+    if (!deg_parse_gfx_path_pure(L"pictures/team/679/kits/away", 27u, &cat, &uid, &sl) ||
+        cat != DEG_CAT_KIT || uid != 679 || sl != DEG_SLOT_KIT_AWAY) return -12;
+    if (!deg_parse_gfx_path_pure(L"pictures/team/679/kits/third", 28u, &cat, &uid, &sl) ||
+        cat != DEG_CAT_KIT || uid != 679 || sl != DEG_SLOT_KIT_THIRD) return -13;
+    if (deg_parse_gfx_path_pure(L"button/standard/button", 22u, &cat, &uid, &sl)) return -14;
+    if (deg_parse_gfx_path_pure(L"pictures/comp/11/trophy", 23u, &cat, &uid, &sl)) return -15;
+    // Extended FM06 & skin slot keys (logo/normal, logo/small, logo/left, logo/right, background/left|right, match icon, flag/large|small, kits/home/2005, team/802/logo)
+    if (!deg_parse_gfx_path_pure(L"pictures/comp/11/logo/normal", 28u, &cat, &uid, &sl) || cat != DEG_CAT_COMP || uid != 11 || sl != DEG_SLOT_LOGO) return -65;
+    if (!deg_parse_gfx_path_pure(L"pictures/comp/11/logo/left",   26u, &cat, &uid, &sl) || cat != DEG_CAT_COMP || uid != 11 || sl != DEG_SLOT_LOGO) return -66;
+    if (!deg_parse_gfx_path_pure(L"pictures/comp/11/logo/right",  27u, &cat, &uid, &sl) || cat != DEG_CAT_COMP || uid != 11 || sl != DEG_SLOT_LOGO) return -67;
+    if (!deg_parse_gfx_path_pure(L"pictures/comp/11/logo/background/right", 38u, &cat, &uid, &sl) || cat != DEG_CAT_COMP || uid != 11 || sl != DEG_SLOT_LOGO) return -68;
+    if (!deg_parse_gfx_path_pure(L"pictures/comp/11/logo/small",  27u, &cat, &uid, &sl) || cat != DEG_CAT_COMP || uid != 11 || sl != DEG_SLOT_ICON) return -69;
+    if (!deg_parse_gfx_path_pure(L"pictures/club/679/match icon", 28u, &cat, &uid, &sl) || cat != DEG_CAT_CLUB || uid != 679 || sl != DEG_SLOT_ICON) return -70;
+    if (!deg_parse_gfx_path_pure(L"pictures/nation/770/flag/large", 30u, &cat, &uid, &sl) || cat != DEG_CAT_NATION_FLAG || uid != 770 || sl != DEG_SLOT_FLAG) return -71;
+    if (!deg_parse_gfx_path_pure(L"pictures/nation/770/flag/small", 30u, &cat, &uid, &sl) || cat != DEG_CAT_NATION_FLAG || uid != 770 || sl != DEG_SLOT_ICON) return -72;
+    if (!deg_parse_gfx_path_pure(L"pictures/team/679/kits/home/2005", 32u, &cat, &uid, &sl) || cat != DEG_CAT_KIT || uid != 679 || sl != DEG_SLOT_KIT_HOME) return -73;
+    if (!deg_parse_gfx_path_pure(L"pictures/team/802/logo", 22u, &cat, &uid, &sl) || cat != DEG_CAT_NATION_FED || uid != 802 || sl != DEG_SLOT_LOGO) return -74;
+    // Complete 2D kit prefix coverage (club/, nation/, team/ + /default, /normal, /<year>; default RGB template untouched)
+    if (!deg_parse_gfx_path_pure(L"pictures/club/679/kits/home", 27u, &cat, &uid, &sl) || cat != DEG_CAT_KIT || uid != 679 || sl != DEG_SLOT_KIT_HOME) return -82;
+    if (!deg_parse_gfx_path_pure(L"pictures/club/679/kits/away/2008", 32u, &cat, &uid, &sl) || cat != DEG_CAT_KIT || uid != 679 || sl != DEG_SLOT_KIT_AWAY) return -83;
+    if (!deg_parse_gfx_path_pure(L"pictures/club/679/kits/home/default", 35u, &cat, &uid, &sl) || cat != DEG_CAT_KIT || uid != 679 || sl != DEG_SLOT_KIT_HOME) return -84;
+    if (!deg_parse_gfx_path_pure(L"pictures/nation/802/kits/third/normal", 37u, &cat, &uid, &sl) || cat != DEG_CAT_KIT || uid != 802 || sl != DEG_SLOT_KIT_THIRD) return -85;
+    if (!deg_parse_gfx_path_pure(L"pictures/team/679/kits/away/default", 35u, &cat, &uid, &sl) || cat != DEG_CAT_KIT || uid != 679 || sl != DEG_SLOT_KIT_AWAY) return -86;
+    if ( deg_parse_gfx_path_pure(L"pictures/kits/default/1", 23u, &cat, &uid, &sl)) return -87; // stock RGB template pass-through!
+
+    // 2. Effective season year rollover (July 1 exact boundary, leap vs non-leap, Main Menu fallback)
+    if (deg_effective_game_year_pure(2015u, 180u, 2005u) != 2014u) return -16; // Jun 30 2015 -> 2014/15
+    if (deg_effective_game_year_pure(2015u, 181u, 2005u) != 2015u) return -17; // Jul 1  2015 -> 2015/16
+    if (deg_effective_game_year_pure(2016u, 181u, 2005u) != 2015u) return -18; // Jun 30 2016 (leap!) -> 2015/16
+    if (deg_effective_game_year_pure(2016u, 182u, 2005u) != 2016u) return -19; // Jul 1  2016 (leap!) -> 2016/17
+    if (deg_effective_game_year_pure(0u,    0u,   1999u) != 1999u) return -20; // Main Menu fallback
+
+    // 3. Kill-switch & startup directory hide guard
+    if (deg_enabled_pure(false, false)) return -21; // dynamic_era_graphics=0 -> OFF
+    if (deg_enabled_pure(true,  true))  return -22; // env FM2006_NO_DYNAMIC_ERA_GRAPHICS=1 -> OFF
+    if (!deg_enabled_pure(true, false)) return -23;
+    if (!era_should_hide_gfx_root_entry_w(L"era_overrides")) return -24;
+    if ( era_should_hide_gfx_root_entry_w(L"pictures"))      return -25;
+    if (!era_should_hide_data_root_entry_w(L"graphics_eras")) return -75;
+    if ( era_should_hide_data_root_entry_w(L"graphics"))      return -76;
+
+    // 3B. Deterministic SIOS::resolve_map (N > 1 duplicate config.xml priority — ZERO 50/50 RANDOM_INT!)
+    {
+        const wchar_t* p_mod   = L"graphics/pictures/logos/europe/england/competitions/normal/11";
+        const wchar_t* p_1999  = L"graphics_eras/1999_00/logos/europe/england/competitions/normal/11";
+        const wchar_t* p_stock = L"graphics/pictures/logos/comps/eng/football league";
+        const wchar_t* p_cust  = L"graphics/pictures/custom/11";
+        // Order A: [modern, leaked 1999_00] -> MUST pick index 0 (modern) 100/100 times!
+        const wchar_t* arr_a[2] = { p_mod, p_1999 };
+        const size_t   len_a[2] = { wcslen(p_mod), wcslen(p_1999) };
+        for (int r = 0; r < 100; ++r) {
+            if (deg_pick_best_map_idx_pure(arr_a, len_a, 2) != 0) return -77;
+        }
+        // Order B: [leaked 1999_00, modern] -> MUST pick index 1 (modern) 100/100 times!
+        const wchar_t* arr_b[2] = { p_1999, p_mod };
+        const size_t   len_b[2] = { wcslen(p_1999), wcslen(p_mod) };
+        for (int r = 0; r < 100; ++r) {
+            if (deg_pick_best_map_idx_pure(arr_b, len_b, 2) != 1) return -78;
+        }
+        // Stock FM06 vs modern Megapack (in either order) -> Megapack ALWAYS wins!
+        const wchar_t* arr_c[2] = { p_mod, p_stock };
+        const size_t   len_c[2] = { wcslen(p_mod), wcslen(p_stock) };
+        if (deg_pick_best_map_idx_pure(arr_c, len_c, 2) != 0) return -79;
+        // 3-way: [stock, custom, leaked 1999_00] -> custom (score 20) beats stock (10) & leak (0)!
+        const wchar_t* arr_d[3] = { p_stock, p_cust, p_1999 };
+        const size_t   len_d[3] = { wcslen(p_stock), wcslen(p_cust), wcslen(p_1999) };
+        if (deg_pick_best_map_idx_pure(arr_d, len_d, 3) != 1) return -80;
+        // Equal-priority tie-break -> deterministic last entry (index 1)!
+        const wchar_t* arr_e[2] = { p_stock, p_stock };
+        const size_t   len_e[2] = { wcslen(p_stock), wcslen(p_stock) };
+        if (deg_pick_best_map_idx_pure(arr_e, len_e, 2) != 1) return -81;
+    }
+    if (!deg_allow_static_overlay_pure(true, 2005u, DEG_CAT_CLUB)) return -26;
+    if ( deg_allow_static_overlay_pure(true, 2008u, DEG_CAT_CLUB)) return -27;
+    if (!deg_allow_static_overlay_pure(true, 2004u, DEG_CAT_KIT))  return -28;
+    if ( deg_allow_static_overlay_pure(true, 2005u, DEG_CAT_KIT))  return -29;
+
+    // 4. Era search order pure tests (default + user-configurable [EraCutoffs])
+    const uint16_t py4[4] = { 1999u, 2005u, 2008u, 2013u };
+    int ord[8] = {};
+    int no = deg_era_search_order_pure(py4, 4, 1999u, ord, 8);
+    if (no < 2 || ord[0] != 0 || ord[1] != 1) return -30; // 1999 -> era_1999, then era_2005
+    no = deg_era_search_order_pure(py4, 4, 2005u, ord, 8);
+    if (no < 2 || ord[0] != 1) return -31;                // 2005 -> era_2005 first
+    no = deg_era_search_order_pure(py4, 4, 2013u, ord, 8);
+    if (no < 2 || ord[0] != 3 || ord[1] != 2) return -32; // 2013 -> era_2013, then era_2008
+    no = deg_era_search_order_pure(py4, 4, 2016u, ord, 8);
+    if (no != 0) return -33;                              // 2016+ -> skip Tier 2 (modern Megapack wins!)
+
+    // 4B. Per-row history table year override (DegRowYearScope RAII + guaranteed reset to 0)
+    if (g_era_gfx_row_year_override != 0) return -88;
+    if (deg_effective_year_with_override_pure(2024u, 200u, 2024u, 2015) != 2015u) return -89;
+    if (deg_effective_year_with_override_pure(2024u, 200u, 2024u, 0)    != 2024u) return -90;
+    if (deg_effective_year_with_override_pure(2024u, 200u, 2024u, 123)  != 2024u) return -91; // out-of-range ignored
+    {
+        DegRowYearScope outer(2015);
+        if (g_era_gfx_row_year_override != 2015) return -92;
+        {
+            DegRowYearScope inner(2017);
+            if (g_era_gfx_row_year_override != 2017) return -93;
+        }
+        if (g_era_gfx_row_year_override != 2015) return -94; // restored to outer
+    }
+    if (g_era_gfx_row_year_override != 0) return -95;        // guaranteed reset to 0 on scope exit!
+
+    // 4C. DegGaYearMap (lazy-load GA pointer -> row_year map with backward-shift delete)
+    {
+        static DegGaYearMap ga_test_map = {};
+        memset(&ga_test_map, 0, sizeof(ga_test_map));
+        for (uintptr_t k = 1u; k <= 64u; ++k) {
+            deg_ga_year_map_put_pure(&ga_test_map, 0x10000000u + k * 0x240u, static_cast<uint16_t>(1999u + (k % 25u)));
+        }
+        if (ga_test_map.count != 64u) return -96;
+        if (deg_ga_year_map_get_pure(&ga_test_map, 0x10000000u + 17u * 0x240u) != static_cast<uint16_t>(1999u + 17u)) return -97;
+        // Overwrite existing entry
+        deg_ga_year_map_put_pure(&ga_test_map, 0x10000000u + 17u * 0x240u, 2024u);
+        if (deg_ga_year_map_get_pure(&ga_test_map, 0x10000000u + 17u * 0x240u) != 2024u || ga_test_map.count != 64u) return -98;
+        // Erase odd keys, verify even keys still intact, then erase even keys -> count == 0
+        for (uintptr_t k = 1u; k <= 64u; k += 2u) deg_ga_year_map_erase_pure(&ga_test_map, 0x10000000u + k * 0x240u);
+        if (ga_test_map.count != 32u || deg_ga_year_map_get_pure(&ga_test_map, 0x10000000u + 17u * 0x240u) != 0u ||
+            deg_ga_year_map_get_pure(&ga_test_map, 0x10000000u + 18u * 0x240u) != static_cast<uint16_t>(1999u + 18u)) return -99;
+        for (uintptr_t k = 2u; k <= 64u; k += 2u) deg_ga_year_map_erase_pure(&ga_test_map, 0x10000000u + k * 0x240u);
+        if (ga_test_map.count != 0u) return -100;
+    }
+
+    // 4D. Epoch rollover detector (July 1 cache flush trigger)
+    if (!deg_should_bump_epoch_pure(2015u, 2016u)) return -101;
+    if ( deg_should_bump_epoch_pure(2015u, 2015u)) return -102;
+    if ( deg_should_bump_epoch_pure(0u,    2015u)) return -103; // initial boot is not a rollover
+
+    // 4E. User-configurable [EraCutoffs] pure search order
+    {
+        const DegEraCutoff cuts4[4] = {
+            { 1999u, 2004u }, { 2005u, 2007u }, { 2008u, 2012u }, { 2013u, 2019u }
+        };
+        no = deg_era_search_order_with_cutoffs_pure(py4, 4, cuts4, 4, 2004u, ord, 8);
+        if (no < 2 || ord[0] != 0 || ord[1] != 1) return -104; // 2004: era_1999 primary, era_2005 fallback
+        no = deg_era_search_order_with_cutoffs_pure(py4, 4, cuts4, 4, 2005u, ord, 8);
+        if (no < 1 || ord[0] != 1) return -105;                // 2005: era_1999 excluded (until=2004), era_2005 primary!
+        no = deg_era_search_order_with_cutoffs_pure(py4, 4, cuts4, 4, 2007u, ord, 8);
+        if (no < 2 || ord[0] != 1 || ord[1] != 2) return -106; // 2007: era_2005 primary, era_2008 fallback
+        no = deg_era_search_order_with_cutoffs_pure(py4, 4, cuts4, 4, 2008u, ord, 8);
+        if (no < 1 || ord[0] != 2) return -107;                // 2008: era_2005 excluded (until=2007), era_2008 primary!
+        no = deg_era_search_order_with_cutoffs_pure(py4, 4, cuts4, 4, 2012u, ord, 8);
+        if (no < 2 || ord[0] != 2 || ord[1] != 3) return -108; // 2012: era_2008 primary, era_2013 fallback
+        no = deg_era_search_order_with_cutoffs_pure(py4, 4, cuts4, 4, 2019u, ord, 8);
+        if (no != 1 || ord[0] != 3) return -109;               // 2019: era_2013 still active!
+        no = deg_era_search_order_with_cutoffs_pure(py4, 4, cuts4, 4, 2020u, ord, 8);
+        if (no != 0) return -110;                              // 2020+: Modern Megapack wins!
+        // Custom user override: extend era_2005_until=2010 -> in 2009, era_2005 stays valid behind era_2008!
+        const DegEraCutoff cuts_ext[4] = {
+            { 1999u, 2004u }, { 2005u, 2010u }, { 2008u, 2012u }, { 2013u, 2019u }
+        };
+        no = deg_era_search_order_with_cutoffs_pure(py4, 4, cuts_ext, 4, 2009u, ord, 8);
+        if (no < 2 || ord[0] != 2 || ord[1] != 1) return -111; // 2009: era_2008 first, era_2005 second!
+    }
+
+    // 5. Full synthetic on-disk two-tier integration test (ALL 4 categories: logos, flags, players, kits)
+    wchar_t tmp_base[MAX_PATH] = {};
+    if (!GetTempPathW(MAX_PATH, tmp_base)) return -34;
+    wchar_t root_w[MAX_PATH] = {};
+    _snwprintf(root_w, MAX_PATH - 1u, L"%lsfm06_deg_test_%lu", tmp_base, static_cast<unsigned long>(GetCurrentProcessId()));
+
+    auto mkd = [&](const wchar_t* rel) {
+        wchar_t p[MAX_PATH] = {};
+        if (rel && rel[0]) _snwprintf(p, MAX_PATH - 1u, L"%ls\\%ls", root_w, rel);
+        else wcsncpy(p, root_w, MAX_PATH - 1u);
+        CreateDirectoryW(p, nullptr);
+    };
+    auto wrf = [&](const wchar_t* rel, const char* data) {
+        wchar_t p[MAX_PATH] = {};
+        _snwprintf(p, MAX_PATH - 1u, L"%ls\\%ls", root_w, rel);
+        HANDLE hf = CreateFileW(p, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hf != INVALID_HANDLE_VALUE) {
+            DWORD bw = 0;
+            WriteFile(hf, data, static_cast<DWORD>(strlen(data)), &bw, nullptr);
+            CloseHandle(hf);
+        }
+    };
+
+    mkd(L"");
+    mkd(L"flags"); mkd(L"flags\\large"); mkd(L"flags\\small");
+    mkd(L"custom"); mkd(L"custom\\clubs"); mkd(L"custom\\clubs\\normal"); mkd(L"custom\\clubs\\small");
+    mkd(L"custom\\comps"); mkd(L"custom\\comps\\normal"); mkd(L"custom\\comps\\small");
+    mkd(L"custom\\players"); mkd(L"custom\\kits");
+    mkd(L"era_1999"); mkd(L"era_1999\\logos"); mkd(L"era_1999\\logos\\normal"); mkd(L"era_1999\\logos\\small");
+    mkd(L"era_1999\\players"); mkd(L"era_1999\\players\\part_001");
+    mkd(L"era_2005"); mkd(L"era_2005\\logos"); mkd(L"era_2005\\logos\\clubs"); mkd(L"era_2005\\logos\\clubs\\normal");
+    mkd(L"era_2005\\kits"); mkd(L"era_2005\\kits\\away");
+    mkd(L"era_2008"); mkd(L"era_2008\\players");
+
+    // Touch dummy PNGs across all 4 categories
+    wrf(L"flags\\large\\geo_1990.png", "PNG"); wrf(L"flags\\small\\geo_1990.png", "PNG");
+    wrf(L"flags\\large\\irq_1991.png", "PNG"); wrf(L"flags\\small\\irq_1991.png", "PNG");
+    wrf(L"flags\\large\\irq_2004.png", "PNG"); wrf(L"flags\\small\\irq_2004.png", "PNG");
+    wrf(L"flags\\large\\syr_1980.png", "PNG"); wrf(L"flags\\small\\syr_1980.png", "PNG");
+    wrf(L"flags\\large\\syr_2025.png", "PNG"); wrf(L"flags\\small\\syr_2025.png", "PNG");
+    wrf(L"custom\\clubs\\normal\\602_pre02.png", "PNG"); wrf(L"custom\\clubs\\small\\602_pre02.png", "PNG");
+    wrf(L"custom\\clubs\\normal\\1687_cls.png",  "PNG"); wrf(L"custom\\clubs\\small\\1687_cls.png",  "PNG");
+    wrf(L"custom\\comps\\normal\\67_99.png",     "PNG"); wrf(L"custom\\comps\\small\\67_99.png",     "PNG");
+    wrf(L"custom\\comps\\normal\\67_05.png",     "PNG"); wrf(L"custom\\comps\\small\\67_05.png",     "PNG");
+    wrf(L"custom\\players\\7458500_prime.png",   "PNG");
+    wrf(L"custom\\kits\\679_t1_home.png",        "PNG");
+    wrf(L"custom\\kits\\679_t1_away.png",        "PNG");
+    wrf(L"custom\\kits\\679_t1_third.png",       "PNG");
+    // Tier 2 files (config.xml + direct <uid>.png + chunked part_001 + kits)
+    wrf(L"era_1999\\logos\\normal\\603.png", "PNG");
+    wrf(L"era_1999\\logos\\small\\603.png",  "PNG");
+    wrf(L"era_1999\\logos\\normal\\config.xml",
+        "<record><list id=\"maps\"><record from=\"603\" to=\"graphics/pictures/club/603/logo\"/></list></record>\n");
+    wrf(L"era_1999\\logos\\small\\config.xml",
+        "<record><list id=\"maps\"><record from=\"603\" to=\"graphics/pictures/club/603/icon\"/></list></record>\n");
+    wrf(L"era_1999\\players\\part_001\\7458500.png", "PNG");
+    wrf(L"era_2005\\logos\\clubs\\normal\\602.png",  "PNG"); // MUST be blocked by Tier 1 MODERN for Arsenal in 2005!
+    wrf(L"era_2005\\logos\\clubs\\normal\\603.png",  "PNG"); // Direct <uid>.png (no config.xml!)
+    wrf(L"era_2005\\kits\\679_home.png",             "PNG"); // Direct <uid>_home.png
+    wrf(L"era_2005\\kits\\away\\679.png",            "PNG"); // Subdir kits/away/<uid>.png
+    wrf(L"era_2008\\players\\7458500.png",           "PNG"); // Direct <uid>.png in era_2008/players/
+
+    wrf(L"era_graphics.ini",
+        "[Rules]\n"
+        "nation_flag,770,*,1900,2003,flags/geo_1990\n"
+        "nation_flag,770,*,2004,9999,MODERN\n"
+        "nation_flag,115,*,1900,2003,flags/irq_1991\n"
+        "nation_flag,115,*,2004,2007,flags/irq_2004\n"
+        "nation_flag,115,*,2008,9999,MODERN\n"
+        "nation_flag,137,*,1900,2024,flags/syr_1980\n"
+        "nation_flag,137,*,2025,9999,flags/syr_2025\n"
+        "club,602,*,1900,2001,custom/clubs/602_pre02\n"
+        "club,602,*,2002,9999,MODERN\n"
+        "club,1687,*,1900,2016,custom/clubs/1687_cls\n"
+        "club,1687,*,2017,2023,MODERN\n"
+        "club,1687,*,2024,9999,custom/clubs/1687_cls\n"
+        "comp,67,*,1900,2004,custom/comps/67_99\n"
+        "comp,67,*,2005,2022,custom/comps/67_05\n"
+        "comp,67,*,2023,9999,MODERN\n"
+        "person,7458500,portrait,2013,2015,custom/players/7458500_prime\n"
+        "kit,679,*,1999,2002,custom/kits/679_t1\n");
+
+    DegIndex tidx{};
+    deg_index_init(&tidx);
+    bool loaded_ok = deg_index_load_root(&tidx, root_w);
+    int fail_rc = 0;
+    char out_r[256] = {};
+
+    if (!loaded_ok || tidx.pack_count != 3 || tidx.rule_count < 16u) fail_rc = -35;
+    // Flags: Georgia 2003 -> 2004, Iraq 3-stage, Syria 2024 -> 2025
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_NATION_FLAG, 770, DEG_SLOT_FLAG, 2003u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "flags/large/geo_1990") != 0)) fail_rc = -36;
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_NATION_FLAG, 770, DEG_SLOT_ICON, 2003u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "flags/small/geo_1990") != 0)) fail_rc = -37;
+    if (!fail_rc && deg_index_resolve(&tidx, DEG_CAT_NATION_FLAG, 770, DEG_SLOT_FLAG, 2004u, out_r, sizeof(out_r)) != DEG_RES_FORCE_MODERN) fail_rc = -38;
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_NATION_FLAG, 115, DEG_SLOT_FLAG, 2003u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "flags/large/irq_1991") != 0)) fail_rc = -39;
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_NATION_FLAG, 115, DEG_SLOT_FLAG, 2004u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "flags/large/irq_2004") != 0)) fail_rc = -40;
+    if (!fail_rc && deg_index_resolve(&tidx, DEG_CAT_NATION_FLAG, 115, DEG_SLOT_FLAG, 2008u, out_r, sizeof(out_r)) != DEG_RES_FORCE_MODERN) fail_rc = -41;
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_NATION_FLAG, 137, DEG_SLOT_ICON, 2024u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "flags/small/syr_1980") != 0)) fail_rc = -42;
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_NATION_FLAG, 137, DEG_SLOT_FLAG, 2025u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "flags/large/syr_2025") != 0)) fail_rc = -43;
+    // Clubs: Tier 1 priority + MODERN sentinel blocking era_2005 for Arsenal (602) + 3-stage Atletico (1687)
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_CLUB, 602, DEG_SLOT_LOGO, 2001u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "custom/clubs/normal/602_pre02") != 0)) fail_rc = -44;
+    if (!fail_rc && deg_index_resolve(&tidx, DEG_CAT_CLUB, 602, DEG_SLOT_LOGO, 2005u, out_r, sizeof(out_r)) != DEG_RES_FORCE_MODERN) fail_rc = -45;
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_CLUB, 1687, DEG_SLOT_LOGO, 2016u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "custom/clubs/normal/1687_cls") != 0)) fail_rc = -46;
+    if (!fail_rc && deg_index_resolve(&tidx, DEG_CAT_CLUB, 1687, DEG_SLOT_LOGO, 2017u, out_r, sizeof(out_r)) != DEG_RES_FORCE_MODERN) fail_rc = -47;
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_CLUB, 1687, DEG_SLOT_LOGO, 2024u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "custom/clubs/normal/1687_cls") != 0)) fail_rc = -48;
+    // Comps: 3-stage La Liga (67): 2004 -> 2005 -> 2023 MODERN
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_COMP, 67, DEG_SLOT_LOGO, 2004u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "custom/comps/normal/67_99") != 0)) fail_rc = -49;
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_COMP, 67, DEG_SLOT_LOGO, 2005u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "custom/comps/normal/67_05") != 0)) fail_rc = -50;
+    if (!fail_rc && deg_index_resolve(&tidx, DEG_CAT_COMP, 67, DEG_SLOT_LOGO, 2023u, out_r, sizeof(out_r)) != DEG_RES_FORCE_MODERN) fail_rc = -51;
+    // Tier 2 pack-driven logos: 603 in era_1999 (config.xml) -> era_2005 (direct <uid>.png) -> 2016 MISS (modern fallback!)
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_CLUB, 603, DEG_SLOT_LOGO, 1999u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "era_1999/logos/normal/603") != 0)) fail_rc = -52;
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_CLUB, 603, DEG_SLOT_LOGO, 2005u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "era_2005/logos/clubs/normal/603") != 0)) fail_rc = -53;
+    if (!fail_rc && deg_index_resolve(&tidx, DEG_CAT_CLUB, 603, DEG_SLOT_LOGO, 2016u, out_r, sizeof(out_r)) != DEG_RES_MISS) fail_rc = -54;
+    // Tier 2 + Tier 1 players/ (facepacks): 1999 part_001 -> 2008 direct -> 2013 Tier 1 -> 2016 MISS (modern fallback!)
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_PERSON, 7458500, DEG_SLOT_PORTRAIT, 1999u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "era_1999/players/part_001/7458500") != 0)) fail_rc = -55;
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_PERSON, 7458500, DEG_SLOT_PORTRAIT, 2008u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "era_2008/players/7458500") != 0)) fail_rc = -56;
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_PERSON, 7458500, DEG_SLOT_PORTRAIT, 2013u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "custom/players/7458500_prime") != 0)) fail_rc = -57;
+    if (!fail_rc && deg_index_resolve(&tidx, DEG_CAT_PERSON, 7458500, DEG_SLOT_PORTRAIT, 2016u, out_r, sizeof(out_r)) != DEG_RES_MISS) fail_rc = -58;
+    // Tier 1 + Tier 2 kits/: 2000 Tier 1 (* -> home/away/third) -> 2005 Tier 2 (direct _home & kits/away/) -> 2016 MISS!
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_KIT, 679, DEG_SLOT_KIT_HOME, 2000u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "custom/kits/679_t1_home") != 0)) fail_rc = -59;
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_KIT, 679, DEG_SLOT_KIT_THIRD, 2000u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "custom/kits/679_t1_third") != 0)) fail_rc = -60;
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_KIT, 679, DEG_SLOT_KIT_HOME, 2005u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "era_2005/kits/679_home") != 0)) fail_rc = -61;
+    if (!fail_rc && (deg_index_resolve(&tidx, DEG_CAT_KIT, 679, DEG_SLOT_KIT_AWAY, 2005u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                     strcmp(out_r, "era_2005/kits/away/679") != 0)) fail_rc = -62;
+    if (!fail_rc && deg_index_resolve(&tidx, DEG_CAT_KIT, 679, DEG_SLOT_KIT_HOME, 2016u, out_r, sizeof(out_r)) != DEG_RES_MISS) fail_rc = -63;
+    // Unknown UID cleanly misses (modern fallback!)
+    if (!fail_rc && deg_index_resolve(&tidx, DEG_CAT_CLUB, 9999999, DEG_SLOT_LOGO, 2005u, out_r, sizeof(out_r)) != DEG_RES_MISS) fail_rc = -64;
+
+    // 5B. Same-table mixed history row years (2015 retro vs 2017 modern on same live 2024 save)
+    //     + On-disk [EraCutoffs] parsing & enforcement (era_2005_until=2010 keeps era_2005 alive in 2010, stops in 2011!)
+    if (!fail_rc) {
+        DegRowYearScope r2015(2015);
+        uint16_t y15 = deg_effective_year_with_override_pure(2024u, 200u, 2024u, g_era_gfx_row_year_override);
+        if (deg_index_resolve(&tidx, DEG_CAT_CLUB, 1687, DEG_SLOT_LOGO, y15, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE) fail_rc = -112;
+    }
+    if (!fail_rc) {
+        // Reload manifest with [EraCutoffs] (era_1999_until=2004, era_2005_until=2010, era_2008_until=2014)
+        wrf(L"era_graphics.ini",
+            "[EraCutoffs]\n"
+            "era_1999_until=2004 ; inline comment test\n"
+            "era_2005_until=2010\n"
+            "era_2008_until=2014\n"
+            "[Rules]\n"
+            "club,1687,*,1900,2016,custom/clubs/1687_cls ; comment\n"
+            "club,1687,*,2017,2023,MODERN\n");
+        DegIndex cidx{};
+        deg_index_init(&cidx);
+        bool cok = deg_index_load_root(&cidx, root_w);
+        if (!cok || cidx.cutoff_count != 3 ||
+            deg_index_resolve(&cidx, DEG_CAT_CLUB, 603, DEG_SLOT_LOGO, 2010u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+            strcmp(out_r, "era_2005/logos/clubs/normal/603") != 0 ||
+            deg_index_resolve(&cidx, DEG_CAT_CLUB, 603, DEG_SLOT_LOGO, 2011u, out_r, sizeof(out_r)) != DEG_RES_MISS ||
+            deg_index_resolve(&cidx, DEG_CAT_PERSON, 7458500, DEG_SLOT_PORTRAIT, 2014u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+            deg_index_resolve(&cidx, DEG_CAT_PERSON, 7458500, DEG_SLOT_PORTRAIT, 2015u, out_r, sizeof(out_r)) != DEG_RES_MISS) {
+            fail_rc = -113;
+        }
+        // 5C. Regression: pre-1999 historical rows (1980s/1990s -> Brescia 1992..1998) resolve to earliest retro pack!
+        if (!fail_rc) {
+            const uint16_t py1[1] = { 2005u };
+            const DegEraCutoff cut1[1] = { { 2005u, 2007u } };
+            int o1[4] = {};
+            if (deg_era_search_order_with_cutoffs_pure(py1, 1, cut1, 1, 1992u, o1, 4) != 1 || o1[0] != 0) fail_rc = -114;
+            if (!fail_rc && (deg_era_search_order_with_cutoffs_pure(py1, 1, cut1, 1, 1997u, o1, 4) != 1 || o1[0] != 0)) fail_rc = -115;
+            if (!fail_rc && (deg_era_search_order_with_cutoffs_pure(py1, 1, cut1, 1, 1985u, o1, 4) != 1 || o1[0] != 0)) fail_rc = -116;
+            if (!fail_rc && (deg_era_search_order_with_cutoffs_pure(py1, 1, cut1, 1, 1930u, o1, 4) != 1 || o1[0] != 0)) fail_rc = -117;
+            if (!fail_rc && deg_era_search_order_with_cutoffs_pure(py1, 1, cut1, 1, 2008u, o1, 4) != 0) fail_rc = -118;
+            if (!fail_rc && (deg_era_search_order_pure(py1, 1, 1992u, o1, 4) != 1 || o1[0] != 0)) fail_rc = -119;
+            if (!fail_rc && deg_era_search_order_pure(py1, 1, 2016u, o1, 4) != 0) fail_rc = -120;
+            if (!fail_rc && (deg_era_search_order_pure(py4, 4, 1992u, o1, 4) != 2 || o1[0] != 0 || o1[1] != 1)) fail_rc = -121;
+            // On-disk pre-1999 check: 603 in 1992 resolves to era_1999/logos/normal/603 (not MISS!)
+            if (!fail_rc && (deg_index_resolve(&cidx, DEG_CAT_CLUB, 603, DEG_SLOT_LOGO, 1992u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                             strcmp(out_r, "era_1999/logos/normal/603") != 0)) fail_rc = -122;
+            // Tier 1 DEG_SLOT_ICON check (Atletico 1687 pre-2017 -> custom/clubs/small/1687_cls, 2017 -> MODERN)
+            if (!fail_rc && (deg_index_resolve(&cidx, DEG_CAT_CLUB, 1687, DEG_SLOT_ICON, 2013u, out_r, sizeof(out_r)) != DEG_RES_OVERRIDE ||
+                             strcmp(out_r, "custom/clubs/small/1687_cls") != 0)) fail_rc = -123;
+            if (!fail_rc && deg_index_resolve(&cidx, DEG_CAT_CLUB, 1687, DEG_SLOT_ICON, 2017u, out_r, sizeof(out_r)) != DEG_RES_FORCE_MODERN) fail_rc = -124;
+            // Module 6 safety-net bounds for custom/ era_overrides PNGs (prevents header clipping on raw 200x200 drop-ins)
+            int sw = 0, sh = 0;
+            if (!fail_rc && (!get_scale_bounds_for_path("c:/game/data/graphics/era_overrides/custom/clubs/normal/1139_pre2017.png", 200, 200, &sw, &sh) ||
+                             sw != 54 || sh != 54)) fail_rc = -125;
+            if (!fail_rc && (!get_scale_bounds_for_path("c:/game/data/graphics/era_overrides/custom/comps/normal/11_pre2016.png", 200, 200, &sw, &sh) ||
+                             sw != 54 || sh != 54)) fail_rc = -126;
+            if (!fail_rc && (!get_scale_bounds_for_path("c:/game/data/graphics/era_overrides/custom/clubs/small/1139_pre2017.png", 40, 40, &sw, &sh) ||
+                             sw != 20 || sh != 20)) fail_rc = -127;
+            if (!fail_rc && get_scale_bounds_for_path("c:/game/data/graphics/era_overrides/custom/clubs/normal/1139_pre2017.png", 54, 54, &sw, &sh)) fail_rc = -128;
+        }
+        deg_index_free(&cidx);
+    }
+
+    uint32_t rc_rules = tidx.rule_count;
+    uint32_t rc_t2    = tidx.total_tier2_entries;
+    int      rc_packs = tidx.pack_count;
+    deg_index_free(&tidx);
+
+    // Recursive cleanup of synthetic temp tree
+    struct RmTree {
+        static void run(const wchar_t* dir) {
+            wchar_t pat[MAX_PATH] = {};
+            _snwprintf(pat, MAX_PATH - 1u, L"%ls\\*", dir);
+            WIN32_FIND_DATAW fd{};
+            HANDLE h = FindFirstFileW(pat, &fd);
+            if (h != INVALID_HANDLE_VALUE) {
+                do {
+                    if (fd.cFileName[0] == L'.' && (fd.cFileName[1] == L'\0' || (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0'))) continue;
+                    wchar_t ch[MAX_PATH] = {};
+                    _snwprintf(ch, MAX_PATH - 1u, L"%ls\\%ls", dir, fd.cFileName);
+                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) run(ch);
+                    else DeleteFileW(ch);
+                } while (FindNextFileW(h, &fd));
+                FindClose(h);
+            }
+            RemoveDirectoryW(dir);
+        }
+    };
+    RmTree::run(root_w);
+
+    if (fail_rc != 0) return fail_rc;
+    if (out_m) {
+        out_m[0] = static_cast<double>(rc_rules);
+        out_m[1] = static_cast<double>(rc_packs);
+        out_m[2] = static_cast<double>(rc_t2);
+        out_m[3] = 128.0;
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0913_crash_shields_and_uefa_emerging(double* out_m) {
+    int asserts = 0;
+
+    // 1. Task 3: GROUP_STAGE::record_result (0x00B58850 -> 0x00B588EF NULL crash) pure resolver
+    {
+        bool ok4[4] = { true, true, true, true };
+        if (group_stage_resolve_group_idx_pure(0, 4, ok4, -1) != 0) return -1;
+        ++asserts;
+        if (group_stage_resolve_group_idx_pure(3, 4, ok4, -1) != 3) return -2;
+        ++asserts;
+        // OOB index (e.g. gidx=4 or 7 when ngrp=4) with no team match -> -2 (skip cleanly, 0 crash!)
+        if (group_stage_resolve_group_idx_pure(4, 4, ok4, -1) != -2) return -3;
+        ++asserts;
+        if (group_stage_resolve_group_idx_pure(7, 4, ok4, -1) != -2) return -4;
+        ++asserts;
+        // OOB index WITH team match in group 2 -> self-heals to 2!
+        if (group_stage_resolve_group_idx_pure(5, 4, ok4, 2) != 2) return -5;
+        ++asserts;
+        // Negative corrupted index (-5) -> self-heals if matched, else skips (-2)
+        if (group_stage_resolve_group_idx_pure(-5, 4, ok4, 1) != 1) return -6;
+        ++asserts;
+        if (group_stage_resolve_group_idx_pure(-5, 4, ok4, -1) != -2) return -7;
+        ++asserts;
+        // NULL group slot (ok_hole[2] == false): refuses to use NULL slot 2, self-heals to 1 or skips!
+        bool ok_hole[4] = { true, true, false, true };
+        if (group_stage_resolve_group_idx_pure(2, 4, ok_hole, 1) != 1) return -8;
+        ++asserts;
+        if (group_stage_resolve_group_idx_pure(2, 4, ok_hole, 2) != -2) return -9;
+        ++asserts;
+        if (group_stage_resolve_group_idx_pure(2, 4, ok_hole, -1) != -2) return -10;
+        ++asserts;
+        // Broadcast (-1) passes through; ngrp <= 0 skips non-broadcast cleanly
+        if (group_stage_resolve_group_idx_pure(-1, 4, ok_hole, -1) != -1) return -11;
+        ++asserts;
+        if (group_stage_resolve_group_idx_pure(0, 0, ok4, 0) != -2) return -12;
+        ++asserts;
+    }
+
+    // 2. Task 2: RULE_GROUP_LIST::get_at (0x01113988 -> 0x0049A540) OOB & uint8_t guard
+    {
+        if (!rgl_index_is_valid_pure(0u, 88u)) return -20;
+        ++asserts;
+        if (!rgl_index_is_valid_pure(87u, 88u)) return -21;
+        ++asserts;
+        if (rgl_index_is_valid_pure(88u, 88u)) return -22;
+        ++asserts;
+        if (rgl_index_is_valid_pure(0xFFu, 88u)) return -23;
+        ++asserts;
+        if (rgl_index_is_valid_pure(0u, 0u)) return -24;
+        ++asserts;
+        // Extended uint8_t rule-group list (>127 world leagues): index 140 < 160 MUST succeed!
+        if (!rgl_index_is_valid_pure(140u, 160u)) return -25;
+        ++asserts;
+        if (rgl_index_is_valid_pure(0xFFu, 255u)) return -26;
+        ++asserts;
+    }
+
+    // 3. Task 1 & 5: Emerging UEFA nations (MNE/GIB/KOS) coeff registration + Classic / UECL-32 / Swiss-36 modes
+    {
+        if (era_should_register_eur_coeff_nation_pure(ET_NAT_MONTENEGRO, 2005u, 2005u)) return -30;
+        ++asserts;
+        if (!era_should_register_eur_coeff_nation_pure(ET_NAT_MONTENEGRO, 2005u, 2006u)) return -31;
+        ++asserts;
+        if (era_should_register_eur_coeff_nation_pure(ET_NAT_GIBRALTAR, 2005u, 2012u)) return -32;
+        ++asserts;
+        if (!era_should_register_eur_coeff_nation_pure(ET_NAT_GIBRALTAR, 2005u, 2013u)) return -33;
+        ++asserts;
+        if (era_should_register_eur_coeff_nation_pure(ET_NAT_KOSOVO, 2005u, 2015u)) return -34;
+        ++asserts;
+        if (!era_should_register_eur_coeff_nation_pure(ET_NAT_KOSOVO, 2005u, 2016u)) return -35;
+        ++asserts;
+        if (era_should_register_eur_coeff_nation_pure(ET_NAT_KOSOVO, 2024u, 2025u)) return -36;
+        ++asserts;
+
+        if (era_emerging_uefa_mode_pure(2017u, false, false) != ERA_EMERGING_CLASSIC) return -37;
+        ++asserts;
+        if (era_emerging_uefa_mode_pure(2022u, true,  false) != ERA_EMERGING_UECL32) return -38;
+        ++asserts;
+        if (era_emerging_uefa_mode_pure(2024u, false, true)  != ERA_EMERGING_SWISS36) return -39;
+        ++asserts;
+
+        // Build synthetic European pool with existing UCL 1QR (4 clubs) + UEL 1QR (5 clubs) + MNE(3) + GIB(2) + KOS(2)
+        auto make_pool = [](EraEuroSlotCand* p) -> int {
+            int n = 0;
+            for (int i = 0; i < 4; ++i) p[n++] = { 9000 + i, 750 + i, 100u, 1, static_cast<int16_t>(1200 + i * 100), ET_COMP_UCL, 3u, false };
+            for (int i = 0; i < 5; ++i) p[n++] = { 9100 + i, 760 + i, 101u, 2, static_cast<int16_t>(1100 + i * 100), ET_COMP_UEFA_CUP_UEL, 2u, false };
+            p[n++] = { 5749001, ET_NAT_MONTENEGRO, ET_COMP_YUG_MNE_D1, 1, 3500, 0u, 0u, false };
+            p[n++] = { 5749002, ET_NAT_MONTENEGRO, ET_COMP_YUG_MNE_D1, 2, 3200, 0u, 0u, false };
+            p[n++] = { 5749003, ET_NAT_MONTENEGRO, ET_COMP_YUG_MNE_D1, 3, 2900, 0u, 0u, false };
+            p[n++] = { 365001,  ET_NAT_GIBRALTAR,  36532636u,          1, 2400, 0u, 0u, false };
+            p[n++] = { 365002,  ET_NAT_GIBRALTAR,  36532636u,          2, 2100, 0u, 0u, false };
+            p[n++] = { 835001,  ET_NAT_KOSOVO,     ET_COMP_KOS_SUPERLIGA, 1, 2800, 0u, 0u, false };
+            p[n++] = { 835002,  ET_NAT_KOSOVO,     ET_COMP_KOS_SUPERLIGA, 2, 2500, 0u, 0u, false };
+            return n;
+        };
+
+        // 3A. Classic 2017: all 3 nations admitted (UCL 1QR exact conservation, UEL 1QR exact conservation)
+        EraEuroSlotCand p1[24] = {};
+        int n1 = make_pool(p1);
+        EraEmergingUefaResult r1 = era_assign_emerging_uefa_nations_pure(p1, n1, 2005u, 2017u, false, ERA_EMERGING_CLASSIC);
+        if (r1.mne_ucl_uid != 5749001 || r1.mne_uefa_uids[0] != 5749002 || r1.mne_uefa_uids[1] != 5749003) return -40;
+        ++asserts;
+        if (r1.gib_ucl_uid != 365001 || r1.gib_uefa_uid != 365002) return -41;
+        ++asserts;
+        if (r1.kos_ucl_uid != 835001 || r1.kos_uefa_uid != 835002) return -42;
+        ++asserts;
+        if (r1.ucl_q1_total_after != r1.ucl_q1_total_before || r1.uefa_q1_total_after != r1.uefa_q1_total_before) return -43;
+        ++asserts;
+
+        // 3B. Pre-Swiss UECL-32 (2022): champions -> UCL 1QR (exact conservation), runners-up -> UECL (1301398), 0 UEL shrinkage!
+        EraEuroSlotCand p2[24] = {};
+        int n2 = make_pool(p2);
+        EraEmergingUefaResult r2 = era_assign_emerging_uefa_nations_pure(p2, n2, 2005u, 2022u, false, ERA_EMERGING_UECL32);
+        if (r2.mne_ucl_uid != 5749001 || r2.mne_uecl_uids[0] != 5749002 || r2.mne_uecl_uids[1] != 5749003) return -44;
+        ++asserts;
+        if (r2.gib_ucl_uid != 365001 || r2.gib_uecl_uid != 365002) return -45;
+        ++asserts;
+        if (r2.kos_ucl_uid != 835001 || r2.kos_uecl_uid != 835002) return -46;
+        ++asserts;
+        if (r2.ucl_q1_total_after != r2.ucl_q1_total_before || r2.uefa_q1_total_after != r2.uefa_q1_total_before) return -47;
+        ++asserts;
+
+        // 3C. Swiss-36 (2024+): yields cleanly to 55-nation Access List (0 swaps!)
+        EraEuroSlotCand p3[24] = {};
+        int n3 = make_pool(p3);
+        EraEmergingUefaResult r3 = era_assign_emerging_uefa_nations_pure(p3, n3, 2005u, 2024u, false, ERA_EMERGING_SWISS36);
+        if (r3.swapped_out_count != 0 || r3.ucl_q1_total_after != r3.ucl_q1_total_before) return -48;
+        ++asserts;
+    }
+
+    if (out_m) {
+        out_m[0] = static_cast<double>(asserts);
+        out_m[1] = 3.0; // MNE + GIB + KOS
+        out_m[2] = 1.0; // shared 0x00B662D0
+        out_m[3] = 2.0; // RGL + GROUP_STAGE shields
+    }
+    return 0;
+}
+
 extern "C" BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinst);
@@ -39678,6 +40274,7 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         perf_ai_bucket_index_invalidate(true);
         ram_mmap_cache_clear();
         perf_shadow_tables_shutdown();
+        deg_shutdown();
         era_face_index_shutdown();
         huge_db_perf_shutdown();
         DeleteCriticalSection(&g_cache_cs);
