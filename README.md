@@ -1,43 +1,48 @@
-# OldSchool FM (OSFM) - FM 2006 Modern Remaster (`v0.7.5.5` Full + Pixel 2.5D v2.4 | `v0.5.5` Base | `era-0.2.5.5` Multi-Era Beta)
+# OldSchool FM (OSFM) - FM 2006 Modern Remaster (`v0.7.5.6` Full + Pixel 2.5D v2.4 | `base-0.5.6` Base | `era-0.2.5.6` Multi-Era Beta)
 
 > English | Русский: [README_RU.md](README_RU.md) | Install: [INSTALL_EN.md](INSTALL_EN.md) | Changelog: [CHANGELOG_EN.md](CHANGELOG_EN.md) | Open Source (CC0 1.0): [`src/speedup/`](src/speedup/), [`src/pixel25d_viewer/`](src/pixel25d_viewer/) & [`src/patcher/`](src/patcher/)
 
-**OldSchool FM (OSFM)** is a clean-room CC0 1.0 engine remaster and multi-era platform for **Football Manager 2006 (`6.0.2f72973`)** featuring an open-source C++ engine extension (`fm2006_speedup.dll`, **289/289** tests verified on `main`, **323/323** tests and **6/6** multi-era harness verified on `exp/multi-era`), the **Season Speedup Suite (5 `season_*` switches enabled by default)** plus **Zero-Risk Bit-Exact Speedups** and opt-in deterministic background match threading (`mt_match_sim=0`), **three multi-season crash fixes and save-time shields**, **modern UEFA Super Cup straight-to-penalties rules (`2023+`)**, **five systemic modern database upgrades** (native B-team/U23 links, Ukraine-only modern Latinization, global Director of Football staff roles, FIFA-calibrated national team reputations, and realistic worldwide club Pro/Semi-Pro/Amateur statuses), the **Pixel 2.5D v2.4 Match Viewer (`F10`, `<1 ms/frame`)** with automatic per-year era styling (`1999-2004`, `2005-2014`, `2015+`; hotkeys `Y`/`T`), **Dynamic Format Evolution** in retro Multi-Era saves (Euro-24 from 2016, UEFA Nations League from 2018/19, Conference League from 2021, Swiss-36 from 2024/25, World Cup 48 from 2026), **HD 2D++ (`F9`)**, **Italy Serie C/D/Eccellenza pyramid rotation**, **Germany DFL-Supercup & lower-league conservation**, **modern France Barrages**, **`PSI_R6025` crash shield**, **Experimental `[TransferMarket]`**, **UEFA Nations League**, **5-in-3 / Extra Time substitutions**, and the **100% opt-in Club & Career Ecosystem**.
+**OldSchool FM (OSFM)** is a clean-room CC0 1.0 engine remaster and multi-era platform for **Football Manager 2006 (`6.0.2f72973`)** featuring an open-source C++ engine extension (`fm2006_speedup.dll`, **289/289** tests verified on `main`, **323/323** tests and **6/6** multi-era harness verified on `exp/multi-era`), the **Season Speedup Suite (5 `season_*` switches enabled by default)** plus **Zero-Risk Bit-Exact Speedups** and opt-in deterministic background match threading (`mt_match_sim=0`), **four multi-season & New Game crash fixes with save-time shields** (including the Italy/Belgium reserve-league independent schedule fallback), **modern UEFA Super Cup straight-to-penalties rules (`2023+`)**, **five systemic modern database upgrades** (native competitive B-team/U23 links, Ukraine-only modern Latinization, global Director of Football staff roles, FIFA-calibrated national team reputations synced across both team and nation tables for FM Editor parity, and realistic worldwide club Pro/Semi-Pro/Amateur statuses), the **Pixel 2.5D v2.4 Match Viewer (`F10`, `<1 ms/frame`)** with automatic per-year era styling (`1999-2004`, `2005-2014`, `2015+`; hotkeys `Y`/`T`), **Dynamic Format Evolution** in retro Multi-Era saves (Euro-24 from 2016, UEFA Nations League from 2018/19, Conference League from 2021, Swiss-36 from 2024/25, World Cup 48 from 2026), **HD 2D++ (`F9`)**, **Italy Serie C/D/Eccellenza pyramid rotation**, **Germany DFL-Supercup & lower-league conservation**, **modern France Barrages**, **`PSI_R6025` crash shield**, **Experimental `[TransferMarket]`**, **UEFA Nations League**, **5-in-3 / Extra Time substitutions**, and the **100% opt-in Club & Career Ecosystem**.
 
 > **1 Single All-in-One Archive Per Edition (No More Split Files):** Every release on GitHub ships as **one self-contained extract-and-play ZIP** containing the engine DLL, INI config, complete database(s), modern skin, UI fixes, executable patcher (`create_fm2006_2024_exe.exe`), and (in Full & Multi-Era) the Pixel 2.5D v2.4 viewer + all `.bin` tables. Database binaries are never committed into the git source tree (the git repo remains 100% CC0 1.0 source code). `fm.exe` is never distributed, and the optional 17.9 GB graphics pack stays on FEX.NET.
 
 ---
 
-## Choose Your Release Track: `v0.7.5.5` (Full) vs `v0.5.5` (Base) vs `era-0.2.5.5` (Multi-Era Beta)
+## Choose Your Release Track: `v0.7.5.6` (Full) vs `base-0.5.6` (Base) vs `era-0.2.5.6` (Multi-Era Beta)
 
 | Release Track | Status | What's Inside (1 Single All-in-One Archive) | Best For |
 |---|---|---|---|
-| **[`v0.7.5.5`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.7.5.5)** *(Full All-in-One: Pixel 2.5D v2.4 + 2024/25 DB + Season Speedups)* | **Latest - Full** | **Single 133.86 MB All-in-One archive:** `fm2006_speedup.dll` + `fm2006_speedup.ini` (`pixel25d=1`, all 5 `season_*=1`, `mt_match_sim=0`), Pixel 2.5D v2.4 (`F10`) + all 6 `.bin` tables, upgraded `2024/25` DB (native U23/B-teams, Ukraine Latinization, DoF roles, FIFA NT reps, realistic club statuses), 3 multi-season crash fixes + save shields, UEFA Super Cup no-ET (`2023+`), HD 2D++ (`F9`), modern skin, wider `match team stats full.xml`, opt-in Career Ecosystem, and `create_fm2006_2024_exe.exe` | Players who want the recommended, battle-tested `2024/25` modern remaster with Pixel 2.5D v2.4 (`F10`), HD 2D++ (`F9`), and all engine & database fixes |
-| **[`v0.5.5`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.5.5)** *(Base All-in-One: Classic Lightweight Engine + 2024/25 DB + HD 2D++ `F9`)* | **Stable - Base** | **Single 129.37 MB lightweight All-in-One archive (`pixel25d=0`, NO Pixel 2.5D viewer):** exact same verified `fm2006_speedup.dll`, Season Speedup Suite (`5/5` enabled by default) + Zero-Risk Speedups, upgraded `2024/25` DB, all 3 multi-season crash fixes, UEFA Super Cup no-ET (`2023+`), HD 2D++ (`F9`), UEFA Nations League, WC-48, 5-in-3 subs, modern skin, and `create_fm2006_2024_exe.exe` | Players who want a clean, lightweight Manager experience with maximum speed, HD 2D++ (`F9`), modern tournaments, and zero 2.5D / ecosystem extras |
-| **[`era-0.2.5.5`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/era-0.2.5.5)** *(Multi-Era Beta All-in-One: ALL 6 Playable Eras `1999/00` - `2026/27` + Pixel 2.5D v2.4)* | **Pre-release - Beta** | **Single 464.67 MB Multi-Era All-in-One archive:** `fm2006_speedup.dll` (`323/323` tests PASS, `6/6` era harness PASS, `8/8` B-team harness PASS) + `DynamicFormatEvolution=1` + Season Speedup Suite (`5/5` ON, `mt_match_sim=0`) + Pixel 2.5D v2.4 + all 6 `.bin` viewer tables + all 6 era profile `.bin` tables + **ALL 6 complete databases** (`1999/00`, `2005/06`, `2008/09`, `2013/14`, `2024/25`, `2026/27`) with all 5 modern DB upgrades applied to `2024/25` & `2026/27` (retro `1999-2013` untouched), dynamic inflation, historical investors/renames, historical regens, EU/Brexit timeline, and `create_fm2006_2024_exe.exe` | Players and testers who want 6 playable eras (`1999/00` to `2026/27`) in one install and dynamic real-world tournament format evolution |
+| **[`v0.7.5.6`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.7.5.6)** *(Full All-in-One: Pixel 2.5D v2.4 + 2024/25 DB + Season Speedups)* | **Latest - Full** | **Single 133.86 MB All-in-One archive:** `fm2006_speedup.dll` + `fm2006_speedup.ini` (`pixel25d=1`, all 5 `season_*=1`, `mt_match_sim=0`), Pixel 2.5D v2.4 (`F10`) + all 6 `.bin` tables, upgraded `2024/25` DB (native competitive B-teams/U23, Ukraine Latinization, DoF roles, full FIFA NT & Nation rep parity, realistic club statuses), Italy/Belgium reserve-league schedule fallback + 3 multi-season crash fixes, UEFA Super Cup no-ET (`2023+`), HD 2D++ (`F9`), modern skin, wider `match team stats full.xml`, opt-in Career Ecosystem, and `create_fm2006_2024_exe.exe` | Players who want the recommended, battle-tested `2024/25` modern remaster with Pixel 2.5D v2.4 (`F10`), HD 2D++ (`F9`), and all engine & database fixes |
+| **[`base-0.5.6`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/base-0.5.6)** *(Base All-in-One: Classic Lightweight Engine + 2024/25 DB + HD 2D++ `F9`)* | **Stable - Base** | **Single 129.37 MB lightweight All-in-One archive (`pixel25d=0`, NO Pixel 2.5D viewer):** exact same verified `fm2006_speedup.dll`, Season Speedup Suite (`5/5` enabled by default) + Zero-Risk Speedups, upgraded `2024/25` DB, Italy/Belgium reserve-league fallback + all 3 multi-season crash fixes, UEFA Super Cup no-ET (`2023+`), HD 2D++ (`F9`), UEFA Nations League, WC-48, 5-in-3 subs, modern skin, and `create_fm2006_2024_exe.exe` | Players who want a clean, lightweight Manager experience with maximum speed, HD 2D++ (`F9`), modern tournaments, and zero 2.5D / ecosystem extras |
+| **[`era-0.2.5.6`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/era-0.2.5.6)** *(Multi-Era Beta All-in-One: ALL 6 Playable Eras `1999/00` - `2026/27` + Pixel 2.5D v2.4)* | **Pre-release - Beta** | **Single 464.67 MB Multi-Era All-in-One archive:** `fm2006_speedup.dll` (`323/323` tests PASS, `6/6` era harness PASS, `8/8` B-team harness PASS) + `DynamicFormatEvolution=1` + Season Speedup Suite (`5/5` ON, `mt_match_sim=0`) + Pixel 2.5D v2.4 + all 6 `.bin` viewer tables + all 6 era profile `.bin` tables + **ALL 6 complete databases** (`1999/00`, `2005/06`, `2008/09`, `2013/14`, `2024/25`, `2026/27`) with all modern DB upgrades & full Nation reputation parity applied to `2024/25` & `2026/27` (retro `1999-2013` untouched), dynamic inflation, historical investors/renames, historical regens, EU/Brexit timeline, and `create_fm2006_2024_exe.exe` | Players and testers who want 6 playable eras (`1999/00` to `2026/27`) in one install and dynamic real-world tournament format evolution |
 | **[`Beta 0.1.33`](https://github.com/arxivisti/FM2006-2024-25/releases/tag/v0.1.33)** *(Legacy Classic Formats)* | **Classic Formats** | Traditional 2006 UCL/UEL group stages, 32-team WC, 16-team Euro with engine speedups | Players who prefer traditional 2006 tournament structures |
 
 ---
 
-## What's New in `v0.7.5.5` / `v0.5.5` / `era-0.2.5.5`
+## What's New in `v0.7.5.6` / `base-0.5.6` / `era-0.2.5.6` (Including `v0.7.5.5` Updates)
 
-- **Three Multi-Season Crash Fixes & Save-Time Shields:**
-  - Fixed a cup fixture creation index decoding bug that could corrupt a live person record's date structure and trigger a crash while saving, paired with a save-time defense-in-depth self-heal shield.
-  - Restricted Germany and Italy regional geo-box writes strictly to active regional-league subclasses (skipping inactive base competition objects) so adjacent competition history pointers are never overwritten, paired with a save-time competition-history integrity shield and unsigned index guard.
-  - Added a multi-season squad-array pointer validator that safely detaches or compacts stale/corrupted team player slots (2027+ saves) without writing into reused memory.
+- **Italy & Belgium New Game Crash Fixed (Universal Reserve-League Schedule Fallback + Competitive B-Team Types):**
+  - Fixed a vanilla FM 2006 crash when starting a New Game with Italy or Belgium loaded after linking top-flight B-teams playing in lower tiers (`Juventus Next Gen`, `Milan Futuro`, `Atalanta U23` in Serie C; `Club NXT`, `KRC Jong Genk`, `RSCA Futures`, `SL16 FC` in Belgium D2). When a reserve/youth league had fewer teams than its mirrored parent division (`19 != 20` or `12 != 16`), the vanilla schedule builder left its match-date list empty. The engine now automatically falls back to FM 2006's built-in independent reserve schedule generator and skips incompatible fixture mirroring, fixing Italy, Belgium, and any other league with parent-linked reserve divisions.
+  - Changed native B-teams in Italy, Belgium, and the Netherlands from age-restricted U21 team slots to proper competitive `B` / `-2` reserve team types (matching stock FM 2006 lower-division B-teams).
+- **Full Nation Reputation Parity in FM 2006 Editor (`230/230` Nations Synced):**
+  - Synchronized FIFA-calibrated national team reputations across both the national-team table AND the nation records in both `server_db.dat` and `client_db.dat` (`73` nations synced in `2024/25`, `210` in `2026/27`; e.g., `Afghanistan` now shows `1150` consistently in FM 2006 Editor as well as in-game). Confirmed `0` regressions across all `31,503` club reputations and all competition reputations.
+- **Three Multi-Season Crash Fixes & Save-Time Shields (from `v0.7.5.5`):**
+  - Fixed a cup fixture creation index decoding bug that could corrupt a live person record's date structure before saving (+ save-time self-heal shield).
+  - Restricted Germany and Italy regional geo-box writes strictly to active regional-league subclasses (skipping inactive base competition objects) so adjacent competition history pointers are never overwritten (+ save-time competition-history shield and unsigned index guard).
+  - Added a multi-season squad-array pointer validator that safely detaches or compacts stale/corrupted team player slots (`2027+` saves) without writing into reused memory.
 - **Season Speedup Suite (5 Switches Enabled by Default) + Experimental Match Thread Pool (Opt-In):**
   - Enabled all 5 verified RNG-identical `[Speedup]` accelerators by default in `fm2006_speedup.ini`: `season_squad_cache=1` (precomputed squad profile for anti-hoarding checks), `season_no_idle_wait=1` (removes the 20 ms idle pause between clock steps), `season_comment_index=1` (fast press-comment lookup by person), `season_staff_scan=1` (eliminates the 84-second Dec 6 national-team staff scan freeze), and `season_shortlist_filter=1` (faster AI transfer search with identical outcomes and RNG sequence).
   - **How to disable / roll back:** Every switch is independently toggleable. If you ever want to disable one or all of them, open `fm2006_speedup.ini` under `[Speedup]` and set `season_squad_cache=0`, `season_no_idle_wait=0`, `season_comment_index=0`, `season_staff_scan=0`, or `season_shortlist_filter=0`.
   - Experimental deterministic worker pool for background matches (`mt_match_sim=0`, `mt_match_threads=0`) remains **OFF by default** (opt-in; verified bit-identical across 1, 4, and 8 threads over 512-match stress runs).
 - **UEFA Super Cup Modern Tie-Break Rule (`2023+`):**
-  - From 2023 onward, the UEFA Super Cup goes straight to a penalty shoot-out with **no Extra Time** (active immediately in `2024/25` and `2026/27`, and switches dynamically in long retro saves from 2023 while keeping Extra Time for 1999-2022).
+  - From 2023 onward, tied UEFA Super Cup finals go straight to a penalty shoot-out with **no Extra Time** (active immediately in `2024/25` and `2026/27`, and switches dynamically in long retro saves from 2023 while keeping Extra Time for 1999-2022).
 - **Five Systemic Modern Database Upgrades (`2024/25` & `2026/27`; Retro `1999-2013` Untouched):**
-  - **Native B-Team / U23 Multi-Team Ownership:** Converted `331` additional safe reserve/U23 teams (`857` total native B-teams, `0` orphans, `0` dangling contracts) including Italy (`Juventus Next Gen`, `Milan Futuro`, `Atalanta U23`), Belgium (`Club NXT`, `KRC Jong Genk`, `RSCA Futures`, `SL16 FC`), Netherlands (`Jong Ajax`, `Jong PSV`, `Jong AZ`, `Jong FC Utrecht`), Portugal (`SL Benfica B`, `FC Porto B`, `Sporting CP B`, `SC Braga B`), Spain, Germany, and Ukraine.
-  - **Strictly Ukraine-Only Modern Latinization:** Updated `432` clubs, `287` cities, `617` stadiums, and `40` competitions strictly filtered to `nation == Ukraine` (`Sheptytskyi`, `Samar`, `Siverskodonetsk`, `Polissya`, `Mynai`, `Avanhard`, `Metalurh`, `Hirnyk`, `Ukrainian Premier League`), with zero foreign clubs or stadiums modified and retro eras untouched.
+  - **Native B-Team / U23 Multi-Team Ownership:** Converted `331` additional safe reserve/U23 teams (`857` total native B-teams, `0` orphans, `0` dangling contracts) across Italy, Belgium, Netherlands, Portugal, Spain, Germany, and Ukraine.
+  - **Strictly Ukraine-Only Modern Latinization:** Updated `432` clubs, `287` cities, `617` stadiums, and `40` competitions strictly filtered to Ukrainian entities (`Sheptytskyi`, `Samar`, `Siverskodonetsk`, `Polissya`, `Mynai`, `Avanhard`, `Metalurh`, `Hirnyk`, `Ukrainian Premier League`), with zero foreign clubs or stadiums modified and retro eras untouched.
   - **Global Director of Football & Non-Coaching Staff Roles:** Moved `723` (`2024/25`) and `695` (`2026/27`) misclassified executives (`Giuseppe Marotta`, `Giovanni Sartori`, `Paolo Maldini`, `Edu Gaspar`, `Gabriele Oriali`, `Roberto Samaden`, `Frederic Massara`, etc.) out of Coach into proper Director of Football / Board / Scout / Physio roles with their native FM24 CA/PA preserved untouched and club coaching/board arrays synced.
-  - **FIFA-Calibrated National Team Reputations:** Calibrated `73` (`2024/25`) and `66` (`2026/27`) lower-tier and outlier nations (`Afghanistan 1150`, `India 1650`, `Philippines 1250`, `Malta 1150`, `Andorra 850`, `Mongolia 550`, `San Marino 500`, `Anguilla 200`), removing the old lower-tier floor compression.
-  - **Realistic Worldwide Club Statuses (`Pro` / `Semi-Pro` / `Amateur`):** Fixed converter Pro-template cloning across `16,417` clubs in `2024/25` (`3,810` Pro / `6,345` Semi-Pro / `14,479` Amateur) and `16,589` in `2026/27` (`4,043` Pro / `6,327` Semi-Pro / `14,270` Amateur), keeping top professional divisions (`Serie A/B/C`, `Bundesliga/2. Bundesliga/3. Liga`, `Premier League`, `Belgium D1/D2`, `Ukraine D1/D2`) 100% Professional while restoring authentic Semi-Pro and Amateur status to lower divisions.
-- **Special Thanks:** Huge thanks to **`BoldFatCat`** and the community for multi-season crash dumps, deep database audits, and live testing!
+  - **FIFA-Calibrated National Team Reputations:** Calibrated `73` (`2024/25`) and `66` (`2026/27`) lower-tier and outlier nations (`Afghanistan 1150`, `India 1650`, `Philippines 1250`, `Malta 1150`, `Andorra 850`, `Mongolia 550`, `San Marino 500`, `Anguilla 200`), synced across both team and nation tables.
+  - **Realistic Worldwide Club Statuses (`Pro` / `Semi-Pro` / `Amateur`):** Normalized `16,417` clubs in `2024/25` (`3,810` Pro / `6,345` Semi-Pro / `14,479` Amateur) and `16,589` in `2026/27` (`4,043` Pro / `6,327` Semi-Pro / `14,270` Amateur), keeping top professional divisions (`Serie A/B/C`, `Bundesliga/2. Bundesliga/3. Liga`, `Premier League`, `Belgium D1/D2`, `Ukraine D1/D2`) 100% Professional while restoring authentic Semi-Pro and Amateur status to lower divisions.
+- **Special Thanks:** Huge thanks to **`BoldFatCat`** and the community for crash dumps, FM Editor audits, and relentless live testing!
 
 ---
 
@@ -61,7 +66,7 @@
 
 ---
 
-## Dynamic Format Evolution in Retro Saves (`era-0.2.5.5`)
+## Dynamic Format Evolution in Retro Saves (`era-0.2.5.6`)
 
 Start a career in `1999/00`, `2005/06`, `2008/09`, or `2013/14` and watch real-world football formats evolve automatically on clean cycle/season boundaries (never mid-tournament or mid-qualification, zero new save needed):
 
@@ -78,11 +83,11 @@ Start a career in `1999/00`, `2005/06`, `2008/09`, or `2013/14` and watch real-w
 ## Recommended League Setup & Honest Multi-Era Status
 
 - **Recommended League Setup:** Load **5 to 10 nations** and their **top 1 to 2 divisions** for optimal simulation speed and realistic transfer/continental balance.
-- **Beta Disclaimer:** `v0.7.5.5 Full` and `v0.5.5 Base` are the recommended stable releases for `2024/25`. Multi-Era (`era-0.2.5.5`) is an active **Beta** branch covering 6 eras and dynamic multi-decade format transitions; all 6 eras pass automated verification (`323/323` x86 tests, `6/6` era harness, `8/8` B-team harness), but please keep rotating saves and report any edge cases.
+- **Beta Disclaimer:** `v0.7.5.6 Full` and `base-0.5.6 Base` are the recommended stable releases for `2024/25`. Multi-Era (`era-0.2.5.6`) is an active **Beta** branch covering 6 eras and dynamic multi-decade format transitions; all 6 eras pass automated verification (`323/323` x86 tests, `6/6` era harness, `8/8` B-team harness), but please keep rotating saves and report any edge cases.
 
 ---
 
-## Quick 3-Step Installation & Checksums (`v0.7.5.5` / `v0.5.5` / `era-0.2.5.5`)
+## Quick 3-Step Installation & Checksums (`v0.7.5.6` / `base-0.5.6` / `era-0.2.5.6`)
 
 **Requirement:** A clean, legal installation of **Football Manager 2006 `6.0.2f72973`** (`fm.exe` = 15,904,768 bytes, SHA-256 `3C20470AE0C730D03EB548BC9A80B56E06AB653BBCA89C95F1BD38481FAE5B90`).
 
@@ -92,12 +97,12 @@ Start a career in `1999/00`, `2005/06`, `2008/09`, or `2013/14` and watch real-w
 
 | Edition / File | Size | SHA-256 |
 |---|---|---|
-| `OSFM_v0.7.5.5_Full_AllInOne_CC0.zip` *(Latest Full: Engine + Pixel 2.5D v2.4 + 2024/25 DB + Patcher)* | `133.86 MB` | `86A85584AF0CF14C6A6484DCF9117236E46F2243EBB54279ABB33E7D8EAF36B3` |
-| `OSFM_v0.5.5_Base_AllInOne_CC0.zip` *(Stable Base: Engine + HD 2D++ + 2024/25 DB + Patcher, `pixel25d=0`)* | `129.37 MB` | `D4B022827A24DB7D184364001169E391F702B50132A7C5BACE86787B0D7F48BC` |
-| `OSFM_MultiEra_era-0.2.5.5_AllInOne_CC0.zip` *(Multi-Era Beta: Engine + Pixel 2.5D v2.4 + ALL 6 DBs + `.bin` + Patcher)* | `464.67 MB` | `E5934014643FD349F2E6FFD6E8B9ED76C4AAACD596CF5323503692261C0F8DB8` |
-| `fm2006_speedup.dll` *(inside `v0.7.5.5` & `v0.5.5`, `main`)* | `4,017,152 B` | `AA205BEC490793D682175324F9346EFC082D5725872B0F5DD23F2349655711E4` |
-| `fm2006_speedup.dll` *(inside `era-0.2.5.5`, `exp/multi-era`)* | `4,249,088 B` | `EDD929F14C41E84121B672CF325A9A6CECACF9ADE5B2488F4F1A01F833EA7475` |
-| `pixel25d/fm2006_pixel25d_viewer.exe` *(Pixel 2.5D v2.4, inside `v0.7.5.5` & `era-0.2.5.5`)* | `1,261,056 B` | `DC518969C009E665E273EAD1124C25C3EBA36BA3D731159F07EC67C4AB06A2FE` |
+| `OSFM_v0.7.5.6_Full_AllInOne_CC0.zip` *(Latest Full: Engine + Pixel 2.5D v2.4 + 2024/25 DB + Patcher)* | `133.86 MB` | `31F023CA890C06A690124151EBE54D695BCD796B16EFC31A5337B58EBA95B8BF` |
+| `OSFM_base-0.5.6_Base_AllInOne_CC0.zip` *(Stable Base: Engine + HD 2D++ + 2024/25 DB + Patcher, `pixel25d=0`)* | `129.37 MB` | `7253610645C8352A384E86DF76474460186CE354ED48A4F970FF5046DAA82394` |
+| `OSFM_MultiEra_era-0.2.5.6_AllInOne_CC0.zip` *(Multi-Era Beta: Engine + Pixel 2.5D v2.4 + ALL 6 DBs + `.bin` + Patcher)* | `464.67 MB` | `28E95E7AE82F8A9B1341C9F6ACB79346AEF02375165A52AD52262BC6E2117DF5` |
+| `fm2006_speedup.dll` *(inside `v0.7.5.6` & `base-0.5.6`, `main`)* | `4,018,688 B` | `1B25B2942E6484AE4D852F72DFA9C51C54AE5EED396A7286E941A18E1E30375C` |
+| `fm2006_speedup.dll` *(inside `era-0.2.5.6`, `exp/multi-era`)* | `4,250,624 B` | `FD034CD36C65737316BA57260CA1CB1C31F0F730BB7B8D828612F1162886ED9E` |
+| `pixel25d/fm2006_pixel25d_viewer.exe` *(Pixel 2.5D v2.4, inside `v0.7.5.6` & `era-0.2.5.6`)* | `1,261,056 B` | `DC518969C009E665E273EAD1124C25C3EBA36BA3D731159F07EC67C4AB06A2FE` |
 
 ---
 
@@ -105,7 +110,7 @@ Start a career in `1999/00`, `2005/06`, `2008/09`, or `2013/14` and watch real-w
 
 | Key / Control | Action |
 |---|---|
-| **`F10`** *(in match, `v0.7.5.5` & `era-0.2.5.5`)* | Toggle **Pixel 2.5D v2.4** Match Viewer (`Y`/`T` = cycle/toggle era visual style, `C` = camera, `V` = live/classic zoom, `F12` = pixel scale, `Tab` = fold stats) |
+| **`F10`** *(in match, `v0.7.5.6` & `era-0.2.5.6`)* | Toggle **Pixel 2.5D v2.4** Match Viewer (`Y`/`T` = cycle/toggle era visual style, `C` = camera, `V` = live/classic zoom, `F12` = pixel scale, `Tab` = fold stats) |
 | **`F9`** *(in match)* | Toggle **HD 2D++** broadcast pitch vs native FM 2006 2D pitch |
 | **`F6`** / **`Shift+F6`** | Cycle **MatchAnalytics** overlays (Off -> Shot Map -> xG Timeline -> GPU Heatmap -> Pass Network) |
 | **`Alt+F6`** / **`Ctrl+F6`** | Toggle left-side **Match Stats** sidebar manually (auto-hidden in neutral AI-vs-AI replays) |
@@ -114,7 +119,7 @@ Start a career in `1999/00`, `2005/06`, `2008/09`, or `2013/14` and watch real-w
 | **`Ctrl+Shift+S`** | Export `1600x960` Dark Broadcast PNG + JSON Post-Match Report |
 | **`Ctrl+Shift+I`** | Native Turbo **Instant Result** with smart auto-subs (`ESC` to abort cleanly) |
 | **`Ctrl+Alt+=`** / **`-`** / **`0`** | Adjust HiDPI UI scaling (1080p / 1440p / 4K / 8K) |
-| **Main Menu Card** *(`v0.7.5.5` / `era-0.2.5.5`)* | Pick Season Profile (`1999/00`..`2026/27`), Career Mode (`Manager` / `Director of Football` / `Club Owner`), and opt-in Ecosystem modules before New Game |
+| **Main Menu Card** *(`v0.7.5.6` / `era-0.2.5.6`)* | Pick Season Profile (`1999/00`..`2026/27`), Career Mode (`Manager` / `Director of Football` / `Club Owner`), and opt-in Ecosystem modules before New Game |
 
 ---
 
