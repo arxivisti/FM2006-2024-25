@@ -36594,11 +36594,26 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0755_crashes_and_super
     MfReserveFallbackCfg fb_big = mf_reserve_compute_fallback_cfg_pure(26, 7, 1500u, 1, 7u, 28, 4u);
     if (fb_big.num_games != 25 || fb_big.patched_dates) return -52; // >22 teams -> single round-robin
 
+    // 7. LAA (>2GB WoW64 user VA) PLAYER* support + TEAM+0x80 ARRAY capacity=0 reset on detach (0x008BD1CA fix)
+    if (!team_squad_entry_valid_pure(0x8CBD2C88u, VA_SA_VT_ACTUAL_PLAYER, 0x01100000u, 0xC8, 0x010DF614u)) return -53;
+    if (!team_squad_entry_valid_pure(0x92FAB4D8u, VA_SA_VT_ACTUAL_PLAYER, 0x01100000u, 0xC8, 0x010DF614u)) return -54;
+    if (team_squad_entry_valid_pure(0xFFF8F8F8u, VA_SA_VT_ACTUAL_PLAYER, 0x01100000u, 0xC8, 0x010DF614u))  return -55;
+    uint8_t fake_arr_hdr[16] = {};
+    *reinterpret_cast<uint32_t*>(fake_arr_hdr + 0x00u) = 0x01110000u; // vtable preserved
+    *reinterpret_cast<uintptr_t*>(fake_arr_hdr + 0x04u) = 0x8DC5CAB0u;
+    *reinterpret_cast<int16_t*>(fake_arr_hdr + 0x08u)   = 15;
+    *reinterpret_cast<int16_t*>(fake_arr_hdr + 0x0Cu)   = 20;
+    team_squad_detach_header_pure(fake_arr_hdr);
+    if (*reinterpret_cast<uint32_t*>(fake_arr_hdr + 0x00u) != 0x01110000u ||
+        *reinterpret_cast<uintptr_t*>(fake_arr_hdr + 0x04u) != 0u ||
+        *reinterpret_cast<int16_t*>(fake_arr_hdr + 0x08u) != 0 ||
+        *reinterpret_cast<int16_t*>(fake_arr_hdr + 0x0Cu) != 0) return -56;
+
     if (out_m) {
         out_m[0] = static_cast<double>(prd_healed);
         out_m[1] = 2.0; // both float 6.7f & wrong-vtable nulled
         out_m[2] = static_cast<double>(MF_TIEBREAK_PENALTIES_ONLY);
-        out_m[3] = 52.0; // 52 assertions passed (Crash #1 + #2 + #3 + Super Cup + Reserve Empty-Dates Fallback)
+        out_m[3] = 56.0; // 56 assertions passed (Crash #1-#3 + Super Cup + Reserve Fallback + LAA/Capacity fix)
     }
     return 0;
 }

@@ -1078,7 +1078,7 @@ static void __cdecl eco_sync_live_inner(void* /*unused*/) {
         g_c2.inspected_club_ptr = nullptr;
         auto is_readable_aligned = [](const void* p, size_t need_bytes) -> bool {
             uintptr_t a = reinterpret_cast<uintptr_t>(p);
-            if ((a & 3u) != 0u || a < 0x00400000u || a > 0x7FFE0000u) return false;
+            if ((a & 3u) != 0u || a < 0x00400000u || a >= 0xF0000000u) return false;
             MEMORY_BASIC_INFORMATION mbi{};
             if (VirtualQuery(p, &mbi, sizeof(mbi)) != sizeof(mbi)) return false;
             if (mbi.State != MEM_COMMIT) return false;

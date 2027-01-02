@@ -1016,12 +1016,23 @@ static inline bool team_squad_entry_valid_pure(
     uintptr_t p, uint32_t primary_vt, uintptr_t vb_ptr, int32_t vb_off, uint32_t person_vt)
 {
     // Heap PLAYER* objects cannot live inside the EXE image (< 0x01500000) or be unaligned (like 0x0067006E L"ng"!)
-    if (p < 0x01500000u || p >= 0x7FFF0000u || (p & 3u) != 0u) return false;
+    // Support full 3.75GB LAA user-space on WoW64 (< 0xF0000000u, matching is_plausible_ptr)!
+    if (p < 0x01500000u || p >= 0xF0000000u || (p & 3u) != 0u) return false;
     if (!team_squad_is_valid_player_vt_pure(primary_vt)) return false;
     if (vb_ptr < 0x00E00000u || vb_ptr >= 0x01380000u) return false;
     if (vb_off <= 0 || vb_off > 0x400) return false;
     if (person_vt < 0x00E00000u || person_vt >= 0x01380000u) return false;
     return true;
+}
+
+static inline void team_squad_detach_header_pure(uint8_t* array_hdr) {
+    // ARRAY<PLAYER*, int16_t> layout (verified at 0x008BD150):
+    //   +0x00: vtable | +0x04: data* | +0x08: int16_t count | +0x0C: int16_t capacity
+    // MUST zero capacity alongside data & count so ARRAY::add (0x008BD150) reallocates instead of writing [NULL+0]!
+    if (!array_hdr) return;
+    *reinterpret_cast<uintptr_t*>(array_hdr + 0x04u) = 0u;
+    *reinterpret_cast<int16_t*>(array_hdr + 0x08u)   = 0;
+    *reinterpret_cast<int16_t*>(array_hdr + 0x0Cu)   = 0;
 }
 
 struct TeamSquadSanResult {
@@ -1076,7 +1087,7 @@ static FnTeamCountRealPl_t   g_orig_team_count_real_pl = nullptr;
 static std::atomic<uint32_t> g_team_squad_uaf_heals{ 0u };
 
 static bool team_squad_probe_live_entry(uintptr_t p) {
-    if (p < 0x01500000u || p >= 0x7FFF0000u || (p & 3u) != 0u) return false;
+    if (p < 0x01500000u || p >= 0xF0000000u || (p & 3u) != 0u) return false;
     const uint32_t primary_vt = *reinterpret_cast<const uint32_t*>(p);
     if (!team_squad_is_valid_player_vt_pure(primary_vt)) return false;
     const uintptr_t vb_ptr = *reinterpret_cast<const uintptr_t*>(p + 4u);
@@ -1105,8 +1116,7 @@ static void __cdecl team_squad_sanitize_live_inner(void* raw) {
     uintptr_t** data_ptr = reinterpret_cast<uintptr_t**>(tb + 0x84u);
     uintptr_t* slots = *data_ptr;
     if (!is_plausible_ptr(slots)) {
-        *data_ptr = nullptr;
-        *cnt_ptr  = 0;
+        team_squad_detach_header_pure(tb + 0x80u);
         c->res.bad_count = c->old_cnt;
         c->res.detached_dangling_buf = true;
         c->skip_orig = true;
@@ -1114,8 +1124,7 @@ static void __cdecl team_squad_sanitize_live_inner(void* raw) {
     }
     c->res = team_squad_sanitize_array_pure(slots, cnt_ptr, &team_squad_probe_live_entry);
     if (c->res.detached_dangling_buf) {
-        *data_ptr = nullptr;
-        *cnt_ptr  = 0;
+        team_squad_detach_header_pure(tb + 0x80u);
         c->skip_orig = true;
     }
 }
