@@ -4,6 +4,21 @@ Back to [README.md](README.md) · Русский: [CHANGELOG_RU.md](CHANGELOG_RU
 
 Target: Football Manager 2006 `6.0.2f72973`. Addresses are virtual addresses in that build (`ImageBase 0x00400000`).
 
+## v0.7.5.7 (Full) / base-0.5.7 (Base) / era-0.2.5.7 (Multi-Era Beta)
+
+### Shared Stability Fixes (`main` + `exp/multi-era`)
+- **Fix `GROUP_STAGE::record_result` crash (`0x00B588EF`, `0xC0000005`):** Auto-heals out-of-bounds `group_index` (`fixture+0x69`) by matching fixture teams to their valid `LEAGUE_STAGE`, safely skips unrecoverable indices without triggering the `DEL_ARRAY<LEAGUE_STAGE*, int8_t>` OOB warning or `NULL` dereference crash, and guards the `group_index == -1` broadcast loop against `NULL` group slots (reported by `BoldFatCat`, June 11, 2027).
+- **Fix `RULE_GROUP_LIST` `"Array access out of bounds"` (`0x00ACB1DE`):** Replaces signed `int8` indexing on `RULE_GROUP_LIST::get_at` (`0x01113988 -> 0x0049A540`) with a safe `uint8` bounds check returning a clean `NULL` fallback on save loads (zero OOB dialogs, plus safe `>127` rule-group support).
+
+### Multi-Era Beta (`era-0.2.5.7`, `exp/multi-era`)
+- **Dynamic Era Graphics (`dynamic_era_graphics=1`, rollback `=0`):** Era/year-aware `logos/`, `flags/`, `players/`, `kits/` (`data/graphics/era_overrides/`, 758 clean normalized PNGs + user-editable `[EraCutoffs]` in `era_graphics.ini`), deterministic `config.xml` resolution priority, clean July 1 cache flush (`dGDI=+0`, `dUSER=+0`), and direct per-row historical club badges in career/competition history tables (including `Juventus 1139` / `Inter 1135` fix).
+- **Emerging UEFA Nations — European Spots & Live Coefficients (`eur_mne_hooks=1/1`):** Resolved `0x00B662D0` hook collision between `Module 13` and `Module 48` for Montenegro (`2007/08+`), Gibraltar (`2014/15+`), and Kosovo (`2017/18+`), added native `EUR_SEEDING+0x48` registration (`0x2C` `UEFA_NATION_COEFF` + `NATION+0x148 >= 6`), seasonal coefficient denominator (`+0x16`) tracking (including `UECL-32`), and clean `<2021` / `2021–2023` (`UECL-32`) / `2024+` (`Swiss-36` / `UECL-36`) coordination.
+
+### Release Archives (`release_out/v0.7.5.7/`)
+- `OSFM_v0.7.5.7_Full_AllInOne_CC0.zip` (`133.87 MB`, SHA-256 `495E7E88C7FBAAD43CF0B74BB549BD35B81F7B2D52F223FADFBFE3B25EBD379F`)
+- `OSFM_base-0.5.7_Base_AllInOne_CC0.zip` (`129.37 MB`, SHA-256 `1DD8184FEB57E0BD2DE4B3B3DFB873CB9275CEDF76FF0E71069B16349853FC9A`)
+- `OSFM_MultiEra_era-0.2.5.7_AllInOne_CC0.zip` (`466.96 MB`, SHA-256 `DEA94ACB95F147F01A212D54AE9FF69172C63D1E8D23E22B3F5E9CE6C75F41D2`)
+
 ## v0.4.1.5 (Latest — Community Bugfix Batch 2+3 + HD 2D++ Goal Replay GPU Optimization)
 
 > **Plug-and-Play All-in-One Package (`FM2006_2024-25_v0.4.1.5_HD2D.zip` — HD 2D++ Only, `3D_symbols=0`):** Fixes **5 high-impact community playtest issues** reported by **`BoldFatCat` (Reddit, Batch 2 + 3)** across live 5-in-3 substitution slots, World Cup 2026/2030+ neutral host stadiums & Sunday Final schedule, UEFA Coefficients bottom-table slots, and `people_db.dat` (birth dates off by +1 day, 22,383 unemployed staff roles incl. Zidane/Mourinho/Conte/Flick, and aging free agents), plus a **4× GPU optimization for HD 2D++ goal replays** (`p50 = 0.997 ms`, `p95 = 1.275 ms`, `0` rebuilds, `0` GDI/USER leaks). **Start a New Game** to apply the updated `people_db.dat`.
