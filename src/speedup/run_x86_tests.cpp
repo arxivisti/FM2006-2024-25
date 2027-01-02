@@ -3844,7 +3844,7 @@ int main(int argc, char** argv) {
         int rc = fn ? fn(m) : -99;
         if (rc == 0) ++pass;
         printf("  [%s] %-46s rc=%d\n", rc == 0 ? "PASS" : "FAIL", "fm2006_test_v0755_crashes_and_super_cup", rc);
-        printf("         v0.7.5.5 Crash1+Crash2+Crash3+SuperCup: prd_healed=%.0f comp_heals=%.0f sc_tb=0x%04X asserts=%.0f/40\n",
+        printf("         v0.7.5.6 Crash1-3+SuperCup+ReserveFallback: prd_healed=%.0f comp_heals=%.0f sc_tb=0x%04X asserts=%.0f/52\n",
                m[0], m[1], static_cast<unsigned>(m[2]), m[3]);
     }
     run_mt_gates(dll, false, false, pass, total);

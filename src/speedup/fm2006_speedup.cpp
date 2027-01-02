@@ -36572,11 +36572,33 @@ extern "C" __declspec(dllexport) int __cdecl fm2006_test_v0755_crashes_and_super
     TeamSquadSanResult r_live2 = team_squad_sanitize_array_pure(live_sq2, &cnt_live2, probe_mock);
     if (r_live2.detached_dangling_buf || cnt_live2 != 3 || live_sq2[1] != 0x1C000100u) return -40;
 
+    // 6. RESERVE_CHILD_COMP empty-dates fallback regression (Italy Serie C U20 19!=20 & Belgium D2 Reserves 12!=16)
+    if (!mf_reserve_needs_fallback_pure(0u, 0u, 33, 19))  return -41; // Italy Serie C U20: 19 teams, 0 dates, parent!= -1 -> FALLBACK
+    if (!mf_reserve_needs_fallback_pure(0u, 0u, 2,  12))  return -42; // Belgium D2 Reserves: 12 teams, 0 dates, parent!= -1 -> FALLBACK
+    if (mf_reserve_needs_fallback_pure(0u, 38u, 33, 20))  return -43; // Matched 20==20 with 38 dates -> NO fallback
+    if (mf_reserve_needs_fallback_pure(1u, 0u,  33, 19))  return -44; // stage_idx != 0 -> NO fallback
+    if (mf_reserve_needs_fallback_pure(0u, 0u,  -1, 19))  return -45; // Already independent (parent == -1) -> NO fallback
+    if (mf_reserve_needs_fallback_pure(0u, 0u,  33,  1))  return -46; // < 2 teams -> avoid div-by-zero
+
+    MfReserveFallbackCfg fb_ita = mf_reserve_compute_fallback_cfg_pure(19, 0, 0, 0, 0, 0, 0);
+    if (fb_ita.num_games != 36 || !fb_ita.patched_dates || fb_ita.start_month != 7u || fb_ita.end_month != 4u) return -47;
+    if (fb_ita.dow != 7 || fb_ita.time_hhmm != 1500u) return -48;
+
+    MfReserveFallbackCfg fb_bel = mf_reserve_compute_fallback_cfg_pure(12, 4, 1930u, 25, 7u, 10, 4u);
+    if (fb_bel.num_games != 22 || fb_bel.patched_dates || fb_bel.dow != 4 || fb_bel.time_hhmm != 1930u) return -49;
+    if (fb_bel.start_day != 25 || fb_bel.start_month != 7u || fb_bel.end_day != 10 || fb_bel.end_month != 4u) return -50;
+
+    MfReserveFallbackCfg fb_same_mon = mf_reserve_compute_fallback_cfg_pure(16, 6, 1400u, 10, 7u, 20, 7u);
+    if (fb_same_mon.num_games != 30 || !fb_same_mon.patched_dates || fb_same_mon.end_month != 4u) return -51;
+
+    MfReserveFallbackCfg fb_big = mf_reserve_compute_fallback_cfg_pure(26, 7, 1500u, 1, 7u, 28, 4u);
+    if (fb_big.num_games != 25 || fb_big.patched_dates) return -52; // >22 teams -> single round-robin
+
     if (out_m) {
         out_m[0] = static_cast<double>(prd_healed);
         out_m[1] = 2.0; // both float 6.7f & wrong-vtable nulled
         out_m[2] = static_cast<double>(MF_TIEBREAK_PENALTIES_ONLY);
-        out_m[3] = 40.0; // 40 assertions passed (Crash #1 + Crash #2 + Crash #3 + Super Cup)
+        out_m[3] = 52.0; // 52 assertions passed (Crash #1 + #2 + #3 + Super Cup + Reserve Empty-Dates Fallback)
     }
     return 0;
 }
